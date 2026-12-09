@@ -29,6 +29,8 @@ eval_results/*.json
 # React app (frontend/): its packages, and the build that npm run build writes for Django (/app/)
 frontend/node_modules/
 portal/static/portal/app/
+# TypeScript's own note of what it already checked (made again by every tsc -b / npm run build)
+frontend/*.tsbuildinfo
 # (README.md above is local only; the React app's short command list goes into git)
 !frontend/README.md
 
