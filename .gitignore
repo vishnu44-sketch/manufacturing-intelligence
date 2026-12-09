@@ -34,3 +34,6 @@ portal/static/portal/app/
 
 # collectstatic output (python manage.py collectstatic) - made on each machine / in the Docker image
 staticfiles/
+
+# 09-Dec: personal planning documents (kept on this PC only)
+machine-plan-ml/
