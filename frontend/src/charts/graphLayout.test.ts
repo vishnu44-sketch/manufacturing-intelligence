@@ -1,110 +1,96 @@
-// Where the Knowledge graph's nodes sit in 2D: the middle node at (0, 0), the others evenly on rings that grow
-// until no block (a circle with its card) touches another; drawn nodes keep their place and new ones take free
-// places; which cards are left out when the rings are drawn smaller.
+// Where the Knowledge graph's cards sit in 2D (09-Dec: a tree from top to bottom): the top card at the top, one band
+// per kind of link under it in the order given, each band's cards in rows as many as the box is wide (wrapping),
+// and the org-chart lines (trunk, gutter, a bus over each row, a drop to each linked card) never crossing a card.
 import { describe, expect, it } from 'vitest'
-import { type Block, type Spots, blockRect, extent, hiddenCards, ringAspect, ringLayout, touches } from './graphLayout'
+import { type BandIn, MAX_COLUMNS, SPACING_NARROW, type Spot, cardRect, columnsFor, overlaps, treeLayout } from './graphLayout'
 
-const BOX = { width: 1000, height: 640 }
-const block = (id: string, width = 120): Block => ({ id, dot: 36, width, height: 40 })
-const blocks = (count: number): Block[] => [{ id: 'mid', dot: 72, width: 220, height: 58 }, ...Array.from({ length: count }, (_, i) => block(`n${i}`))]
+const TOP = { width: 300, height: 88 }
+const CARD = { width: 196, height: 60 }
+const bands = (...counts: number[]): BandIn[] => counts.map((cards, i) => ({ key: `b${i}`, cards, linked: cards }))
 
-function clashes(all: Block[], spots: Spots): string[] {
-  const rects = all.map((b) => ({ id: b.id, rect: blockRect(b, ...(spots.get(b.id) as [number, number])) }))
-  return rects.flatMap((a, i) => rects.slice(i + 1).filter((b) => touches(a.rect, b.rect)).map((b) => `${a.id}/${b.id}`))
+/** Every card's box (the top card's too), with its name. */
+function boxes(layout: ReturnType<typeof treeLayout>) {
+  return [{ id: 'top', rect: cardRect(TOP, layout.top) },
+    ...layout.bands.flatMap((band) => band.cards.map((at, i) => ({ id: `${band.key}#${i}`, rect: cardRect(CARD, at) })))]
 }
 
-describe('ringLayout', () => {
-  it('puts the middle node at (0, 0) and a single node above it', () => {
-    const spots = ringLayout(blocks(1), 'mid', BOX)
-    expect(spots.get('mid')).toEqual([0, 0])
-    const [x, y] = spots.get('n0') as [number, number]
-    expect(x).toBe(0)
-    expect(y).toBeLessThan(-100)
-    expect(ringLayout([block('only')], 'only', BOX).get('only')).toEqual([0, 0])
-    expect(ringLayout([], null, BOX).size).toBe(0)
+describe('treeLayout', () => {
+  it('puts the top card at the top, in the middle, and every band under it in the order given', () => {
+    const layout = treeLayout(TOP, CARD, bands(3, 2, 1), 900)
+    expect(layout.top).toEqual([0, 44])
+    const tops = layout.bands.map((band) => Math.min(...band.cards.map((at) => at[1])))
+    expect(tops[0]).toBeGreaterThan(TOP.height)                                   // under the top card
+    expect(tops).toEqual([...tops].sort((a, b) => a - b))                          // band after band, downwards
+    expect(layout.bands.map((band) => band.key)).toEqual(['b0', 'b1', 'b2'])
+    // each band's caption is just above its first row, at the left
+    layout.bands.forEach((band) => {
+      expect(band.caption[1]).toBeLessThan(Math.min(...band.cards.map((at) => at[1])) - CARD.height / 2)
+      expect(band.caption[0]).toBeLessThan(Math.min(...band.cards.map((at) => at[0])) - CARD.width / 2)
+    })
   })
 
-  it.each([2, 5, 9, 14, 25, 40, 90])('%i nodes: a place for each, no block touches another', (count) => {
-    const all = blocks(count)
-    const spots = ringLayout(all, 'mid', BOX)
-    expect(spots.size).toBe(count + 1)
-    expect(clashes(all, spots)).toEqual([])
+  it('wraps a big band onto rows as wide as the box allows, left-aligned, the rows one under the other', () => {
+    expect(columnsFor(900, CARD)).toBe(4)
+    expect(columnsFor(1300, CARD)).toBe(MAX_COLUMNS)
+    expect(columnsFor(3000, CARD)).toBe(MAX_COLUMNS)
+    expect(columnsFor(200, CARD)).toBe(1)
+    const layout = treeLayout(TOP, CARD, bands(10), 900)
+    const [band] = layout.bands
+    expect(layout.columns).toBe(4)
+    expect(band.rows).toBe(3)                                                      // 4 + 4 + 2
+    const ys = [...new Set(band.cards.map((at) => at[1]))]
+    expect(ys).toHaveLength(3)
+    expect(band.cards[4][0]).toBe(band.cards[0][0])                                // a new row starts at the left again
+    expect(band.cards[4][1]).toBeGreaterThan(band.cards[0][1] + CARD.height)
+    // a band with fewer cards than columns: only as wide as it needs (the grid is not wider than the biggest band)
+    expect(treeLayout(TOP, CARD, bands(2), 900).columns).toBe(2)
   })
 
-  it('a ring is as wide as the box allows: wider than tall in a wide box, a circle in a tall one', () => {
-    expect(ringAspect({ width: 1000, height: 640 })).toBeCloseTo(1.5625)
-    expect(ringAspect({ width: 2000, height: 600 })).toBe(2)
-    expect(ringAspect({ width: 300, height: 600 })).toBe(1)
-    const wide = extent(blocks(6), ringLayout(blocks(6), 'mid', BOX))
-    expect(wide[2] - wide[0]).toBeGreaterThan(wide[3] - wide[1])
+  it.each([[1, 900], [5, 900], [12, 900], [13, 1200], [25, 360], [40, 1400]])(
+    '%i cards in a box %i px wide: no card lies on another (the top card too), all inside the box', (count, width) => {
+      const layout = treeLayout(TOP, CARD, bands(count, 3, 1), width)
+      const all = boxes(layout)
+      const clashes = all.flatMap((a, i) => all.slice(i + 1).filter((b) => overlaps(a.rect, b.rect)).map((b) => `${a.id}/${b.id}`))
+      expect(clashes).toEqual([])
+      for (const { rect } of all) {
+        expect(rect[0]).toBeGreaterThanOrEqual(layout.rect[0])
+        expect(rect[2]).toBeLessThanOrEqual(layout.rect[2])
+        expect(rect[3]).toBeLessThanOrEqual(layout.rect[3])
+      }
+      if (width >= 900) expect(layout.rect[2] - layout.rect[0]).toBeLessThanOrEqual(width) // as wide as the box at most
+    })
+
+  it('a phone: two narrow columns that fit 360 px', () => {
+    const card = { width: 150, height: 56 }
+    const layout = treeLayout({ width: 260, height: 80 }, card, bands(8), 336, SPACING_NARROW)
+    expect(layout.columns).toBe(2)
+    expect(layout.rect[2] - layout.rect[0]).toBeLessThanOrEqual(336)
   })
 
-  it('each ring is only as big as it needs to be: up to 30 small blocks fit a 1000 x 580 box, none left out', () => {
-    const room = { width: 1000 - 24, height: 580 - 52 }
-    for (const count of [5, 12, 20, 26, 30]) {
-      const all: Block[] = [{ id: 'mid', dot: 66, width: 250, height: 58 },
-        ...Array.from({ length: count }, (_, i) => ({ id: `n${i}`, dot: 30, width: 108, height: 27 }))]
-      const spots = ringLayout(all, 'mid', room, new Map(), false)
-      expect(clashes(all, spots), `${count}`).toEqual([])
-      const box = extent(all, spots)
-      const scale = Math.min(1, room.width / (box[2] - box[0]), room.height / (box[3] - box[1]))
-      expect(scale, `${count}`).toBeGreaterThan(0.85)                              // (nearly) at normal size
-      expect(hiddenCards(all, spots, scale).size, `${count}`).toBe(0)
+  it('the lines: down from the top card to the gutter, a bus over each row and a drop to each linked card only', () => {
+    const layout = treeLayout(TOP, CARD, [{ key: 'p', cards: 6, linked: 5 }, { key: 'c', cards: 2, linked: 2 }], 900)
+    const at = new Map<string, Spot>(layout.joints.map((joint) => [joint.id, joint.at]))
+    const drops = layout.lines.filter(([, to]) => to.includes('#')).map(([, to]) => to)
+    expect(drops).toEqual(['p#0', 'p#1', 'p#2', 'p#3', 'p#4', 'c#0', 'c#1'])       // not the 6th card of p ("+N more")
+    expect(layout.lines[0][0]).toBe('top')
+    // every line is straight across or straight down (an org chart), and never goes through a card
+    const spot = (id: string): Spot => (id === 'top' ? layout.top : id.includes('#')
+      ? layout.bands.find((band) => band.key === id.split('#')[0])!.cards[Number(id.split('#')[1])] : at.get(id)!)
+    const cards = boxes(layout)
+    for (const [from, to] of layout.lines) {
+      const [a, b] = [spot(from), spot(to)]
+      expect(a[0] === b[0] || a[1] === b[1], `${from} -> ${to}`).toBe(true)
+      // the line's box (a hair wide) touches no card but its own two ends
+      const line: [number, number, number, number] = [Math.min(a[0], b[0]) - 0.5, Math.min(a[1], b[1]) - 0.5, Math.max(a[0], b[0]) + 0.5, Math.max(a[1], b[1]) + 0.5]
+      const crossed = cards.filter((card) => card.id !== from && card.id !== to && overlaps(line, card.rect)).map((card) => card.id)
+      expect(crossed, `${from} -> ${to}`).toEqual([])
     }
   })
 
-  it('without a node in the middle the nodes still sit on a ring', () => {
-    const all = Array.from({ length: 6 }, (_, i) => block(`n${i}`))
-    const spots = ringLayout(all, null, BOX)
-    expect(spots.size).toBe(6)
-    expect(clashes(all, spots)).toEqual([])
-  })
-
-  it('nodes already drawn keep their place and a new one takes the widest gap of their ring', () => {
-    const before = blocks(4)
-    const kept = ringLayout(before, 'mid', BOX)
-    const after = [...before, block('new', 60)]
-    const spots = ringLayout(after, 'mid', BOX, kept)
-    for (const b of before) expect(spots.get(b.id), b.id).toEqual(kept.get(b.id))
-    expect(clashes(after, spots)).toEqual([])
-    // on the same ring as the others: as far from the middle (the ring's height)
-    const aspect = ringAspect(BOX)
-    const far = (id: string) => Math.hypot((spots.get(id) as [number, number])[0] / aspect, (spots.get(id) as [number, number])[1])
-    expect(Math.abs(far('new') - far('n0'))).toBeLessThan(3)
-  })
-
-  it('a dragged node stays where it was dropped when nothing new comes in', () => {
-    const all = blocks(5)
-    const kept = ringLayout(all, 'mid', BOX)
-    kept.set('n2', [333, -77])
-    expect(ringLayout(all, 'mid', BOX, kept).get('n2')).toEqual([333, -77])
-  })
-
-  it('new nodes that would make the graph much smaller in its box put everything on fresh rings', () => {
-    const before = blocks(3)
-    const kept = ringLayout(before, 'mid', BOX)
-    kept.set('n0', [3000, 0])                                                      // dragged far away
-    const after = [...before, block('new')]
-    const spots = ringLayout(after, 'mid', BOX, kept)
-    expect(spots.get('n0')).not.toEqual([3000, 0])
-    expect(clashes(after, spots)).toEqual([])
-  })
-})
-
-describe('hiddenCards', () => {
-  it('leaves no card out at normal size, and more of them the smaller the rings are drawn', () => {
-    const all = blocks(25)
-    const spots = ringLayout(all, 'mid', BOX)
-    expect(hiddenCards(all, spots, 1).size).toBe(0)
-    const some = hiddenCards(all, spots, 0.5)
-    const more = hiddenCards(all, spots, 0.25)
-    expect(some.size).toBeGreaterThan(0)
-    expect(more.size).toBeGreaterThan(some.size)
-  })
-
-  it('a card that would lie on another node\'s circle is left out too', () => {
-    const all = [block('a'), block('b')]
-    const spots: Spots = new Map([['a', [0, 0]], ['b', [0, 40]]])                    // b's circle sits where a's card is
-    expect([...hiddenCards(all, spots, 0.99)]).toEqual(['a'])
+  it('only a top card: no lines, no bands', () => {
+    const layout = treeLayout(TOP, CARD, [], 900)
+    expect(layout.bands).toEqual([])
+    expect(layout.lines).toEqual([])
+    expect(layout.rect).toEqual([-150, 0, 150, 88])
   })
 })

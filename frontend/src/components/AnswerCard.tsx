@@ -5,18 +5,19 @@
 // Only an answered data question has SQL, rows and the Excel download. A general answer (a question not about
 // the company, e.g. "what is GST?", answered by the AI itself) has a label that it is not from company data, and
 // its paragraphs and simple "- " / "1. " lists are drawn as paragraphs and lists.
-// 23-Nov: an ML question asked in the Assistant (status 'to_ml') is not answered there: the card says to ask it in
-// ML Insights, with the button "Ask in ML Insights" (a new ML chat that asks the question at once: askInMlPath).
+// 23-Nov: an ML question asked in the Assistant (status 'to_ml') was not answered there but sent to ML Insights.
+// 09-Dec: the Assistant answers ML questions itself, so no new answer gets 'to_ml'; an old one shows the chip
+// "ML QUESTION" and the button "Ask again here" (a new Assistant chat that asks the question at once: askPath).
 // Drawn with Tailwind + shadcn/ui (src/components/ui); the status chips, error boxes and the token
 // notice keep their app.css look (as on History). Colours are token classes only (light and dark theme).
 import { Suspense, lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChartColumnBig, Check, ChevronRight, Copy, ExternalLink, Info, Sparkles, Table2 } from 'lucide-react'
+import { ChartColumnBig, Check, ChevronRight, Copy, ExternalLink, Info, RotateCcw, Table2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ApiError, AuthError, api, problemText } from '../api'
 import { chartAskedFromText, chartWish, namesChartKind, pickChart, splitSeries, unusualChartFromText, uprightWish } from '../charts/pickChart'
 import type { AiChartReply, Card, Rows, Status } from '../types'
 import { copyText } from '../lib/clipboard'
-import { askInMlPath, Link } from '../router'
+import { askPath, Link } from '../router'
 import { ExcelLink } from './common'
 import { handOffSql } from './sqlTabModel'
 import { Button, buttonVariants } from './ui/button'
@@ -35,7 +36,7 @@ const CHIPS: Record<Status, [string, string]> = {
   error: ['fail', 'NOT ANSWERED'],
   memory: ['ok', 'MEMORY UPDATED'], // old "Remember that ..." answers (the user memory was removed 19-Nov)
   general: ['info', 'GENERAL ANSWER'], // not about the company: the AI's own answer - no SQL, rows or Excel
-  to_ml: ['info', 'ASK IN ML INSIGHTS'], // 23-Nov: an ML question asked in the Assistant - no SQL, rows or Excel
+  to_ml: ['info', 'ML QUESTION'], // 23-Nov: an ML question once sent to ML Insights (none since 09-Dec) - no SQL, rows or Excel
 }
 
 /** A part of a general answer: a paragraph (its lines), a "- " list or a "1. " list (with its first number). */
@@ -181,15 +182,18 @@ function AiChartAsk({ card, kind }: { card: Card; kind: string }) {
   )
 }
 
-/** 23-Nov: "Ask in ML Insights" under the answer of an ML question asked in the Assistant: ML Insights opens a new ML
- *  chat and asks the question there at once (the full question of a follow-up, when it was written out). */
-function AskInMlInsights({ question }: { question: string }) {
+/** 09-Dec: "Ask again here" under an old answer that sent an ML question to ML Insights (status 'to_ml'): the
+ *  Assistant answers ML questions now, so a new chat here asks it at once (the full question of a follow-up, when
+ *  it was written out). A link to /new?ask= rather than History's "Ask again" (/api/questions/<id>/again): it
+ *  streams the live steps, and an administrator looking at another user's answer can ask it too. */
+function AskAgainHere({ question }: { question: string }) {
   return (
-    <div>
-      <Link to={askInMlPath(question)} className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'gap-1.5')}
-            data-ask-ml="">
-        <Sparkles aria-hidden="true" className="size-3.5" />Ask in ML Insights
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+      <Link to={askPath(question)} className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'gap-1.5')}
+            data-ask-again="">
+        <RotateCcw aria-hidden="true" className="size-3.5" />Ask again here
       </Link>
+      <span className="text-[12.5px] text-muted-foreground">The Assistant answers forecast and other ML questions now.</span>
     </div>
   )
 }
@@ -237,7 +241,7 @@ export default function AnswerCard({ card, autoRows = false, staff = false }:
   const autoLoaded = useRef(false) // once only (React's dev mode runs every effect twice)
   // a general answer never has rows, SQL or Excel (even if a card said it had)
   const general = card.status === 'general'
-  const toMl = card.status === 'to_ml' // 23-Nov: an ML question asked in the Assistant
+  const toMl = card.status === 'to_ml' // 23-Nov: an ML question once sent to ML Insights (old answers only, 09-Dec)
   const hasRows = card.has_rows && !general && !toMl
 
   const loadRows = useCallback(() => {
@@ -320,7 +324,7 @@ export default function AnswerCard({ card, autoRows = false, staff = false }:
               <span key={i}>{i > 0 && <br />}{line}</span>
             ))}
           </div>
-          {toMl && <AskInMlInsights question={card.understood_as || card.text} />}
+          {toMl && <AskAgainHere question={card.understood_as || card.text} />}
           {/* 18-Nov: which model answered and why, when it was not the first model of the chain (a limit, a busy
               model, an administrator's choice); older answers only know the backup model's name */}
           {card.model_note ? (

@@ -63,7 +63,7 @@ def test_a_past_or_present_stock_out_is_seen(question):
 
 
 @pytest.mark.parametrize("question", [
-    "Which items will run out of stock soon?",                  # the future: ML (ML Insights)
+    "Which items will run out of stock soon?",                  # the future: ML (the ML help)
     "items running out of stock",
     "how many days of stock are left for FG00966?",
     "when will we run out of coolant pumps?",
@@ -83,15 +83,15 @@ def test_future_stock_held_and_movement_questions_are_not_a_stock_out(question):
 
 # ---------- the note: the stock report(s) of the period, from the data ----------
 
-def stock_note(question, today=NOV_23, dates=reports, ml_to_insights=False):
-    lines = qn.sql_notes(question, today, lambda: date(2026, 10, 31), ml_to_insights=ml_to_insights,
+def stock_note(question, today=NOV_23, dates=reports, ml_question_rule=False):
+    lines = qn.sql_notes(question, today, lambda: date(2026, 10, 31), ml_question_rule=ml_question_rule,
                          report_dates=dates)
     found = [line for line in lines if "SELECT sl.report_date" in line]
     return found[0] if found else ""
 
 
 def test_the_original_question_gets_the_report_of_its_month_and_never_the_runout_table():
-    note = stock_note("which items ran out of stock in October 2026?", ml_to_insights=True)
+    note = stock_note("which items ran out of stock in October 2026?", ml_question_rule=True)
     assert note.startswith("- stock numbers come from a stock report")      # the existing stock note, extended
     assert "Out of stock in Oct 2026 = what already happened" in note
     assert "the stock report of that period, 31-Oct-2026: report_date IN ('2026-10-31')" in note
@@ -99,8 +99,8 @@ def test_the_original_question_gets_the_report_of_its_month_and_never_the_runout
     assert "One row per report, also when no item is out" in note
     assert "says plainly when no item was out of stock" in note
     assert "Never ml_reorder_plan / ml_material_forecast (ML estimates of the future)" in note
-    assert "never ML_QUESTION" in note                     # the Assistant: past data stays here
-    assert "never ML_QUESTION" not in stock_note("which items ran out of stock in October 2026?")   # ML Insights
+    assert "never ML_QUESTION" in note                     # with the ML_QUESTION rule: past data is answered with SQL
+    assert "never ML_QUESTION" not in stock_note("which items ran out of stock in October 2026?")   # the ML help
 
 
 @pytest.mark.parametrize("question, today, reports_named", [
@@ -207,7 +207,7 @@ def test_the_ask_flow_leaves_a_future_runout_question_alone(monkeypatch, mysql, 
     use_fake_ai(monkeypatch, ["```sql\nSELECT r.material_code, r.stock_cover_days FROM ml_reorder_plan r "
                               "ORDER BY r.priority_rank, r.stock_cover_days LIMIT 10\n```", "RM0021 runs out first."])
 
-    result = agent.ask("which items will run out of stock soon?", user, to_ml_insights=False)
+    result = agent.ask("which items will run out of stock soon?", user)
 
     assert result.tries == 1 and len(mysql.calls) == 1 and "ml_reorder_plan" in mysql.calls[0]
 
@@ -244,10 +244,12 @@ def test_other_questions_get_no_reorder_line(question):
     assert qn.reorder_line(question) == ""
 
 
-def test_the_assistant_gets_no_reorder_line():
-    """In the Assistant an ML question goes to ML Insights (agent.ML_QUESTION_NOTE): no line that answers it here."""
+def test_a_request_with_the_ml_question_rule_gets_no_reorder_line():
+
+    """A request with the ML_QUESTION rule (agent.ML_QUESTION_NOTE) gets no line that answers an ML question without
+    the ML help (09-Dec: the AI replies ML_QUESTION and the question is asked again with the ML help, which gets it)."""
     lines = qn.sql_notes("which raw materials should we reorder now?", NOV_23, lambda: date(2026, 10, 31),
-                         ml_to_insights=True, report_dates=never)
+                         ml_question_rule=True, report_dates=never)
     assert not any("ML reorder plan" in line for line in lines)
 
 
@@ -276,7 +278,8 @@ def test_the_ask_flow_sends_a_summed_material_range_back(monkeypatch, mysql, use
     fake = use_fake_ai(monkeypatch, [f"```sql\n{summed}\n```", f"```sql\n{total}\n```",
                                      "About 7,210 units of raw materials are forecast to be used in Nov 2026."])
 
-    result = agent.ask("how much raw material will we use in Nov 2026?", user, to_ml_insights=False)
+    result = agent.ask("how much raw material will we use in Nov 2026?", user)
+
 
     assert result.status == "ok" and result.tries == 2 and len(mysql.calls) == 1      # the summed range never ran
     assert "forecast_qty" in mysql.calls[0] and "low_qty" not in mysql.calls[0]

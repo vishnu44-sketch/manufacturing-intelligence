@@ -1,7 +1,7 @@
 // The administrators' model choice in the question box (18-Nov): the small model pill on the Assistant (start
-// screen and under a conversation) and on ML Insights, with the models of /api/models; the chosen model goes
+// screen and under a conversation), with the models of /api/models; the chosen model goes
 // with the question as "model" (none for Auto) and is kept in this browser. Other users see no pill and the
-// models list is never asked for. fetch is a fake.
+// models list is never asked for. fetch is a fake. 09-Dec: ML Insights (its own box with the pill) is gone.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { callsTo, fakeFetch, type Replies } from '../test/fakeFetch'
@@ -9,7 +9,6 @@ import { RouterProvider } from '../router'
 import { ASHA, BOSS, renderAt } from '../test/render'
 import type { Card, ChatSummary } from '../types'
 import AskPage from './AskPage'
-import InsightsPage from './InsightsPage'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -144,16 +143,6 @@ describe('the model pill (administrators)', () => {
     expect(callsTo(fetch, '/api/ask')).toEqual([{ question: QUESTION, chat_id: null, model: 'groq-main' }])
   })
 
-  it('on ML Insights too: the chosen model goes with the ML question', async () => {
-    window.localStorage.setItem('askModel', 'groq-backup')
-    const fetch = fakeFetch(replies({ '/api/ask/stream': () => done() }))
-    renderAt('/insights', <InsightsPage me={BOSS} />)
-    expect(await picker()).toHaveValue('groq-backup')
-    await ask('Your question about forecasts and insights')
-    await waitFor(() => expect(callsTo(fetch, '/api/ask/stream')).toEqual(
-      [{ question: QUESTION, chat_id: null, mode: 'ml', model: 'groq-backup' }]))
-  })
-
   it('no pill and Auto when the models list cannot be read', async () => {
     window.localStorage.setItem('askModel', 'groq-main')
     const fetch = fakeFetch(replies({ '/api/models': { status: 500, body: { detail: 'Boom' } } }))
@@ -166,18 +155,13 @@ describe('the model pill (administrators)', () => {
 })
 
 describe('the model pill (other users)', () => {
-  it('is not there and the models list is never asked for (Assistant and ML Insights)', async () => {
+  it('is not there and the models list is never asked for', async () => {
     window.localStorage.setItem('askModel', 'groq-main')   // e.g. left by an administrator on this browser
     const fetch = fakeFetch(replies())
-    const { unmount } = renderAt('/new', <AskPage me={ASHA} />)
+    renderAt('/new', <AskPage me={ASHA} />)
     await ask()
     expect(await screen.findByText(CARD.answer)).toBeInTheDocument()
     expect(callsTo(fetch, '/api/ask/stream')).toEqual([{ question: QUESTION, chat_id: null }])
-    expect(screen.queryByRole('combobox', { name: 'AI model' })).not.toBeInTheDocument()
-    unmount()
-
-    renderAt('/insights', <InsightsPage me={ASHA} />)
-    expect(await screen.findByLabelText('Your question about forecasts and insights')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'AI model' })).not.toBeInTheDocument()
     expect(fetch.mock.calls.map(([url]) => url)).not.toContain('/api/models')
   })

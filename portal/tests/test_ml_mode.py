@@ -1,5 +1,7 @@
 """17-Nov: the ML Insights page has its own question box. Its questions run the same flow as the Assistant in
-ML mode (a chat with Conversation.mode 'ml'):
+ML mode (a chat with Conversation.mode 'ml'). 09-Dec: ML Insights is merged into the Assistant - an old 'ml' chat
+still answers like this, and the Assistant gives the same ML help to a question its SQL writer calls an ML question
+(test_ml_help.py):
 - the SQL request gets agent.ML_MODE_NOTE after the question (never the system prompt: the Assistant's questions
   pay nothing for it);
 - the schema step always shows the ml_ tables (agent.tables_for_question with ml_mode);
@@ -77,9 +79,10 @@ def test_a_normal_question_pays_nothing_for_ml_mode(monkeypatch, gold, user):
     agent.ask(QUESTION, user)
     normal_request = sql_request(normal)
 
-    assert agent.ML_MODE_NOTE not in normal_request and "This chat is ML Insights" not in normal_request
+    assert agent.ML_MODE_NOTE not in normal_request and "(ML help:" not in normal_request
     assert ml_columns_shown(normal_request) == set()
-    # 23-Nov: only the Assistant's ML_QUESTION rule (an ML question is sent to ML Insights, test_ml_redirect.py)
+    # 23-Nov: only the Assistant's ML_QUESTION rule (09-Dec: an ML question then gets the ML help, test_ml_help.py)
+
     assert normal_request.endswith(f"Question: {QUESTION}{agent.ML_QUESTION_NOTE}")
     assert normal.calls[0][0]["content"] == agent.SQL_SYSTEM_PROMPT                 # the same system prompt
 

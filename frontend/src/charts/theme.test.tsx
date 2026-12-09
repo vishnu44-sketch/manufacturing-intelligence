@@ -114,26 +114,26 @@ describe('the Knowledge graph option in each theme', () => {
   const build = (theme: 'light' | 'dark') =>
     buildGraphOption(data, readColours(theme), { center: 'customer:a' }) as Option
 
-  it('label cards, pills, legend, tooltip and the middle node follow the theme; the node type colours stay', () => {
+  it('cards, captions, legend, tooltip and lines follow the theme; the type colours stay (the top card\'s too)', () => {
     const light = build('light')
     const dark = build('dark')
     const [lightColours, darkColours] = [readColours('light'), readColours('dark')]
-    // the label card: the card's colour, the name in the heading colour, the fact line muted
-    expect(light.series[0].label.backgroundColor).toBe('#fff')
-    expect(dark.series[0].label.backgroundColor).toBe(darkColours.surface)
-    expect(dark.series[0].label.rich.name.color).toBe(darkColours.head)
-    expect(dark.series[0].label.rich.name.color).not.toBe(light.series[0].label.rich.name.color)
-    expect(dark.series[0].label.rich.fact.color).toBe(darkColours.muted)
-    expect(dark.series[0].edgeLabel.backgroundColor).toBe(darkColours.surface)  // the pill on a link
+    const svg = (option: Option, i: number) => decodeURIComponent(String(option.series[0].data[i].symbol))
+    // a card: the card's colour, the name in the heading colour, the fact line muted
+    expect(svg(light, 0)).toContain('fill="#fff"')
+    expect(svg(dark, 0)).toContain(`fill="${darkColours.surface}"`)
+    expect(svg(dark, 0)).toContain(`fill="${darkColours.head}"`)
+    expect(svg(dark, 1)).toContain(`fill="${darkColours.muted}"`)
+    expect(svg(light, 1)).toContain(`stroke="${lightColours.line}"`)
+    expect(svg(dark, 1)).toContain(`stroke="${darkColours.line}"`)
+    // the top card (a customer) is in the customer's blue in both themes - never the brand colour
+    expect(svg(light, 0)).toContain('stroke="#2563EB"')
+    expect(svg(dark, 0)).toContain('stroke="#2563EB"')
+    expect(svg(dark, 1)).toContain('fill="#16A34A"')                              // the product's icon tile: green
     expect(dark.legend[0].textStyle.color).not.toBe(light.legend[0].textStyle.color)
     expect(dark.tooltip.backgroundColor).toBe(darkColours.surface)
     expect(light.tooltip.backgroundColor).toBe('#fff')
-    expect(dark.series[0].select.label.borderColor).toBe(darkColours.series[0])  // the selected node: the app's blue
-    expect(light.series[0].select.label.borderColor).toBe(lightColours.series[0])
-    // the middle node's circle is the app's blue (lighter on dark); the other circles keep their type's colour
-    expect(light.series[0].data[0].symbol).toContain(encodeURIComponent(lightColours.series[0]))
-    expect(dark.series[0].data[0].symbol).toContain(encodeURIComponent(darkColours.series[0]))
-    expect(dark.series[0].data[1].symbol).toBe(light.series[0].data[1].symbol)
+    expect(dark.series[0].lineStyle.color).toBe(darkColours.muted)
     expect(dark.series[0].lineStyle.opacity).toBeGreaterThan(light.series[0].lineStyle.opacity)
     expect(dark.series[0].categories).toEqual(light.series[0].categories)
   })

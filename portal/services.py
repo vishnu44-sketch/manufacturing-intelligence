@@ -23,12 +23,14 @@ HISTORY_PAGE_SIZE = 25
 CHAT_SIZE = 20  # questions the Ask page shows of one chat (older ones of that chat: History)
 CHAT_GROUPS = ("Today", "Yesterday", "Previous 7 days", "Older")  # the chat list on the left
 
-# example questions shown under the question box (a click fills the box)
+# example questions shown under the question box (a click fills the box). 09-Dec: ML Insights is merged into the
+# Assistant - two of the four are ML questions (the sales forecast, the raw-material reorder plan); the sales one
+# still fits the Ask page's "Sales" card, the "Stock" card keeps its own stock question
 EXAMPLES = [
     "Top 5 customers by invoice value in Aug 2026?",
-    "What were net sales in each sales month of FY 2026-27?",
+    "What will our sales be in the next 3 months?",
     "How many sales orders are open and what is their value?",
-    "What is the stock value as on 30-Sep-2026?",
+    "Which raw materials should we reorder first?",
 ]
 
 # the Data page: what each ss_gold table holds, in plain words (a new table shows with its name only)
@@ -66,14 +68,17 @@ def question_problem(question, empty="Type a question first."):
 
 
 def chat_mode(chat, mode=""):
-    """The mode a question is asked in: an existing chat ALWAYS keeps its own mode ('ml' = ML Insights,
-    '' = the Assistant); the mode posted counts only for a new chat (chat None)."""
+    """The mode a question is asked in: an existing chat ALWAYS keeps its own mode ('ml' = an old ML Insights chat,
+    '' = the Assistant); the mode posted counts only for a new chat (chat None). 09-Dec: the app starts only
+    Assistant chats (an ML question gets the ML help there); 'ml' is still taken for an old client."""
     return chat.mode if chat is not None else (mode or "")
 
 
 def answer_in_chat(user, chat, question, mode="", model=""):
     """Ask one checked question in this chat (None = start a new chat with it) and save it there.
-    mode = 'ml' starts an ML Insights chat (ignored for an existing chat: chat_mode).
+    mode = 'ml' starts an ML Insights chat (ignored for an existing chat: chat_mode; 09-Dec: only an old client
+    still sends it - the Assistant answers ML questions itself).
+
     model = the AI model to try first (an admin's choice, checked by the API; '' = the chain's own order).
     Returns (the saved Question, the chat)."""
     context = ChatHistory.for_chat(chat) if chat else None  # follow-ups ("and for Sep?") see the chat so far

@@ -17,7 +17,7 @@
 @source "./components/Shell.tsx";
 @source "./components/AskPage.tsx";
 @source "./components/AskStart.tsx";
-/* the question box, the bubbles and "Thinking…" shared by the Assistant and ML Insights (without this line
+/* the question box, the bubbles and "Thinking…" of the Assistant (shared with ML Insights until 09-Dec; without this line
    their own classes were never made: a square box with a bordered field inside, 17-Nov) */
 @source "./components/AskThread.tsx";
 @source "./components/ChatMenu.tsx";

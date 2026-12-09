@@ -2,6 +2,10 @@
 // new node's neighbourhood is merged in (no duplicates, at most MAX_NODES nodes), and the names and colours of the
 // node and edge types. The node type colours have no red or yellow, and are the same in the light and the dark
 // theme: middle tones that read on a white box and on a dark one.
+// 09-Dec (the manager: "a product in the middle looks like a customer"): one colour per type, never reused - in the
+// 2D tree, its legend and the 3D view; the node at the top keeps its own type's colour (never the brand blue).
+// BAND_ORDER: the rows of the 2D tree under the top card, per type of that card; BROWSE_PARENTS: the lists the
+// Browse page can open within a node ("See all").
 import type { GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphNodeType, GraphPeriod, GraphSimilarReply } from '../types'
 
 export const MAX_NODES = 150 // more than this is hard to read: the rest is left out with a message
@@ -22,8 +26,8 @@ export const TYPE_COLOURS: Record<GraphNodeType, string> = {
   category: '#F97316', // orange
   sales_person: '#7C3AED', // purple
   state: '#0D9488', // teal
-  sale_type: '#38BDF8', // light blue
-  document: '#84CC16', // light green
+  sale_type: '#DB2777', // pink
+  document: '#64748B', // slate grey
 }
 
 export const TYPE_NAMES: Record<GraphNodeType, string> = {
@@ -31,7 +35,7 @@ export const TYPE_NAMES: Record<GraphNodeType, string> = {
   state: 'State / country', sale_type: 'Sale type', document: 'Document',
 }
 
-const TYPE_PLURALS: Record<GraphNodeType, string> = {
+export const TYPE_PLURALS: Record<GraphNodeType, string> = {
   customer: 'customers', product: 'products', category: 'categories', sales_person: 'sales people',
   state: 'states / countries', sale_type: 'sale types', document: 'document pages',
 }
@@ -39,6 +43,39 @@ const TYPE_PLURALS: Record<GraphNodeType, string> = {
 export const EDGE_NAMES: Record<string, string> = {
   BOUGHT: 'Bought', IN_CATEGORY: 'In category', HANDLED_BY: 'Handled by', IN_STATE: 'In state / country',
   BUYS_AS: 'Buys as', COVERED_BY: 'Covered by', BUYS_LIKE: 'Buys like',
+}
+
+/** The bands of the 2D tree under the top card, top to bottom, per type of the top card. A band is the
+ *  neighbours of one type ('similar' = the "buys like" customers, 'other' = nodes linked to another card only);
+ *  a band not named here comes after these, in TYPE_ORDER. */
+export const BAND_ORDER: Record<GraphNodeType, string[]> = {
+  customer: ['product', 'sales_person', 'state', 'sale_type', 'similar', 'category', 'document'],
+  product: ['category', 'customer', 'document'],
+  category: ['product', 'document', 'customer'],
+  sales_person: ['customer'],
+  state: ['customer'],
+  sale_type: ['customer'],
+  document: ['category', 'product'],
+}
+
+/** 'Customers', 'Similar customers', 'Other links': a band's caption (without its count). */
+export function bandName(band: string): string {
+  if (band === 'similar') return 'Similar customers'
+  if (band === 'other') return 'Other links'
+  const plural = TYPE_PLURALS[band as GraphNodeType] ?? band
+  return plural.charAt(0).toUpperCase() + plural.slice(1)
+}
+
+/** The Browse lists that may be opened within a node (the server's BROWSE_PARENTS): a category's or a customer's
+ *  products; a sales person's, state's, sale type's or product's customers. */
+export const BROWSE_PARENTS: Partial<Record<GraphNodeType, GraphNodeType[]>> = {
+  product: ['category', 'customer'],
+  customer: ['sales_person', 'state', 'sale_type', 'product'],
+}
+
+/** Whether the Browse page can list this type within a node of that type ("See all"). */
+export function canBrowseWithin(type: string, parent: GraphNodeType): boolean {
+  return Boolean(BROWSE_PARENTS[type as GraphNodeType]?.includes(parent))
 }
 
 /** 'Bought · products (25 of 453)': the heading of one group of links in the side panel. */
@@ -83,6 +120,12 @@ export function mergeGraph(graph: GraphData, nodes: GraphNode[], edges: GraphEdg
 // Kept while the user moves around the app, and in this browser tab's sessionStorage so a page refresh keeps it
 // too. Reset, sign-out and a lost sign-in forget it - another person signing in in the same tab never sees it.
 
+/** Where a path started on the Browse page: the list of a type (within a node, when "See all" opened it). */
+export interface BrowseOrigin {
+  type: GraphNodeType
+  parent: { id: string; type: GraphNodeType; label: string } | null
+}
+
 export interface SavedGraphPage {
   fy: string
   graph: GraphData
@@ -92,6 +135,8 @@ export interface SavedGraphPage {
   similar: GraphSimilarReply | null
   period: GraphPeriod | null
   message: string
+  origin?: BrowseOrigin | null // 09-Dec: the Browse list the path started from (null: a search hit)
+  totals?: Record<string, number> // 09-Dec: how many links each band of the top node has in all
 }
 
 const SAVE_KEY = 'mi.graphPage.v2' // v2: the path (a v1 page, saved before it, is not read)

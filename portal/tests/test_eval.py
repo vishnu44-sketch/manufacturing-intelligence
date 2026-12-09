@@ -38,7 +38,8 @@ def test_the_quick_set_is_15_questions_of_the_golden_set():
 
 
 def test_the_ml_set_has_the_questions_that_failed_on_18_nov():
-    """18-Nov: a weaker model failed these in ML Insights; they are asked as in an ML Insights chat (mode 'ml')."""
+    """18-Nov: a weaker model failed these in ML Insights. 09-Dec: they are asked in the Assistant (no mode) - its
+    SQL writer replies ML_QUESTION and the question gets the ML help, so the set tests that path."""
     assert len(ML_QUICK) == len(set(ML_QUICK)) == 10 and set(ML_QUICK) <= set(IDS)
     by_id = {item["id"]: item for item in ITEMS}
     assert [by_id[i]["question"] for i in ("N30", "N31", "N32", "N33")] == [
@@ -46,23 +47,25 @@ def test_the_ml_set_has_the_questions_that_failed_on_18_nov():
         "What is the sales forecast for August 2027?", "can you give it for sep 2027"]
     assert by_id["N33"]["context"] == ["N32"] and by_id["N34"]["context"] == ["N24"]
     assert by_id["N37"]["context"] == ["N21"]
-    # 23-Nov: N21 and N24 too - the Assistant sends an ML question to ML Insights (status 'to_ml')
-    assert all(by_id[i].get("mode") == "ml" for i in ML_QUICK)
-    assert {item.get("mode", "") for item in ITEMS} == {"", "ml"}
+    # 09-Dec: no golden question has the mode 'ml' any more - every one is asked in the Assistant
+    assert {item.get("mode", "") for item in ITEMS} == {""}
 
 
-def test_ml_questions_in_the_assistant_expect_the_ml_insights_card():
-    """23-Nov: the ML questions of the Assistant (no mode) are asked in ML Insights now; N72 / N73 check that the
-    Assistant sends such a question there (status 'to_ml'), N74 that past actual data is still answered."""
+def test_ml_questions_are_asked_in_the_assistant_and_expect_the_answer():
+    """09-Dec: ML Insights is merged into the Assistant - the ML questions (N21-N37, N41, N64-N71) are asked there with
+    no mode; N72 / N73 (23-Nov: they checked the "ask it in ML Insights" card, status 'to_ml') now expect the answer
+    itself, never a card that sends it away; N74 that past actual data is still answered."""
     by_id = {item["id"]: item for item in ITEMS}
-    for i in ("N21", "N22", "N23", "N24", "N25", "N27", "N28", "N29", *(f"N{n}" for n in range(64, 72))):
-        assert by_id[i].get("mode") == "ml", i
+    assert not any(item.get("expect") == "to_ml" or "to_ml" in (item.get("expect") or []) for item in ITEMS)
     for i in ("N72", "N73"):
-        assert not by_id[i].get("mode") and by_id[i]["expect"] == "to_ml" and "ml insights" in by_id[i]["must_have"]
+        assert by_id[i].get("expect", "ok") == "ok" and "ml insights" in by_id[i]["must_not"]
     assert by_id["N72"]["question"] == by_id["N64"]["question"]
-    assert not by_id["N74"].get("mode") and by_id["N74"].get("expect", "ok") == "ok"
-    saved = {"status": "to_ml", "answer": agent.ML_REDIRECT_ANSWER.format(topic=agent.ML_TOPICS["forecast"])}
-    assert grading.grade(by_id["N72"], saved) == ("PASS", [])
+    assert by_id["N74"].get("expect", "ok") == "ok"
+    old_card = {"status": "to_ml", "answer": "This is a machine-learning question (sales forecast). Please ask it in "
+                                             "ML Insights, where the answers come from the ML models."}
+    assert grading.grade(by_id["N72"], old_card)[0] == "FAIL"                      # the old card fails now
+    answered = {"status": "ok", "answer": "About 1,240 coolant pumps are forecast for the next 6 months."}
+    assert grading.grade(by_id["N72"], answered) == ("PASS", [])
 
 
 def test_phrases_are_written_in_lower_case():
@@ -273,7 +276,7 @@ def test_model_choice_is_passed_to_every_question(results_dir, truth, monkeypatc
     """--model second (19-Nov: groq-main-2, the same model on the second Groq key): every question is asked with
     model='groq-main-2' (an admin's choice: only that model); a call on the first key never reaches the AI although
     it is the same model name; the answers file and the score line name it.
-    The ML set is asked as in an ML Insights chat (mode 'ml', its follow-ups with their earlier answers)."""
+    The ML set is asked in the Assistant (09-Dec: no mode - its follow-ups with their earlier answers)."""
     from portal.lc import llm
     monkeypatch.setenv("GROQ_API_KEY_2", "test-key-2")
     fake = use_fake_ai(monkeypatch, [("Top customers in Sep 2026?", 3_000)])
@@ -294,8 +297,9 @@ def test_model_choice_is_passed_to_every_question(results_dir, truth, monkeypatc
     call_command("run_eval", "ml", "--model", "second", "--cap", "1000000")
 
     assert [model for _, _, model, _ in asked] == ["groq-main-2"] * 10 and len(refused) == 10
-    assert {question: mode for question, mode, _, _ in asked}["my top customer in Aug 2027"] == "ml"
-    assert ("can you give it for sep 2027", "ml", "groq-main-2", 1) in asked          # N33 after N32
+    assert {question: mode for question, mode, _, _ in asked}["my top customer in Aug 2027"] == ""
+    assert ("can you give it for sep 2027", "", "groq-main-2", 1) in asked            # N33 after N32
+
     assert fake.models == [agent.model_name()] and fake.keys == [llm.KEY_2]
     files = list(results_dir.glob("ml_second_*.json"))
     assert len(files) == 1

@@ -31,6 +31,13 @@ search(q, types, offset, limit)  up to 20 nodes whose name holds q (2 characters
                           more": 10 at a time, never past the 50th)
 node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours of each edge type
 similar(customer, fy, limit) the customers who buy the most of the same products
+browse_types(fy)          09-Dec: the Browse start page - for each list (customers, products, categories, sales
+                          people, states, sale types) how many have sales in the period and their net sales
+browse(type, fy, q, parent, offset, limit)  09-Dec: one page of such a list, the biggest by net sales first, for
+                          people who do not remember a name: an optional name filter (q), opened within a node
+                          (parent: a category's products, a sales person's customers ...) with the pair's sales;
+                          items with no sales line in the period are left out. A whole list is one grouped
+                          query, kept CACHE_SECONDS; a filtered one (q / parent) one grouped query a page.
 """
 import datetime
 import decimal
@@ -1028,3 +1035,193 @@ def similar(customer_id, fy="", limit=SIMILAR_LIMIT):
 def score_of(shared, mine, theirs):
     """The overlap of two customers' products: shared / (all the products either bought)."""
     return shared / max(1, mine + theirs - shared)
+
+
+# ------------------------------------------------------------------ the Browse start page (lists to pick from)
+# 09-Dec: for people who do not remember a name - every customer, product, category ... of the period as a list,
+# the biggest by net sales first. Fixed SQL, one grouped query a call; what a user types is only ever a parameter.
+BROWSE_TYPES = ("customer", "product", "category", "sales_person", "state", "sale_type")
+BROWSE_NAMES = {"customer": "Customers", "product": "Products", "category": "Categories",
+                "sales_person": "Sales people", "state": "States / countries", "sale_type": "Sale types"}
+BROWSE_LIMIT = 24        # items on one page of a list
+BROWSE_MAX_LIMIT = 48
+BROWSE_MAX_OFFSET = 10_000
+CUSTOMERS = "COUNT(DISTINCT CASE WHEN f.customer_id <> -1 THEN f.customer_id END)"
+# a type's list: (its key, its label, the grouped columns of its second line, a count for that line (an
+# aggregate) and the word it counts, the name filter - its %s are all the same LIKE value)
+BROWSE = {
+    "customer": ("f.customer_id", "cu.customer_name", [STATE], "", "", "cu.customer_name LIKE %s"),
+    "product": ("f.product_id", "p.product_description", ["p.product_code", CATEGORY], "", "",
+                "(p.product_description LIKE %s OR p.product_code LIKE %s)"),
+    "category": (CATEGORY, CATEGORY, [], "COUNT(DISTINCT f.product_id)", "product", f"{CATEGORY} LIKE %s"),
+    "sales_person": ("f.sales_person_id", "sp.sales_person_name", [], CUSTOMERS, "customer",
+                     "sp.sales_person_name LIKE %s"),
+    "state": (STATE, STATE, [], CUSTOMERS, "customer", f"{STATE} LIKE %s"),
+    "sale_type": ("f.sale_type", "f.sale_type", [], CUSTOMERS, "customer", "f.sale_type LIKE %s"),
+}
+# the lists that may be opened within a node (the sales are then those of the pair)
+BROWSE_PARENTS = {
+    "product": ("category", "customer"),                              # a category's items; what a customer bought
+    "customer": ("sales_person", "state", "sale_type", "product"),    # ... and who bought a product
+}
+
+
+def short_inr(value):
+    """An amount in short Indian words, as the charts write it (home._short_money): 'INR 12.3 Cr', 'INR 32.8 L',
+    'INR 12.5 K', 'INR 950'; at most 1 decimal, none from 100 up, a '.0' is dropped."""
+    amount = decimal.Decimal(str(round(_num(value), 2)))
+    size, unit = next((s, u) for s, u in ((10 ** 7, " Cr"), (10 ** 5, " L"), (10 ** 3, " K"), (1, ""))
+                      if abs(amount) >= s or s == 1)
+    scaled = amount / size
+    places = decimal.Decimal("1") if abs(scaled) >= 100 else decimal.Decimal("0.1")
+    text = f"{scaled.quantize(places, rounding=decimal.ROUND_HALF_UP):,f}"
+    return f"INR {text[:-2] if text.endswith('.0') else text}{unit}"
+
+
+def _count_text(count, word):
+    """'12 products', '1 customer'."""
+    return f"{indian(count, 0)} {word}{'' if count == 1 else 's'}"
+
+
+def parse_offset(value, most=BROWSE_MAX_OFFSET):
+    if value in (None, ""):
+        return 0
+    try:
+        start = int(str(value).strip())
+    except ValueError:
+        raise BadRequest("offset must be a whole number.") from None
+    if not 0 <= start <= most:
+        raise BadRequest(f"offset must be between 0 and {most}: type a name to narrow the list.")
+    return start
+
+
+def parse_parent(kind, value):
+    """'' -> None; 'category:Trochoid pumps' -> ('category', 'Trochoid pumps') when that list may be opened within
+    such a node (BROWSE_PARENTS), else BadRequest. The node itself is looked up later (NotFound)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    head, colon, rest = text.partition(":")
+    if not colon:
+        raise BadRequest("parent is a node id such as category:Trochoid pumps.")
+    parent = parse_type(head)
+    if parent not in BROWSE_PARENTS.get(kind, ()):
+        allowed = BROWSE_PARENTS.get(kind, ())
+        within = f" - only within a {' / '.join(TYPE_NAMES[p].lower() for p in allowed)}" if allowed else ""
+        raise BadRequest(f"{BROWSE_NAMES[kind]} cannot be listed within a {TYPE_NAMES[parent].lower()}{within}.")
+    return parent, parse_key(parent, rest)
+
+
+def browse_types(fy=""):
+    """{period, types: [{type, name, count, sales, sales_text}]}: the lists of the Browse start page, in the order
+    customer, product, category, sales_person, state, sale_type. count = the nodes of that type with at least one
+    sales line in the period (the same ones browse() lists); sales = their net sales. The Unknown (-1) customer,
+    product and sales person are left out (their lines are not in that type's count or sales). One pass over the
+    lines, kept CACHE_SECONDS."""
+    fy = parse_fy(fy)
+    when = period(fy)
+
+    def make():
+        join, where, params = _period_sql(fy)
+        columns = []
+        for kind in BROWSE_TYPES:
+            group_key, _, _, keep = GROUP[kind]
+            columns += [f"COUNT(DISTINCT CASE WHEN {keep} THEN {group_key} END)",
+                        f"SUM(CASE WHEN {keep} THEN f.net_taxable_value ELSE 0 END)"]
+        # the WHERE keeps every line of the period: "1 = 1" so the period's own " AND ..." follows
+        row = _rows(f"SELECT {', '.join(columns)} FROM {_facts(*columns)}{join} WHERE 1 = 1{where}", params)[0]
+        types = []
+        for i, kind in enumerate(BROWSE_TYPES):
+            count, amount = int(row[2 * i] or 0), round(_num(row[2 * i + 1]), 2)
+            types.append({"type": kind, "name": BROWSE_NAMES[kind], "count": count, "sales": amount,
+                          "sales_text": short_inr(amount)})
+        return types
+    return {"period": when, "types": _cached(("browse types", fy), make)}
+
+
+JOINS = (("cu", "JOIN dim_customers cu ON cu.customer_id = f.customer_id"),
+         ("p", "JOIN dim_products p ON p.product_id = f.product_id"),
+         ("sp", "JOIN dim_sales_people sp ON sp.sales_person_id = f.sales_person_id"))
+
+
+def _facts(*pieces):
+    """The lines and only the dimension tables the SQL pieces use (FACTS without the joins not needed: every id of
+    a line is in its table, so the same lines are kept - a list reads ~30% faster)."""
+    used = " ".join(pieces)
+    return " ".join(["fact_invoice_lines f", *(join for alias, join in JOINS if re.search(rf"\b{alias}\.", used))])
+
+
+def _browse_rows(kind, conditions, args, fy, page=None):
+    """([row], total) of one list: [k, label, sub columns ..., count, amount, invoices]. page = (limit, offset):
+    that page with the total from COUNT(*) OVER () (a COUNT query only for a page past the end); None: every row."""
+    group_key, label, subs, count, _, _ = BROWSE[kind]
+    join, where, params = _period_sql(fy)
+    grouped = list(dict.fromkeys([group_key, label, *subs]))
+    more = [f"{sub} AS sub{i}" for i, sub in enumerate(subs)] + ([f"{count} AS n"] if count else [])
+    filters = " AND ".join(conditions)
+    body = f"FROM {_facts(label, *subs, filters)}{join} WHERE {filters}{where}"
+    sql = (f"SELECT {group_key} AS k, {label} AS label, {''.join(m + ', ' for m in more)}"
+           f"SUM(f.net_taxable_value) AS amount, {INVOICES} AS invoices, COUNT(*) OVER () AS total "
+           f"{body} GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label, k")
+    if page is None:
+        rows = _rows(sql, [*args, *params], NAMES_MAX)
+        return [row[:-1] for row in rows], len(rows)
+    limit, offset = page
+    rows = _rows(sql + " LIMIT %s OFFSET %s", [*args, *params, limit, offset], limit)
+    if rows:
+        return [row[:-1] for row in rows], int(rows[0][-1] or 0)
+    if not offset:
+        return [], 0
+    return [], int(_rows(f"SELECT COUNT(DISTINCT {group_key}) {body}", [*args, *params])[0][0] or 0)
+
+
+def browse(kind, fy="", q="", parent="", offset=None, limit=None):
+    """{type, name, total, offset, limit, parent, period, items: [{id, type, label, sub, sales, sales_text,
+    invoices}]}: one page of a type's list, the biggest by net sales in the period first (then the name, then the
+    id, so the pages never repeat or skip an item). Only items with at least one sales line in the period are
+    listed - one that sold nothing then is left out (total counts the listed ones, the count of browse_types).
+    The Unknown (-1) rows are never items.
+    q: only names holding it (any case; a product's code too) - a LIKE parameter, never SQL; '' = no filter.
+    parent: a node id the list is opened within (BROWSE_PARENTS: a category's products, a customer's products, a
+    sales person's / state's / sale type's customers, a product's customers); the sales and invoices are then
+    those of the pair (what that customer bought of that product). An unknown parent is NotFound, a pair not
+    allowed BadRequest. limit 1..48 (24), offset 0..10,000.
+    A whole list (no q, no parent) is read once - one grouped query - and kept CACHE_SECONDS, so its pages are
+    instant; a filtered list is one grouped query a page (LIMIT / OFFSET, COUNT(*) OVER () for the total)."""
+    kind = parse_type(kind, BROWSE_TYPES)
+    fy = parse_fy(fy)
+    text = " ".join(str(q or "").split())[:MAX_SEARCH_CHARS]
+    offset = parse_offset(offset)
+    limit = parse_limit(limit, BROWSE_LIMIT, BROWSE_MAX_LIMIT)
+    within = parse_parent(kind, parent)
+    when = period(fy)
+    parent_node = None
+    conditions, args = [GROUP[kind][3]], []
+    if within:
+        parent_kind, parent_key = within
+        parent_label, _ = _info(parent_kind, parent_key)
+        if parent_kind == "sale_type":
+            parent_key = parent_label  # 'export' -> 'Export'
+        parent_node = {"id": f"{parent_kind}:{parent_key}", "type": parent_kind, "label": str(parent_label)}
+        conditions.append(NODE_FILTER[parent_kind])
+        args.append(parent_key)
+    _, _, _, count, count_word, find = BROWSE[kind]
+    if text:
+        conditions.append(find)
+        args += [f"%{escape_like(text)}%"] * find.count("%s")
+    if within or text:
+        rows, total = _browse_rows(kind, conditions, args, fy, (limit, offset))
+    else:
+        every = _cached(("browse", kind, fy), lambda: _browse_rows(kind, conditions, args, fy)[0])
+        rows, total = every[offset:offset + limit], len(every)
+    items = []
+    for row in rows:
+        k, name, extra, amount, invoices = row[0], row[1], row[2:-2], row[-2], row[-1]
+        if count:
+            sub = _count_text(int(extra[-1] or 0), count_word)
+        else:
+            sub = " · ".join(str(part) for part in extra if part)
+        items.append({"id": f"{kind}:{k}", "type": kind, "label": str(name or ""), "sub": sub,
+                      "sales": round(_num(amount), 2), "sales_text": short_inr(amount), "invoices": int(invoices or 0)})
+    return {"type": kind, "name": BROWSE_NAMES[kind], "total": total, "offset": offset, "limit": limit,
+            "parent": parent_node, "period": when, "items": items}

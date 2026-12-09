@@ -2,10 +2,14 @@
 // line, the question box (AskPage passes it in as children, so the box stays AskPage's own) and under it
 // four starter cards - Sales, Customers, Open orders, Stock. A click on a card puts a fitting question in
 // the box (the user's own example questions where they fit, else a fixed one); the user presses send.
+// 09-Dec: under the cards a row of small ML questions - the questions of the ML Dashboard's cards (forecast, at-risk
+// customers, groups, cross-sell, reorder), which were the ready questions of the ML Insights page until its chat
+// became the Assistant's. A click puts the question in the box, as the cards do (one a card shows already is left out).
 // Drawn with Tailwind token classes only, so it follows the light and the dark theme.
 import type { ReactNode } from 'react'
-import { Boxes, ClipboardList, TrendingUp, Users, type LucideIcon } from 'lucide-react'
+import { Boxes, ClipboardList, Sparkles, TrendingUp, Users, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ML_QUESTIONS } from './MlDashboard'
 
 interface Starter {
   title: string
@@ -41,13 +45,14 @@ export function starterQuestions(examples: string[]): string[] {
 export default function AskStart({ examples, onPick, children }:
   { examples: string[]; onPick: (question: string) => void; children: ReactNode }) {
   const questions = starterQuestions(examples)
+  const mlQuestions = ML_QUESTIONS.filter((question) => !questions.includes(question))
   return (
     <div id="welcome" className="mx-auto my-auto flex w-full max-w-[760px] flex-col items-center px-1 pt-10 pb-6 max-[700px]:pt-4">
       <h2 className="text-center text-[32px] leading-tight font-bold tracking-tight text-heading max-[700px]:text-2xl">
         What would you like to know?
       </h2>
       <p className="mt-2.5 max-w-[560px] text-center text-sm leading-relaxed text-muted-foreground">
-        Ask about sales, customers, orders, stock and the company documents - in plain English.
+        Ask about sales, customers, orders, stock, forecasts and the company documents - in plain English.
       </p>
 
       <div className="mt-7 w-full max-[700px]:mt-5">{children}</div>
@@ -70,6 +75,24 @@ export default function AskStart({ examples, onPick, children }:
           </li>
         ))}
       </ul>
+
+      <div className="mt-5 flex w-full flex-col items-center gap-2" data-ml-questions="">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Sparkles aria-hidden="true" className="size-3.5 text-primary" />Forecasts and ML results
+        </div>
+        <ul aria-label="ML questions" className="flex flex-wrap justify-center gap-2">
+          {mlQuestions.map((question) => (
+            <li key={question}>
+              <button type="button" onClick={() => onPick(question)}
+                      className={cn('rounded-full border border-border bg-card px-3 py-1.5 text-left text-[12.5px] font-medium text-heading',
+                        'transition-colors hover:border-primary/50 hover:text-primary',
+                        'focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/20 focus-visible:outline-none')}>
+                {question}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
 
       <div className="mt-5 text-center text-[11px] leading-normal text-faint">
         Enter to send · Shift+Enter for a new line · A month name means the sales month (21st to 20th) unless you

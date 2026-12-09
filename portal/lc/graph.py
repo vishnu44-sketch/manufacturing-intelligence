@@ -4,8 +4,11 @@
     route -> answer_from_documents -> END                     a question about the company PDFs
           -> general_answer -> END                            not about the data or the documents ('general')
           -> search_notes -> pick_schema -> write_sql          a question about the data (or 'both')
-    write_sql -> END (nodata: NO_DATA; 23-Nov, the Assistant only: ML_QUESTION - "ask it in ML Insights", status
-                     'to_ml', nothing runs)
+    write_sql -> END (nodata: NO_DATA)
+              -> ml_help -> search_notes (09-Dec: ML_QUESTION, a question without the ML help - the same question
+                          is asked again at once with the ML help: ML_SEARCH_K + ml_notes, every ml_ table,
+                          ML_MODE_NOTE, the backup's ML values; with the ML help an ML_QUESTION reply is a try
+                          without SQL, so it never loops)
               -> general_answer -> END (GENERAL: the router did not run, the SQL writer saw it is off-topic;
                                         NO_SQL: a request to change data / bend the rules, the AI says the app is
                                         read-only - status 'refused', nothing ran)
@@ -118,11 +121,12 @@ class AskState(TypedDict, total=False):
     allowed: set              # the ss_gold tables the SQL may use
     full_schema_shown: bool   # the SQL call already saw every table
     sql_values: dict          # the values of the SQL prompt template
-    backup_values: dict       # ML mode: the backup model's own notes and schema (LcRequest.backup; {} = none)
+    backup_values: dict       # the ML help: the backup model's own notes and schema (LcRequest.backup; {} = none)
     retries: list            # the failed tries: the AI's reply (AIMessage) + what was wrong (HumanMessage)
     attempt: int              # the SQL try (1 to MAX_TRIES)
+    tries_before: int         # 09-Dec: the SQL calls before the ML help started again (result.tries counts them too)
     reply: str                # the AI's last SQL reply
-    kind: str                 # what that reply was: 'sql' | 'no_sql' | 'no_data' | 'general' | 'empty'
+    kind: str                 # what that reply was: 'sql' | 'no_sql' | 'no_data' | 'general' | 'ml_question' | 'empty'
     sql: str                  # the SQL of that reply
     missing: str              # its MISSING line: one part of the question has no data
     asks_for: str             # its ASKS_FOR line: what the question ranks or lists (ai_hints.asks_for; '' = none)
@@ -218,8 +222,9 @@ def documents_part(state):
 
 def search_notes(state):
     """The pieces of docs/ closest to the question. A follow-up that was not written out is read together with
-    the question before it, so "and for export?" still finds the sales pieces. An ML Insights chat searches a
-    few more notes, so the best ML example and the ML rules are among the TOP_K sent (agent.ml_notes)."""
+    the question before it, so "and for export?" still finds the sales pieces. The ML help (an old ML Insights
+    chat, 09-Dec also the Assistant's ML question asked again) searches a few more notes, so the best ML example
+    and the ML rules are among the TOP_K sent (agent.ml_notes)."""
     result = state["result"]
     search_text = state["asked"]
     if state["memory"] and not result.understood_as:
@@ -242,9 +247,10 @@ def search_notes(state):
 
 
 def pick_schema(state):
-    """The tables and columns the SQL call shows, and the values of its prompt template. An ML Insights chat
-    always shows the ml_ tables and its question gets agent.ML_MODE_NOTE; 23-Nov: an Assistant question gets
-    agent.ML_QUESTION_NOTE instead (an ML question is sent to ML Insights: ML_QUESTION). A question about
+    """The tables and columns the SQL call shows, and the values of its prompt template. The ML help (agent.is_ml_mode)
+    always shows the ml_ tables and its question gets agent.ML_MODE_NOTE; 23-Nov: any other question gets
+    agent.ML_QUESTION_NOTE instead (the AI replies ML_QUESTION for an ML question; 09-Dec: then ml_help asks it
+    again with the ML help). A question about
     an earlier answer's own result gets agent.PREVIOUS_QUERY_SQL: a column that query made is explained (GENERAL),
     never NO_DATA. Its SQL is written there only when 'Earlier in this chat' does not list it (the rewrite said NEW)."""
     result, hits = state["result"], state["hits"]
@@ -265,7 +271,7 @@ def pick_schema(state):
         earlier=sql_earlier(state["memory"]),
         question=result.text + (f"\n(Written out in full: {result.understood_as})" if result.understood_as else "")
         + (agent.SQL_BOTH_NOTE if state["route"] == "both" else "")
-        + (agent.ML_MODE_NOTE if ml_mode else agent.ML_QUESTION_NOTE if agent.sends_ml_away(result) else "")
+        + (agent.ML_MODE_NOTE if ml_mode else agent.ML_QUESTION_NOTE)
         + previous,
     )
     backup_values = {}
@@ -285,9 +291,10 @@ def write_sql(state):
     first sent back once; a 'both' question: refused, then its documents part); GENERAL -> general_answer;
     NO_DATA -> nodata (or, once, the revenue growth for a profit % between two periods; a NO_DATA about how the
     app's own ML works -> general_answer, agent.no_data_about_app_ml);
+    ML_QUESTION (a question without the ML help) -> ml_help: asked again with the ML help (09-Dec);
     a reply without SQL -> a retry."""
     result, attempt = state["result"], state["attempt"] + 1
-    result.tries = attempt
+    result.tries = attempt + state.get("tries_before", 0)  # 09-Dec: the SQL calls before the ML help count too
     request = LcRequest("sql", state["sql_values"], retries=list(state["retries"]),
                         backup=state.get("backup_values") or {})
     try:
@@ -322,10 +329,10 @@ def write_sql(state):
     if hint_periods:
         update["periods"] = hint_periods
     if kind == "ml_question":
-        if not agent.sends_ml_away(result):  # ML Insights / the MCP never ask for this reply: no SQL, another try
+        if agent.is_ml_mode(result):  # the ML help never asks for this reply: no SQL, another try (never a loop)
             update["problem"] = "your reply had no SQL."
-        elif not _first_kept(state):  # 23-Nov: an ML question in the Assistant - "ask it in ML Insights" (nothing
-            agent.ml_redirect(result, agent.ml_question_topic(reply))  # runs); a kept first answer stays as it was
+        # 09-Dec: else an ML question without the ML help - after_write_sql sends it to ml_help, which asks it again
+        # with the ML help (until 08-Dec: "ask it in ML Insights", status 'to_ml'); a kept first answer stays as it was
         return update
     if kind in ("no_sql", "general"):  # a request to change data / to bend the rules (NO_SQL), or off-topic (GENERAL)
         if (not state["chart_retry_used"] and attempt < agent.MAX_TRIES
@@ -427,7 +434,7 @@ def check_sql(state):
             # (25-Nov: now ml_reorder_plan / ml_material_forecast) - a past / present stock-out is the stock report's
             # (question_notes)
             problem = question_notes.stock_out_problem(state.get("asked") or result.text, cleaned, agent.today(),
-                                                       ml_to_insights=agent.sends_ml_away(result))
+                                                       ml_question_rule=not agent.is_ml_mode(result))
             if problem:
                 return {"stock_out_check_used": True, "problem": problem,
                         "schema_not_needed": "fact_stock_ledger" in state["sql_values"].get("schema", "")}
@@ -567,6 +574,25 @@ def retry(state):
     return update
 
 
+def ml_help(state):
+    """09-Dec (ML Insights merged into the Assistant): the SQL writer replied "ML_QUESTION: <kind>" to a question
+    without the ML help - the same question is asked again at once WITH the ML help (result.ml_help, so
+    agent.is_ml_mode is True): search_notes (ML_SEARCH_K + ml_notes), pick_schema (every ml_ table, ML_MODE_NOTE,
+    the backup model's ML values), write_sql with a fresh set of tries. The chat's mode is not changed. The tokens,
+    seconds and tries of the first SQL call stay counted (tries_before). With the ML help the request has no
+    ML_QUESTION_NOTE, and a stray ML_QUESTION reply is a try without SQL - so this runs at most once."""
+    result = state["result"]
+    log.info("ML question (%s) - asked again with the ML help", agent.ml_question_topic(state["reply"]) or "no kind")
+    result.ml_help = True
+    return {"tries_before": state.get("tries_before", 0) + state["attempt"], "attempt": 0, "retries": [],
+            "kind": "", "sql": "", "problem": "", "missing": "", "asks_for": "", "periods": None, "last_sql": "",
+            "schema_note": "", "schema_not_needed": False, "name_check_used": False, "profit_switched": False,
+            "chart_retry_used": False, "one_row_retry_used": False, "chart_asked": False, "entity_check_used": False,
+            "values_checked": False, "year_check_used": False, "today_check_used": False,
+            "forecast_check_used": False, "forecast_level_check_used": False, "fy_check_used": False,
+            "stock_out_check_used": False, "first_answer": {}}
+
+
 def failed(state):
     """Every try failed: the fixed "3 tries" answer, with the last problem and SQL for the admin."""
     result = state["result"]
@@ -630,6 +656,8 @@ def _announced(node):
         if not state.get("streaming"):
             return node(state)
         label = NODE_LABELS.get(node.__name__)
+        if node.__name__ == "ml_help":  # 09-Dec: "ML question (sales forecast) - using the ML models"
+            label = agent.ml_help_step(state.get("reply", ""))
         if label:
             if node.__name__ == "write_sql" and state["attempt"]:
                 label += f" - try {state['attempt'] + 1}"
@@ -731,7 +759,8 @@ def after_write_sql(state):
     if state["problem"]:  # no SQL in the reply, or the profit-growth switch
         return retry_or_fail(state)
     if state["kind"] == "ml_question":
-        return "refused / nodata"  # 23-Nov: the Assistant's ML question - its fixed answer is set, nothing runs
+        return "ml help"  # 09-Dec: an ML question without the ML help - asked again with it (the ML help itself
+                          # never gets here: its ML_QUESTION reply is a try without SQL, state["problem"])
     if state["kind"] in ("general", "no_sql") and state["route"] != "both":
         return "general"  # 19-Nov: NO_SQL too - the AI writes that the app is read-only (status 'refused')
     return _both("refused / nodata", state) if state["kind"] in ("no_sql", "no_data", "general") else "check"
@@ -764,7 +793,7 @@ def build():
     graph = StateGraph(AskState)
     for node in (rewrite, route, answer_from_documents, search_notes, pick_schema, write_sql,
                  check_sql, run_sql, retry, failed, keep_first_answer, check_names, explain, documents_part,
-                 general_answer):
+                 general_answer, ml_help):
         graph.add_node(node.__name__, _announced(node))
     graph.add_conditional_edges(START, chat_or_not, {"in a chat": "rewrite", "no chat": "route"})
     graph.add_edge("rewrite", "route")
@@ -778,8 +807,9 @@ def build():
     graph.add_conditional_edges("write_sql", after_write_sql, {"refused / nodata": END, "retry": "retry",
                                                                "refused / nodata (both)": "documents_part",
                                                                "failed": "failed", "check": "check_sql",
-                                                               "general": "general_answer",
+                                                               "general": "general_answer", "ml help": "ml_help",
                                                                "keep the first answer": "keep_first_answer"})
+    graph.add_edge("ml_help", "search_notes")
     graph.add_conditional_edges("check_sql", after_check_sql, {"retry": "retry", "failed": "failed", "run": "run_sql",
                                                                "keep the first answer": "keep_first_answer"})
     graph.add_conditional_edges("run_sql", after_run_sql, {"retry": "retry", "failed": "failed", "rows": "explain",
@@ -806,7 +836,8 @@ def start_state(result, context=()):
         "previous_query": {}, "previous_names": "", "history": context if hasattr(context, "older_answers") else None,
         "asked": result.text,
         "route": "data", "pdf_hits": [], "hits": [],
-        "retries": [], "attempt": 0, "problem": "", "missing": "", "asks_for": "", "periods": None,
+        "retries": [], "attempt": 0, "tries_before": 0, "problem": "", "missing": "", "asks_for": "", "periods": None,
+
         "last_sql": "", "schema_note": "",
         "not_found": "", "schema_not_needed": False, "name_check_used": False, "profit_switched": False,
         "chart_retry_used": False, "one_row_retry_used": False, "chart_asked": False, "entity_check_used": False,

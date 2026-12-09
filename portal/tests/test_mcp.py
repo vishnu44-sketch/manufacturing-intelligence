@@ -100,8 +100,8 @@ def test_ask_answers_through_mcp(our_llm_client, monkeypatch):
     client = our_llm_client
     asked = []
 
-    def fake_ask(question, user, context=None, to_ml_insights=True):
-        asked.append((question, user.username, to_ml_insights))
+    def fake_ask(question, user, context=None, mode="", model=""):
+        asked.append((question, user.username, mode, model))
         return agent.AskResult(text=question, status="ok", answer="Telangana bought the most.", sql="SELECT 1",
                                columns=["state", "net_sales_inr", "invoice_date"],
                                rows=[["Telangana", Decimal("4038014938.00"), None]] * 60)
@@ -116,8 +116,9 @@ def test_ask_answers_through_mcp(our_llm_client, monkeypatch):
     assert answer["status"] == "ok" and answer["answer"] == "Telangana bought the most."
     assert answer["rows"][0] == ["Telangana", "4,038,014,938.00", "-"]          # formatted like the Ask page
     assert answer["row_count"] == 60 and answer["rows_shown"] == mcp_server.ROWS_FOR_CALLER
-    # 23-Nov: an ML question is answered here too (an MCP caller has no ML Insights page to be sent to)
-    assert asked == [("Which state bought the most in FY 2026-27?", mcp_server.MCP_USERNAME, False)]
+    # 09-Dec: asked as in the Assistant (an ML question gets the ML help, test_ml_help.py) - no mode, auto model
+    assert asked == [("Which state bought the most in FY 2026-27?", mcp_server.MCP_USERNAME, "", "")]
+
 
 
 @pytest.mark.django_db

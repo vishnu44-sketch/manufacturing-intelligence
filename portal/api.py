@@ -115,7 +115,7 @@ def _me(user):
 def _chat(chat, group=""):
     """One chat for the list / the chat header."""
     data = {"id": chat.pk, "title": chat.title, "archived": chat.archived,
-            "mode": chat.mode,  # 'ml' = an ML Insights chat, '' = an Assistant chat
+            "mode": chat.mode,  # 'ml' = an old ML Insights chat, '' = an Assistant chat (09-Dec: every new chat)
             "created_at": timezone.localtime(chat.created_at).isoformat(), "created_text": _when(chat.created_at),
             "updated_at": timezone.localtime(chat.updated_at).isoformat(),
             "updated_text": _format(chat.updated_at, "d M, h:i A")}
@@ -307,7 +307,9 @@ def chat_delete(request, chat_id):
 
 
 # ------------------------------------------------------------------ asking
-ASK_MODES = ("", "ml")  # '' = the Assistant, 'ml' = the ML Insights page
+# '' = the Assistant, 'ml' = the ML Insights page. 09-Dec: ML Insights is merged into the Assistant (an ML question
+# gets the ML help there, agent.is_ml_mode) - the app sends '' only; 'ml' is still taken for an old client
+ASK_MODES = ("", "ml")
 BAD_MODE = "mode must be 'ml' or empty."
 
 
@@ -352,7 +354,8 @@ def _chosen_model(request):
 
 @api_view(["POST"])
 def ask(request):
-    """{question, chat_id, mode, model} -> asks it (chat_id null = a new chat; mode 'ml' = a new ML Insights chat)
+    """{question, chat_id, mode, model} -> asks it (chat_id null = a new chat; mode 'ml' = a new ML Insights chat,
+    09-Dec: only an old client sends it - the Assistant answers ML questions with the ML help itself)
     and returns the new answer card with its chat. model (staff only, '' / 'auto' = the chain's order) = the AI
     model to try first (GET /api/models). 400 when the question is empty or too long or the mode or the model is
     wrong; 404 for a chat that is not the user's own."""
@@ -457,9 +460,9 @@ def question_again(request, pk):
     model, refused = _chosen_model(request)
     if refused:
         return refused
-    # a question of an ML Insights chat is asked again in a new ML Insights chat
-    mode = old.conversation.mode if old.conversation_id else ""
-    saved, chat = services.answer_in_chat(request.user, None, question, mode, model)
+    # 09-Dec: asked again in a new Assistant chat, also a question of an old ML Insights chat (until 08-Dec: a new ML
+    # Insights chat) - the Assistant gives an ML question the ML help itself
+    saved, chat = services.answer_in_chat(request.user, None, question, "", model)
     audit.record(request, "ask_again", f"question {old.pk}", new_question=saved.pk, chat=chat.pk)
     return JsonResponse(_answered(saved, chat))
 
@@ -563,7 +566,8 @@ def _history_row(saved, main_model):
         "backup": bool(saved.model) and saved.model != main_model,
         "ask_again": saved.understood_as or saved.text,
         "excel_url": reverse("api_excel", args=[saved.pk]) if has_rows else "",
-        # 18-Nov: "ml" = asked in a chat of ML Insights; '' = an Assistant chat or no chat at all
+        # 18-Nov: "ml" = asked in a chat of ML Insights (09-Dec: old chats only); '' = an Assistant chat or no chat
+
         "mode": saved.conversation.mode if saved.conversation_id else "",
     }
 
@@ -1202,6 +1206,22 @@ def graph_similar(request):
     """?customer_id=16&fy=2627&limit=10 -> the customers who buy the most of the same products."""
     return _graph_reply(lambda: knowledge_graph.similar(request.GET.get("customer_id", ""), request.GET.get("fy", ""),
                                                         request.GET.get("limit")))
+
+
+@api_view(["GET"])
+def graph_types(request):
+    """09-Dec: ?fy=2627 -> {period, types}: the lists of the Browse start page (customers, products, categories,
+    sales people, states, sale types), each with how many have sales in the period and their net sales."""
+    return _graph_reply(lambda: knowledge_graph.browse_types(request.GET.get("fy", "")))
+
+
+@api_view(["GET"])
+def graph_browse(request):
+    """09-Dec: ?type=customer&fy=2627&q=aur&parent=product:45&offset=0&limit=24 -> one page of a type's list, the
+    biggest by net sales first (limit 1..48, offset 0..10,000; parent: the node the list is opened within)."""
+    get = request.GET
+    return _graph_reply(lambda: knowledge_graph.browse(get.get("type", ""), get.get("fy", ""), get.get("q", ""),
+                                                       get.get("parent", ""), get.get("offset"), get.get("limit")))
 
 
 @api_view(["POST"])

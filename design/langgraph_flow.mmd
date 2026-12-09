@@ -20,6 +20,7 @@ graph TD;
 	explain(explain)
 	documents_part(documents_part)
 	general_answer(general_answer)
+	ml_help(ml_help)
 	__end__([<p>__end__</p>]):::last
 	__start__ -. &nbsp;in a chat&nbsp; .-> rewrite;
 	__start__ -. &nbsp;no chat&nbsp; .-> route;
@@ -33,6 +34,7 @@ graph TD;
 	failed -. &nbsp;done&nbsp; .-> __end__;
 	failed -. &nbsp;done (both)&nbsp; .-> documents_part;
 	keep_first_answer --> explain;
+	ml_help --> search_notes;
 	pick_schema --> write_sql;
 	retry --> write_sql;
 	rewrite --> route;
@@ -51,6 +53,7 @@ graph TD;
 	write_sql -.-> failed;
 	write_sql -. &nbsp;general&nbsp; .-> general_answer;
 	write_sql -. &nbsp;keep the first answer&nbsp; .-> keep_first_answer;
+	write_sql -. &nbsp;ml help&nbsp; .-> ml_help;
 	write_sql -.-> retry;
 	answer_from_documents --> __end__;
 	documents_part --> __end__;

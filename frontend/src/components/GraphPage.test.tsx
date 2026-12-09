@@ -1,13 +1,16 @@
-// Knowledge graph: a search hit draws its neighbourhood (ECharts is a fake - jsdom has no canvas - so the tests
-// check the option it gets), a click fills the side panel, a double-click merges the node's neighbours in, Similar
-// customers, the FY filter asks again, Reset, the 150-node cap, the option itself (circles with an icon, label
-// cards, pills on the links, the rings), the zoom buttons, and friendly errors.
+// Knowledge graph: a search hit draws its tree (ECharts is a fake - jsdom has no canvas - so the tests check the
+// option it gets), a click fills the side panel, a double-click goes into a card and a double-click on the top card
+// goes back, Similar customers, the FY filter asks again, Reset, the 150-node cap, the option itself (09-Dec: the
+// tree - the top card in its own type's colour, the bands in their order, "+N more" / "See all", the org-chart
+// lines), the zoom buttons, Browse (the start page, a list, its filter and "Show more", "See all"), friendly errors.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
-import { hiddenCards } from '../charts/graphLayout'
-import { buildGraphOption, cardModeFor, edgeWidth, FULL_CARDS, MAX_SIZE, MIN_SIZE, nodeSize, nodeSizeFor, PILL_LINKS, textWidth } from '../charts/graphOption'
+import { cardRect, overlaps } from '../charts/graphLayout'
+import {
+  BAND_LIMIT, BAND_LIMIT_NARROW, MAX_SIZE, MIN_SCALE, MIN_SIZE, bandsOf, buildGraphOption, edgeWidth, nodeSize, planTree,
+} from '../charts/graphOption'
 import { TYPE_ICONS } from '../charts/graphLook'
 import { parseRoute } from '../router'
 import { charts, lastChart } from '../test/fakeEcharts'
@@ -15,7 +18,7 @@ import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import type { GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
 import GraphPage, { AT_MAX, EXPLAIN_FAILED, MAX_HITS, SEARCH_HINT } from './GraphPage'
-import { EMPTY_GRAPH, mergeGraph } from './graphData'
+import { EMPTY_GRAPH, TYPE_COLOURS, TYPE_ORDER, mergeGraph } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
@@ -40,7 +43,7 @@ const PERIOD_2526 = { fy: '2526', label: 'FY 2025-26', from: '01-Apr-2025', to: 
   text: 'FY 2025-26 (01-Apr-2025 to 31-Mar-2026)' }
 
 const AURORA = node('customer', '3680', 'Aurora Hydraulics Private Limited', 29088275, {
-  sub: 'Chennai, Tamil Nadu · Local Customer', quantity_text: '812', invoices_text: '61', data_from: '03-Apr-2026',
+  sub: 'Chennai, Tamil Nadu · Local Customer', quantity_text: '812', invoices: 61, invoices_text: '61', data_from: '03-Apr-2026',
   data_to: '02-Nov-2026', ask: 'Top products bought by Aurora Hydraulics Private Limited',
 })
 const MOTOR = node('product', '45', 'Hydraulic motor HM-346-1B', 9000000, { sub: 'FG00045 · Hydraulic motors' })
@@ -50,7 +53,7 @@ const TAMIL = node('state', 'Tamil Nadu', 'Tamil Nadu', 468912301.5)
 const AURORA_REPLY: GraphNodeReply = {
   node: AURORA, period: PERIOD,
   neighbours: [MOTOR, PRIYA, TAMIL],
-  edges: [edge(AURORA.id, MOTOR.id, 'BOUGHT', 1250000), edge(AURORA.id, PRIYA.id, 'HANDLED_BY', 29000000),
+  edges: [{ ...edge(AURORA.id, MOTOR.id, 'BOUGHT', 1250000), invoices: 3, invoices_text: '3' }, edge(AURORA.id, PRIYA.id, 'HANDLED_BY', 29000000),
     edge(AURORA.id, TAMIL.id, 'IN_STATE', 29088275)],
   groups: [{ edge: 'BOUGHT', type: 'product', shown: 1, total: 105 }, { edge: 'HANDLED_BY', type: 'sales_person', shown: 1, total: 1 },
     { edge: 'IN_STATE', type: 'state', shown: 1, total: 1 }],
@@ -72,6 +75,14 @@ const SIMILAR: GraphSimilarReply = {
   similar: [node('customer', '12', 'Twin Buyer Ltd', 900, { shared_products: 40, score_text: '38%' })],
   edges: [{ ...edge(AURORA.id, 'customer:12', 'BUYS_LIKE'), shared_products: 40, score_text: '38%' }],
 }
+const TYPES = { period: PERIOD, types: [
+  { type: 'customer', name: 'Customers', count: 4982, sales: 3280000000, sales_text: 'INR 328 Cr' },
+  { type: 'product', name: 'Products', count: 1290, sales: 3270000000, sales_text: 'INR 327 Cr' },
+  { type: 'category', name: 'Categories', count: 41, sales: 3270000000, sales_text: 'INR 327 Cr' },
+  { type: 'sales_person', name: 'Sales people', count: 18, sales: 3280000000, sales_text: 'INR 328 Cr' },
+  { type: 'state', name: 'States / countries', count: 33, sales: 3280000000, sales_text: 'INR 328 Cr' },
+  { type: 'sale_type', name: 'Sale types', count: 3, sales: 3280000000, sales_text: 'INR 328 Cr' },
+] }
 
 const SEARCH_URL = '/api/graph/search?q=Aurora'
 const AURORA_URL = '/api/graph/node?type=customer&id=3680&limit=25'
@@ -83,6 +94,7 @@ function replies(extra = {}) {
     [AURORA_URL]: { body: AURORA_REPLY },
     [MOTOR_URL]: { body: MOTOR_REPLY },
     '/api/graph/similar?customer_id=3680': { body: SIMILAR },
+    '/api/graph/types': { body: TYPES },
     ...extra,
   }
 }
@@ -96,21 +108,30 @@ async function drawAurora() {
 }
 
 const handler = (name: string) => lastChart().on.mock.calls.find(([event]) => event === name)![1] as (p: unknown) => void
-const nodeIds = () => (lastChart().option!.series[0].data as { id: string }[]).map((n) => n.id)
+const seriesData = () => lastChart().option!.series[0].data as { id: string; x: number; y: number; symbol: string; symbolSize: number[] }[]
+// the cards of the graph's nodes (not the lines' joints, the captions or the "+N more" / "See all" cards), top first
+const nodeIds = () => seriesData().map((n) => n.id).filter((id) => !/^(j|cap|more|less|all):/.test(id))
+const extraIds = () => seriesData().map((n) => n.id).filter((id) => /^(more|less|all):/.test(id))
+// a card's picture as SVG text
+const svg = (symbol: string) => decodeURIComponent(symbol.slice(symbol.indexOf(',') + 1))
+const cardOf = (id: string) => svg(seriesData().find((n) => n.id === id)!.symbol)
+const click = (id: string) => handler('click')({ dataType: 'node', data: { id } })
+const dblclick = (id: string) => handler('dblclick')({ dataType: 'node', data: { id } })
 
 describe('GraphPage', () => {
-  it('opens at /graph from the menu of every user', async () => {
+  it('opens at /graph from the menu of every user, on the Browse start page', async () => {
     expect(parseRoute('/graph')).toEqual({ kind: 'graph' })
-    fakeFetch({ '/api/me': { body: ASHA } })
+    fakeFetch({ '/api/me': { body: ASHA }, '/api/graph/types': { body: TYPES } })
     window.history.pushState(null, '', '/graph')
     render(<App />)
     const link = await screen.findByRole('link', { name: 'Knowledge graph' }, { timeout: 4000 }) // the whole app loads first
     expect(link).toHaveAttribute('aria-current', 'page')
     await waitFor(() => expect(document.title).toBe('Knowledge graph · SS Manufacturing'))
-    expect(screen.getByText('Search for a starting point')).toBeInTheDocument()
+    expect(screen.getByText('Browse the data')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Customers/ })).toBeInTheDocument()
   })
 
-  it('draws the neighbourhood of a search hit with the details in the panel', async () => {
+  it('draws the tree of a search hit with the details in the panel', async () => {
     const fetch = fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
 
@@ -119,16 +140,23 @@ describe('GraphPage', () => {
     expect(fetch.mock.calls.some(([url]) => String(url).includes('q=A&') || String(url).endsWith('q=A'))).toBe(false)
 
     const series = chart.option!.series[0]
-    expect(series.layout).toBe('none')                                           // on a ring: nothing wobbles
-    expect([series.data[0].x, series.data[0].y]).toEqual([0, 0])                // Aurora in the middle
-    expect(series.label.formatter({ data: { id: 'customer:3680' } }))            // its card: the name and two facts
-      .toBe('{big|Aurora Hydraulics Private Limited}\n{fact|INR 2.9 Cr}\n{fact|Chennai, Tamil Nadu · Local Customer}')
-    expect(series.label.formatter({ data: { id: 'product:45' } })).toBe('{name|Hydraulic motor HM-346-1B}\n{fact|INR 90 L}')
-    expect(series.edgeLabel.show).toBe(true)                                     // few links: a pill on each
-    expect((series.links as { kind: string }[]).map((link) => series.edgeLabel.formatter({ data: link })))
-      .toEqual(['Bought', 'Handled by', 'In state'])
+    expect(series.layout).toBe('none')                                           // the tree's own places: nothing wobbles
     expect(nodeIds()).toEqual(['customer:3680', 'product:45', 'sales_person:4', 'state:Tamil Nadu'])
-    expect(series.links).toHaveLength(3)
+    const [top, ...cards] = seriesData()
+    expect(top.id).toBe(AURORA.id)                                               // Aurora at the top ...
+    for (const card of cards) expect(card.y, card.id).toBeGreaterThan(top.y)     // ... everything under it
+    // the top card: its name, its type and place, its numbers
+    expect(cardOf(AURORA.id)).toContain('Aurora Hydraulics')                    // (on two lines when long)
+    expect(cardOf(AURORA.id)).toContain('Limited')
+    expect(cardOf(AURORA.id)).toContain('Customer · Chennai, Tamil Nadu')
+    expect(cardOf(AURORA.id)).toContain('INR 2.9 Cr · 61 invoices')
+    // a card under it: what Aurora bought of the motor (the link's numbers)
+    expect(cardOf(MOTOR.id)).toContain('Hydraulic motor')
+    expect(cardOf(MOTOR.id)).toContain('HM-346-1B')
+    expect(cardOf(MOTOR.id)).toContain('INR 12.5 L · 3 invoices')
+    // a caption per band, with how many there are in all (105 products: the node reply's groups)
+    expect(seriesData().filter((n) => n.id.startsWith('cap:')).map((n) => (n as unknown as { name: string }).name))
+      .toEqual(['Products · 105', 'Sales people · 1', 'States / countries · 1'])
     expect(chart.option!.legend[0].data).toEqual(['Customer', 'Product', 'Sales person', 'State / country'])
     expect(screen.getByRole('img', { name: /Knowledge graph around Aurora Hydraulics Private Limited: 4 nodes/ })).toBeInTheDocument()
 
@@ -139,46 +167,52 @@ describe('GraphPage', () => {
     expect(within(panel).getByText('Bought · products (top 1 of 105)')).toBeInTheDocument()
     expect(within(panel).getByRole('link', { name: 'Ask about this' }))
       .toHaveAttribute('href', `/new?q=${encodeURIComponent('Top products bought by Aurora Hydraulics Private Limited')}`)
-    expect(within(panel).getByRole('button', { name: 'In the middle' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: 'At the top' })).toBeDisabled()
   })
 
-  it('shows a clicked node in the panel without drawing it again', async () => {
+  it('shows a clicked card in the panel and marks it, the tree staying as it is', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
-    const before = lastChart().option
+    const places = seriesData().map((n) => [n.id, n.x, n.y])
+    expect(cardOf(MOTOR.id)).not.toContain('stroke-width="2"')
 
-    handler('click')({ dataType: 'node', data: { id: 'product:45' } })
+    click('product:45')
 
     const panel = screen.getByRole('complementary', { name: 'Node details' })
     expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
     expect(within(panel).getByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
     expect(within(panel).getByText('8 mentions')).toBeInTheDocument()          // the PDF page that covers it
     expect(within(panel).getByRole('button', { name: 'Open' })).toBeEnabled()
-    expect(lastChart().option).toBe(before)                                     // the graph stays as it is
-    handler('click')({ dataType: 'edge', data: {} })                            // an edge: nothing happens
+    await waitFor(() => expect(cardOf(MOTOR.id)).toContain(`stroke="${TYPE_COLOURS.product}" stroke-width="2"`)) // marked in its green
+    expect(seriesData().map((n) => [n.id, n.x, n.y])).toEqual(places)           // the tree stays as it is
+    handler('click')({ dataType: 'edge', data: {} })                            // a line: nothing happens
+    click('j:top')                                                              // a joint of the lines: nothing
+    click('cap:product')                                                        // a caption: nothing
+    expect(within(panel).getByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
   })
 
-  it('goes into a double-clicked node: only its own links, the path grows', async () => {
+  it('goes into a double-clicked card: it is the top card with only its own links, the path grows', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
 
-    handler('dblclick')({ dataType: 'node', data: { id: 'product:45' } })
+    dblclick('product:45')
 
-    await waitFor(() => expect(nodeIds()).toEqual(['product:45', 'customer:3680', 'category:Hydraulic motors',
+    // a product's bands: its category, its customers, its documents
+    await waitFor(() => expect(nodeIds()).toEqual(['product:45', 'category:Hydraulic motors', 'customer:3680',
       'document:product_catalogue.pdf#2']))                                    // Aurora's other links are gone
-    const links = lastChart().option!.series[0].links as { edgeId: string; lineStyle: { type?: string } }[]
-    expect(links).toHaveLength(3)
-    expect(links.find((l) => l.edgeId.includes('COVERED_BY'))!.lineStyle.type).toBe('dashed')
+    const links = lastChart().option!.series[0].links as { edgeId?: string; lineStyle: { type?: string } }[]
+    expect(links.filter((l) => l.edgeId)).toHaveLength(3)                        // a drop for each link
+    expect(links.find((l) => l.edgeId?.includes('COVERED_BY'))!.lineStyle.type).toBe('dashed')
     expect(screen.getByText('Hydraulic motor HM-346-1B · All data up to today')).toBeInTheDocument()
     const path = screen.getByRole('navigation', { name: 'Path' })
     expect(within(path).getByRole('button', { name: 'Aurora Hydraulics Private Limited' })).toBeInTheDocument()
-    expect(within(path).getByText(/click the dot in the middle to go back/)).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'In the middle' })).toBeDisabled()
+    expect(within(path).getByText('Double-click a card to go inside · Double-click the top card to go back')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'At the top' })).toBeDisabled()
   })
 
-  it('adds the similar customers of a customer', async () => {
+  it('adds the similar customers of a customer, in a band of their own', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
@@ -190,6 +224,8 @@ describe('GraphPage', () => {
     await waitFor(() => expect(nodeIds()).toContain('customer:12'))
     const links = lastChart().option!.series[0].links as { edgeId: string }[]
     expect(links.some((l) => l.edgeId === 'customer:3680|BUYS_LIKE|customer:12')).toBe(true)
+    expect(seriesData().some((n) => n.id === 'cap:similar')).toBe(true)
+    expect(cardOf('customer:12')).toContain('40 shared · 38%')
   })
 
   it('asks again for the drawn nodes when the FY changes', async () => {
@@ -208,14 +244,14 @@ describe('GraphPage', () => {
     expect(screen.getByText('01-Apr-2025 to 31-Mar-2026')).toBeInTheDocument()
   })
 
-  it('starts again with Reset', async () => {
+  it('starts again with Reset (on the Browse start page)', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
 
-    expect(screen.getByText('Search for a starting point')).toBeInTheDocument()
+    expect(screen.getByText('Browse the data')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /Knowledge graph around/ })).not.toBeInTheDocument()
   })
 
@@ -267,7 +303,7 @@ describe('the graph data and option', () => {
     expect(again.graph.nodes[0].amount).toBe(29088275)                          // a copy without numbers keeps them
   })
 
-  it('sizes nodes by net sales (3D), edges by amount; in 2D every node around the middle one the same, with a card', () => {
+  it('sizes the 3D balls by net sales and edges by amount; the tooltips give the full name and the numbers', () => {
     expect(nodeSize(AURORA, 29088275, 1000)).toBe(MAX_SIZE)
     expect(nodeSize(node('customer', '1', 'Small', 1000), 29088275, 1000)).toBe(MIN_SIZE)
     const middle = nodeSize(MOTOR, 1e10, 1e6)                                  // 10 lakh .. 1,000 crore: in between
@@ -278,297 +314,170 @@ describe('the graph data and option', () => {
     expect(edgeWidth(edge('a', 'b', 'BOUGHT', 100), 100)).toBe(8)
     expect(edgeWidth({ ...edge('a', 'b', 'COVERED_BY'), mentions: 3 }, 100)).toBe(1.2)
 
-    const nodes = Array.from({ length: 20 }, (_, i) => node('customer', String(i), `C${i}`, (i + 1) * 1000))
-    const option = buildGraphOption({ nodes, edges: [] }, readColours(), { center: 'customer:0' }) as any
-    const drawn = option.series[0].data
-    expect(option.series[0].label.show).toBe(true)                              // every node carries its label card
-    expect(drawn.every((n: any) => n.label?.show !== false)).toBe(true)
-    expect(option.series[0].label.formatter({ data: { id: 'customer:19' } })).toBe('{name|C19}')   // 19 around: compact
-    expect(option.series[0].emphasis.label.formatter({ data: { id: 'customer:19' } })).toBe('{name|C19}\n{fact|INR 20 K}')
-    expect(drawn[0].symbolSize).toBeGreaterThan(drawn[19].symbolSize)           // the middle node is the biggest ...
-    expect(drawn[19].symbolSize).toBe(drawn[1].symbolSize)                      // ... the others all the same, whatever their amount
-    expect(drawn[1].symbolSize).toBeGreaterThanOrEqual(26)                      // with room for the icon
-    expect(option.series[0].emphasis.label.show).toBe(true)                     // the hovered one always shows its card
-    expect(option.tooltip.formatter({ dataType: 'node', data: { id: 'customer:19' } })).toContain('20,000.00')
-
     const withEdge = buildGraphOption({ nodes: [AURORA, MOTOR], edges: [edge(AURORA.id, MOTOR.id, 'BOUGHT', 1250000)] },
-      readColours()) as any
+      readColours(), { center: AURORA.id }) as any
     const tip = withEdge.tooltip.formatter({ dataType: 'edge', data: { edgeId: `${AURORA.id}|BOUGHT|${MOTOR.id}` } })
     expect(tip).toContain('Aurora Hydraulics Private Limited → Hydraulic motor HM-346-1B')
     expect(tip).toContain('12,50,000.00')
-    const colours = withEdge.series[0].categories.map((c: any) => c.itemStyle.color)
-    expect(colours).not.toContain('#DC2626')                                    // no red, no yellow
+    const card = withEdge.tooltip.formatter({ dataType: 'node', data: { id: MOTOR.id } })
+    expect(card).toContain('Hydraulic motor HM-346-1B')                         // the full name ...
+    expect(card).toContain('90,00,000.00')                                      // ... its own net sales ...
+    expect(card).toContain('Bought · Aurora Hydraulics Private')                // ... and its link's
+    expect(card).toContain('12,50,000.00')
   })
 })
 
-describe('the 2D look (15-Nov): circles with an icon, label cards, pills, rings', () => {
-  // Aurora with `count` products around it (and so `count` links)
+describe('the 2D tree (09-Dec: "top to bottom, cards, one colour per type")', () => {
+  // Aurora (or another top node) with these nodes under it, each linked to the top node
+  const tree = (top: GraphNode, under: GraphNode[], kind = (n: GraphNode) => (n.type === 'document' ? 'COVERED_BY' : 'BOUGHT')) =>
+    ({ nodes: [top, ...under], edges: under.map((n, i) => edge(top.id, n.id, kind(n), kind(n) === 'COVERED_BY' ? undefined : 1000000 / (i + 1))) })
   const products = (count: number) => Array.from({ length: count }, (_, i) =>
     node('product', String(i), `Hydraulic motor HM-${300 + i}-1B`, 9000000 / (i + 1), { sub: `FG${i}` }))
-  const around = (count: number) => {
-    const nodes = products(count)
-    return { nodes: [AURORA, ...nodes], edges: nodes.map((p, i) => edge(AURORA.id, p.id, 'BOUGHT', 1250000 / (i + 1))) }
-  }
-  const build = (count: number, view = {}) =>
-    buildGraphOption(around(count), readColours(), { center: AURORA.id, width: 1100, height: 760, ...view }) as any
-  // the SVG picture of a node's circle, as text
-  const picture = (symbol: string) => decodeURIComponent(symbol.slice(symbol.indexOf(',') + 1))
+  const build = (data: ReturnType<typeof tree>, view = {}) =>
+    buildGraphOption(data, readColours(), { center: data.nodes[0].id, width: 1100, height: 700, ...view }) as any
+  const ids = (option: any) => (option.series[0].data as { id: string }[]).map((n) => n.id)
+  const captions = (option: any) => (option.series[0].data as { id: string; name: string }[]).filter((n) => n.id.startsWith('cap:')).map((n) => n.name)
 
-  it('a node is a circle in its type colour with its white icon; the middle one is the app blue with a soft ring', () => {
-    const option = buildGraphOption({ nodes: [AURORA, MOTOR, PRIYA, TAMIL, CATALOGUE], edges: [] }, readColours(), { center: AURORA.id }) as any
-    const [aurora, motor, priya, tamil, page] = option.series[0].data
-    expect(motor.symbol.startsWith('image://data:image/svg+xml')).toBe(true)
-    expect(picture(motor.symbol)).toContain('fill="#16A34A"')                       // a product: green
-    expect(picture(motor.symbol)).toContain(`fill="#fff" d="${TYPE_ICONS.product}"`) // its box, in white
-    expect(picture(priya.symbol)).toContain(TYPE_ICONS.sales_person)
-    expect(picture(tamil.symbol)).toContain(TYPE_ICONS.state)
-    expect(picture(page.symbol)).toContain(TYPE_ICONS.document)
-    expect(picture(aurora.symbol)).toContain(`fill="${readColours().series[0]}"`)   // the middle node: the app's blue
-    expect(picture(aurora.symbol)).toContain('fill-opacity="0.2"')                  // with the soft ring
-    expect(picture(aurora.symbol)).toContain(TYPE_ICONS.customer)
-    expect(picture(motor.symbol)).not.toContain('fill-opacity')
-    expect(aurora.symbolSize).toBeGreaterThan(motor.symbolSize)
+  it('the top card keeps ITS OWN type colour (a product is green, never the brand blue), with a thick border and a ring', () => {
+    const option = build(tree(MOTOR, [AURORA, HYDRAULIC]))
+    const [top, ...rest] = option.series[0].data
+    const picture = svg(top.symbol)
+    expect(top.id).toBe(MOTOR.id)
+    expect(picture).toContain(`stroke="${TYPE_COLOURS.product}" stroke-width="2"`)    // its border, in green
+    expect(picture).toContain('stroke-opacity')                                        // the soft ring around it
+    expect(picture).toContain(`fill="${TYPE_COLOURS.product}"`)                       // its icon tile
+    expect(picture).toContain(TYPE_ICONS.product)
+    for (const brand of [readColours('light').series[0], readColours('dark').series[0]]) expect(picture).not.toContain(brand)
+    expect(top.symbolSize[0]).toBeGreaterThan(rest[0].symbolSize[0])                  // bigger than the others
+    expect(top.symbolSize[1]).toBeGreaterThan(rest[0].symbolSize[1])
+    const aurora = svg(rest.find((n: any) => n.id === AURORA.id).symbol)
+    expect(aurora).toContain(`fill="${TYPE_COLOURS.customer}"`)                       // a customer card: blue
+    expect(aurora).not.toContain('stroke-width="2"')                                  // not marked
   })
 
-  it('a label card has the name in bold (cut when long) and the fact line; in the card, heading and muted colours', () => {
-    const long = node('product', '9', 'Gear pump GP-2200 series with a very long description', 4500000)
-    const option = buildGraphOption({ nodes: [AURORA, long, CATALOGUE, SIMILAR.similar[0]], edges: [] }, readColours(), { center: AURORA.id }) as any
-    const { label } = option.series[0]
-    const card = (id: string) => label.formatter({ data: { id } })
-    expect(card(long.id)).toBe('{name|Gear pump GP-2200 series…}\n{fact|INR 45 L}')
-    expect(card(CATALOGUE.id)).toBe('{name|Product Catalogue, page 2}\n{fact|product_catalogue.pdf}')   // no amount: its file
-    expect(card('customer:12')).toBe('{name|Twin Buyer Ltd}\n{fact|INR 900}')
-    expect(label.position).toBe('bottom')
-    expect(label.backgroundColor).toBe(readColours().surface)
-    expect(label.borderRadius).toBeGreaterThan(0)
-    expect(label.shadowBlur).toBeGreaterThan(0)
-    expect(label.rich.name).toMatchObject({ fontWeight: 600, color: readColours().head })
-    expect(label.rich.big.fontWeight).toBe(700)
-    expect(label.rich.fact.color).toBe(readColours().muted)
-    const braces = node('product', '8', 'Odd {name} here', 100)                                       // { } would start a style
-    expect((buildGraphOption({ nodes: [braces], edges: [] }, readColours()) as any).series[0].label.formatter({ data: { id: braces.id } }))
-      .toBe('{name|Odd (name) here}\n{fact|INR 100}')
+  it('one colour per type, never reused; the legend shows only the types on the screen and cannot hide them', () => {
+    const colours = TYPE_ORDER.map((type) => TYPE_COLOURS[type])
+    expect(new Set(colours).size).toBe(TYPE_ORDER.length)
+    expect(TYPE_COLOURS).toEqual({ customer: '#2563EB', product: '#16A34A', category: '#F97316', sales_person: '#7C3AED',
+      state: '#0D9488', sale_type: '#DB2777', document: '#64748B' })
+    const option = build(tree(MOTOR, [AURORA, HYDRAULIC, CATALOGUE]))
+    expect(option.legend[0].data).toEqual(['Customer', 'Product', 'Category', 'Document'])
+    expect(option.legend[0].selectedMode).toBe(false)
+    expect(option.series[0].categories.map((c: any) => c.itemStyle.color)).toEqual(colours)
   })
 
-  it('the links are thin straight grey lines with a rounded pill that names them', () => {
-    const series = build(3).series[0]
-    expect(series.lineStyle).toMatchObject({ curveness: 0, color: readColours().muted })
-    expect(series.links.every((l: any) => l.lineStyle.width <= 2.4)).toBe(true)
-    expect(series.edgeLabel).toMatchObject({ show: true, backgroundColor: readColours().surface, opacity: 1 })
-    expect(series.edgeLabel.borderRadius).toBeGreaterThan(6)
-    expect(series.edgeLabel.formatter({ data: { kind: 'BUYS_AS' } })).toBe('Buys as')
-    expect(series.edgeLabel.formatter({ data: { kind: 'BUYS_LIKE' } })).toBe('Buys like')
-    expect(series.edgeLabel.formatter({ data: { kind: 'COVERED_BY' } })).toBe('Covered by')
+  it('a card: a strip and an icon tile in its type colour, its name cut with … (the full name in the tooltip) and a fact line', () => {
+    const long = node('product', '9', 'Gear pump GP-2200 series with a very long description for the card', 4500000)
+    const option = build(tree(AURORA, [long, CATALOGUE]))
+    const picture = svg(option.series[0].data.find((n: any) => n.id === long.id).symbol)
+    expect(picture).toContain('Gear pump')                                            // on two lines ...
+    expect(picture).toContain('GP-2200')
+    expect(picture).toContain('…')                                                    // ... cut at the end
+    expect(picture).not.toContain('for the card')
+    expect(picture).toContain('INR 10 L')                                             // its link's amount
+    expect(option.tooltip.formatter({ dataType: 'node', data: { id: long.id } })).toContain('for the card')
+    const page = svg(option.series[0].data.find((n: any) => n.id === CATALOGUE.id).symbol)
+    expect(page).toContain(`fill="${TYPE_COLOURS.document}"`)
+    expect(page).toContain('product_catalogue.pdf')                                   // no amount: its file
+    const odd = node('product', '8', 'Pumps & <motors>', 100)                          // the SVG stays well-formed
+    expect(svg(build(tree(AURORA, [odd])).series[0].data[1].symbol)).toContain('Pumps &amp; &lt;motors&gt;')
   })
 
-  it(`with more than ${PILL_LINKS} links only the hovered and the selected node's links show their pill`, () => {
-    expect(build(PILL_LINKS).series[0].edgeLabel.show).toBe(true)
-    const many = build(PILL_LINKS + 1, { selected: 'product:3' }).series[0]
-    expect(many.edgeLabel.show).toBe(false)
-    expect(many.emphasis).toMatchObject({ focus: 'adjacency', edgeLabel: { show: true } })   // under the pointer
-    const withPill = many.links.filter((l: any) => l.label?.show).map((l: any) => l.target)
-    expect(withPill).toEqual(['product:3'])                                                    // the selected node's link
-    const middle = build(PILL_LINKS + 1, { selected: AURORA.id }).series[0]
-    expect(middle.links.every((l: any) => l.label?.show)).toBe(true)                           // the middle one: all its links
-    expect(build(PILL_LINKS + 1).series[0].links.some((l: any) => l.label)).toBe(false)
+  it.each([
+    ['customer', AURORA, [CATALOGUE, node('sale_type', 'Domestic', 'Domestic', 5), TAMIL, PRIYA, MOTOR],
+      ['Products · 1', 'Sales people · 1', 'States / countries · 1', 'Sale types · 1', 'Document pages · 1']],
+    ['product', MOTOR, [CATALOGUE, AURORA, HYDRAULIC], ['Categories · 1', 'Customers · 1', 'Document pages · 1']],
+    ['category', HYDRAULIC, [CATALOGUE, MOTOR], ['Products · 1', 'Document pages · 1']],
+    ['sales person', PRIYA, [AURORA], ['Customers · 1']],
+  ])('a %s at the top: its bands in their fixed order, each with a caption', (_, top, under, expected) => {
+    const option = build(tree(top as GraphNode, under as GraphNode[]))
+    expect(captions(option)).toEqual(expected)
+    // the bands one under the other: each caption under the one before it
+    const ys = (option.series[0].data as any[]).filter((n) => n.id.startsWith('cap:')).map((n) => n.y)
+    expect(ys).toEqual([...ys].sort((a, b) => a - b))
   })
 
-  // the box each node fills on the screen: its circle and its card under it (the sizes the layout works with)
-  function boxes(option: any) {
-    const series = option.series[0]
-    return series.data.map((n: any) => {
-      const lines = String(series.label.formatter({ data: { id: n.id } })).split('\n').map((line) => line.replace(/^\{\w+\|/, '').replace(/\}$/, ''))
-      const width = Math.max(n.symbolSize, ...lines.map((line) => line.length * 6.2 + 20))
-      return { id: n.id, left: n.x - width / 2, right: n.x + width / 2, top: n.y - n.symbolSize / 2,
-        bottom: n.y + n.symbolSize / 2 + 6 + lines.length * 14 + 10 }
-    })
-  }
-  const touching = (all: ReturnType<typeof boxes>) => all.flatMap((a: any, i: number) => all.slice(i + 1)
-    .filter((b: any) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom).map((b: any) => `${a.id} / ${b.id}`))
+  it(`a big band: the ${BAND_LIMIT} biggest first, "+N more" and "See all"; opened, all of them and "Show fewer"`, () => {
+    const many = products(30).reverse()                                               // the server's order does not matter
+    const data = tree(AURORA, many)
+    const folded = build(data, { totals: { product: 105 } })
+    const shown = ids(folded).filter((id) => id.startsWith('product:'))
+    expect(shown).toHaveLength(BAND_LIMIT)
+    expect(shown[0]).toBe('product:29')                                               // the biggest link first
+    expect(ids(folded).filter((id) => /^(more|less|all):/.test(id))).toEqual(['more:product', 'all:product'])
+    expect(svg(folded.series[0].data.find((n: any) => n.id === 'more:product').symbol)).toContain('+18 more')
+    expect(svg(folded.series[0].data.find((n: any) => n.id === 'all:product').symbol)).toContain('See all 105')
+    expect(captions(folded)).toEqual(['Products · 105'])
+    expect(folded.tooltip.formatter({ dataType: 'node', data: { id: 'all:product' } })).toContain('all 105 products of Aurora')
 
-  it.each([1, 3, 8, 12, 20, 30])('%i nodes sit evenly on rings around the middle and no card lies on another', (count) => {
-    const option = build(count)
-    const series = option.series[0]
-    expect(series.layout).toBe('none')
-    expect([series.data[0].x, series.data[0].y]).toEqual([0, 0])
-    expect(touching(boxes(option))).toEqual([])
-    expect(series.data.every((n: any) => n.label?.show !== false)).toBe(true)        // and every card is shown
-    // a ring is an ellipse as wide as the box allows: each node's distance from the middle, as the ring's height
-    const aspect = Math.min(1.7, (1100 - 24) / (760 - 52))
-    const far: number[] = series.data.slice(1).map((n: any) => Math.hypot(n.x / aspect, n.y)).sort((a: number, b: number) => a - b)
-    const rings = far.filter((d, i) => i === 0 || d - far[i - 1] > 10).length
-    expect(rings).toBeLessThanOrEqual(4)
-    if (count <= 8) {
-      expect(rings).toBe(1)                                                          // few nodes: one ring, evenly spaced
-      const angles: number[] = series.data.slice(1).map((n: any) => Math.atan2(n.y, n.x / aspect)).sort((a: number, b: number) => a - b)
-      angles.slice(1).forEach((angle, i) => expect(angle - angles[i]).toBeCloseTo((2 * Math.PI) / count, 1))
+    const opened = build(data, { totals: { product: 105 }, expanded: ['product'] })
+    expect(ids(opened).filter((id) => id.startsWith('product:'))).toHaveLength(30)
+    expect(ids(opened).filter((id) => /^(more|less|all):/.test(id))).toEqual(['less:product', 'all:product'])
+    // a band of 13: all 13, no "+1 more"; a list the Browse page has no "See all" for (a category's documents)
+    expect(ids(build(tree(AURORA, products(13)))).filter((id) => /^(more|less|all):/.test(id))).toEqual([])
+    expect(ids(build(tree(HYDRAULIC, Array.from({ length: 20 }, (_, i) => node('document', `p${i}`, `Page ${i}`, null))))))
+      .toContain('more:document')
+    expect(ids(build(tree(HYDRAULIC, Array.from({ length: 20 }, (_, i) => node('document', `p${i}`, `Page ${i}`, null))))))
+      .not.toContain('all:document')
+  })
+
+  it('wraps a band onto rows; no card lies on another; it fits the box\'s width', () => {
+    for (const [count, width] of [[12, 1100], [30, 1100], [30, 700], [12, 380]] as const) {
+      const plan = planTree(tree(AURORA, products(count)), { center: AURORA.id, width, narrow: width < 480, expanded: ['product'] })
+      const rects = plan.cards.map((card) => ({ id: card.id, rect: cardRect(card.kind === 'top' ? plan.topCard : plan.card, card.at) }))
+      const clash = rects.flatMap((a, i) => rects.slice(i + 1).filter((b) => overlaps(a.rect, b.rect)).map((b) => `${a.id}/${b.id}`))
+      expect(clash, `${count} in ${width}`).toEqual([])
+      expect(plan.rect[2] - plan.rect[0], `${count} in ${width}`).toBeLessThanOrEqual(width - 24)
+      const rows = new Set(plan.cards.filter((card) => card.kind !== 'top').map((card) => card.at[1])).size
+      expect(rows, `${count} in ${width}`).toBeGreaterThan(1)
     }
-    if (count === 30) expect(rings).toBeGreaterThan(1)                               // many nodes: more than one ring
   })
 
-  it('draws the rings at their own size in the middle of the box, smaller only when they do not fit', () => {
-    const big = build(8).series[0]
-    const xs = big.data.map((n: any) => n.x)
-    const ys = big.data.map((n: any) => n.y)
-    expect(big.width).toBeCloseTo(Math.max(...xs) - Math.min(...xs), 0)              // 1 px of the layout = 1 px on the screen
-    expect(big.height).toBeCloseTo(Math.max(...ys) - Math.min(...ys), 0)
-    expect(big.left).toBeGreaterThan(12)
-    expect(big.top).toBeGreaterThan(40)                                              // under the legend
-    const small = build(30, { width: 520, height: 420 }).series[0]
-    const wide = Math.max(...small.data.map((n: any) => n.x)) - Math.min(...small.data.map((n: any) => n.x))
-    expect(small.width).toBeLessThan(wide)                                           // scaled down to fit
-    expect(small.left + small.width).toBeLessThanOrEqual(520)
-    expect(small.top + small.height).toBeLessThanOrEqual(420)
-    const out = small.data.filter((n: any) => n.label?.show === false)
-    expect(out.length).toBeGreaterThan(0)                                            // there cards would lie on each other: some are left out
-    expect(small.data[0].label?.show).not.toBe(false)                                // never the middle node's
-    const zoomed = build(30, { width: 520, height: 420, zoom: 4 }).series[0]         // zoomed in: they have room again
-    expect(zoomed.zoom).toBe(4)
-    expect(zoomed.data.filter((n: any) => n.label?.show === false).length).toBeLessThan(out.length)
+  it('the series is placed so the whole tree is in the box (smaller when it does not fit, not under MIN_SCALE)', () => {
+    const small = build(tree(AURORA, products(3))).series[0]
+    expect(small.left).toBeGreaterThanOrEqual(12)
+    expect(small.top).toBeGreaterThanOrEqual(40)                                      // under the legend
+    expect(small.data[0].symbolSize).toEqual([350, 106])                               // at its own size (with its ring)
+    const big = build(tree(AURORA, products(30)), { expanded: ['product'], height: 500 }).series[0]
+    expect(big.data[0].symbolSize[0]).toBeLessThan(350)                               // drawn smaller ...
+    expect(big.data[0].symbolSize[0]).toBeGreaterThanOrEqual(350 * MIN_SCALE - 1)
+    expect(big.top + big.height).toBeLessThanOrEqual(500)                             // ... to fit the box
+    expect(big.nodeScaleRatio).toBe(1)                                                // the cards zoom with the tree
+    expect(big.draggable).toBe(false)
   })
 
-  it('hiddenCards leaves out the later card of two that lie on each other, and none at normal size', () => {
-    const blocks = [{ id: 'a', dot: 30, width: 100, height: 36 }, { id: 'b', dot: 30, width: 100, height: 36 }]
-    const spots = new Map<string, [number, number]>([['a', [0, 0]], ['b', [200, 0]]])
-    expect([...hiddenCards(blocks, spots, 1)]).toEqual([])
-    expect([...hiddenCards(blocks, spots, 0.3)]).toEqual(['b'])
+  it(`a phone: narrower cards, two columns, at most ${BAND_LIMIT_NARROW} per band`, () => {
+    const option = build(tree(AURORA, products(20)), { narrow: true, width: 360, height: 680 })
+    const cards = (option.series[0].data as any[]).filter((n) => n.id.startsWith('product:'))
+    expect(cards).toHaveLength(BAND_LIMIT_NARROW)
+    expect(new Set(cards.map((n) => n.x)).size).toBe(2)
+    expect(option.series[0].left + option.series[0].width).toBeLessThanOrEqual(360)
   })
 
-  it('nodes already drawn keep their place; new ones (Similar customers) take free places on the rings', () => {
-    const first = build(8)
-    const kept = new Map<string, [number, number]>(first.series[0].data.map((n: any) => [n.id, [n.x, n.y]]))
-    const twins = [node('customer', '12', 'Twin Buyer Ltd', 900), node('customer', '13', 'Other Buyer Ltd', 800)]
-    const data = { nodes: [...around(8).nodes, ...twins], edges: [...around(8).edges, ...twins.map((t) => edge(AURORA.id, t.id, 'BUYS_LIKE'))] }
-    const option = buildGraphOption(data, readColours(), { center: AURORA.id, width: 1100, height: 760, positions: kept }) as any
-    const drawn = option.series[0].data
-    for (const n of drawn.slice(0, 9)) expect([n.x, n.y], n.id).toEqual(kept.get(n.id))
-    expect(touching(boxes(option))).toEqual([])
-    expect(option.series[0].links.find((l: any) => l.kind === 'BUYS_LIKE').lineStyle.type).toBe('dashed')
+  it('the lines: an org chart down from the top card; a drop carries its link (dashed for a document)', () => {
+    const option = build(tree(AURORA, [MOTOR, CATALOGUE]))
+    const links = option.series[0].links as any[]
+    expect(links[0].source).toBe(AURORA.id)
+    const drops = links.filter((l) => l.edgeId)
+    expect(drops.map((l) => l.target).sort()).toEqual([CATALOGUE.id, MOTOR.id].sort())
+    expect(drops.find((l) => l.target === CATALOGUE.id).lineStyle.type).toBe('dashed')
+    expect(links.filter((l) => !l.edgeId).every((l) => l.tooltip?.show === false)).toBe(true)
+    const joints = (option.series[0].data as any[]).filter((n) => n.id.startsWith('j:'))
+    expect(joints.every((n) => n.symbolSize === 0 && n.tooltip?.show === false)).toBe(true)
+    expect(option.series[0].lineStyle).toMatchObject({ curveness: 0, color: readColours().muted })
   })
 
-  it('a phone shows a short name on each node that has room (the whole card when tapped), on a ring that fits', () => {
-    const series = build(8, { narrow: true, width: 360, height: 440 }).series[0]
-    expect(series.data.every((n: any) => n.label?.show !== false)).toBe(true)          // 8 around: every name fits
-    expect(series.label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic m…}')
-    expect(series.select.label.show).toBe(true)
-    expect(series.select.label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic m…}\n{fact|INR 90 L}')
-    expect(series.left + series.width).toBeLessThanOrEqual(360)
-    // 30 around on a phone: no room for every name - the last way out, the smaller amounts show theirs when tapped
-    const crowded = build(30, { narrow: true, width: 360, height: 440 }).series[0]
-    const out = crowded.data.filter((n: any) => n.label?.show === false).map((n: any) => n.id)
-    expect(out.length).toBeGreaterThan(0)
-    expect(out.length).toBeLessThan(30)
-    expect(out).not.toContain(AURORA.id)                                               // never the middle node's
-    expect(crowded.data.filter((n: any) => n.symbolSize !== 30).map((n: any) => n.id)).toEqual([AURORA.id])
-  })
-})
-
-describe('the 2D sizes and names (16-Nov: "all same size, dynamic depending how many we have, and names on all")', () => {
-  // Aurora with `count` nodes around it: products, and a document page and a similar customer among them
-  const mixed = (count: number) => {
-    const nodes: GraphNode[] = Array.from({ length: count }, (_, i) =>
-      node('product', String(i), `Hydraulic motor HM-${300 + i}-1B`, 9000000 / (i + 1), { sub: `FG${i}` }))
-    if (count >= 5) nodes.splice(1, 2, CATALOGUE, SIMILAR.similar[0])
-    const edges = nodes.map((n, i) => edge(AURORA.id, n.id, n.type === 'document' ? 'COVERED_BY' : n.type === 'customer' ? 'BUYS_LIKE' : 'BOUGHT', 1000 / (i + 1)))
-    return { nodes: [AURORA, ...nodes], edges }
-  }
-  const build = (count: number, view = {}) =>
-    buildGraphOption(mixed(count), readColours(), { center: AURORA.id, width: 1000, height: 580, ...view }) as any
-  const text = (line: string) => line.replace(/^\{\w+\|/, '').replace(/\}$/, '')
-
-  it.each([[5, 44], [10, 44], [11, 36], [20, 36], [25, 36], [26, 30], [35, 30]])(
-    '%i nodes around the middle: every one is %i px, a document and a similar customer too; the middle one clearly bigger',
-    (count, size) => {
-      expect(nodeSizeFor(count)).toBe(size)
-      const data = build(count).series[0].data
-      expect(new Set(data.slice(1).map((n: any) => n.symbolSize))).toEqual(new Set([size]))
-      // the middle node's circle (its picture without the soft ring around it) is at least 1.4 times as big
-      expect((data[0].symbolSize * 25) / 32).toBeGreaterThan(size * 1.4)
-    })
-
-  it('a phone: medium circles up to 10 nodes, small above; the size never follows the amount', () => {
-    expect([nodeSizeFor(8, true), nodeSizeFor(11, true)]).toEqual([36, 30])
-    const data = build(8, { narrow: true, width: 360, height: 440 }).series[0].data
-    expect(new Set(data.slice(1).map((n: any) => n.symbolSize))).toEqual(new Set([36]))
-  })
-
-  it(`up to ${FULL_CARDS} nodes a full card (name and fact line); more: the short name, the rest under the pointer`, () => {
-    expect([cardModeFor(FULL_CARDS), cardModeFor(FULL_CARDS + 1), cardModeFor(3, true)]).toEqual(['full', 'compact', 'compact'])
-    const full = build(FULL_CARDS).series[0]
-    for (const n of full.data) expect(full.label.formatter({ data: n }), n.id).toContain('\n{fact|')
-    expect(full.label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic motor H…}\n{fact|INR 90 L}')
-    expect(build(10).series[0].label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic motor HM-300-1B}\n{fact|INR 90 L}')
-
-    const compact = build(FULL_CARDS + 1).series[0]
-    const card = (id: string) => compact.label.formatter({ data: { id } })
-    for (const n of compact.data.slice(1)) {
-      expect(card(n.id), n.id).not.toContain('{fact|')                                 // the name only ...
-      expect(text(card(n.id)).length, n.id).toBeLessThanOrEqual(16)                   // ... short
-    }
-    expect(card('product:0')).toBe('{name|Hydraulic motor…}')
-    expect(card(CATALOGUE.id)).toBe('{name|Product Catalog…}')
-    expect(card(AURORA.id)).toContain('{fact|INR 2.9 Cr}')                            // the middle node keeps its whole card
-    // under the pointer and when selected: the whole card, the amount in it
-    expect(compact.emphasis.label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic motor…}\n{fact|INR 90 L}')
-    expect(compact.select.label.formatter({ data: { id: 'product:0' } })).toBe('{name|Hydraulic motor…}\n{fact|INR 90 L}')
-    // the amount is never lost: the tooltip has it as the app writes it
-    const option = build(30)
-    expect(option.tooltip.formatter({ dataType: 'node', data: { id: 'product:29' } })).toContain('3,00,000.00')
-    expect(option.tooltip.formatter({ dataType: 'node', data: { id: 'product:29' } })).toContain('Hydraulic motor HM-329-1B')
-  })
-
-  // where each card and circle is on the screen: the option's x / y scaled into its frame (ECharts fits the box
-  // around the nodes' centres into left / top / width / height), the cards' size as the option measures it
-  function onScreen(option: any) {
-    const series = option.series[0]
-    const xs = series.data.map((n: any) => n.x)
-    const ys = series.data.map((n: any) => n.y)
-    const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
-    const scale = maxX > minX ? series.width / (maxX - minX) : maxY > minY ? series.height / (maxY - minY) : 1
-    const { rich } = series.label
-    return series.data.map((n: any) => {
-      const [x, y] = [(n.x - minX) * scale, (n.y - minY) * scale]
-      const lines = String(series.label.formatter({ data: n })).split('\n')
-      const style = (line: string) => rich[line.slice(1, line.indexOf('|'))]
-      const width = Math.max(...lines.map((line) => textWidth(text(line), style(line).fontSize, style(line).fontWeight >= 600))) + 20
-      const height = lines.reduce((sum, line) => sum + style(line).lineHeight, 0) + 12
-      const top = y + n.symbolSize / 2 + 6
-      return { id: n.id, circle: [x - n.symbolSize / 2, y - n.symbolSize / 2, x + n.symbolSize / 2, y + n.symbolSize / 2],
-        card: [x - width / 2, top, x + width / 2, top + height] }
-    })
-  }
-  const lies = (a: number[], b: number[]) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-
-  it.each([...Array.from({ length: 30 }, (_, i) => i + 1), 35])('%i nodes in a 1000 x 580 box: a name on each, no card on another', (count) => {
-    const option = build(count)
-    const series = option.series[0]
-    expect(series.data.filter((n: any) => n.label?.show === false).map((n: any) => n.id)).toEqual([])
-    const all = onScreen(option)
-    const clash = all.flatMap((a: any, i: number) => all.flatMap((b: any, j: number) => [
-      ...(j > i && lies(a.card, b.card) ? [`${a.id} card / ${b.id} card`] : []),
-      ...(j !== i && lies(a.card, b.circle) ? [`${a.id} card / ${b.id} circle`] : []),
-    ]))
-    expect(clash).toEqual([])
-    expect(series.left + series.width).toBeLessThanOrEqual(1000)                       // and it is in the box
-    expect(series.top + series.height).toBeLessThanOrEqual(580)
-  })
-
-  it('a card is left out only from 40 nodes on (the last way out): up to 39 every node keeps its name', () => {
-    for (const count of [36, 37, 38, 39]) {
-      expect(build(count).series[0].data.filter((n: any) => n.label?.show === false).map((n: any) => n.id), `${count}`).toEqual([])
-    }
+  it('bandsOf puts the "buys like" customers in their own band and nodes linked to another card in "other"', () => {
+    const twin = SIMILAR.similar[0]
+    const far = node('customer', '99', 'Far Away Ltd', 10)
+    const data = { nodes: [MOTOR, AURORA, twin, far], edges: [edge(AURORA.id, MOTOR.id, 'BOUGHT', 5),
+      edge(AURORA.id, twin.id, 'BUYS_LIKE'), edge(AURORA.id, far.id, 'HANDLED_BY')] }
+    expect(bandsOf(data, MOTOR).map((band) => [band.key, band.nodes.map((n) => n.id)]))
+      .toEqual([['customer', [AURORA.id]], ['similar', [twin.id]], ['other', [far.id]]])
   })
 })
 
 describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of the graph box', () => {
-  // Aurora with 16 products: more links than get a pill each
-  const pumps = Array.from({ length: 16 }, (_, i) => node('product', String(100 + i), `Pump ${i}`, 1000 * (i + 1)))
-  const manyLinks = () => replies({
-    [AURORA_URL]: { body: { ...AURORA_REPLY, neighbours: pumps, edges: pumps.map((p) => edge(AURORA.id, p.id, 'BOUGHT', 500)), groups: [] } },
-    '/api/graph/node?type=product&id=103&limit=25': { body: { ...MOTOR_REPLY, node: pumps[3], neighbours: [AURORA],
-      edges: [edge(AURORA.id, pumps[3].id, 'BOUGHT', 500)], groups: [] } },
-  })
-
   it('Zoom in and Zoom out ask ECharts to zoom around the middle; they are not inside the picture', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
@@ -585,60 +494,60 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
     expect(chart.dispatchAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'graphRoam', seriesIndex: 0, zoom: 0.8 }))
   })
 
-  it('Reset the view does what Fit does: a new option at normal zoom, the dots where they are', async () => {
+  it('Reset the view does what Fit does: a new option at normal zoom, the whole tree framed', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
-    const spots: [number, number][] = [[5, 5], [300, 20], [20, 250], [-200, 40]]
-    const ids = nodeIds()
-    Object.assign(chart, {
-      getModel: () => ({ getSeriesByIndex: () => ({ getData: () => ({
-        each: (fn: (i: number) => void) => ids.forEach((_, i) => fn(i)), getItemLayout: (i: number) => spots[i], getId: (i: number) => ids[i],
-      }) }) }),
-      getOption: () => ({ series: [{ zoom: 2, center: [40, 50] }] }),                // the user zoomed and moved
-    })
+    Object.assign(chart, { getOption: () => ({ series: [{ zoom: 2, center: [40, 50] }] }) })   // the user zoomed and moved
     const before = chart.option
+    const places = seriesData().map((n) => [n.x, n.y])
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset the view' }))
     const series = chart.option!.series[0]
     expect(chart.option).not.toBe(before)
     expect(series.zoom).toBeUndefined()
     expect(series.center).toBeUndefined()
-    expect(series.data.map((n: { x: number; y: number }) => [n.x, n.y])).toEqual(spots)
+    expect(seriesData().map((n) => [n.x, n.y])).toEqual(places)
   })
 
-  it('with many links a click draws the selected node\'s pills and keeps the zoom and the place', async () => {
-    fakeFetch(manyLinks())
-    renderAt('/graph', <GraphPage />)
-    const chart = await drawAurora()
-    expect(chart.option!.series[0].edgeLabel.show).toBe(false)                      // 16 links: no pill on each
-    Object.assign(chart, { getOption: () => ({ series: [{ zoom: 1.5, center: [10, 20] }] }) })
-    const before = chart.option!.series[0].data.map((n: { x: number; y: number }) => [n.x, n.y])
-
-    handler('click')({ dataType: 'node', data: { id: 'product:103' } })
-    await waitFor(() => expect(chart.option!.series[0].links.filter((l: any) => l.label?.show).map((l: any) => l.target)).toEqual(['product:103']))
-    const series = chart.option!.series[0]
-    expect(series.zoom).toBe(1.5)                                                    // the view stays as the user left it
-    expect(series.center).toEqual([10, 20])
-    expect(series.data.map((n: { x: number; y: number }) => [n.x, n.y])).toEqual(before)
-  })
-
-  it('after a zoom the option is built again only when cards were left out or the graph got smaller', async () => {
+  it('a click marks the card and keeps the zoom and the place', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
-    const before = chart.option
-    let zoom = 1.6
-    Object.assign(chart, { getOption: () => ({ series: [{ zoom }] }) })
+    Object.assign(chart, { getOption: () => ({ series: [{ zoom: 1.5, center: [10, 20] }] }) })
+    const before = seriesData().map((n) => [n.x, n.y])
 
-    handler('graphroam')({})                                                        // zoomed in, every card shown: nothing to do
-    await new Promise((done) => setTimeout(done, 260))
-    expect(chart.option).toBe(before)
+    click(PRIYA.id)
+    await waitFor(() => expect(cardOf(PRIYA.id)).toContain('stroke-width="2"'))
+    const series = chart.option!.series[0]
+    expect(series.zoom).toBe(1.5)                                                    // the view stays as the user left it
+    expect(series.center).toEqual([10, 20])
+    expect(seriesData().map((n) => [n.x, n.y])).toEqual(before)
+  })
 
-    zoom = 0.5                                                                      // zoomed out: cards may lie on each other
-    handler('graphroam')({})
-    await waitFor(() => expect(chart.option).not.toBe(before))
-    expect(chart.option!.series[0].zoom).toBe(0.5)
+  it('the box grows with the tree (up to a limit); "+N more" opens a band here and "Show fewer" folds it', async () => {
+    const pumps = Array.from({ length: 20 }, (_, i) => node('product', String(100 + i), `Pump ${i}`, 1000 * (i + 1)))
+    fakeFetch(replies({ [AURORA_URL]: { body: { ...AURORA_REPLY, neighbours: pumps,
+      edges: pumps.map((p) => edge(AURORA.id, p.id, 'BOUGHT', 500 + Number(p.key))), groups: [] } } }))
+    renderAt('/graph', <GraphPage />)
+    await drawAurora()
+    const height = () => Number.parseInt((document.querySelector('.echart') as HTMLElement).style.height, 10)
+    expect(nodeIds()).toHaveLength(1 + BAND_LIMIT)
+    expect(extraIds()).toEqual(['more:product', 'all:product'])
+    const folded = height()
+
+    click('more:product')
+    await waitFor(() => expect(nodeIds()).toHaveLength(21))
+    expect(extraIds()).toEqual(['less:product'])                                    // all 20 there are: no "See all"
+    expect(height()).toBeGreaterThanOrEqual(folded)
+    expect(height()).toBeLessThanOrEqual(1000)
+    expect(screen.getByRole('complementary', { name: 'Node details' })).toHaveTextContent('Aurora Hydraulics') // the panel stays
+
+    click('less:product')
+    await waitFor(() => expect(nodeIds()).toHaveLength(1 + BAND_LIMIT))
+    dblclick('more:product')                                                         // a double-click on it goes nowhere
+    await new Promise((done) => setTimeout(done, 20))
+    expect(screen.getByRole('navigation', { name: 'Path' })).not.toHaveTextContent('more')
   })
 })
 
@@ -647,7 +556,7 @@ describe('GraphPage remembers the graph (04-Nov: "if I move to another page it i
     const fetch = fakeFetch(replies())
     const first = renderAt('/graph', <GraphPage />)
     await drawAurora()
-    handler('dblclick')({ dataType: 'node', data: { id: MOTOR.id } })                 // into the motor
+    dblclick(MOTOR.id)                                                               // into the motor
     await waitFor(() => expect(nodeIds()).toContain('category:Hydraulic motors'))
     const shown = nodeIds()
     const calls = fetch.mock.calls.length
@@ -656,7 +565,7 @@ describe('GraphPage remembers the graph (04-Nov: "if I move to another page it i
     renderAt('/graph', <GraphPage />)                                                // ... and back
 
     await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
-    expect(nodeIds()).toEqual(shown)                                                 // the same dots
+    expect(nodeIds()).toEqual(shown)                                                 // the same cards
     const path = screen.getByRole('navigation', { name: 'Path' })
     expect(within(path).getByRole('button', { name: 'Aurora Hydraulics Private Limited' })).toBeInTheDocument()
     const panel = screen.getByRole('complementary', { name: 'Node details' })
@@ -668,13 +577,15 @@ describe('GraphPage remembers the graph (04-Nov: "if I move to another page it i
     fakeFetch(replies())
     const first = renderAt('/graph', <GraphPage />)
     await drawAurora()
-    expect(JSON.parse(window.sessionStorage.getItem('mi.graphPage.v2')!).trail.map((n: GraphNode) => n.id)).toEqual([AURORA.id])
+    const kept = JSON.parse(window.sessionStorage.getItem('mi.graphPage.v2')!)
+    expect(kept.trail.map((n: GraphNode) => n.id)).toEqual([AURORA.id])
+    expect(kept.totals).toEqual({ product: 105, sales_person: 1, state: 1 })
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
     expect(window.sessionStorage.getItem('mi.graphPage.v2')).toBeNull()
     first.unmount()
     renderAt('/graph', <GraphPage />)
-    expect(screen.getByText('Search for a starting point')).toBeInTheDocument()
+    expect(screen.getByText('Browse the data')).toBeInTheDocument()
   })
 
   it('forgets it when the user signs out, so the next person never sees it', async () => {
@@ -691,61 +602,79 @@ describe('GraphPage remembers the graph (04-Nov: "if I move to another page it i
   })
 })
 
-describe('GraphPage goes into a node and back (04-Nov: "double-click opens it, a click on the main one goes back")', () => {
+describe('GraphPage goes into a card and back (09-Dec: "double-click the top card to go back")', () => {
   const AURORA_ONLY = ['customer:3680', 'product:45', 'sales_person:4', 'state:Tamil Nadu']
-  const MOTOR_ONLY = ['product:45', 'customer:3680', 'category:Hydraulic motors', 'document:product_catalogue.pdf#2']
+  const MOTOR_ONLY = ['product:45', 'category:Hydraulic motors', 'customer:3680', 'document:product_catalogue.pdf#2']
 
   async function intoMotor() {
-    handler('dblclick')({ dataType: 'node', data: { id: MOTOR.id } })
+    dblclick(MOTOR.id)
     await waitFor(() => expect(nodeIds()).toEqual(MOTOR_ONLY))
   }
 
-  it('shows only the start in the path, with no Back, before going anywhere', async () => {
+  it('shows Browse and the start in the path, with no Back, before going anywhere', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     const path = screen.getByRole('navigation', { name: 'Path' })
     expect(within(path).getByText('Aurora Hydraulics Private Limited')).toHaveAttribute('aria-current', 'step')
-    expect(within(path).getAllByRole('button').map((b) => b.textContent)).toEqual(['3D view', '⛶ Full screen', 'Hide details »'])
-    expect(within(path).getByText('Double-click a dot to go into it')).toBeInTheDocument()
+    expect(within(path).getAllByRole('button').map((b) => b.textContent)).toEqual(['Browse', '3D view', '⛶ Full screen', 'Hide details »'])
+    expect(within(path).getByText('Double-click a card to go inside')).toBeInTheDocument()
   })
 
-  it('a click on the node in the middle goes back, without asking the server again', async () => {
+  it('a double-click on the top card goes back, without asking the server again', async () => {
     const fetch = fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     await intoMotor()
     const calls = fetch.mock.calls.length
 
-    handler('click')({ dataType: 'node', data: { id: MOTOR.id } })                 // the motor is in the middle
+    click(MOTOR.id)                                                                 // the double-click's clicks ...
+    click(MOTOR.id)
+    dblclick(MOTOR.id)                                                              // ... and the double-click: back
     await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-    expect(lastChart().option!.series[0].data.find((n: { id: string }) => n.id === AURORA.id).itemStyle).toBeDefined()
+    expect(seriesData()[0].id).toBe(AURORA.id)                                       // Aurora at the top again
     const panel = screen.getByRole('complementary', { name: 'Node details' })
     expect(within(panel).getByText('INR 2,90,88,275.00')).toBeInTheDocument()     // Aurora in the panel again
     expect(screen.queryByRole('button', { name: '↩ Back' })).not.toBeInTheDocument()
     expect(fetch.mock.calls.length).toBe(calls)                                     // nothing asked again
   })
 
-  it('the rest of a double-click on the middle node does not go back in again', async () => {
+  it('a single click on the top card shows its details and does not go back', async () => {
+    fakeFetch(replies())
+    renderAt('/graph', <GraphPage />)
+    await drawAurora()
+    await intoMotor()
+    click(AURORA.id)                                                                // another card first
+    const panel = screen.getByRole('complementary', { name: 'Node details' })
+    expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
+
+    click(MOTOR.id)                                                                 // the top card: its details
+    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
+    await new Promise((done) => setTimeout(done, 20))
+    expect(nodeIds()).toEqual(MOTOR_ONLY)                                           // still in the motor
+    expect(within(panel).getByRole('button', { name: 'At the top' })).toBeDisabled()
+  })
+
+  it('the rest of a double-click that went back does not go back again or in again', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     await intoMotor()
 
-    handler('click')({ dataType: 'node', data: { id: MOTOR.id } })                 // 1st click: back to Aurora
+    dblclick(MOTOR.id)                                                              // back to Aurora
     await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-    handler('dblclick')({ dataType: 'node', data: { id: MOTOR.id } })              // the same double-click: ignored
+    dblclick(MOTOR.id)                                                              // a stray 2nd double-click: ignored
     await new Promise((done) => setTimeout(done, 20))
     expect(nodeIds()).toEqual(AURORA_ONLY)
   })
 
-  it('a click on a node that is not in the middle only shows its details', async () => {
+  it('a click on a card that is not the top one only shows its details', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     await intoMotor()
 
-    handler('click')({ dataType: 'node', data: { id: AURORA.id } })
+    click(AURORA.id)
     const panel = screen.getByRole('complementary', { name: 'Node details' })
     expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
     expect(nodeIds()).toEqual(MOTOR_ONLY)                                           // still in the motor
@@ -1155,9 +1084,10 @@ describe('GraphPage search counts and "Show more" (05-Nov: "why only 10-12 custo
   })
 })
 
-describe('GraphPage zooms only on the dots (05-Nov: "if I scroll in any empty space it zooms out")', () => {
-  // ECharts' own layout on the fake chart: the 4 dots of Aurora between (100,100) and (300,200) on the screen.
-  // `view` stands in for the zoom and pan (convertToPixel follows it, as in ECharts).
+
+describe('GraphPage zooms only on the cards (05-Nov: "if I scroll in any empty space it zooms out")', () => {
+  // ECharts' own layout on the fake chart: the 4 cards' middles between (100,100) and (300,200) on the screen.
+  // `view` stands in for the zoom and pan (convertToPixel follows it, as in ECharts). Near = 110 px (half a card).
   const SPOTS: [number, number][] = [[100, 100], [300, 200], [200, 150], [150, 180]]
   function fakeLayout(chart: ReturnType<typeof lastChart>, view = { scale: 1, dx: 0, dy: 0 }) {
     const ids = nodeIds()
@@ -1185,7 +1115,7 @@ describe('GraphPage zooms only on the dots (05-Nov: "if I scroll in any empty sp
     }
   }
 
-  it('a wheel on the dots (or just around them) zooms; on the empty space the page scrolls', async () => {
+  it('a wheel on the cards (or just around them) zooms; on the empty space the page scrolls', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
@@ -1193,44 +1123,181 @@ describe('GraphPage zooms only on the dots (05-Nov: "if I scroll in any empty sp
     const view = fakeLayout(chart)
     const wheel = wheelOn()
 
-    expect(wheel(200, 150)).toEqual({ zooms: true, prevented: false })            // among the dots
-    expect(wheel(335, 235).zooms).toBe(true)                                        // within 40 px of the last dot
+    expect(wheel(200, 150)).toEqual({ zooms: true, prevented: false })            // among the cards
+    expect(wheel(400, 300).zooms).toBe(true)                                        // within 110 px of the last middle
     expect(wheel(600, 500)).toEqual({ zooms: false, prevented: false })            // empty space: the page scrolls
-    expect(wheel(100, 30).zooms).toBe(false)                                       // 70 px above the dots
+    expect(wheel(100, -20).zooms).toBe(false)                                      // 120 px above the cards
 
-    Object.assign(view, { scale: 2, dx: 0, dy: 0 })                                // zoomed in: the dots grew
+    Object.assign(view, { scale: 2, dx: 0, dy: 0 })                                // zoomed in: the cards grew
     expect(wheel(600, 400).zooms).toBe(true)
     Object.assign(view, { scale: 0.5, dx: -50, dy: 0 })                            // zoomed out and moved left
-    expect(wheel(200, 150).zooms).toBe(false)
+    expect(wheel(260, 150).zooms).toBe(false)
     expect(wheel(50, 70).zooms).toBe(true)
   })
 
-  it('in full screen too the wheel zooms only on the dots (05-Nov: "even in full screen not on empty space")', async () => {
+  it('in full screen too the wheel zooms only on the cards (05-Nov: "even in full screen not on empty space")', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     fakeLayout(await drawAurora())
 
     fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
     expect(wheelOn()(600, 500).zooms).toBe(false)                                  // empty space: no zoom
-    expect(wheelOn()(200, 150).zooms).toBe(true)                                   // on the dots: zoom
+    expect(wheelOn()(200, 150).zooms).toBe(true)                                   // on the cards: zoom
     fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
     expect(wheelOn()(600, 500).zooms).toBe(false)
   })
 
-  it('Fit draws the graph again where the dots are, at normal zoom, keeping the selected node', async () => {
+  it('Fit draws the whole tree again at normal zoom, keeping the selected card marked', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
-    fakeLayout(chart)
+    Object.assign(chart, { getOption: () => ({ series: [{ zoom: 3, center: [1, 2] }] }) })
     const before = chart.option
-    chart.dispatchAction.mockClear()
 
     fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
     const series = chart.option!.series[0]
-    expect(chart.option).not.toBe(before)                                         // a new option: zoom 1, in the middle
+    expect(chart.option).not.toBe(before)                                         // a new option: zoom 1, framed
     expect(series.zoom).toBeUndefined()
     expect(series.center).toBeUndefined()
-    expect(series.data.map((n: { x: number; y: number }) => [n.x, n.y])).toEqual(SPOTS) // the dots keep their place
-    expect(chart.dispatchAction).toHaveBeenCalledWith({ type: 'select', seriesIndex: 0, dataIndex: 0 }) // Aurora again
+    expect(cardOf(AURORA.id)).toContain(`stroke="${TYPE_COLOURS.customer}" stroke-width="2"`)
+  })
+})
+
+describe('GraphPage Browse (09-Dec: "people don\'t remember names")', () => {
+  const customer = (i: number) => ({ id: `customer:${100 + i}`, type: 'customer', label: `Customer ${String(i).padStart(2, '0')}`,
+    sub: 'Tamil Nadu', sales: 1000000 - i, sales_text: `INR ${10 - i / 10} L`, invoices: 30 - (i % 30) })
+  const page = (from: number, count: number, total = 30, extra = {}) => ({ body: { type: 'customer', name: 'Customers', total,
+    offset: from, limit: 24, parent: null, period: PERIOD, items: Array.from({ length: count }, (_, i) => customer(from + i)), ...extra } })
+  const LIST = '/api/graph/browse?type=customer&limit=24'
+  const browseReplies = (extra = {}) => replies({
+    [LIST]: page(0, 24),
+    '/api/graph/browse?type=customer&offset=24&limit=24': page(24, 6),
+    '/api/graph/browse?type=customer&q=Customer+0&limit=24': page(0, 2, 2),
+    '/api/graph/node?type=customer&id=105&limit=25': { body: { ...AURORA_REPLY, node: node('customer', '105', 'Customer 05', 999995) } },
+    ...extra,
+  })
+  const start = () => screen.getByRole('region', { name: 'Browse' })
+  const list = () => screen.getByRole('region', { name: 'Browse customers' })
+
+  it('the start page: one big card per list with how many and their net sales; a click opens that list', async () => {
+    const fetch = fakeFetch(browseReplies())
+    renderAt('/graph', <GraphPage />)
+    const cards = await within(start()).findAllByRole('button', { name: /with sales/ })
+    expect(cards.map((card) => card.textContent)).toEqual([
+      'Customers4,982 with salesINR 328 Cr', 'Products1,290 with salesINR 327 Cr', 'Categories41 with salesINR 327 Cr',
+      'Sales people18 with salesINR 328 Cr', 'States / countries33 with salesINR 328 Cr', 'Sale types3 with salesINR 328 Cr'])
+    expect(cards[0]).toHaveStyle({ borderLeftColor: TYPE_COLOURS.customer })
+
+    fireEvent.click(cards[0])
+    expect(await within(list()).findByText('Customer 00')).toBeInTheDocument()
+    expect(within(list()).getByText('Showing 24 of 30 · the biggest by net sales first · All data up to today')).toBeInTheDocument()
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(LIST)
+  })
+
+  it('a list: cards biggest first with their place, sales and invoices; the filter asks again with q; Show more adds the next 24', async () => {
+    const fetch = fakeFetch(browseReplies())
+    renderAt('/graph', <GraphPage />)
+    fireEvent.click(await within(start()).findByRole('button', { name: /^Customers/ }))
+    const first = await within(list()).findByRole('button', { name: /Customer 00/ })
+    expect(first).toHaveTextContent('Customer 00Tamil NaduINR 10 L30 invoices')
+    expect(within(list()).getAllByRole('button', { name: /^Customer \d/ })).toHaveLength(24)
+
+    fireEvent.click(within(list()).getByRole('button', { name: 'Show more' }))
+    expect(await within(list()).findByText('Customer 29')).toBeInTheDocument()
+    expect(within(list()).getAllByRole('button', { name: /^Customer \d/ })).toHaveLength(30)
+    expect(within(list()).queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()   // all 30 shown
+    expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/graph/browse?type=customer&offset=24&limit=24')
+
+    fireEvent.change(within(list()).getByRole('searchbox', { name: 'Filter customers' }), { target: { value: 'Customer 0' } })
+    await waitFor(() => expect(within(list()).getAllByRole('button', { name: /^Customer \d/ })).toHaveLength(2))
+    expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/graph/browse?type=customer&q=Customer+0&limit=24')
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes('q=Customer+')).length).toBe(1)  // once, after the last key
+  })
+
+  it('a card opens its tree; the path starts "Browse › Customers"; Browse brings the start page back, and the graph', async () => {
+    fakeFetch(browseReplies())
+    renderAt('/graph', <GraphPage />)
+    fireEvent.click(await within(start()).findByRole('button', { name: /^Customers/ }))
+    fireEvent.click(await within(list()).findByRole('button', { name: /Customer 05/ }))
+
+    await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
+    expect(nodeIds()[0]).toBe('customer:105')
+    const path = screen.getByRole('navigation', { name: 'Path' })
+    expect(within(path).getByRole('list').textContent).toBe('BrowseCustomersCustomer 05')
+
+    fireEvent.click(within(path).getByRole('button', { name: 'Customers' }))         // the list again
+    expect(await within(list()).findByText('Customer 00')).toBeInTheDocument()
+    fireEvent.click(within(list()).getByRole('button', { name: 'Browse' }))           // the start page
+    expect(start()).toBeInTheDocument()
+    fireEvent.click(within(start()).getByRole('button', { name: /Back to Customer 05/ }))
+    expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()     // the graph as it was left
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Browse$/ })[0])           // the button by Reset
+    expect(start()).toBeInTheDocument()
+  })
+
+  it('the lists follow the FY filter', async () => {
+    const fetch = fakeFetch(browseReplies({
+      '/api/graph/types?fy=2526': { body: { ...TYPES, period: PERIOD_2526 } },
+      '/api/graph/browse?type=customer&fy=2526&limit=24': page(0, 3, 3, { period: PERIOD_2526 }),
+    }))
+    renderAt('/graph', <GraphPage />)
+    await within(start()).findByRole('button', { name: /^Customers/ })
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2526' } })
+    await waitFor(() => expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/graph/types?fy=2526'))
+    expect(await within(start()).findByText(/FY 2025-26/)).toBeInTheDocument()
+
+    fireEvent.click(within(start()).getByRole('button', { name: /^Customers/ }))
+    expect(await within(list()).findByText('Showing 3 of 3 · the biggest by net sales first · FY 2025-26')).toBeInTheDocument()
+  })
+
+  it('"See all" on the graph and in the panel opens the list within the top node; "All products" drops it', async () => {
+    const PRODUCTS_OF = '/api/graph/browse?type=product&parent=customer%3A3680&limit=24'
+    const fetch = fakeFetch(browseReplies({
+      [PRODUCTS_OF]: { body: { type: 'product', name: 'Products', total: 105, offset: 0, limit: 24, period: PERIOD,
+        parent: { id: AURORA.id, type: 'customer', label: AURORA.label },
+        items: [{ id: 'product:45', type: 'product', label: 'Hydraulic motor HM-346-1B', sub: 'FG00045 · Hydraulic motors',
+          sales: 1250000, sales_text: 'INR 12.5 L', invoices: 3 }] } },
+      '/api/graph/browse?type=product&limit=24': { body: { type: 'product', name: 'Products', total: 0, offset: 0, limit: 24,
+        period: PERIOD, parent: null, items: [] } },
+    }))
+    renderAt('/graph', <GraphPage />)
+    await drawAurora()
+    expect(extraIds()).toEqual(['all:product'])                                     // 1 of 105 drawn: See all
+
+    click('all:product')
+    const products = await screen.findByRole('region', { name: 'Browse products' })
+    expect(await within(products).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
+    expect(within(products).getByRole('heading')).toHaveTextContent('Products of Aurora Hydraulics Private Limited')
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(PRODUCTS_OF)
+
+    fireEvent.click(within(products).getByRole('button', { name: /Back to Aurora/ }))
+    const panel = screen.getByRole('complementary', { name: 'Node details' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'See all 105 products' }))   // the panel's link group
+    expect(await within(screen.getByRole('region', { name: 'Browse products' })).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /See all 1 sales/ })).not.toBeInTheDocument()    // not a list Browse has
+
+    fireEvent.click(screen.getByRole('button', { name: 'All products' }))           // without the parent
+    expect(await screen.findByText('No products with sales in this period.')).toBeInTheDocument()
+
+    // picking a product of the list: its tree, the path "Browse › Products of Aurora … › motor"
+    fireEvent.click(screen.getByRole('button', { name: /Back to Aurora/ }))
+    await waitFor(() => expect(extraIds()).toEqual(['all:product']))               // the graph drawn again
+    click('all:product')
+    fireEvent.click(await within(await screen.findByRole('region', { name: 'Browse products' })).findByRole('button', { name: /Hydraulic motor/ }))
+    await waitFor(() => expect(nodeIds()[0]).toBe('product:45'))
+    expect(within(screen.getByRole('navigation', { name: 'Path' })).getByRole('button', { name: 'Products of Aurora Hydraulics Private Limited' }))
+      .toBeInTheDocument()
+  })
+
+  it('says clearly when a list cannot be read, with Try again', async () => {
+    const fetch = fakeFetch(browseReplies({
+      '/api/graph/types': { status: 503, body: { detail: 'The SS Manufacturing data (MySQL) cannot be read right now - please try again in a minute.' } },
+    }))
+    renderAt('/graph', <GraphPage />)
+    expect(await within(start()).findByRole('alert')).toHaveTextContent('cannot be read right now')
+    fireEvent.click(within(start()).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === '/api/graph/types')).toHaveLength(2))
+    expect(callsTo(fetch, '/api/graph/types', 'GET')).toHaveLength(2)
   })
 })

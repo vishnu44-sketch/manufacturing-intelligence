@@ -18,11 +18,8 @@ export interface ChatSummary {
   updated_text: string // '03 Nov, 10:15 AM' (the chat menu: "last one ...")
   group?: string // Today / Yesterday / Previous 7 days / Older (only in the list)
   questions?: number // only in the list
-  mode?: AskMode // 'ml': a chat of the ML Insights page (opens there, not on the Assistant); '' a normal chat
+  // 09-Dec: no "mode" any more - every chat (also an old ML Insights chat) opens on the Assistant
 }
-
-/** How a new chat asks: 'ml' = from the ML Insights page (forecasts and the other ML results); '' = the Assistant. */
-export type AskMode = 'ml' | ''
 
 /** One AI model an administrator can choose for a question (GET /api/models, staff only). "auto" = the server
  *  picks (the main model first, the others when it is busy or its daily limit is reached). */
@@ -53,7 +50,8 @@ export interface Source {
 
 // 'general' = a question not about the company ("what is GST?"): the AI answers it itself - no SQL, rows or Excel
 // 'memory' = only old "Remember that ..." answers (the user memory was removed 19-Nov; nothing new gets it)
-// 'to_ml' = an ML question asked in the Assistant (23-Nov): the card says to ask it in ML Insights - no SQL or rows
+// 'to_ml' = an ML question asked in the Assistant (23-Nov): no SQL or rows. 09-Dec: no new answer gets it (the
+// Assistant answers ML questions itself); old saved ones show with an "Ask again here" button
 export type Status = 'ok' | 'docs' | 'nodata' | 'refused' | 'error' | 'memory' | 'general' | 'to_ml'
 
 // one saved question as the answer card shows it
@@ -194,20 +192,16 @@ export interface HistoryLine {
   backup: boolean
   ask_again: string
   excel_url: string
-  mode?: AskMode // 18-Nov: 'ml' = asked in an ML Insights chat; '' = an Assistant chat or no chat
 }
 
-/** History's switch: the Assistant's chats / questions, those of ML Insights, or both. */
-export type HistoryMode = 'assistant' | 'ml' | 'all'
-
+// 09-Dec: History has one list of all the questions (no Assistant / ML Insights switch, no ?mode=, no counts)
 export interface HistoryPage {
-  questions: HistoryLine[] // only those of the asked ?mode= (count / pages too)
+  questions: HistoryLine[]
   page: number
   pages: number
   count: number
   has_previous: boolean
   has_next: boolean
-  counts?: Record<HistoryMode, number> // 18-Nov: the user's questions of each mode (for the switch)
   usage: Usage
 }
 
@@ -465,6 +459,42 @@ export interface GraphExplainReply {
   cached: boolean // the server's kept reply (no tokens used this time)
   node: string // the node id it is about
   period: string // e.g. 'FY 2026-27 so far'
+}
+
+// 09-Dec: the Browse start page (GET /api/graph/types): one big card per list
+export interface GraphTypeCount {
+  type: GraphNodeType
+  name: string // 'Customers'
+  count: number // how many have sales in the period
+  sales: number | null
+  sales_text: string // 'INR 32.8 Cr'
+}
+
+export interface GraphTypesReply {
+  period: GraphPeriod
+  types: GraphTypeCount[]
+}
+
+// one page of a Browse list (GET /api/graph/browse), the biggest by net sales first
+export interface GraphBrowseItem {
+  id: string // 'customer:16'
+  type: GraphNodeType
+  label: string
+  sub: string // the place, the product code and category, '12 products' ...
+  sales: number | null
+  sales_text: string // 'INR 32.8 L'
+  invoices: number | null
+}
+
+export interface GraphBrowseReply {
+  type: GraphNodeType
+  name: string // 'Customers'
+  total: number // how many there are in all (with q and parent)
+  offset: number
+  limit: number
+  parent: { id: string; type: GraphNodeType; label: string } | null
+  period: GraphPeriod
+  items: GraphBrowseItem[]
 }
 
 export interface GraphSimilarReply {

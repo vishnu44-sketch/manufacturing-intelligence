@@ -4,20 +4,20 @@
 // "Stock running out") the raw-material reorder plan; the calm note
 // before the models have run, the
 // red box when the call fails, the menu item, the tab title and the top bar's "New chat". 18-Nov: the cards moved here
-// from ML Insights; a card's "Ask about this" opens ML Insights and asks its question there in a new ML chat
-// (/insights?new=1&ask=<question>). ECharts and fetch are fakes.
+// from ML Insights. 09-Dec: a card's "Ask about this" opens the Assistant and asks its question there once, in a new
+// chat (/new?ask=<question>) - the ML Insights chat page is gone. ECharts and fetch are fakes.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { forecastOption, forecastSeries, segmentsOption } from '../charts/insightsOption'
 import { readColours } from '../charts/chartOption'
-import { askInMlPath, parseRoute } from '../router'
+import { askPath, parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
-import { fakeFetch } from '../test/fakeFetch'
+import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
-import type { InsightsData } from '../types'
+import type { Card as AnswerData, ChatSummary, InsightsData } from '../types'
 import MlDashboard, {
-  ASK, crore, crossSellBacktestText, dayText, daySpan, inr, monthSpan, mostUrgent, reorderModelText, runText,
+  ASK, ML_QUESTIONS, crore, crossSellBacktestText, dayText, daySpan, inr, monthSpan, mostUrgent, reorderModelText, runText,
 } from './MlDashboard'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -318,7 +318,7 @@ describe('MlDashboard', () => {
     expect(pie.tooltip.formatter({ dataIndex: 0, color: '#000000' })).toContain('INR 41.2 Cr')
   })
 
-  it('each card has an "Ask about this" button with its question; a click opens ML Insights to ask it in a new ML chat', async () => {
+  it('each card has an "Ask about this" button with its question; a click opens the Assistant to ask it once (09-Dec)', async () => {
     const fetch = await openPage()
     await screen.findByRole('region', { name: 'Sales forecast' })
     const buttons = results().getAllByRole('button', { name: /^Ask about this/ })
@@ -330,12 +330,13 @@ describe('MlDashboard', () => {
       segments: 'What customer groups do we have?',
       pairs: 'What should we suggest to customers who buy FG00006?', stock: 'Which raw materials should we reorder first?',
     })
-    expect(askInMlPath(ASK.risk)).toBe('/insights?new=1&ask=Which%20customers%20might%20stop%20buying%3F')
+    expect(ML_QUESTIONS).toEqual([ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock])
+    expect(askPath(ASK.risk)).toBe('/new?ask=Which%20customers%20might%20stop%20buying%3F')
 
     fireEvent.click(card('Customers at risk').getByRole('button', { name: 'Ask about this: Which customers might stop buying?' }))
-    expect(where()).toBe('/insights?new=1&ask=Which%20customers%20might%20stop%20buying%3F')
+    expect(where()).toBe('/new?ask=Which%20customers%20might%20stop%20buying%3F')
     expect(parseRoute(window.location.pathname, window.location.search))
-      .toEqual({ kind: 'insights', chat: null, fresh: true, ask: ASK.risk })
+      .toEqual({ kind: 'new', q: '', ask: ASK.risk })
     // nothing is asked on this page itself
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/insights'])
   })
@@ -444,7 +445,7 @@ describe('MlDashboard', () => {
 })
 
 describe('ML Dashboard in the app', () => {
-  it('is in the menu (Intelligence, after ML Insights) for a normal user, lit on its page, with its titles', async () => {
+  it('is in the menu (Intelligence, after the Knowledge graph) for a normal user, lit on its page, with its titles', async () => {
     expect(parseRoute('/ml-dashboard')).toEqual({ kind: 'mldashboard' })
     expect(parseRoute('/ml-dashboard/')).toEqual({ kind: 'mldashboard' })
     fakeFetch({ '/api/me': { body: ASHA }, '/api/insights': { body: FULL } })
@@ -454,26 +455,66 @@ describe('ML Dashboard in the app', () => {
     expect(link).toHaveAttribute('href', '/ml-dashboard')
     expect(link).toHaveAttribute('aria-current', 'page')
     const group = screen.getByRole('group', { name: 'Intelligence' })
-    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Knowledge graph', 'ML Insights', 'ML Dashboard'])
-    expect(within(group).getByRole('link', { name: 'ML Insights' })).not.toHaveAttribute('aria-current')
+    // 09-Dec: no "ML Insights" any more - its chat is the Assistant's
+    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Knowledge graph', 'ML Dashboard'])
+    expect(screen.queryByRole('link', { name: 'ML Insights' })).not.toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('ML Dashboard · SS Manufacturing'))
     expect(screen.getByRole('heading', { level: 1, name: 'ML Dashboard' })).toBeInTheDocument()
     expect(await screen.findByRole('region', { name: REORDER })).toBeInTheDocument()
-    // no ML chat on this page
-    expect(screen.queryByLabelText('Your question about forecasts and insights')).not.toBeInTheDocument()
+    // no question box on this page
+    expect(screen.queryByLabelText('Your question')).not.toBeInTheDocument()
   })
 
-  it("the top bar's New chat here starts a new ML chat on ML Insights", async () => {
-    fakeFetch({ '/api/me': { body: ASHA }, '/api/insights': { body: FULL } })
+  it("the top bar's New chat here starts a new Assistant chat (09-Dec)", async () => {
+    fakeFetch({ '/api/me': { body: ASHA }, '/api/insights': { body: FULL }, '/api/chats': { body: { chats: [], removed: [] } } })
     window.history.pushState(null, '', '/ml-dashboard')
     render(<App />)
     await screen.findByRole('region', { name: REORDER }, { timeout: 4000 })
     const newChat = within(screen.getByRole('banner')).getByRole('link', { name: 'New chat' })
-    expect(newChat).toHaveAttribute('href', '/insights?new=1')
+    expect(newChat).toHaveAttribute('href', '/new')
     fireEvent.click(newChat)
-    expect(where()).toBe('/insights?new=1')
-    expect(await screen.findByLabelText('Your question about forecasts and insights')).toHaveValue('')
-    expect(screen.getByRole('heading', { level: 1, name: 'ML Insights' })).toBeInTheDocument()
+    expect(where()).toBe('/new')
+    expect(await screen.findByRole('heading', { name: 'What would you like to know?' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Your question')).toHaveValue('')
+  })
+
+  it('"Ask about this" asks the card\'s question once, in a new Assistant chat; Back and a reload do not ask again (09-Dec)', async () => {
+    const chat: ChatSummary = { id: 40, title: ASK.risk, archived: false, created_at: '', created_text: '09 Dec 2026 10:00 AM',
+                                updated_at: '', updated_text: '09 Dec, 10:00 AM', group: 'Today', questions: 1 }
+    const answer: AnswerData = {
+      id: 90, text: ASK.risk, status: 'ok', answer: '12 customers are at high risk of stopping.', understood_as: '',
+      backup_model: '', token_notice: '', time_steps: [], sql: '', sources: [], secs: 3, tries: 1, row_count: null,
+      has_rows: false, rows_url: '', excel_url: '', created_at: '', created_text: '09 Dec 2026 10:00 AM', edited: false,
+    }
+    const stream = () => {
+      const lines = [{ type: 'step', label: 'Ask again with the ML results' }, { type: 'done', chat, card: answer }]
+        .map((event) => `${JSON.stringify(event)}\n`).join('')
+      const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(lines)); c.close() } })
+      return { body, headers: { 'Content-Type': 'application/x-ndjson' } }
+    }
+    const fetch = fakeFetch({
+      '/api/me': { body: ASHA }, '/api/insights': { body: FULL }, '/api/chats': { body: { chats: [], removed: [] } },
+      '/api/ask/stream': stream, '/api/chats/40': { body: { chat, total: 1, earlier: 0, cards: [answer] } },
+    })
+    window.history.pushState(null, '', '/ml-dashboard')
+    const app = render(<App />)
+    await screen.findByRole('region', { name: REORDER }, { timeout: 4000 })
+    fireEvent.click(card('Customers at risk').getByRole('button', { name: `Ask about this: ${ASK.risk}` }))
+
+    expect(await screen.findByText('12 customers are at high risk of stopping.')).toBeInTheDocument()
+    await waitFor(() => expect(where()).toBe('/c/40'))
+    // asked once, as an Assistant question: no "mode"
+    expect(callsTo(fetch, '/api/ask/stream')).toEqual([{ question: ASK.risk, chat_id: null }])
+
+    // Back: the empty new-chat screen (its address lost ?ask=), nothing asked again
+    window.history.back()
+    await waitFor(() => expect(where()).toBe('/new'))
+    expect(await screen.findByRole('heading', { name: 'What would you like to know?' })).toBeInTheDocument()
+    // a reload of that address: nothing asked again either
+    app.unmount()
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'What would you like to know?' }, { timeout: 4000 })).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/ask/stream')).toHaveLength(1)
   })
 })
 

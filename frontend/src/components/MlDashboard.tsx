@@ -1,9 +1,10 @@
 // ML Dashboard (/ml-dashboard, every user): what the 5 machine-learning models found in the sales data. The models
 // run on the server (run_ml, after each data load) and save their results; the cards only read them (one read-only
-// call, /api/insights, no AI call). 18-Nov: the cards moved here from ML Insights, which keeps only the ML chat.
+// call, /api/insights, no AI call). 18-Nov: the cards moved here from ML Insights, which kept only the ML chat
+// (until 09-Dec: that chat is the Assistant's now).
 // At the top: which data the estimates are made from and when they ran; then the cards, each with a small
-// "Ask about this" button - it opens ML Insights and asks the card's question there as a new ML chat
-// (/insights?new=1&ask=<question>):
+// "Ask about this" button - it opens the Assistant and asks the card's question there once, in a new chat
+// (/new?ask=<question>; 09-Dec: the ML Insights chat page is gone, the Assistant answers the ML questions):
 // 1. Sales forecast - the last 12 sales months and the next 6 (a dashed line over a soft low-high band), the first 3
 //    forecast numbers in INR Cr with their range, the model's error on the last 6 months, and (24-Nov) the top-10
 //    products by forecast units and the top-10 customers by forecast INR (tables that open on a click);
@@ -32,23 +33,27 @@ import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
 import { readColours, shortValue } from '../charts/chartOption'
 import useThemeName from '../charts/useThemeName'
-import { askInMlPath, useRouter } from '../router'
+import { askPath, useRouter } from '../router'
 import type {
   CrossSellLookup, InsightsCrossSell, InsightsData, InsightsForecast, InsightsReorder, InsightsReorderItem, InsightsRiskCustomer, InsightsSegment,
 } from '../types'
 
 const InsightsChart = lazy(() => import('../charts/InsightsChart'))
 
-// the questions of the cards' "Ask about this" buttons - also the ready questions under the ML Insights box
+// the questions of the cards' "Ask about this" buttons - also the ML questions on the Assistant's start screen
+// (ML_QUESTIONS, AskStart.tsx; 09-Dec)
 export const ASK = {
   forecast: 'What will our sales be in the next 6 months?',
   risk: 'Which customers might stop buying?',
   segments: 'What customer groups do we have?',
-  // 25-Nov: the cross-sell question (the key stays 'pairs': ML Insights lists it under its box)
+  // 25-Nov: the cross-sell question (the key stays 'pairs', as it was)
   pairs: 'What should we suggest to customers who buy FG00006?',
-  // 25-Nov: the reorder plan's question (the key stays 'stock': ML Insights lists it under its box)
+  // 25-Nov: the reorder plan's question (the key stays 'stock', as it was)
   stock: 'Which raw materials should we reorder first?',
 }
+
+/** 09-Dec: the 5 cards' questions in the cards' order - the ML questions on the Assistant's start screen. */
+export const ML_QUESTIONS = [ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock]
 
 // the small type styles the page repeats
 const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
@@ -117,11 +122,11 @@ const PRIORITY_MEANING: Record<string, string> = {
 
 // ------------------------------------------------------------------------------------------------ small parts
 
-/** The small button of a card: opens ML Insights and asks its question there, as a new ML chat. */
+/** The small button of a card: opens the Assistant and asks its question there once, in a new chat (09-Dec). */
 function AskLink({ question }: { question: string }) {
   const { navigate } = useRouter()
   return (
-    <button type="button" onClick={() => navigate(askInMlPath(question))} title={`Ask: ${question}`} data-ask=""
+    <button type="button" onClick={() => navigate(askPath(question))} title={`Ask: ${question}`} data-ask=""
       className="group inline-flex flex-none cursor-pointer items-center gap-1 rounded-md text-[12px] font-medium text-primary outline-none hover:text-primary-hover hover:underline focus-visible:ring-3 focus-visible:ring-ring/40">
       Ask about this<span className="sr-only">: {question}</span>
       <ArrowRight aria-hidden="true" className="size-3.5 transition-transform group-hover:translate-x-0.5" />

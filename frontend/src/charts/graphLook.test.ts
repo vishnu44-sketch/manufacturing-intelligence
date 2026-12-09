@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { TYPE_ORDER } from '../components/graphData'
 import type { GraphNode } from '../types'
-import { ICON_BOX, LINK_WORDS, TYPE_ICONS, cutName, factLine, linkWords } from './graphLook'
+import { ICON_BOX, LINK_WORDS, TYPE_ICONS, cutName, factLine, invoiceWords, linkFact, linkWords } from './graphLook'
 
 const node = (extra: Partial<GraphNode> = {}): GraphNode =>
   ({ id: 'customer:1', type: 'customer', type_name: 'Customer', key: '1', label: 'Aurora', sub: '', amount: null, amount_text: '', ...extra })
@@ -65,6 +65,14 @@ describe('factLine', () => {
     expect(factLine(node({ amount: 5000, sub: 'Chennai' }))).toBe('INR 5 K')    // the amount comes first
   })
 
+  it('adds the invoices when the node has them (09-Dec: "INR 32.8 L · 120 invoices")', () => {
+    expect(factLine(node({ amount: 3280000, invoices: 120, invoices_text: '120' }))).toBe('INR 32.8 L · 120 invoices')
+    expect(factLine(node({ amount: 900, invoices: 1 }))).toBe('INR 900 · 1 invoice')
+    expect(factLine(node({ amount: 900, invoices: 0 }))).toBe('INR 900')
+    expect(invoiceWords(1250, '1,250')).toBe('1,250 invoices')
+    expect(invoiceWords(undefined)).toBe('')
+  })
+
   it('without an amount: what a similar customer shares, else the second line, else a page\'s first words', () => {
     expect(factLine(node({ shared_products: 40, score_text: '38%' }))).toBe('40 shared · 38%')
     expect(factLine(node({ amount: 0, shared_products: 3 }))).toBe('3 shared')
@@ -86,5 +94,17 @@ describe('cutName', () => {
     expect(cutName('abcdefghijklmnopqrstuvwxyz')).toBe('abcdefghijklmnopqrstuvwxyz')   // exactly 26: as it is
     expect(cutName('  two   spaces  ')).toBe('two spaces')
     expect(cutName('')).toBe('')
+  })
+})
+
+describe('linkFact (09-Dec: a card of the tree shows the numbers of its link to the top card)', () => {
+  const edge = (extra = {}) => ({ id: 'e', source: 'customer:1', target: 'product:2', type: 'BOUGHT', ...extra })
+  it('the link\'s amount and invoices first; else what a similar customer shares; else the node\'s own line', () => {
+    expect(linkFact(node({ amount: 9000000 }), edge({ amount: 1250000, invoices: 3, invoices_text: '3' }))).toBe('INR 12.5 L · 3 invoices')
+    expect(linkFact(node({ amount: 9000000 }), edge())).toBe('INR 90 L')                     // no amount on the link
+    expect(linkFact(node({ amount: 900 }), edge({ type: 'BUYS_LIKE', shared_products: 40, score_text: '38%' }))).toBe('40 shared · 38%')
+    expect(linkFact(node({ type: 'document', sub: 'product_catalogue.pdf' }), edge({ type: 'COVERED_BY', mentions: 8 })))
+      .toBe('product_catalogue.pdf · 8 mentions')
+    expect(linkFact(node({ amount: 5000 }))).toBe('INR 5 K')
   })
 })

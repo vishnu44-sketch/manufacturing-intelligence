@@ -46,7 +46,8 @@ class LcRequest:
     chain: str                                   # 'sql' | 'rewrite' | 'answer' | 'route' | 'docs' | 'general'
     values: dict
     retries: list = field(default_factory=list)
-    # an ML Insights SQL request: the backup model's own documents, count, schema and smallest_schema
+    # an SQL request with the ML help (an old ML Insights chat, 09-Dec also the Assistant's ML question asked again):
+    # the backup model's own documents, count, schema and smallest_schema
     # (graph.pick_schema; for_backup swaps them in); the backup's answer request: {"smallest": a function giving its
     # smallest values} (agent.explain). {} = any other request
     backup: dict = field(default_factory=dict)
@@ -74,7 +75,8 @@ def for_backup(request, smallest=False):
     Only the SQL request is that big: the backup gets the closest BACKUP_SQL_NOTES notes pieces and only the last
     earlier try; smallest=True (after Groq still said too large) keeps one piece and leaves out the chat's earlier
     questions too. Other requests are given back as they are (the answer call already sends the backup fewer rows).
-    18-Nov (question 124): an ML Insights request (request.backup) gets its own cut instead - one ML note and only
+    18-Nov (question 124): a request with the ML help (request.backup) gets its own cut instead - one ML note and only
+
     the ml_ tables the question picks (agent.backup_ml_hits / backup_ml_schema); smallest: the picked tables only.
     18-Nov: an answer request may bring its smallest values too (request.backup["smallest"], a function - agent.explain:
     fewer rows and only the app's facts); smallest=True sends those."""

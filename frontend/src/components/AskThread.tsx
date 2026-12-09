@@ -1,4 +1,4 @@
-// The parts of a conversation that the Assistant (AskPage) and ML Insights (InsightsPage) share:
+// The parts of a conversation of the Assistant (AskPage; 17-Nov to 09-Dec ML Insights used them too):
 // - useAsk: asks a question with the streamed answer (/api/ask/stream; the plain /api/ask when the stream
 //   cannot be used) and keeps what is shown while it runs - the question being asked, the steps so far and
 //   the answer's text as it grows, or the message when it failed;
@@ -9,6 +9,8 @@
 // - useFollow / JumpButton / AutoScrollSwitch (23-Nov): the thread follows the answer while it is written (like
 //   ChatGPT), stops when the user scrolls up, "Jump to latest" brings it back; the "Auto-scroll" switch in the box.
 // The finished answer is AnswerCard (AnswerCard.tsx). Colours are Tailwind token classes only (light and dark theme).
+// 09-Dec: a live step is the server's own label, shown as it comes - a new one (e.g. when the server asks an ML
+// question again with the ML results) needs nothing here.
 import { type KeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowDownToLine, ArrowUp, Check, ChevronDown, Copy, Cpu, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
@@ -16,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { copyText } from '../lib/clipboard'
 import { AuthError, StreamUnavailable, api, problemText } from '../api'
 import { Link } from '../router'
-import type { AskMode, AskResponse, Card, ChatSummary, Me, ModelOption } from '../types'
+import type { AskResponse, Card, Me, ModelOption } from '../types'
 import { Button } from './ui/button'
 import { Card as Box } from './ui/card'
 import { Dots } from './ui/dots'
@@ -261,12 +263,6 @@ export function PendingQuestion({ text, live, itemRef }:
   )
 }
 
-/** The chats of one page, newest first as the list comes: "ml" the ML Insights chats, '' the Assistant's own
- *  (every other). /ask opens the first of the Assistant's, /insights the first of the ML ones. */
-export function chatsOf(chats: ChatSummary[], mode: AskMode): ChatSummary[] {
-  return chats.filter((chat) => (chat.mode === 'ml') === (mode === 'ml'))
-}
-
 // ------------------------------------------------------------------------ the model choice (administrators)
 
 /** Where the administrator's last model choice is kept in this browser. */
@@ -406,7 +402,7 @@ function keepAutoScroll(on: boolean) {
 }
 
 /** What scrolls the thread: its nearest parent with a scroll bar of its own (the Assistant's conversation on a
- *  computer), or null for the page itself (the Assistant on a phone, ML Insights). Asked again each time: the
+ *  computer), or null for the page itself (the Assistant on a phone). Asked again each time: the
  *  layout changes with the window's width. */
 export function scrollParent(el: HTMLElement | null): HTMLElement | null {
   for (let up = el?.parentElement ?? null; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
@@ -622,11 +618,11 @@ export function AutoScrollSwitch({ on, onChange, big = false }: { on: boolean; o
 
 // ------------------------------------------------------------------------------------------- asking
 
-/** Asking with the streamed answer. `mode` "ml" asks as an ML Insights chat (it matters for a new chat only:
- *  the server keeps an existing chat's own mode). `staff`: an administrator, who can choose the model
+/** Asking with the streamed answer (09-Dec: no "mode" - the Assistant answers ML questions too; the server keeps
+ *  an existing chat's own mode). `staff`: an administrator, who can choose the model
  *  (`choice`, for the QuestionBox; it goes with every question asked here). run() shows the question as
  *  pending until the answer (or the problem) is there; askLive() is the call that streams. */
-export function useAsk(mode?: AskMode, staff = false) {
+export function useAsk(staff = false) {
   const choice = useModelChoice(staff)
   const [pending, setPending] = useState<string | null>(null)
   const [live, setLive] = useState<Live | null>(null) // the streamed progress of the pending question
@@ -649,11 +645,11 @@ export function useAsk(mode?: AskMode, staff = false) {
           // the app's answer check sends the answer back once: the first text goes, the steps show the rewrite
           setLive((old) => old && { ...old, text: '' })
         }
-      }, mode, choice.model)
+      }, choice.model)
     } catch (failure) {
       if (!(failure instanceof StreamUnavailable)) throw failure
       setLive({ steps: [], text: '', model }) // "Thinking…" (and a slow model's hint) while the plain call runs
-      return api.ask(text, target, mode, choice.model)
+      return api.ask(text, target, choice.model)
     }
   }
 
