@@ -2,7 +2,7 @@
 // carries the CSRF token (Django's cookie) in the X-CSRFToken header. A 401 means "not signed in":
 // the app then shows its Login page. A 403 on a staff page means "no access".
 import type {
-  AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ChatSummary, DataTables, DocumentsData, EditResponse,
+  AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ForecastCategories, ChatSummary, DataTables, DocumentsData, EditResponse,
   GraphBrowseReply, GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, GraphTypesReply, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
   StreamEvent, SystemData,
 } from './types'
@@ -264,6 +264,8 @@ export const api = {
   insights: () => request<InsightsData>('GET', '/api/insights'),
   // 25-Nov: the top 5 cross-sell suggestions of one product code (read-only, no AI call)
   crossSell: (code: string) => request<CrossSellLookup>('GET', `/api/insights${query({ cross_sell: code })}`),
+  // 09-Dec: the top product categories of each forecast month (the hover lines of a forecast chart)
+  forecastCategories: () => request<ForecastCategories>('GET', '/api/insights?forecast_categories=1'),
   // the Knowledge graph (read-only, no AI call)
   // page: the next hits of the same search ("Show more": offset = the hits shown already, limit 1..10, at most 50)
   graphSearch: (q: string, types = '', page: { offset?: number; limit?: number } = {}) =>

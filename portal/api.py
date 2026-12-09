@@ -17,6 +17,7 @@ import datetime
 import functools
 import json
 import logging
+import re
 
 from django import forms
 from django.contrib.auth import authenticate, get_user_model, login, logout, update_session_auth_hash
@@ -155,12 +156,25 @@ def _card(saved, token_notice=""):
         # 19-Nov: the columns the AI named to draw ({"value", "label", "series"}; agent.chart_columns_line) - the page
         # uses them when the rows have them; {} = the page picks the columns itself
         "chart_columns": _chart_columns(saved) if has_rows else {},
+        # 09-Dec: an answer from the company forecast (ml_sales_forecast, level 'TOTAL'): its chart gets the breakdown
+        # buttons (by category / product / customer), a click on a month and the top categories on hover
+        "forecast": has_rows and is_company_forecast(saved.sql),
         "rows_url": reverse("api_rows", args=[saved.pk]) if has_rows else "",
         "excel_url": reverse("api_excel", args=[saved.pk]) if has_rows else "",
         "created_at": timezone.localtime(saved.created_at).isoformat(),
         "created_text": _when(saved.created_at),
         "edited": saved.chat_order is not None,
     }
+
+
+# 09-Dec: the SQL of a company-forecast answer: it reads ml_sales_forecast and filters level 'TOTAL'
+_FORECAST_TABLE = re.compile(r"\bml_sales_forecast\b", re.I)
+_TOTAL_LEVEL = re.compile(r"\blevel\s*(=|IN\s*\()\s*'TOTAL'", re.I)
+
+
+def is_company_forecast(sql):
+    """True when an answer's SQL reads the company forecast (ml_sales_forecast WHERE level = 'TOTAL')."""
+    return bool(sql) and bool(_FORECAST_TABLE.search(sql)) and bool(_TOTAL_LEVEL.search(sql))
 
 
 def _chart_columns(saved):
@@ -1164,10 +1178,13 @@ def insights_page(request):
     forecast, customers at risk, customer groups, cross-sell suggestions and the raw-material reorder plan. Read-only
     from the ml_* tables of ss_gold, no AI call. Before the first ML run: ready false with empty parts - never
     a 500. 25-Nov: ?cross_sell=FG00006 gives only that product's top 5 cross-sell suggestions
-    (insights.cross_sell_lookup; 400 for a value that cannot be a product code)."""
+    (insights.cross_sell_lookup; 400 for a value that cannot be a product code). 09-Dec: ?forecast_categories=1 gives
+    the top product categories of each forecast month (insights.forecast_categories)."""
     if "cross_sell" in request.GET:
         status, reply = insights.cross_sell_lookup(request.GET.get("cross_sell", ""))
         return JsonResponse(reply, status=status)
+    if "forecast_categories" in request.GET:  # 09-Dec: the hover lines of a forecast chart in the Assistant
+        return JsonResponse(insights.forecast_categories())
     return JsonResponse(insights.build())
 
 

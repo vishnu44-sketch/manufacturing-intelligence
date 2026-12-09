@@ -185,6 +185,18 @@ export default function AskPage({ me }: { me: Me }) {
     run(text, () => askLive(text, target), target, text)
   }
 
+  /** 09-Dec: a follow-up from an answer's button (a forecast's "By category", a click on a month): asked at once in
+   *  this chat; while another question runs it waits in the box instead. */
+  function followUp(text: string) {
+    if (pending) {
+      setQuestion(text)
+      box.current?.focus()
+      return
+    }
+    const target = chatId ?? single?.chat?.id ?? null
+    run(text, () => askLive(text, target), target, '')
+  }
+
   // History's "Ask again": asks at once in a new chat (once, also after Back)
   useEffect(() => {
     if (route.kind !== 'new' || !isAskAgain(state) || againDone.current === state) return
@@ -386,7 +398,8 @@ export default function AskPage({ me }: { me: Me }) {
                 return (
                   <div className="chat-item" id={`q-${card.id}`} key={card.id} ref={last ? newest : undefined}>
                     <QuestionBubble card={card} me={me} editable={!pending} onEdit={edit} />
-                    <AnswerCard card={withNotice(card)} autoRows={last || card.id === justAsked} staff={me.is_staff} />
+                    <AnswerCard card={withNotice(card)} autoRows={last || card.id === justAsked} staff={me.is_staff}
+                      onFollowUp={followUp} />
                   </div>
                 )
               })}

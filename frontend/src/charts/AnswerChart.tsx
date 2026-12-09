@@ -30,10 +30,13 @@ export interface AnswerChartProps {
   kind?: ChartKind | null // the kind the question asked for ("as a treemap"); null = pickChart's best kind
   upright?: boolean // a column chart was asked for: bars stand upright even with long names
   columns?: ChartColumns | null // the value / label / series columns the AI named (used when the rows have them)
+  // 09-Dec (a company-forecast answer): more tooltip lines for a label, and a click on a point of a time chart
+  tipExtra?: (label: string) => string
+  onPointClick?: (label: string) => void
 }
 
 export default function AnswerChart(props: AnswerChartProps) {
-  const { headers, rows, onShowTable, kind = null, upright = false, columns = null } = props
+  const { headers, rows, onShowTable, kind = null, upright = false, columns = null, tipExtra, onPointClick } = props
   const parts = useMemo(() => splitSeries(headers, rows, kind, upright, columns), [headers, rows, kind, upright, columns])
   if (!parts) return <OneChart {...props} />
   // one chart per series (or per group of series that belong together); the Chart / Table switch on the first one
@@ -41,14 +44,15 @@ export default function AnswerChart(props: AnswerChartProps) {
     <div className="flex min-w-0 flex-col gap-3" role="group" aria-label={`${parts.length} charts, one per series`}>
       {parts.map((part, i) => (
         <OneChart key={part.name} headers={headers} rows={part.rows} title={part.name} kind={part.kind}
-          upright={upright} columns={part.columns} onShowTable={i === 0 ? onShowTable : undefined} />
+          upright={upright} columns={part.columns} onShowTable={i === 0 ? onShowTable : undefined}
+          tipExtra={tipExtra} onPointClick={onPointClick} />
       ))}
     </div>
   )
 }
 
 function OneChart({ headers, rows, title = '', onShowTable, kind = null, upright = false,
-  columns = null }: AnswerChartProps) {
+  columns = null, tipExtra, onPointClick }: AnswerChartProps) {
   const [hide, setHide] = useState<boolean | null>(null) // the catch-all group: null = hidden when it is over 70%
   const pick = useMemo(() => pickChart(headers, rows, kind, hide, upright, columns),
     [headers, rows, kind, hide, upright, columns])
@@ -56,7 +60,8 @@ function OneChart({ headers, rows, title = '', onShowTable, kind = null, upright
   const colours = useMemo(() => readColours(theme), [theme])
   const [width, setWidth] = useState(0)
   const narrow = width > 0 && width < NARROW
-  const built = useMemo(() => (pick ? buildOption(pick, colours, narrow, width) : null), [pick, colours, narrow, width])
+  const built = useMemo(() => (pick ? buildOption(pick, colours, narrow, width, undefined, tipExtra) : null),
+    [pick, colours, narrow, width, tipExtra])
   const chart = useRef<EChartsType | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -65,6 +70,13 @@ function OneChart({ headers, rows, title = '', onShowTable, kind = null, upright
 
   if (!pick || !built) return null
   const catchAll = pick.catchAll
+  // 09-Dec: a click on a point of a time chart (a forecast month) asks about that label; the treemap keeps its own
+  const pointClick = onPointClick && pick.time
+    ? (params: unknown) => {
+      const name = (params as { name?: unknown }).name
+      if (typeof name === 'string' && name) onPointClick(name)
+    }
+    : undefined
 
   const save = () => {
     if (!chart.current) return
@@ -117,7 +129,7 @@ function OneChart({ headers, rows, title = '', onShowTable, kind = null, upright
       )}
       <div className="w-full min-w-0" role="img" aria-label={describe(pick)}>
         <EChart option={built.option} height={built.height} onReady={(made) => { chart.current = made }} onWidth={setWidth}
-          onClick={built.onClick} />
+          onClick={built.onClick ?? pointClick} />
       </div>
       {pick.note && <div className={note}>Showing the {pick.note} rows - all of them are in the table.</div>}
       {pick.seriesNote && <div className={note}>Showing the {pick.seriesNote} - all of them are in the table.</div>}

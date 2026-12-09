@@ -27,6 +27,8 @@ empty parts - never a 500. A part that cannot be read stays empty and "error" sa
 warehouse.schema() (cached per process, so it would not see tables made after the site started).
 
 cross_sell_lookup(code) (/api/insights?cross_sell=FG00006): the top 5 suggestions of one product code.
+forecast_categories() (/api/insights?forecast_categories=1, 09-Dec): per forecast month the top product categories
+(the hover lines of a forecast chart in the Assistant).
 """
 import datetime
 import decimal
@@ -324,4 +326,49 @@ def build():
         except Exception:   # a bug or a surprise in one part: logged, the page still shows the rest
             log.exception("Insights: the part %s failed", key)
             reply["error"] = PART_FAILED
+    return reply
+
+
+# 09-Dec: the hover lines of a forecast chart in the Assistant (/api/insights?forecast_categories=1): per forecast
+# sales month the top product categories (SUM of the level 'PRODUCT' rows by dim_products.product_category - the
+# client category, business rule 'Groups of the forecast') and the 'Not classified' amount, so the tooltip of the
+# company forecast shows where the money comes from. The same split the AI gives for "split it by category".
+# One small grouped query (6 months x 8 groups), read-only, no AI call.
+TOP_CATEGORIES = 3   # categories named per month in the tooltip
+NOT_CLASSIFIED = "Not classified"
+FORECAST_CATEGORIES_SQL = (
+    "SELECT f.sales_month, MIN(f.period_start) AS period_start, "
+    "COALESCE(p.product_category, 'Not classified') AS category, SUM(f.forecast_inr) AS forecast_inr "
+    "FROM ml_sales_forecast f JOIN dim_products p ON p.product_id = f.product_id "
+    "WHERE f.level = 'PRODUCT' GROUP BY f.sales_month, category ORDER BY period_start, forecast_inr DESC")
+CATEGORIES_FAILED = "The forecast by category can't be read right now."
+
+
+def forecast_categories():
+    """{"months": [{"sales_month": "Nov 2026", "top": [{"category", "forecast_inr"}, ...up to 3 real categories],
+    "not_classified": INR, "products_inr": INR of all PRODUCT rows}], "error": None} - months in order; [] before
+    the first ML run (no ml_sales_forecast); error = a text when MySQL cannot be read now (never a 500)."""
+    reply = {"months": [], "error": None}
+    try:
+        if "ml_sales_forecast" not in _ml_tables():
+            return reply
+        rows = _rows(FORECAST_CATEGORIES_SQL)
+    except (warehouse.WarehouseUnavailable, warehouse.QueryError) as exc:
+        log.warning("Insights: the forecast by category could not be read: %s", exc)
+        reply["error"] = CATEGORIES_FAILED
+        return reply
+    months = {}
+    for row in rows:  # in month order, biggest category first
+        month = months.setdefault(row["sales_month"], {"sales_month": row["sales_month"], "top": [],
+                                                       "not_classified": 0.0, "products_inr": 0.0})
+        amount = float(row["forecast_inr"] or 0)
+        month["products_inr"] += amount
+        if row["category"] == NOT_CLASSIFIED:
+            month["not_classified"] += amount
+        elif len(month["top"]) < TOP_CATEGORIES:
+            month["top"].append({"category": row["category"], "forecast_inr": amount})
+    for month in months.values():
+        month["products_inr"] = round(month["products_inr"], 2)
+        month["not_classified"] = round(month["not_classified"], 2)
+    reply["months"] = list(months.values())
     return reply
