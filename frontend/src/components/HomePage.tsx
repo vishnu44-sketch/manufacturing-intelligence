@@ -117,7 +117,7 @@ const STATUS: Record<string, [string, 'success' | 'info' | 'secondary' | 'warnin
   nodata: ['No data', 'secondary'],
   refused: ['Refused', 'warning'],
   general: ['General answer', 'info'], // not about the company: the AI's own answer
-  to_ml: ['Ask in ML Insights', 'info'], // an ML question asked in the Assistant (23-Nov)
+  to_ml: ['ML question', 'info'], // an ML question once sent to ML Insights (23-Nov; none since 09-Dec)
   error: ['Failed', 'destructive'],
 }
 

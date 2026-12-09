@@ -3,13 +3,13 @@
 //   /            Home (the first page after signing in)       /history[?page=2]   History
 //   /ask         the latest chat (or the new-chat screen)
 //   /new[?q=..]  the empty new-chat screen (box filled)      /users              Users (staff)
+//   /new?ask=..  09-Dec: a new chat that asks that question once (a card of the ML Dashboard)
 //   /c/<id>      one chat                                     /documents[?...]    Documents (staff)
 //   /q/<id>      one saved answer with its rows              /data               Data (staff)
 //   /login       the sign-in page
 //   /graph       the Knowledge graph (every user)            /sql                SQL (staff)
-//   /insights[?chat=<id>]  ML Insights: the ML question box and its chat (every user); ?chat= opens an ML chat,
-//                          /insights alone the latest ML chat (none yet: the empty box), ?new=1 a new, empty ML chat,
-//                          ?new=1&ask=<question> a new ML chat that asks that question once (a card of the ML Dashboard)
+//   /insights[?chat=<id>]  09-Dec: the old ML Insights page (its chat is now the Assistant's): goes on to the
+//                          Assistant - ?chat=<id> to that chat (/c/<id>), ?new=1 to /new, else /ask
 //   /ml-dashboard          the ML Dashboard: the 5 ML result cards (every user)
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
 //   /system                the System page: the connections, the main tables and how it works (staff)
@@ -22,7 +22,8 @@ import {
 export type Route =
   | { kind: 'home' }
   | { kind: 'latest' }
-  | { kind: 'new'; q: string }
+  // q: ?q=, text for the box; ask: ?ask= (09-Dec), a question to ask at once in a new chat ('' none)
+  | { kind: 'new'; q: string; ask: string }
   | { kind: 'chat'; id: number }
   | { kind: 'question'; id: number }
   | { kind: 'history'; page: number }
@@ -31,8 +32,8 @@ export type Route =
   | { kind: 'data' }
   | { kind: 'sql' }
   | { kind: 'graph' }
-  // fresh: ?new=1, a new ML chat (not the latest one); ask: ?ask=, a question to ask in it at once ('' none)
-  | { kind: 'insights'; chat: number | null; fresh: boolean; ask: string }
+  // 09-Dec: an old ML Insights address - only goes on to the Assistant (oldInsightsPath)
+  | { kind: 'insights'; chat: number | null; fresh: boolean }
   | { kind: 'mldashboard' }
   | { kind: 'audit'; page: number; user: string; action: string; from: string; to: string; q: string }
   | { kind: 'system' }
@@ -45,7 +46,9 @@ export function parseRoute(pathname: string, search = ''): Route {
   rest = rest.replace(/\/+$/, '') || '/'
   if (rest === '/') return { kind: 'home' }
   if (rest === '/ask') return { kind: 'latest' }
-  if (rest === '/new' || rest === '/ask/new') return { kind: 'new', q: params.get('q') ?? '' }
+  if (rest === '/new' || rest === '/ask/new') {
+    return { kind: 'new', q: params.get('q') ?? '', ask: (params.get('ask') ?? '').trim() }
+  }
   const chat = rest.match(/^(?:\/ask)?\/c\/(\d+)$/)
   if (chat) return { kind: 'chat', id: Number(chat[1]) }
   const saved = rest.match(/^(?:\/q|\/ask)\/(\d+)$/)
@@ -60,8 +63,7 @@ export function parseRoute(pathname: string, search = ''): Route {
   if (rest === '/graph') return { kind: 'graph' }
   if (rest === '/insights') {
     const chat = Number(params.get('chat')) || null
-    const fresh = chat === null && params.get('new') === '1'
-    return { kind: 'insights', chat, fresh, ask: fresh ? (params.get('ask') ?? '').trim() : '' }
+    return { kind: 'insights', chat, fresh: chat === null && params.get('new') === '1' }
   }
   if (rest === '/ml-dashboard') return { kind: 'mldashboard' }
   if (rest === '/audit') {
@@ -78,16 +80,15 @@ export function parseRoute(pathname: string, search = ''): Route {
 export const ASK_PATH = '/ask' // the Ask page (the latest chat); "/" is Home
 export const chatPath = (id: number) => `/c/${id}`
 export const questionPath = (id: number) => `/q/${id}`
-/** ML Insights, with one of its ML chats open (or none: the page with an empty question box). */
-export const insightsPath = (chatId: number | null = null) => (chatId ? `/insights?chat=${chatId}` : '/insights')
-/** A new, empty ML chat on ML Insights (the top bar's "New chat" on that page); /insights alone reopens the latest one. */
-export const NEW_ML_CHAT_PATH = '/insights?new=1'
-/** A card's "Ask about this" on the ML Dashboard: ML Insights asks the question once, in a new ML chat. */
-export const askInMlPath = (question: string) => `${NEW_ML_CHAT_PATH}&ask=${encodeURIComponent(question)}`
+/** 09-Dec: the Assistant asks this question once, in a new chat (a card's "Ask about this" on the ML Dashboard, an
+ *  old answer's "Ask again here"); the address then drops ?ask=, so a refresh or Back does not ask it again. */
+export const askPath = (question: string) => `/new?ask=${encodeURIComponent(question)}`
 /** The ML Dashboard: the 5 ML result cards. */
 export const ML_DASHBOARD_PATH = '/ml-dashboard'
-/** Where a chat opens: an ML chat on ML Insights, any other on the Assistant. */
-export const openChatPath = (chat: { id: number; mode?: string }) => (chat.mode === 'ml' ? insightsPath(chat.id) : chatPath(chat.id))
+/** 09-Dec: where an old ML Insights address (/insights[?chat=<id>|?new=1]) goes now - the Assistant: that chat, a
+ *  new chat, or the latest chat. Every chat (also an old ML one) opens on the Assistant. */
+export const oldInsightsPath = (route: { chat: number | null; fresh: boolean }) =>
+  (route.chat ? chatPath(route.chat) : route.fresh ? '/new' : ASK_PATH)
 
 interface Router {
   route: Route

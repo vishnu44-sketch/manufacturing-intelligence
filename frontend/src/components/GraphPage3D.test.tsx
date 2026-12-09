@@ -3,7 +3,7 @@
 // node - full up to 15 around the middle one, short above that, full on hover / select; the first places keep the
 // cards clear of each other, the layout's forces grow with the count; pills on the hovered or selected node's
 // links, thin light lines, the three zoom buttons), a click
-// selects (on the middle node: back), two quick clicks go in, the balls can be dragged, the wheel zooms only near
+// selects (the middle node too: its details), two quick clicks go in (on the middle node: back, 09-Dec), the balls can be dragged, the wheel zooms only near
 // the nodes, Fit (the first picture back: each ball glides to where it was when the layout first settled, the
 // middle one pinned at the centre, nothing laid out again), full screen, Similar customers keeps the nodes in place,
 // the theme (light / dark: the scene's colours change, the balls stay), and leaving 3D takes the library apart. 3d-force-graph is a fake (test/fakeForceGraph.ts): jsdom has no WebGL, so
@@ -67,6 +67,7 @@ const REPLIES = {
   '/api/graph/node?type=customer&id=3680&limit=25': { body: AURORA_REPLY },
   '/api/graph/node?type=product&id=45&limit=25': { body: MOTOR_REPLY },
   '/api/graph/similar?customer_id=3680': { body: SIMILAR },
+  '/api/graph/types': { body: { period: PERIOD, types: [] } },
 }
 const AURORA_ONLY = ['customer:3680', 'product:45', 'sales_person:4', 'state:Tamil Nadu']
 const MOTOR_ONLY = ['product:45', 'customer:3680', 'category:Hydraulic motors', 'document:product_catalogue.pdf#2']
@@ -284,7 +285,7 @@ describe('GraphPage 3D view', () => {
     expect(shown(motor)).toEqual([true, true, true])                            // ... to the motor (disc, card, ring)
   })
 
-  it('every node is a disc with the icon of its type; the middle one is bigger and blue with a soft ring', async () => {
+  it('every node is a disc with the icon of its type; the middle one is bigger, in its own type colour, with a soft ring', async () => {
     fakeFetch(REPLIES)
     renderAt('/graph', <GraphPage />)
     await drawAurora()
@@ -295,7 +296,8 @@ describe('GraphPage 3D view', () => {
       const item = graph.node(id)
       const icon = made.get(id)!.children[0] as Sprite
       expect(icon.userData).toMatchObject({ kind: 'icon', type: item.node.type })
-      expect(icon.userData.colour).toBe(id === AURORA.id ? light.series[0] : TYPE_COLOURS[item.node.type as GraphNode['type']])
+      expect(icon.userData.colour).toBe(TYPE_COLOURS[item.node.type as GraphNode['type']])   // 09-Dec: never the brand blue
+      expect(icon.userData.colour).not.toBe(light.series[0])
       expect(icon.visible).toBe(true)
       expect([icon.scale.x, icon.scale.y]).toEqual([item.r * 2, item.r * 2])    // as big as the node
       expect(icon.material.depthTest).toBe(false)                               // drawn over the links
@@ -639,7 +641,7 @@ describe('GraphPage 3D view', () => {
     for (const old of [icon, label, middle, ring]) expect(aurora.children).not.toContain(old)
     expect(aurora.children.map((child) => child.visible)).toEqual([true, true, true, true])
     expect(aurora.children.map((child) => child.userData.kind)).toEqual(['icon', 'card', 'ring', 'ring'])
-    expect(aurora.children[0].userData.colour).toBe(dark.series[0])             // the middle node: the dark theme's blue
+    expect(aurora.children[0].userData.colour).toBe(TYPE_COLOURS.customer)      // the middle node: its own type colour
     expect(motor.children.map((child) => child.visible)).toEqual([true, true])
     expect((aurora.children[1] as Sprite).userData.text).toBe((label as Sprite).userData.text)
     expect(holder.children).toHaveLength(1)                                     // the pill too
@@ -686,7 +688,7 @@ describe('GraphPage 3D view', () => {
     expect(graphs).toHaveLength(0)
   })
 
-  it('a click selects, two quick clicks go in, a click on the middle node goes back (and its 2nd click is quiet)', async () => {
+  it('a click selects, two quick clicks go in; on the middle node a click shows its details and two go back', async () => {
     fakeFetch(REPLIES)
     renderAt('/graph', <GraphPage />)
     await drawAurora()
@@ -707,10 +709,18 @@ describe('GraphPage 3D view', () => {
     expect(within(path).getByText('Hydraulic motor HM-346-1B')).toHaveAttribute('aria-current', 'step')
 
     clock += 1000
-    graph.click(MOTOR.id)                                                       // a click on the middle node: back
+    graph.click(AURORA.id)                                                      // another node's details first
+    expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
+    clock += 1000
+    graph.click(MOTOR.id)                                                       // one click on the middle node: its details
+    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
+    await new Promise((done) => setTimeout(done, 20))
+    expect(graph.ids()).toEqual(MOTOR_ONLY)                                     // not back
+    clock += 150
+    graph.click(MOTOR.id)                                                       // the 2nd click, 150 ms later: back
     await waitFor(() => expect(graph.ids()).toEqual(AURORA_ONLY))
     clock += 120
-    graph.click(MOTOR.id)                                                       // the rest of that double-click
+    graph.click(MOTOR.id)                                                       // a stray 3rd click: its details only
     await new Promise((done) => setTimeout(done, 20))
     expect(graph.ids()).toEqual(AURORA_ONLY)                                    // not in again
 

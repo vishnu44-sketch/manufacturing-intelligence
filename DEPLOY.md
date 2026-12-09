@@ -192,7 +192,7 @@ write two tables: `ml_cross_sell` and `ml_cross_sell_backtest`; they replace the
 table `ml_product_pairs`. All the ml_* result tables: `ml_sales_forecast`, `ml_customer_risk`, `ml_customer_segments`,
 `ml_cross_sell`, `ml_cross_sell_backtest`, `ml_reorder_plan`, `ml_material_forecast`, `ml_material_models`, plus
 `ml_run_log`. run_ml drops the tables of retired models itself (`RETIRED_TABLES` in
-`ml/db.py`: `ml_stock_runout`, `ml_invoice_alerts`, `ml_product_pairs`), so no manual DROP is needed after pulling this change. The Insights
+`ml/db.py`: `ml_stock_runout`, `ml_invoice_alerts`, `ml_product_pairs`), so no manual DROP is needed after pulling this change. The ML Dashboard
 page (`/api/insights`) and the AI read them as the read-only user. It also writes each model's training data
 as CSV into `ml_inputdata/` (the ML's input files, next to `inputdata/`; not in git; `ml_inputdata/README.md` says what each file is). The models work "as of" the
 newest invoice date (ml_run_log.data_to), not today. One run takes about 3-4 minutes (run 7, 25-Nov: sales forecast 134 s,
@@ -214,7 +214,17 @@ In the office Docker (branch docker-mysql), after the data load, with the loader
 - `--entrypoint python` because the loader service's own entrypoint is `loader/load_gold.py`.
 - The CSV files stay inside that one-off container (removed by `--rm`); the ml_* tables are what matters.
 - The restart only after the FIRST run (when the ml_* tables are new - also the first run that writes the
-  three reorder plan tables and the two cross-sell tables): the AI's list of allowed tables is read once per process. The Insights page reads the tables fresh and needs no restart.
+  three reorder plan tables and the two cross-sell tables): the AI's list of allowed tables is read once per process. The ML Dashboard page reads the tables fresh and needs no restart.
+
+Where the ML questions are asked (09-Dec): in the Assistant, the same chat as every other question - there is no
+separate ML Insights chat any more. The AI's SQL step itself recognises an ML question (it replies
+`ML_QUESTION: <kind>`, no keyword rules); the app then asks the same question again at once with ML help (more
+notes searched, every ml_ table shown, a short ML note) and answers it with SQL, table and chart. Only ML questions
+cost this one extra AI call. Old `/insights` links open the Assistant, old ML Insights chats open there and still get
+ML help, and old answers with the "ask it in ML Insights" status stay in History with an "ask again" button. The
+MCP server answers ML questions the same way. The ML Dashboard page stays; its "Ask about this" buttons ask in the
+Assistant. On the office PC this change needs only the usual update (pull, `docker compose up -d --build`,
+`ingest_docs`); `ml/run_ml.py` need not run again - the ml_* tables stay as they are.
 
 ## 8. Before a demo: test each model
 
@@ -223,7 +233,7 @@ choice, so no other model answers - graded against our own SQL and scored in `ev
 Nothing goes into History. On the laptop (Qdrant running; add `--memory-store` when it is not):
 
     venv\Scripts\python.exe manage.py run_eval quick --model groq-main      (15 questions, the Assistant)
-    venv\Scripts\python.exe manage.py run_eval ml --model groq-main-2       (10 ML Insights questions)
+    venv\Scripts\python.exe manage.py run_eval ml --model groq-main-2       (10 ML questions, asked in the Assistant)
     venv\Scripts\python.exe manage.py run_eval ml --model groq-backup --ids N32 N33   (only these + their chat)
 
 - `--model`: `groq-main` (= `main`, the default), `groq-main-2` (needs `GROQ_API_KEY_2`), `groq-backup`
@@ -234,4 +244,6 @@ Nothing goes into History. On the laptop (Qdrant running; add `--memory-store` w
   key has its own daily tokens, so `groq-main-2` can get its own set on the same day.
 - Read the result lines: FAIL / PARTIAL with the reason (e.g. `missing 53.7`, `says 'you can ask me'`); the
   answers are in `eval_results/<set>_<model>_<date>.json`. A model with FAILs in `ml` should not be the one
-  chosen for an ML Insights demo.
+  chosen for a demo of the ML answers.
+- The golden questions that were asked in ML Insights chats are asked in the Assistant since 09-Dec, so each ML
+  question there also costs the one extra AI call of the ML rerun (section 7).

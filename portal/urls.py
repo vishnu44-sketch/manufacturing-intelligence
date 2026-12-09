@@ -44,6 +44,8 @@ urlpatterns = [
     path("api/graph/node", api.graph_node, name="api_graph_node"),
     path("api/graph/similar", api.graph_similar, name="api_graph_similar"),
     path("api/graph/explain", api.graph_explain_node, name="api_graph_explain"),  # AI sentences on a click (tokens)
+    path("api/graph/types", api.graph_types, name="api_graph_types"),  # 09-Dec: the Browse start page's lists
+    path("api/graph/browse", api.graph_browse, name="api_graph_browse"),  # 09-Dec: one page of a list
     re_path(r"^api(?:/(?P<rest>.*))?$", api.not_found),  # any other API address: JSON 404
     # every other address (not the admin, not a static file) is a page of the React app
     path("", views.react_app, name="react_app"),

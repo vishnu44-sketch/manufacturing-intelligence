@@ -18,9 +18,13 @@
 // as toasts; deleting a chat asks in a dialog first. Colours are Tailwind token classes only (no fixed
 // colours), so the page follows the light and the dark theme.
 // 17-Nov: the conversation parts (bubbles, live steps, streamed answer, question box) and the asking itself
-// (useAsk) moved to AskThread.tsx - ML Insights uses them too. The ML Insights chats (mode "ml") open on
-// that page: /ask skips them, and a /c/<id> of one goes on to /insights?chat=<id>.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// (useAsk) moved to AskThread.tsx.
+// 09-Dec: one chat for everything - the ML Insights chat page is gone and the Assistant answers the ML questions
+// too (forecasts, customers at risk, groups, cross-sell, reorder). Every chat opens here, also an old ML Insights
+// chat (the server keeps its mode, so it still gets the ML help); /ask opens the latest chat of any kind.
+// /new?ask=<question> (a card's "Ask about this" on the ML Dashboard, an old answer's "Ask again here") asks that
+// question once in a new chat; the address drops ?ask= at once, so a refresh or Back does not ask it again.
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ellipsis, Info } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '../lib/clipboard'
@@ -28,11 +32,11 @@ import { copyText } from '../lib/clipboard'
 export { copyText }
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
-import { ASK_PATH, Link, chatPath, insightsPath, openChatPath, useRouter } from '../router'
+import { ASK_PATH, Link, chatPath, useRouter } from '../router'
 import type { AskResponse, Card, ChatDetail, ChatSummary, Me, SavedAnswer } from '../types'
 import AnswerCard from './AnswerCard'
 import AskStart from './AskStart'
-import { Bubble, JumpButton, PendingQuestion, QuestionBox, QuestionBubble, QuestionTime, chatsOf, scrollTo, useAsk, useFollow } from './AskThread'
+import { Bubble, JumpButton, PendingQuestion, QuestionBox, QuestionBubble, QuestionTime, scrollTo, useAsk, useFollow } from './AskThread'
 import { type ChatActions, ChatMenu, deleteQuestion } from './ChatMenu'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './ui/alert-dialog'
 import { Button } from './ui/button'
@@ -62,7 +66,7 @@ export default function AskPage({ me }: { me: Me }) {
   const [single, setSingle] = useState<SavedAnswer | null>(null)
   const [loadError, setLoadError] = useState('')
   // the question being asked, its streamed progress and the message when it failed (AskThread.tsx)
-  const { pending, live, error: askError, run: runAsk, askLive, choice } = useAsk('', me.is_staff)
+  const { pending, live, error: askError, run: runAsk, askLive, choice } = useAsk(me.is_staff)
   const [question, setQuestion] = useState(route.kind === 'new' ? route.q.slice(0, me.max_question_chars) : '')
   const [justAsked, setJustAsked] = useState<number | null>(null)
   const [notices, setNotices] = useState<Record<number, string>>({}) // one-time token notices, by card id
@@ -72,6 +76,7 @@ export default function AskPage({ me }: { me: Me }) {
   const box = useRef<HTMLTextAreaElement>(null)
   const newest = useRef<HTMLDivElement>(null)
   const againDone = useRef<unknown>(null) // the "Ask again" already sent (React's dev mode runs effects twice)
+  const askedFromAddress = useRef<unknown>(null) // the /new?ask= already asked (the same, 09-Dec)
   const chatId = route.kind === 'chat' ? route.id : null
   const questionId = route.kind === 'question' ? route.id : null
 
@@ -93,12 +98,11 @@ export default function AskPage({ me }: { me: Me }) {
   }, [])
   useEffect(() => { refreshChats() }, [refreshChats])
 
-  // the Assistant's own chats: the ML Insights chats (mode "ml") open on that page instead
-  const ownChats = useMemo(() => chats && chatsOf(chats, ''), [chats])
-  // /ask opens the most recently used chat (or the new-chat screen when there is none)
+  // /ask opens the most recently used chat (or the new-chat screen when there is none); 09-Dec: of every kind - an
+  // old ML Insights chat too
   useEffect(() => {
-    if (route.kind === 'latest' && ownChats && ownChats.length) navigate(chatPath(ownChats[0].id), { replace: true })
-  }, [route, ownChats, navigate])
+    if (route.kind === 'latest' && chats && chats.length) navigate(chatPath(chats[0].id), { replace: true })
+  }, [route, chats, navigate])
 
   // /new?q=... (an example link) fills the box
   useEffect(() => {
@@ -115,12 +119,7 @@ export default function AskPage({ me }: { me: Me }) {
     let gone = false
     setLoadError('')
     api.chat(chatId)
-      .then((data) => {
-        if (gone) return
-        // an ML Insights chat opens on its own page (with the ML results under it)
-        if (data.chat.mode === 'ml') navigate(insightsPath(data.chat.id), { replace: true })
-        else setDetail(data)
-      })
+      .then((data) => { if (!gone) setDetail(data) }) // 09-Dec: an old ML Insights chat opens here too
       .catch((error) => {
         if (gone || error instanceof AuthError) return
         setDetail(null)
@@ -194,6 +193,20 @@ export default function AskPage({ me }: { me: Me }) {
     window.history.replaceState(null, '', window.location.pathname) // a refresh does not ask again
     run(text, async () => api.askAgain(id, await choice.current()), null, text) // the chosen model (23-Nov)
   }, [route, state]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 09-Dec: /new?ask=<question> asks it once, streamed, in a new chat. The address becomes /new at once (a refresh
+  // while it runs, or Back later, does not ask again); the answer then opens its chat as any new question does.
+  useEffect(() => {
+    if (route.kind !== 'new' || !route.ask || askedFromAddress.current === route) return
+    askedFromAddress.current = route
+    const text = route.ask.slice(0, me.max_question_chars)
+    navigate('/new', { replace: true })
+    if (pending) { // a question is still running: this one waits in the box
+      setQuestion(text)
+      return
+    }
+    run(text, () => askLive(text, null), null, text)
+  }, [route]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Edit an old question: '' when done, else the message to show under its box. */
   async function edit(card: Card, text: string): Promise<string> {
@@ -276,7 +289,7 @@ export default function AskPage({ me }: { me: Me }) {
 
   const chat = route.kind === 'chat' ? detail?.chat ?? null : null
   const showWelcome = !chat && !single && !loadError && route.kind !== 'question' && route.kind !== 'chat'
-    && (route.kind === 'new' || (route.kind === 'latest' && ownChats !== null && ownChats.length === 0))
+    && (route.kind === 'new' || (route.kind === 'latest' && chats !== null && chats.length === 0))
   // the start screen: a new / empty chat with nothing being asked - the question box is in the middle of the page
   const start = showWelcome && !pending
   const cards = route.kind === 'chat' ? detail?.cards ?? [] : []
@@ -346,7 +359,7 @@ export default function AskPage({ me }: { me: Me }) {
               <div className="saved-note mb-4 text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">
                 <span className="font-semibold text-heading">Saved answer</span>
                 {' · '}
-                {single?.chat && <>From the chat <Link to={openChatPath(single.chat)}>{single.chat.title}</Link> · </>}
+                {single?.chat && <>From the chat <Link to={chatPath(single.chat.id)}>{single.chat.title}</Link> · </>}
                 the rows come from running the saved SQL again (no AI call).
               </div>
             )}

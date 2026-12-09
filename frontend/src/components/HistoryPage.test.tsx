@@ -1,6 +1,7 @@
 // History: the usage box, the own questions with their columns and status, the pager, "Ask again"
 // (it opens the Ask page and asks at once in a new chat) and the Excel link's friendly error.
 // 18-Nov: the switch Assistant (first) | ML Insights | All - the server filters (?mode=), the page shows the counts.
+// 09-Dec: one list of all the questions again (no switch, no ?mode=, no ML badge).
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import App from '../App'
@@ -41,7 +42,7 @@ const PAGE: Page = {
 
 describe('HistoryPage', () => {
   it('shows the usage box, my questions and the pager', async () => {
-    fakeFetch({ '/api/history?mode=assistant': { body: PAGE } })
+    fakeFetch({ '/api/history': { body: PAGE } })
 
     renderAt('/history?tab=questions', <HistoryPage page={1} />)
 
@@ -68,7 +69,7 @@ describe('HistoryPage', () => {
   })
 
   it('says when there are no questions yet', async () => {
-    fakeFetch({ '/api/history?mode=assistant': { body: { ...PAGE, questions: [], pages: 1, count: 0, has_next: false,
+    fakeFetch({ '/api/history': { body: { ...PAGE, questions: [], pages: 1, count: 0, has_next: false,
                                           usage: { ...USAGE, period_start: '', period_end: '' } } } })
 
     renderAt('/history?tab=questions', <HistoryPage page={1} />)
@@ -87,7 +88,7 @@ describe('HistoryPage', () => {
                    updated_at: '', updated_text: '' }
     const fetch = fakeFetch({
       '/api/me': { body: ASHA },
-      '/api/history?mode=assistant': { body: PAGE },
+      '/api/history': { body: PAGE },
       '/api/chats': { body: { chats: [], removed: [] } },
       '/api/questions/5/again': { body: { chat, card } },
     })
@@ -103,7 +104,7 @@ describe('HistoryPage', () => {
 
   it('shows why an Excel file cannot be made', async () => {
     fakeFetch({
-      '/api/history?mode=assistant': { body: PAGE },
+      '/api/history': { body: PAGE },
       '/api/questions/5/excel': { status: 503, body: { detail: 'The Excel file could not be made: MySQL is not running' } },
     })
 
@@ -114,79 +115,54 @@ describe('HistoryPage', () => {
   })
 })
 
-describe('HistoryPage Questions switch: Assistant | ML Insights | All (18-Nov)', () => {
-  const COUNTS = { assistant: 27, ml: 1, all: 28 }
-  const ML_LINE = { ...LINE, id: 8, text: 'Sales forecast for 3 months?', understood_as: '', mode: 'ml' as const }
-  const ASSISTANT = { ...PAGE, counts: COUNTS, questions: PAGE.questions.map((line) => ({ ...line, mode: '' as const })) }
-  const ML = { ...PAGE, counts: COUNTS, questions: [ML_LINE], pages: 1, count: 1, has_next: false }
-  const ALL = { ...ASSISTANT, questions: [ML_LINE, ...ASSISTANT.questions], count: 28 }
-  const BADGE = 'Asked in a chat of ML Insights'
-  const replies = () => ({
-    '/api/history?mode=assistant': { body: ASSISTANT }, '/api/history?mode=ml': { body: ML }, '/api/history': { body: ALL },
-  })
+describe('HistoryPage Questions: one list (09-Dec - no Assistant | ML Insights | All switch)', () => {
+  // the server may still send an old ML Insights question's mode: it is one question among the others now
+  const ML_LINE = { ...LINE, id: 8, text: 'Sales forecast for 3 months?', understood_as: '', ask_again: 'Sales forecast for 3 months?', mode: 'ml' }
+  const TO_ML = { ...LINE, id: 7, text: 'Which customers might stop buying?', understood_as: '', status: 'to_ml' as const,
+                  answer: 'This is a machine-learning question. Please ask it in ML Insights.', rows_count: null, excel_url: '' }
+  const ALL: Page = { ...PAGE, questions: [ML_LINE, TO_ML, ...PAGE.questions], count: 29 }
 
-  it('opens on the Assistant with the counts, and each choice asks the server for its questions', async () => {
-    const fetch = fakeFetch(replies())
+  it('asks the server for all the questions (no ?mode=) and shows them with no switch and no "ML" badge', async () => {
+    window.localStorage.setItem('mi.historyMode', 'ml')                             // an old choice: changes nothing
+    const fetch = fakeFetch({ '/api/history': { body: ALL } })
     renderAt('/history?tab=questions', <HistoryPage page={1} />)
 
-    expect(await screen.findByRole('link', { name: 'and for Sep?' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Which questions to show' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Assistant (27)' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'ML Insights (1)' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: 'All (28)' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByRole('link', { name: 'Sales forecast for 3 months?' })).not.toBeInTheDocument()
-    expect(screen.queryByTitle(BADGE)).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'ML Insights (1)' }))
-    const ml = await screen.findByRole('link', { name: 'Sales forecast for 3 months?' })
-    expect(ml).toHaveAttribute('href', '/q/8')                                    // opens as before
-    expect(screen.getByTitle(BADGE)).toHaveTextContent('ML Insights question')
-    expect(screen.queryByRole('link', { name: 'and for Sep?' })).not.toBeInTheDocument()
-    expect(window.localStorage.getItem('mi.historyMode')).toBe('ml')
-
-    fireEvent.click(screen.getByRole('button', { name: 'All (28)' }))
-    expect(await screen.findByRole('link', { name: 'and for Sep?' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Sales forecast for 3 months?' })).toBeInTheDocument()
-    expect(screen.getAllByTitle(BADGE)).toHaveLength(1)                            // only the ML question has the badge
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/history?mode=assistant', '/api/history?mode=ml', '/api/history'])
+    expect(await screen.findByRole('link', { name: 'Sales forecast for 3 months?' })).toHaveAttribute('href', '/q/8')
+    expect(screen.getByRole('link', { name: 'and for Sep?' })).toBeInTheDocument()
+    expect(screen.getByText('Your own questions, newest first.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Which questions to show' })).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Asked in a chat of ML Insights')).not.toBeInTheDocument()
+    // an old answer that sent an ML question to ML Insights: its chip has no "ML Insights" wording
+    expect(screen.getByText('ML QUESTION')).toHaveClass('chip', 'info')
+    expect(screen.queryByText(/ASK IN ML INSIGHTS/)).not.toBeInTheDocument()
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/history'])
   })
 
-  it('opens on the last choice of this browser (the Chats tab shares it)', async () => {
-    window.localStorage.setItem('mi.historyMode', 'ml')
-    const fetch = fakeFetch(replies())
-    renderAt('/history?tab=questions', <HistoryPage page={1} />)
-
-    expect(await screen.findByRole('link', { name: 'Sales forecast for 3 months?' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'ML Insights (1)' })).toHaveAttribute('aria-pressed', 'true')
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/history?mode=ml'])
-  })
-
-  it('another choice on page 2 goes back to page 1', async () => {
-    fakeFetch({ ...replies(), '/api/history?page=2&mode=assistant': { body: { ...ASSISTANT, page: 2 } } })
+  it('a page of the pager is ?page= alone', async () => {
+    const fetch = fakeFetch({ '/api/history?page=2': { body: { ...ALL, page: 2, has_previous: true, has_next: false } } })
     renderAt('/history?page=2', <HistoryPage page={2} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'ML Insights (1)' }))
-    expect(window.location.pathname + window.location.search).toBe('/history?tab=questions')
+    expect(await screen.findByRole('link', { name: '← Newer' })).toHaveAttribute('href', '/history?page=1')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/history?page=2'])
   })
 
-  it('asks an ML question again as before', async () => {
+  it('asks an old ML Insights question again on the Assistant', async () => {
+    const card = {
+      id: 12, text: 'Sales forecast for 3 months?', status: 'ok', answer: 'About INR 41 Cr in the next 3 months.', understood_as: '',
+      backup_model: '', token_notice: '', time_steps: [], sql: '', sources: [], secs: 1, tries: 1, row_count: 0,
+      has_rows: false, rows_url: '', excel_url: '', created_at: '', created_text: '09 Dec 2026 10:20 AM', edited: false,
+    }
+    const chat = { id: 30, title: 'Sales forecast for 3 months?', archived: false, created_at: '', created_text: '',
+                   updated_at: '', updated_text: '' }
     const fetch = fakeFetch({
-      '/api/me': { body: ASHA }, '/api/history?mode=ml': { body: ML }, '/api/chats': { body: { chats: [], removed: [] } },
+      '/api/me': { body: ASHA }, '/api/history': { body: ALL }, '/api/chats': { body: { chats: [], removed: [] } },
+      '/api/questions/8/again': { body: { chat, card } },
     })
-    window.localStorage.setItem('mi.historyMode', 'ml')
     window.history.pushState(null, '', '/history?tab=questions')
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Ask again' }))
-    await waitFor(() => expect(callsTo(fetch, '/api/questions/8/again')).toHaveLength(1))
-  })
-
-  it('says so when one side has no questions', async () => {
-    fakeFetch({ '/api/history?mode=ml': { body: { ...ML, questions: [], count: 0, counts: { assistant: 3, ml: 0, all: 3 } } } })
-    window.localStorage.setItem('mi.historyMode', 'ml')
-    renderAt('/history?tab=questions', <HistoryPage page={1} />)
-
-    expect(await screen.findByText('No ML Insights questions yet')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Go to ML Insights' })).toHaveAttribute('href', '/insights')
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Ask again' }))[0])
+    expect(await screen.findByText('About INR 41 Cr in the next 3 months.')).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/questions/8/again')).toHaveLength(1)
+    await waitFor(() => expect(window.location.pathname).toBe('/c/30'))             // the Assistant, not ML Insights
   })
 })

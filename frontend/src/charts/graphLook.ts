@@ -1,10 +1,11 @@
 // The look the 2D and the 3D Knowledge graph share (pure: no React, no ECharts, no three.js): the white icon inside
 // each node's circle, the plain words on a link's pill, and the texts of a node's label card (its name, cut when
-// long, and one small fact line under it).
+// long, and one small fact line under it). 09-Dec: the fact line adds the invoices when the node has them
+// ('INR 2.9 Cr · 61 invoices'); linkFact gives a card of the 2D tree the numbers of its link to the top card.
 // The icons are SVG path `d` strings on a 24 x 24 box, drawn as filled shapes (the holes - windows, the pin's eye -
 // are sub-paths that run the other way round, so the usual "nonzero" fill leaves them open). They work as an
 // ECharts symbol ('path://' + d) and on a canvas (new Path2D(d), then fill).
-import type { GraphNode } from '../types'
+import type { GraphEdge, GraphNode } from '../types'
 import { shortIndian } from './pickChart'
 
 export const ICON_BOX = 24 // the icons are drawn on a 24 x 24 box
@@ -53,14 +54,42 @@ export function cutName(name: string, max = 26): string {
   return text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text
 }
 
-/** The small line under a node's name: its net sales short ('INR 6.4 Cr') when it has an amount; else what a
- *  similar customer shares ('40 shared · 38%'), else its second line (the place, the product code, a page's
- *  file), else a document page's first words; '' when the node carries none of these. */
+/** '1 invoice', '61 invoices' ('' for none). */
+export function invoiceWords(count: number | undefined, text?: string): string {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return ''
+  return `${text || count.toLocaleString('en-IN')} invoice${count === 1 ? '' : 's'}`
+}
+
+/** The small line under a node's name: its net sales short ('INR 6.4 Cr', with its invoices when it has them:
+ *  'INR 2.9 Cr · 61 invoices') when it has an amount; else what a similar customer shares ('40 shared · 38%'),
+ *  else its second line (the place, the product code, a page's file), else a document page's first words; ''
+ *  when the node carries none of these. */
 export function factLine(node: GraphNode): string {
-  if (typeof node.amount === 'number' && Number.isFinite(node.amount) && node.amount !== 0) return `INR ${shortIndian(node.amount)}`
+  if (typeof node.amount === 'number' && Number.isFinite(node.amount) && node.amount !== 0) {
+    return [`INR ${shortIndian(node.amount)}`, invoiceWords(node.invoices, node.invoices_text)].filter(Boolean).join(' · ')
+  }
   const shared = [node.shared_products === undefined ? '' : `${node.shared_products} shared`, node.score_text ?? ''].filter(Boolean)
   if (shared.length) return shared.join(' · ')
   if (node.sub) return cutName(node.sub, 30)
   if (node.text) return cutName(node.text, 30)
   return ''
+}
+
+/** The fact line of a card in the 2D tree: the numbers of its link to the top card when the link has an amount
+ *  (what that customer bought of this product: 'INR 12.5 L · 3 invoices'), what a similar customer shares, else
+ *  the node's own fact line. */
+export function linkFact(node: GraphNode, link?: GraphEdge): string {
+  if (link && typeof link.amount === 'number' && Number.isFinite(link.amount) && link.amount !== 0) {
+    return [`INR ${shortIndian(link.amount)}`, invoiceWords(link.invoices, link.invoices_text)].filter(Boolean).join(' · ')
+  }
+  if (link?.type === 'BUYS_LIKE') {
+    const shared = [link.shared_products ?? node.shared_products, link.score_text ?? node.score_text]
+    if (shared[0] !== undefined || shared[1]) {
+      return [shared[0] === undefined ? '' : `${shared[0]} shared`, shared[1] ?? ''].filter(Boolean).join(' · ')
+    }
+  }
+  if (link?.type === 'COVERED_BY' && link.mentions) {
+    return [node.sub ? cutName(node.sub, 22) : '', `${link.mentions} mention${link.mentions === 1 ? '' : 's'}`].filter(Boolean).join(' · ')
+  }
+  return factLine(node)
 }

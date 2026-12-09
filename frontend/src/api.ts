@@ -2,8 +2,8 @@
 // carries the CSRF token (Django's cookie) in the X-CSRFToken header. A 401 means "not signed in":
 // the app then shows its Login page. A 403 on a staff page means "no access".
 import type {
-  AiChartReply, AskMode, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ChatSummary, DataTables, DocumentsData, EditResponse,
-  GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, HistoryMode, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
+  AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ChatSummary, DataTables, DocumentsData, EditResponse,
+  GraphBrowseReply, GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, GraphTypesReply, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
   StreamEvent, SystemData,
 } from './types'
 
@@ -142,13 +142,11 @@ export class StreamUnavailable extends Error {}
 const STREAM_TYPE = 'application/x-ndjson'
 const STREAM_LOST = 'The connection was lost while the answer was being written. It is saved - you can find it in History.'
 
-/** The body of a question: with "mode" only when one is given ('ml' = an ML Insights chat; it matters for a new
- *  chat only - the server keeps an existing chat's own mode), and with "model" only when an administrator
- *  chose one (none or "auto" = the server picks; the server ignores it for other users). */
-export function askBody(question: string, chatId: number | null, mode?: AskMode, model?: string) {
-  const body: { question: string; chat_id: number | null; mode?: AskMode; model?: string } = { question, chat_id: chatId }
-  if (mode) body.mode = mode
-  return { ...body, ...modelPart(model) }
+/** The body of a question, with "model" only when an administrator chose one (none or "auto" = the server picks;
+ *  the server ignores it for other users). 09-Dec: no "mode" any more - the Assistant answers ML questions too
+ *  (the server keeps an existing chat's own mode, so an old ML Insights chat still gets the ML help). */
+export function askBody(question: string, chatId: number | null, model?: string) {
+  return { question, chat_id: chatId, ...modelPart(model) }
 }
 
 /** "model" for a request body: only when an administrator chose one (none or "auto" = the server picks). */
@@ -160,10 +158,10 @@ export function modelPart(model?: string): { model?: string } {
  *  comes, and the promise gives the same reply as api.ask. A refused question (400, 404 ...) and a sign-in
  *  problem fail as api.ask does; StreamUnavailable when no event came back at all. */
 export async function askStream(question: string, chatId: number | null,
-  onEvent: (event: StreamEvent) => void, mode?: AskMode, model?: string): Promise<AskResponse> {
+  onEvent: (event: StreamEvent) => void, model?: string): Promise<AskResponse> {
   let response: Response
   try {
-    response = await send('POST', '/api/ask/stream', askBody(question, chatId, mode, model), STREAM_TYPE)
+    response = await send('POST', '/api/ask/stream', askBody(question, chatId, model), STREAM_TYPE)
   } catch {
     throw new StreamUnavailable('The stream could not be opened.')
   }
@@ -239,8 +237,8 @@ export const api = {
   restoreChat: (id: number) => request<{ chat: ChatSummary }>('POST', `/api/chats/${id}/restore`, {}),
   deleteChat: (id: number) => request<{ deleted: number; message: string }>('POST', `/api/chats/${id}/delete`, {}),
   // questions
-  ask: (question: string, chatId: number | null, mode?: AskMode, model?: string) =>
-    request<AskResponse>('POST', '/api/ask', askBody(question, chatId, mode, model)),
+  ask: (question: string, chatId: number | null, model?: string) =>
+    request<AskResponse>('POST', '/api/ask', askBody(question, chatId, model)),
   askStream,
   // the AI models an administrator can choose for a question (staff only)
   models: () => request<ModelList>('GET', '/api/models'),
@@ -254,9 +252,9 @@ export const api = {
   // a chart the app cannot draw itself (a sankey, a gauge ...), made by the AI from the rows - uses AI tokens
   aiChart: (id: number, kind: string) => request<AiChartReply>('POST', `/api/questions/${id}/chart`, { kind }),
   // the other pages
-  // mode: only the Assistant's questions or only those of ML Insights chats ('all' = both: no ?mode=)
-  history: (page: number, mode: HistoryMode = 'all') =>
-    request<HistoryPage>('GET', `/api/history${query({ page: page > 1 ? page : undefined, mode: mode === 'all' ? undefined : mode })}`),
+  // 09-Dec: all the user's questions in one list (no ?mode= switch any more)
+  history: (page: number) =>
+    request<HistoryPage>('GET', `/api/history${query({ page: page > 1 ? page : undefined })}`),
   documents: (params: { source?: string; find?: string; q?: string }) =>
     request<DocumentsData>('GET', `/api/documents${query(params)}`),
   data: () => request<DataTables>('GET', '/api/data'),
@@ -274,6 +272,12 @@ export const api = {
     request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, fy, limit })}`),
   graphSimilar: (customerId: string, fy: string, limit?: number) =>
     request<GraphSimilarReply>('GET', `/api/graph/similar${query({ customer_id: customerId, fy, limit })}`),
+  // 09-Dec: the Browse start page (the lists, with how many and their net sales) and one page of a list, the
+  // biggest first (q: a part of the name; parent: a node id the list is opened within, e.g. 'category:Gear pumps')
+  graphTypes: (fy: string) => request<GraphTypesReply>('GET', `/api/graph/types${query({ fy })}`),
+  graphBrowse: (params: { type: string; fy?: string; q?: string; parent?: string; offset?: number; limit?: number }) =>
+    request<GraphBrowseReply>('GET', `/api/graph/browse${query({ type: params.type, fy: params.fy, q: params.q,
+      parent: params.parent, offset: params.offset, limit: params.limit })}`),
   // "Explain this": the AI writes a few sentences about one node from the server's facts - uses AI tokens
   graphExplain: (type: string, id: string, fy: string) =>
     request<GraphExplainReply>('POST', '/api/graph/explain', { type, id, fy }),

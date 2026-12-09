@@ -8,7 +8,6 @@ import { fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import AskPage from './AskPage'
 import { AutoScrollSwitch, JumpButton, useFollow } from './AskThread'
-import InsightsPage from './InsightsPage'
 
 const place = { top: 0, height: 1000, view: 400 }
 
@@ -233,16 +232,11 @@ describe('the Auto-scroll switch', () => {
     expect(autoSwitch()).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('is a keyboard-usable switch in the question box of the Assistant and of ML Insights', async () => {
+  it('is a keyboard-usable switch in the question box of the Assistant', async () => {
     fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } } })
-    const assistant = renderAt('/new', <AskPage me={ASHA} />)
+    renderAt('/new', <AskPage me={ASHA} />)
     const inBox = await screen.findByRole('switch', { name: 'Auto-scroll' })
     expect(inBox.closest('[data-question-box]')).not.toBeNull()
     expect(inBox.tagName).toBe('BUTTON') // Space / Enter toggle it
-    assistant.unmount()
-
-    renderAt('/insights?new=1', <InsightsPage me={ASHA} />)
-    const ml = await screen.findByRole('switch', { name: 'Auto-scroll' })
-    expect(ml.closest('#ml-composer')).not.toBeNull()
   })
 })

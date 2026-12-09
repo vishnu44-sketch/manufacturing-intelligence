@@ -150,9 +150,14 @@ class Answer(TypedDict):
 
 def ask(question: str) -> Answer:
     """Answer one question about SS Manufacturing's business data (sales, invoices, credit / debit notes, customers,
-    products, sales orders, stock). Write ONE complete question with its period, e.g. "Which state bought
-    the most from us in FY 2026-27?". Returns the answer in plain English and the rows it is based on."""
-    result = agent.ask(question, service_user(), to_ml_insights=False)  # 23-Nov: no ML Insights page here
+    products, sales orders, stock) and the results of its ML models (sales forecasts, customers who might stop
+    buying, customer groups, cross-sell, the raw-material reorder plan). Write ONE complete question with its period,
+    e.g. "Which state bought the most from us in FY 2026-27?". Returns the answer in plain English and the rows it
+    is based on."""
+    # 09-Dec: asked as in the Assistant - an ML question is asked again with the ML help (until 08-Dec:
+    # to_ml_insights=False, answered without the ML help)
+    result = agent.ask(question, service_user())
+
     rows = caller_rows(result.columns, result.rows)
     return {
         "status": result.status,

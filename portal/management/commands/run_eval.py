@@ -1,7 +1,7 @@
 """Ask the golden questions with ONE model of the chain, grade the answers and keep the score.
 
 python manage.py run_eval quick           the 15 quick questions - after every docs or prompt change
-python manage.py run_eval ml              the 10 ML Insights questions (asked as in an ML Insights chat)
+python manage.py run_eval ml              the 10 ML questions (09-Dec: asked in the Assistant - the ML help)
 python manage.py run_eval full            all questions - once a week; it stops before the token cap and,
                                           run again the same week, goes on where it stopped
 python manage.py run_eval grade FILE      grade a saved run again (no AI)
@@ -189,7 +189,9 @@ class Command(BaseCommand):
                            for c in item.get("context", []) if c in results and results[c]["status"] in ("ok", "nodata")]
                 c0, l0 = len(calls), len(logs)
                 with transaction.atomic():   # nothing of the eval stays in History
-                    # model = the one chosen model (as an admin's choice); mode 'ml' = an ML Insights chat
+                    # model = the one chosen model (as an admin's choice); mode 'ml' = an old ML Insights chat
+                    # (09-Dec: no golden question has it - ML questions are asked in the Assistant)
+
                     result = agent.ask(item["question"], user, context=context,
                                        mode=item.get("mode", ""), model=entry.id)
                     transaction.set_rollback(True)

@@ -201,7 +201,8 @@ describe('AnswerCard', () => {
     expect(screen.queryByText(/General answer/)).not.toBeInTheDocument()
   })
 
-  // 23-Nov: an ML question asked in the Assistant is not answered there (status 'to_ml')
+  // 23-Nov: an ML question asked in the Assistant was not answered there (status 'to_ml'). 09-Dec: no new answer gets
+  // it (the Assistant answers ML questions); an old saved one asks again here
   const TO_ML: Card = {
     ...OK, id: 11, text: 'how many coolant pumps will be sold in next 6 months', status: 'to_ml',
     answer: 'This is a machine-learning question (sales forecast). Please ask it in ML Insights, where the answers come '
@@ -210,44 +211,45 @@ describe('AnswerCard', () => {
     time_steps: [{ label: 'Write the SQL (AI)', secs: 1.1, note: '' }],
   }
 
-  it('shows an ML question of the Assistant with its chip, the plain-words answer and the "Ask in ML Insights" button', () => {
+  it('shows an old ML question of the Assistant with its chip, the saved answer and the "Ask again here" button', () => {
     const fetch = fakeFetch({})
 
     renderAt('/c/3', <AnswerCard card={{ ...TO_ML, has_rows: true, sql: 'SELECT 1' }} autoRows staff />)
 
-    expect(screen.getByText('ASK IN ML INSIGHTS')).toHaveClass('chip', 'info')
-    expect(screen.getByText(/This is a machine-learning question \(sales forecast\)\. Please ask it in ML Insights/))
-      .toBeInTheDocument()
-    const button = screen.getByRole('link', { name: 'Ask in ML Insights' })
-    expect(button).toHaveAttribute('href', '/insights?new=1&ask=how%20many%20coolant%20pumps%20will%20be%20sold%20in%20next%206%20months')
+    expect(screen.getByText('ML QUESTION')).toHaveClass('chip', 'info')
+    expect(screen.queryByText(/ASK IN ML INSIGHTS/)).not.toBeInTheDocument()
+    expect(screen.getByText(/This is a machine-learning question \(sales forecast\)\./)).toBeInTheDocument() // as saved
+    expect(screen.getByText('The Assistant answers forecast and other ML questions now.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Ask in ML Insights' })).not.toBeInTheDocument()
+    const button = screen.getByRole('link', { name: 'Ask again here' })
+    expect(button).toHaveAttribute('href', '/new?ask=how%20many%20coolant%20pumps%20will%20be%20sold%20in%20next%206%20months')
     // no SQL, rows or Excel (even if a card said it had them)
     expect(screen.queryByText('Show SQL')).not.toBeInTheDocument()
     expect(screen.queryByText('Download Excel')).not.toBeInTheDocument()
     expect(screen.queryByText('Show rows')).not.toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
 
-    fireEvent.click(button) // opens ML Insights in the app (no page load): a new ML chat that asks the question
-    expect(window.location.pathname).toBe('/insights')
+    fireEvent.click(button) // the Assistant in the app (no page load): a new chat that asks the question once
+    expect(window.location.pathname).toBe('/new')
     expect(new URLSearchParams(window.location.search).get('ask')).toBe(TO_ML.text)
-    expect(new URLSearchParams(window.location.search).get('new')).toBe('1')
   })
 
-  it('asks the full question of a follow-up in ML Insights', () => {
+  it('asks the full question of a follow-up again', () => {
     fakeFetch({})
 
     renderAt('/c/3', <AnswerCard card={{ ...TO_ML, text: 'and for next quarter?',
       understood_as: 'What will our sales be in the next quarter?' }} />)
 
-    expect(screen.getByRole('link', { name: 'Ask in ML Insights' }))
-      .toHaveAttribute('href', '/insights?new=1&ask=What%20will%20our%20sales%20be%20in%20the%20next%20quarter%3F')
+    expect(screen.getByRole('link', { name: 'Ask again here' }))
+      .toHaveAttribute('href', '/new?ask=What%20will%20our%20sales%20be%20in%20the%20next%20quarter%3F')
   })
 
-  it('shows no "Ask in ML Insights" button on other answers', () => {
+  it('shows no "Ask again here" button on other answers', () => {
     fakeFetch({})
 
     render(<AnswerCard card={GENERAL} />)
 
-    expect(screen.queryByRole('link', { name: 'Ask in ML Insights' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Ask again here' })).not.toBeInTheDocument()
   })
 
   it('shows the backup-model note and the friendly rows error', async () => {

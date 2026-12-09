@@ -22,9 +22,9 @@ Now our code does it and gives the result as a fact line, only for the questions
     a past period or now -> the stock report(s) of that period (dates read from fact_stock_ledger), cumulative_qty <= 0,
     never the ML reorder plan (ml_reorder_plan / ml_material_forecast: the future; lc/graph.py check_sql sends such
     SQL back once: stock_out_problem);
-  - (25-Nov) raw materials running out / to reorder / days of stock left / their use ahead (not in the Assistant, whose
-    ML questions go to ML Insights) -> the ML raw-material reorder plan, counted from its report_date; it has no
-    finished goods;
+  - (25-Nov) raw materials running out / to reorder / days of stock left / their use ahead (only with the ML help: a
+    request with the ML_QUESTION rule lets the AI reply ML_QUESTION, then - 09-Dec - the question is asked again with
+    the ML help) -> the ML raw-material reorder plan, counted from its report_date; it has no finished goods;
   - (23-Nov) a profit / margin of one period (not a profit % between two periods) -> not in ss_gold: NO_DATA when the
     question asks only for that;
   - (23-Nov) active customers -> dim_customers.is_active; items with no sales -> every item of the master;
@@ -361,7 +361,7 @@ def product_line(question):
     return ""
 
 
-def stock_line(question, today=None, report_dates=None, ml_to_insights=False):
+def stock_line(question, today=None, report_dates=None, ml_question_rule=False):
     """The stock-report line for a question about stock held ('' = none). 23-Nov (local model): "how much stock do we
     have of each?" and "how much of FG00542 do we have in stock?" gave the right quantities but never said which stock
     report they are from - one read dim_products.in_stock_qty (the item master export), the other selected no
@@ -381,7 +381,7 @@ def stock_line(question, today=None, report_dates=None, ml_to_insights=False):
                  "DESC LIMIT N (without DISTINCT the ledger's rows give the newest date N times); select each "
                  "report's date as a column (e.g. older_report_date, newer_report_date) so the answer names them.")
     if out:
-        line += " " + stock_out_text(text, today or agent.today(), report_dates, ml_to_insights)
+        line += " " + stock_out_text(text, today or agent.today(), report_dates, ml_question_rule)
     return line
 
 
@@ -471,7 +471,7 @@ def _report_list(dates):
     return "report_date IN (" + ", ".join(f"'{day:%Y-%m-%d}'" for day in dates) + ")"
 
 
-def stock_out_text(question, today, report_dates=None, ml_to_insights=False):
+def stock_out_text(question, today, report_dates=None, ml_question_rule=False):
     """The stock-out instruction: the stock report(s) of the period the question names (from the data: report_dates()
     or stock_report_dates()), cumulative_qty <= 0 of their 'Closing balance' rows, one row per report, never
     the ML reorder plan. Shared by the note (stock_line) and the SQL check's send-back (stock_out_problem)."""
@@ -502,12 +502,12 @@ def stock_out_text(question, today, report_dates=None, ml_to_insights=False):
             "GROUP_CONCAT(CASE WHEN sl.cumulative_qty <= 0 THEN p.product_code END) AS out_of_stock_codes ... GROUP BY "
             "sl.report_date - the answer names the report date and says plainly when no item was out of stock. Never "
             "ml_reorder_plan / ml_material_forecast (ML estimates of the future) for this question.")
-    if ml_to_insights:
+    if ml_question_rule:
         text += " It is past data: answer it here with SQL, never ML_QUESTION."
     return text
 
 
-def stock_out_problem(question, sql, today, report_dates=None, ml_to_insights=False):
+def stock_out_problem(question, sql, today, report_dates=None, ml_question_rule=False):
     """The send-back of lc/graph.py check_sql ('' = none): a past / present stock-out question (past_stock_out) whose
     SQL reads the ML reorder plan (ml_reorder_plan / ml_material_forecast). Never for a future question or one that
     asks both."""
@@ -516,7 +516,7 @@ def stock_out_problem(question, sql, today, report_dates=None, ml_to_insights=Fa
         return ""
     return (f"the query reads {found.group(0).lower()} - an ML estimate of when raw materials WILL run out - but the "
             "question asks which items were out of stock, an actual stock report. "
-            + stock_out_text(question, today, report_dates, ml_to_insights))
+            + stock_out_text(question, today, report_dates, ml_question_rule))
 
 
 # ------------------------------------------------------------------ 25-Nov: the raw-material reorder plan
@@ -740,21 +740,24 @@ def top_products_line(question, today, end_of_data):
             f"forecast, naming those months{only}.")
 
 
-def sql_notes(question, today, end_of_data=None, ml_to_insights=False, report_dates=None):
+def sql_notes(question, today, end_of_data=None, ml_question_rule=False, report_dates=None):
     """The lines of the SQL request's "For this question:" block ([] = none).
-    ml_to_insights: the request has the Assistant's ML_QUESTION rule (agent.ML_QUESTION_NOTE) - a forecast question
-    goes to ML Insights, so no forecast_scope_line ("give the actual sales instead" would answer it here).
+    ml_question_rule: the request has the ML_QUESTION rule (agent.ML_QUESTION_NOTE: a question without the ML help) -
+    the AI replies ML_QUESTION to a forecast / reorder question, which is then (09-Dec) asked again with the ML help,
+    so this request gets no reorder_line, forecast_scope_line ("give the actual sales instead" would answer it here)
+    or top_products_line; the ML help's request gets them.
+
     report_dates: a function giving the stock reports' dates (stock_report_dates when None; asked only for a question
     about items out of stock in the past / now)."""
     end_of_data = end_of_data or (lambda: data_end(today))
     lines = ([fy_line(question, today)] + month_lines(question, today, end_of_data)
              + quarter_lines(question, today, end_of_data)
-             + [product_line(question), stock_line(question, today, report_dates, ml_to_insights),
+             + [product_line(question), stock_line(question, today, report_dates, ml_question_rule),
                 profit_line(question), active_line(question),
                 no_sales_line(question), exact_dates_line(question), charts_line(question),
-                "" if ml_to_insights else reorder_line(question),
-                "" if ml_to_insights else forecast_scope_line(question, today, end_of_data),
-                "" if ml_to_insights else top_products_line(question, today, end_of_data)])
+                "" if ml_question_rule else reorder_line(question),
+                "" if ml_question_rule else forecast_scope_line(question, today, end_of_data),
+                "" if ml_question_rule else top_products_line(question, today, end_of_data)])
     return [line for line in lines if line]
 
 
@@ -886,7 +889,7 @@ def with_notes(chain, values):
     try:
         if chain == "sql" and "question" in values and "earlier" in values:
             lines = sql_notes(asked_text(values["question"]), agent.today(),
-                              ml_to_insights=agent.ML_QUESTION_NOTE in str(values["question"]))
+                              ml_question_rule=agent.ML_QUESTION_NOTE in str(values["question"]))
             if lines:
                 return {**values, "earlier": f"{values['earlier']}{HEADING}\n" + "\n".join(lines) + "\n"}
         elif chain == "answer" and "question" in values and "documents" in values:

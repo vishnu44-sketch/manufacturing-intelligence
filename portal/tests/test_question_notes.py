@@ -636,9 +636,11 @@ def test_units_of_a_category_get_no_forecast_scope_note(forecast):
 
 
 def test_the_assistants_request_with_the_ml_question_rule_has_no_top_products_note(forecast):
-    """The Assistant sends a forecast question to ML Insights (agent.ML_QUESTION_NOTE); ML Insights gets the note."""
+    """A request with the ML_QUESTION rule (agent.ML_QUESTION_NOTE) lets the AI reply ML_QUESTION to a forecast
+    question; 09-Dec: it is then asked again with the ML help, whose request gets the note."""
     assert not any(" ahead: ml_sales_forecast" in line
-                   for line in qn.sql_notes(TOP_2, NOV_23, ends(DATA_END), ml_to_insights=True))
+                   for line in qn.sql_notes(TOP_2, NOV_23, ends(DATA_END), ml_question_rule=True))
+
 
 
 def test_the_answer_of_the_top_products_ahead(forecast):

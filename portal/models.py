@@ -26,7 +26,9 @@ class Conversation(models.Model):
     updated_at = models.DateTimeField(default=timezone.now)   # time of the last question (list order)
     archived = models.BooleanField(default=False)             # "Remove from list": hidden, still in History
     # 17-Nov: "ml" = a chat of the ML Insights page (its questions are answered from the ml_ tables first);
-    # '' = a chat of the Assistant. Set by the chat's first question, kept for every follow-up
+    # '' = a chat of the Assistant. Set by the chat's first question, kept for every follow-up.
+    # 09-Dec: ML Insights is merged into the Assistant (an ML question gets the ML help there): new chats are '';
+    # an old "ml" chat keeps its mode and still answers as before
     mode = models.CharField(max_length=10, blank=True, default="")
     # "Delete": when and by whom (empty = not deleted); a deleted chat and its questions are hidden for good
     deleted_at = models.DateTimeField(null=True, blank=True)
@@ -72,7 +74,9 @@ class Question(models.Model):
                                         # answered it itself - no SQL, no rows (17-Nov)
         ("refused", "Refused"),    # a request to change data or to bend the rules - no SQL was run
         ("to_ml", "Ask in ML Insights"),  # 23-Nov: an ML question asked in the Assistant (the AI replied ML_QUESTION):
-                                          # the card sends it to ML Insights - no SQL was run, no rows
+                                          # the card sends it to ML Insights - no SQL was run, no rows. 09-Dec:
+                                          # old saved answers only - the Assistant now asks it again with the ML help
+
         ("error", "Failed"),       # no working SQL after 3 tries, or a service was down
         ("memory", "Saved to memory"),  # old "Remember that ..." rows only (user memory removed 19-Nov): kept so
                                         # they still display; nothing new is saved with it

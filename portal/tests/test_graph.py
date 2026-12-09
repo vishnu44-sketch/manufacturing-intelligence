@@ -45,7 +45,7 @@ def test_the_graph_has_a_node_per_step_and_the_edges_between_them():
     assert set(drawn.nodes) == {"__start__", "rewrite", "route", "answer_from_documents", "search_notes",
                                 "pick_schema", "write_sql", "check_sql", "run_sql", "retry", "failed",
                                 "keep_first_answer", "check_names", "explain", "documents_part", "general_answer",
-                                "__end__"}
+                                "ml_help", "__end__"}
     assert {(e.source, e.target) for e in drawn.edges} == {
         ("__start__", "rewrite"), ("__start__", "route"),
         ("rewrite", "route"),
@@ -63,7 +63,10 @@ def test_the_graph_has_a_node_per_step_and_the_edges_between_them():
         ("write_sql", "keep_first_answer"), ("check_sql", "keep_first_answer"), ("run_sql", "keep_first_answer"),
         ("keep_first_answer", "explain"),
         # a message not about the data or the documents: the router or the SQL writer sends it to its own answer
-        ("route", "general_answer"), ("write_sql", "general_answer"), ("general_answer", "__end__")}
+        ("route", "general_answer"), ("write_sql", "general_answer"), ("general_answer", "__end__"),
+        # 09-Dec: an ML question (ML_QUESTION) is asked again with the ML help, from the notes search on
+        ("write_sql", "ml_help"), ("ml_help", "search_notes")}
+
     labels = {(e.source, e.target): e.data for e in drawn.edges if e.conditional}
     assert labels[("route", "answer_from_documents")] == "documents"
     assert labels[("route", "general_answer")] == "general" and labels[("write_sql", "general_answer")] == "general"
@@ -71,6 +74,8 @@ def test_the_graph_has_a_node_per_step_and_the_edges_between_them():
     assert labels[("write_sql", "documents_part")] == "refused / nodata (both)"
     assert labels[("failed", "documents_part")] == "done (both)" and labels[("failed", "__end__")] == "done"
     assert labels[("write_sql", "__end__")] == "refused / nodata"
+    assert labels[("write_sql", "ml_help")] == "ml help"
+
     assert labels[("check_names", "__end__")] == "name not found"
 
 

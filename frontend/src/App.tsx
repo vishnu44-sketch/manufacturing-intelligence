@@ -1,6 +1,8 @@
 // The website: the Login page until the API knows the user, then each page in the shell (dark menu on
-// the left, top bar) by its address - Home (at /, the first page), Assistant, History, Knowledge graph, ML Insights, ML Dashboard, and for staff Users, Documents,
+// the left, top bar) by its address - Home (at /, the first page), Assistant, History, Knowledge graph, ML Dashboard, and for staff Users, Documents,
 // Data, SQL, Audit and System (anyone else gets "no access"). Any 401 from the API brings the Login page back; signing out goes to /login.
+// 09-Dec: the ML Insights page is gone - its chat is the Assistant's now (one chat answers data and ML questions);
+// an old /insights[?chat=<id>] address goes on to the Assistant (that chat open, when it names one).
 import { useCallback, useEffect, useState } from 'react'
 import { ApiError, api, setUnauthorizedHandler } from './api'
 import AskPage from './components/AskPage'
@@ -11,7 +13,6 @@ import GraphPage from './components/GraphPage'
 import { forgetGraphPage } from './components/graphData'
 import HistoryPage from './components/HistoryPage'
 import HomePage from './components/HomePage'
-import InsightsPage from './components/InsightsPage'
 import Login from './components/Login'
 import MlDashboard from './components/MlDashboard'
 import Shell, { type MenuItem } from './components/Shell'
@@ -19,7 +20,7 @@ import SqlPage from './components/SqlPage'
 import SystemPage from './components/SystemPage'
 import UsersPage from './components/UsersPage'
 import { NoAccess, NotFound } from './components/common'
-import { type Route, RouterProvider, useRouter } from './router'
+import { type Route, RouterProvider, oldInsightsPath, useRouter } from './router'
 import type { Me } from './types'
 
 type Auth = { state: 'loading' } | { state: 'out' } | { state: 'in'; me: Me } | { state: 'down'; message: string }
@@ -33,7 +34,6 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'home': return ['Home', 'home']
     case 'history': return ['History', 'history']
     case 'graph': return ['Knowledge graph', 'graph']
-    case 'insights': return ['ML Insights', 'insights']
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'users': return ['Users', 'users']
     case 'documents': return ['Documents', 'documents']
@@ -52,7 +52,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'home': return <HomePage me={me} />
     case 'history': return <HistoryPage page={route.page} />
     case 'graph': return <GraphPage />
-    case 'insights': return <InsightsPage me={me} />
+    case 'insights': return null // on its way to the Assistant
     case 'mldashboard': return <MlDashboard />
     case 'users': return <UsersPage />
     case 'documents': return <DocumentsPage source={route.source} find={route.find} q={route.q} />
@@ -88,6 +88,11 @@ function Site() {
     loadMe()
     return () => setUnauthorizedHandler(null)
   }, [loadMe])
+
+  // an old ML Insights address: on to the Assistant, in place of it (Back does not come back here)
+  useEffect(() => {
+    if (route.kind === 'insights') navigate(oldInsightsPath(route), { replace: true })
+  }, [route, navigate])
 
   // signed in on /login: on to Home
   useEffect(() => {

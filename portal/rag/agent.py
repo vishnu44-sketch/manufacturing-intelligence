@@ -23,8 +23,10 @@ status 'memory' - was removed; such a message takes these steps like any other):
                A business question whose data is not in ss_gold (e.g. profit) gets "NO_DATA: why"
                (+ "TRY: ...") -> status 'nodata' with that reason; a MISSING line before the SQL
                (one part has no data) is passed to the answer step, which then says so.
-               23-Nov, the Assistant only (ML_QUESTION_NOTE): a prediction / ML result question gets
-               "ML_QUESTION: <topic>" -> status 'to_ml', "Please ask it in ML Insights" (ml_redirect), nothing runs.
+               23-Nov, a question without the ML help (ML_QUESTION_NOTE): a prediction / ML result question
+               gets "ML_QUESTION: <topic>". 09-Dec: ML Insights is merged into the Assistant - that reply no longer
+               sends it to ML Insights (status 'to_ml'): the same question is asked again at once with the ML
+               help (AskResult.ml_help, is_ml_mode: ML_MODE_NOTE, ml_notes, every ml_ table), from step 1 on.
 3. check+run - sql_guard.check_sql(), then warehouse.run_select() (read-only user, 30 s limit).
                A guard refusal or a MySQL error goes back to the AI to fix: 3 tries in total.
                A query that adds every name matched with LIKE into one number is sent back once
@@ -611,7 +613,8 @@ class StreamBroken(AIUnavailable):
 class AskResult:
     """Everything the Ask page shows for one question."""
     text: str                                    # the question
-    status: str = "error"                        # 'ok' | 'docs' | 'nodata' | 'general' | 'refused' | 'to_ml' | 'error'
+    status: str = "error"                        # 'ok' | 'docs' | 'nodata' | 'general' | 'refused' | 'error'
+                                                 # ('to_ml': only old saved answers, 23-Nov to 08-Dec)
     answer: str = ""
     sql: str = ""                                # the SQL that ran (empty when nothing ran)
     columns: list = field(default_factory=list)
@@ -632,9 +635,9 @@ class AskResult:
                                                  # 'none' = no chart helps, table first; '' = no CHART line)
     chart_columns: dict = field(default_factory=dict)  # the columns the CHART line names to draw (chart_columns_line:
                                                  # {"value", "label", "series"}, only the parts named; {} = none)
-    mode: str = ""                            # 'ml' = asked in an ML Insights chat (ML_MODE_NOTE); '' = the Assistant
-    to_ml_insights: bool = True                  # 23-Nov: the Assistant sends an ML question to ML Insights (status
-                                                 # 'to_ml', ML_QUESTION_NOTE); False = answered here (the MCP server)
+    mode: str = ""                            # 'ml' = asked in an old ML Insights chat (ML_MODE_NOTE); '' = the Assistant
+    ml_help: bool = False                        # 09-Dec: the Assistant's SQL writer replied ML_QUESTION - the question
+                                                 # was asked again with the ML help (is_ml_mode; the chat's mode stays)
     chosen_model: str = ""                       # staff's choice of the model to try first (lc.llm.MODEL_IDS; '' = auto)
     model_reasons: dict = field(default_factory=dict)  # {model id: why it did not answer} for this question
     model_note: str = ""                         # why the answering model was not the chain's first ('' = it was)
@@ -709,19 +712,17 @@ class AskResult:
 
 
 # ------------------------------------------------------------------ the main flow
-def ask(question, user, context=None, mode="", model="", to_ml_insights=True):
+def ask(question, user, context=None, mode="", model=""):
     """Answer one question for one user, save it as a Question and return an AskResult.
     context = the chat's memory: a lc.memory.ChatHistory, or its earlier questions (saved Questions, oldest
     first, at most CONTEXT_SIZE are used), so a follow-up such as "and for Sep?" or "the above with profit %"
-    can be understood. mode = 'ml' for a question of an ML Insights chat (answered from the ml_ tables first:
-    ML_MODE_NOTE, ml_notes, tables_for_question); '' = the Assistant.
+    can be understood. mode = 'ml' for a question of an old ML Insights chat (always the ML help: ML_MODE_NOTE,
+    ml_notes, tables_for_question); '' = the Assistant, where (09-Dec) an ML question - the SQL writer decides it,
+    ML_QUESTION_NOTE - is asked again at once with the same ML help (AskResult.ml_help).
     In a chat, a question about the previous answer ("is that correct?", "how did you get this?") is answered by
     answer_check.py: the earlier SQL runs again, no AI call, 0 tokens.
-    model = the model to try first (an admin's choice, lc.llm.MODEL_IDS; '' = the chain's own order).
-    to_ml_insights=False: an ML question of the Assistant is answered here too, not sent to ML Insights (the MCP
-    server's callers have no ML Insights page)."""
-    return run_to_end(ask_events(question, user, context, streaming=False, mode=mode, model=model,
-                                 to_ml_insights=to_ml_insights))
+    model = the model to try first (an admin's choice, lc.llm.MODEL_IDS; '' = the chain's own order)."""
+    return run_to_end(ask_events(question, user, context, streaming=False, mode=mode, model=model))
 
 
 def run_to_end(events):
@@ -733,14 +734,14 @@ def run_to_end(events):
             return done.value
 
 
-def ask_events(question, user, context=None, streaming=True, mode="", model="", to_ml_insights=True):
+def ask_events(question, user, context=None, streaming=True, mode="", model=""):
     """ask() for the streamed Ask page: a generator that yields the question's progress while the graph runs -
     {"type": "step", "label": ...} as each step starts, {"type": "token", "text": ...} for each piece of the final
     answer - and returns the AskResult, saved exactly as ask() saves it (status, tokens, time per step).
     With streaming=False it yields nothing: that is ask() itself (the JSON API, the eval, the MCP server)."""
     started = time.perf_counter()
     text = (question or "").strip()[:MAX_QUESTION_CHARS]
-    result = AskResult(text=text, mode=mode or "", chosen_model=model or "", to_ml_insights=to_ml_insights)
+    result = AskResult(text=text, mode=mode or "", chosen_model=model or "")
     # "is that correct?" / "how did you get this?" in a chat: the previous answer is checked by our own code
     about = answer_check.about_earlier(text, context)
     try:
@@ -931,50 +932,46 @@ DOCS_PART_NOTE = "\n(Answer only the part about the company documents - the data
 # 17-Nov: a question of an ML Insights chat (mode 'ml') - added after the question in the SQL request, never to
 # SQL_SYSTEM_PROMPT, so the Assistant's questions pay nothing for it (about 70 tokens; 18-Nov: about 115 with the
 # future month / no customer forecast sentences - "my top customer in Aug 2027" got "could not write a query")
-ML_MODE_NOTE = ("\n(This chat is ML Insights: answer from the ml_ tables first - sales forecasts, customers who might "
+# 09-Dec: also the ML help of the Assistant (AskResult.ml_help: its SQL writer replied ML_QUESTION); "This chat is ML
+# Insights" became "ML help" (ML Insights is no page of its own any more), the rest of the note is as it was
+ML_MODE_NOTE = ("\n(ML help: answer from the ml_ tables first - sales forecasts, customers who might "
                 "stop buying, customer groups, cross-sell (products bought together), the raw-material use forecast and reorder "
                 "plan. Join the "
                 "other tables only for names, dates or the actual sales next to a forecast. A month after data_to "
                 "has no actual sales: give its forecast - level 'TOTAL' for the company, 'PRODUCT' per product "
                 "(units, INR), 'CUSTOMER' per customer (INR); never add levels together. "
                 "A question that has nothing to do with them is answered as usual.)")
-ML_SEARCH_K = 20  # ML mode: the notes searched for the best ML example / the ML rules (still TOP_K are sent)
+ML_SEARCH_K = 20  # ML help: the notes searched for the best ML example / the ML rules (still TOP_K are sent)
 _ML_RULES_HEADING = "ml results"  # docs/business_rules.md '## ML results (forecast, risk, ...)'
 
 
 def is_ml_mode(result):
-    """True when the question was asked in an ML Insights chat."""
-    return getattr(result, "mode", "") == "ml"
+    """True when the question gets the ML help: asked in an old ML Insights chat (mode 'ml'), or (09-Dec) an Assistant
+    question whose SQL writer replied ML_QUESTION and that is now asked again with the ML help (result.ml_help).
+    The ML help = ML_SEARCH_K + ml_notes, every ml_ table in the schema, ML_MODE_NOTE after the question and the
+    backup model's own ML notes and schema - never ML_QUESTION_NOTE."""
+    return getattr(result, "mode", "") == "ml" or bool(getattr(result, "ml_help", False))
 
 
-def sends_ml_away(result):
-    """True when an ML question of this result goes to ML Insights (ML_QUESTION_NOTE): the Assistant, not the MCP."""
-    return not is_ml_mode(result) and getattr(result, "to_ml_insights", True)
-
-
-# 23-Nov: an ML question asked in the Assistant (a sales forecast, customers who might stop buying, customer groups,
-# products bought together, the raw-material reorder plan) is not answered there: the card says to ask it in ML Insights, where the
-# answers come from the ML models, with a button that asks it there. The AI decides it, in the SQL call it makes anyway
-# (no extra call): only the Assistant's SQL request gets ML_QUESTION_NOTE after the question, and a reply
-# "ML_QUESTION: <topic>" (read_sql_reply kind 'ml_question') ends the question with this fixed answer (lc/graph.py
-# write_sql -> ml_redirect). An ML Insights chat never gets the note and answers as before. Past actual data ("which
-# customers stopped buying in the last 3 months", "sales last month") and how the app's ML works stay in the Assistant.
+# 23-Nov: the AI decides in the SQL call it makes anyway whether an Assistant question is an ML question (a sales
+# forecast, customers who might stop buying, customer groups, products bought together, the raw-material reorder plan):
+# only a question without the ML help gets ML_QUESTION_NOTE after the question, and replies "ML_QUESTION: <kind>"
+# (read_sql_reply kind 'ml_question'). Past actual data ("which customers stopped buying in the last 3 months", "sales
+# last month") and how the app's ML works are answered as usual, with SQL / the general answer.
+# 09-Dec: ML Insights is merged into the Assistant - such a reply no longer sends the question to ML Insights (status
+# 'to_ml', 23-Nov to 08-Dec): the same question is asked again at once with the ML help (lc/graph.py ml_help ->
+# search_notes, is_ml_mode). Only an ML question pays that one more SQL call; data and general questions cost as before.
 # 23-Nov (local model): "which products do customers usually buy together with GCI TX-675?" was answered here from
 # ml_product_pairs - the note now names each of the 5 ML result kinds with its meaning (and "ml_ tables"), so the AI
 # knows them by meaning, not by the words of one list (same size: under 480 characters; 25-Nov: about 500 with the
 # raw-material reorder plan in place of the stock run-out). 25-Nov: 'pairs' is now 'cross-sell' (ml_cross_sell).
 ML_QUESTION_NOTE = ("\n(Assistant chat: if the answer comes from an ml_ table or is about the FUTURE, reply only "
-                    "ML_QUESTION: <kind> (for ML Insights), never SQL (even if an example has SQL). Kinds - forecast: "
+                    "ML_QUESTION: <kind>, never SQL (even if an example has SQL). Kinds - forecast: "
                     "what will sell / to produce; risk: who might stop buying; segments: customer groups by buying "
                     "behaviour; cross-sell: what is bought with a product; reorder: raw materials to reorder "
                     "or running out. What "
                     "already happened (a past period, 'stopped', 'last N months', stock now) and how the ML works: as "
                     "usual.)")
-ML_REDIRECT_STATUS = "to_ml"   # Question.status (max 10 characters): no SQL, no rows
-ML_REDIRECT_ANSWER = ("This is a machine-learning question ({topic}). Please ask it in ML Insights, where the answers come "
-                      "from the ML models.")
-ML_REDIRECT_ANSWER_PLAIN = ("This is a machine-learning question. Please ask it in ML Insights, where the answers come "
-                            "from the ML models.")
 ML_TOPICS = {"forecast": "sales forecast", "risk": "customers at risk", "segments": "customer groups",
              "cross-sell": "cross-sell suggestions", "reorder": "raw-material reorder plan"}
 # the topic word of an ML_QUESTION line, also when the AI wrote it in other words ("customer risk", "stock run out");
@@ -984,6 +981,9 @@ _ML_TOPIC_WORDS = (("reorder", r"re-?order|run\W*out|stock|days\s+left|material"
                    ("cross-sell", r"cross|pair|together|basket|bundl|suggest|up-?sell"),
                    ("risk", r"risk|churn|stop"), ("segments", r"segment|group|cluster"),
                    ("forecast", r"forecast|predict|future|sales|units|produc"))
+# 09-Dec: the step the streamed Ask page shows when the question is asked again with the ML help
+ML_HELP_STEP = "ML question - using the ML models"
+ML_HELP_STEP_TOPIC = "ML question ({topic}) - using the ML models"
 
 
 def ml_question_topic(reply):
@@ -994,13 +994,11 @@ def ml_question_topic(reply):
     return next((topic for topic, pattern in _ML_TOPIC_WORDS if re.search(pattern, words)), "")
 
 
-def ml_redirect(result, topic):
-    """Fills in the AskResult of an ML question asked in the Assistant: status ML_REDIRECT_STATUS and the fixed answer
-    that names the topic ('' = none named) - no SQL, no rows, no sources."""
-    result.status = ML_REDIRECT_STATUS
-    result.answer = (ML_REDIRECT_ANSWER.format(topic=ML_TOPICS[topic]) if topic in ML_TOPICS
-                     else ML_REDIRECT_ANSWER_PLAIN)
-    result.sql, result.columns, result.rows, result.sources = "", [], [], []
+def ml_help_step(reply):
+    """09-Dec: the step label of the ML help, with the topic the ML_QUESTION reply named ("ML question (sales
+    forecast) - using the ML models"; none named: ML_HELP_STEP)."""
+    topic = ml_question_topic(reply)
+    return ML_HELP_STEP_TOPIC.format(topic=ML_TOPICS[topic]) if topic in ML_TOPICS else ML_HELP_STEP
 
 
 def _is_ml_example(hit):
@@ -1305,14 +1303,15 @@ def answer_general(result, history=(), on_token=None, previous="", note="", stat
 def tables_for_question(question, hits, all_tables, ml_mode=False):
     """The tables whose columns the SQL call shows: the small tables, the tables in the SQL of
     the retrieved examples, the table of each retrieved data-dictionary piece, and the tables
-    the question's words point to (TABLE_WORDS). ml_mode (an ML Insights chat): every ml_ table too.
+    the question's words point to (TABLE_WORDS). ml_mode (the ML help: an old ML Insights chat, 09-Dec also the
+    Assistant's ML question asked again - is_ml_mode): every ml_ table too.
     None = unsure (no fact table or load_log found) - then every table is shown."""
     found = _picked_tables(question, hits, all_tables)
     if not found & MAIN_TABLES:
         return None  # unsure: every table is shown (the ml_ tables too), also in ML mode
     if found & {"fact_invoice_lines", "fact_sales_order_lines"} and "dim_customers" in all_tables:
         found.add("dim_customers")  # customer names are often typed without the word 'customer'
-    if ml_mode:  # an ML Insights chat answers from the ml_ tables first, whatever the question's words
+    if ml_mode:  # the ML help answers from the ml_ tables first, whatever the question's words
         found |= {t for t in all_tables if t.startswith("ml_")}
     return found
 
@@ -2311,7 +2310,9 @@ def read_sql_reply(reply):
     if re.match(r"(?i)^\W*NO_DATA\b", bare) and "SELECT" not in bare.upper():
         return "no_data", ""
     if re.match(r"(?i)^\W*ML_QUESTION\b", bare) and "SELECT" not in bare.upper():
-        return "ml_question", ""  # 23-Nov: the Assistant's ML question (ML_QUESTION_NOTE) - sent to ML Insights
+        return "ml_question", ""  # 23-Nov: the Assistant's ML question (ML_QUESTION_NOTE); 09-Dec: asked with the ML help
+
+
     if (re.match(r"(?i)^\W*(?:REMEMBER|FORGET)\s*:", bare)
             and not re.search(r"(?i)\bSELECT\b[\s\S]*\bFROM\b", bare)):
         # 19-Nov: the user memory (REMEMBER / FORGET replies) was removed; a model that still answers that way is

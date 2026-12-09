@@ -245,7 +245,12 @@ describe('App', () => {
   it('understands its own addresses and the old Django ones', () => {
     expect(parseRoute('/')).toEqual({ kind: 'home' })
     expect(parseRoute('/ask')).toEqual({ kind: 'latest' })
-    expect(parseRoute('/new', '?q=Open%20orders')).toEqual({ kind: 'new', q: 'Open orders' })
+    expect(parseRoute('/new', '?q=Open%20orders')).toEqual({ kind: 'new', q: 'Open orders', ask: '' })
+    // 09-Dec: a question to ask once (the ML Dashboard's "Ask about this"), and the old ML Insights addresses
+    expect(parseRoute('/new', '?ask=%20Which%20customers%20might%20stop%20buying%3F%20')).toEqual({ kind: 'new', q: '', ask: 'Which customers might stop buying?' })
+    expect(parseRoute('/insights')).toEqual({ kind: 'insights', chat: null, fresh: false })
+    expect(parseRoute('/insights', '?chat=12')).toEqual({ kind: 'insights', chat: 12, fresh: false })
+    expect(parseRoute('/insights', '?new=1&ask=x')).toEqual({ kind: 'insights', chat: null, fresh: true })
     expect(parseRoute('/c/12')).toEqual({ kind: 'chat', id: 12 })
     expect(parseRoute('/q/7')).toEqual({ kind: 'question', id: 7 })
     expect(parseRoute('/history', '?page=2')).toEqual({ kind: 'history', page: 2 })
@@ -257,5 +262,59 @@ describe('App', () => {
     expect(parseRoute('/history/')).toEqual({ kind: 'history', page: 1 })
     expect(parseRoute('/nothing')).toEqual({ kind: 'notfound' })
     expect(parseRoute('/system')).toEqual({ kind: 'system' })
+  })
+})
+
+// 09-Dec: the ML Insights chat page is gone (one Assistant chat answers data and ML questions); its old addresses go
+// on to the Assistant, and an old ML Insights chat opens there like any other
+describe('App: the old ML Insights addresses', () => {
+  const ML_CHAT = { id: 5, title: 'Sales forecast for 3 months', archived: false, created_at: '', created_text: '17 Nov 2026 10:00 AM',
+                    updated_at: '', updated_text: '17 Nov, 10:00 AM', group: 'Older', questions: 1, mode: 'ml' }
+  const CARD = {
+    id: 51, text: 'Sales forecast for 3 months', status: 'ok', answer: 'About INR 41 Cr in the next 3 months.', understood_as: '',
+    backup_model: '', token_notice: '', time_steps: [], sql: '', sources: [], secs: 2, tries: 1, row_count: null,
+    has_rows: false, rows_url: '', excel_url: '', created_at: '', created_text: '17 Nov 2026 10:00 AM', edited: false,
+  }
+  const NEXT = { ...CARD, id: 52, text: 'and for 6 months?', answer: 'About INR 80 Cr in the next 6 months.' }
+  const stream = () => {
+    const line = `${JSON.stringify({ type: 'done', chat: ML_CHAT, card: NEXT })}\n`
+    const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(line)); c.close() } })
+    return { body, headers: { 'Content-Type': 'application/x-ndjson' } }
+  }
+  const replies = () => ({
+    '/api/me': { body: ASHA }, '/api/chats': { body: { chats: [ML_CHAT], removed: [] } },
+    '/api/chats/5': { body: { chat: ML_CHAT, total: 1, earlier: 0, cards: [CARD] } }, '/api/ask/stream': stream,
+  })
+
+  it('/insights?chat=<id> opens that chat on the Assistant; a follow-up there goes with no "mode"', async () => {
+    const fetch = fakeFetch(replies())
+    open('/insights?chat=5')
+
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/c/5'))
+    expect(await screen.findByText('About INR 41 Cr in the next 3 months.')).toBeInTheDocument()
+    await askPage()
+    expect(menu().getByRole('link', { name: 'Assistant' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByRole('link', { name: 'ML Insights' })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'and for 6 months?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText('About INR 80 Cr in the next 6 months.')).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/ask/stream')).toEqual([{ question: 'and for 6 months?', chat_id: 5 }])
+    expect(window.location.pathname).toBe('/c/5')                                        // stays on the Assistant
+  })
+
+  it('/insights alone opens the latest chat on the Assistant (an old ML one too)', async () => {
+    fakeFetch(replies())
+    open('/insights')
+    await waitFor(() => expect(window.location.pathname).toBe('/c/5'))
+    expect(await screen.findByText('About INR 41 Cr in the next 3 months.')).toBeInTheDocument()
+  })
+
+  it('/insights?new=1 opens the empty new-chat screen of the Assistant', async () => {
+    const fetch = fakeFetch(replies())
+    open('/insights?new=1&ask=Which%20customers%20might%20stop%20buying%3F')
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/new'))
+    expect(await screen.findByRole('heading', { name: 'What would you like to know?' })).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/ask/stream')).toEqual([])                                  // nothing asked
   })
 })

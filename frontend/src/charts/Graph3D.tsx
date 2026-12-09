@@ -1,8 +1,9 @@
 // The Knowledge graph in 3D: the "3D view" switch of GraphPage. It loads lazily with 3d-force-graph and three.js,
 // only when the user picks 3D, so the 2D page stays as small as before. The same nodes, colours, sizes and legend
 // as the 2D graph (graphOption.ts), with the look both share (graphLook.ts): every node is a round disc in its
-// type's colour with the type's white icon, always facing the camera; the node in the middle is bigger and blue,
-// sits at the centre and has a soft light ring; the selected one has a dark ring (a light one on the dark theme).
+// type's colour with the type's white icon, always facing the camera; the node in the middle is bigger, sits at the
+// centre and has a soft light ring; the selected one has a dark ring (a light one on the dark theme). 09-Dec: the
+// middle node keeps its own type's colour (its disc and its soft ring) - never the brand blue, as in the 2D tree.
 // The other discs are all one size, chosen by how many there are (discSize: fewer nodes, bigger discs) - not by
 // their amount, which their cards, the tooltip and the details panel give.
 // Under every node a label card: up to FULL_CARDS nodes around the middle one, its name in bold and one small fact
@@ -614,8 +615,8 @@ export default function Graph3D({
     if (!item || !graph.current) return
     const { center: middle, selected: chosen, hovered, narrow: small } = view.current
     const perPx = pxScale()
-    // the disc: the type's colour and icon; the node in the middle is blue (the brand colour)
-    const colour = id === middle ? tint.current.series[0] : TYPE_COLOURS[item.node.type]
+    // the disc: the type's colour and icon (09-Dec: the node in the middle too)
+    const colour = TYPE_COLOURS[item.node.type]
     if (made.icon && (made.icon.userData.colour !== colour || made.icon.userData.type !== item.node.type)) {
       drop(made.group, made.icon)
       made.icon = null
@@ -651,8 +652,8 @@ export default function Graph3D({
       card.scale.set(card.userData.width * perPx, card.userData.height * perPx, 1)
     }
     if (id === middle && !made.middle) {
-      // a wide, soft ring in the disc's own blue, light
-      made.middle = ringSprite(fade(tint.current.series[0], tint.current.dark ? 0.38 : 0.24), 16)
+      // a wide, soft ring in the disc's own colour, light
+      made.middle = ringSprite(fade(TYPE_COLOURS[item.node.type], tint.current.dark ? 0.38 : 0.24), 16)
       if (made.middle) made.group.add(made.middle)
     }
     if (made.middle) {
