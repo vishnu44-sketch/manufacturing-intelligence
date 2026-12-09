@@ -261,6 +261,18 @@ function tipHtml(label: string, rows: TipRow[], extra = ''): string {
   return `<div class="chart-tip-label">${escapeHtml(label)}</div>${lines.join('')}${extra}`
 }
 
+/** 09-Dec: the tooltip lines of one forecast month in the Assistant: its top product categories and the
+ *  'Not classified' amount (forecast INR, short), and the hint that a click splits the month. */
+export function forecastTip(top: { category: string; forecast_inr: number }[], notClassified: number): string {
+  if (!top.length && !notClassified) return ''
+  const row = (name: string, value: number) =>
+    `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(name)}</span><b>${escapeHtml(shortValue(value))}</b></div>`
+  return '<div class="chart-tip-label" style="margin-top:6px">Top categories (forecast)</div>'
+    + top.map((c) => row(c.category, c.forecast_inr)).join('')
+    + (notClassified ? row('Not classified', notClassified) : '')
+    + '<div style="margin-top:4px;opacity:.7">Click the point to split this month by category</div>'
+}
+
 type Param = { dataIndex: number; seriesIndex: number; color?: string; data?: unknown; name?: string }
 const first = (params: unknown): Param => (Array.isArray(params) ? params[0] : params) as Param
 
@@ -286,7 +298,10 @@ export type Built = { option: EChartsCoreOption; height: number; onClick?: (para
 const MANY_POINTS = 16 // a line with more points than this is drawn straight, with small dots (a FY of months stays smooth)
 const MAX_DOTS_NARROW = 31 // on a phone: a line with more points than this has no dots (a line has at most 60 points)
 
-export function buildOption(pick: ChartPick, colours: Colours, narrow: boolean, width = 0, animate = wantsMotion()): Built {
+// 09-Dec: tipExtra = more lines for the tooltip of one label (HTML, already escaped) - the top categories of a
+// forecast month in the Assistant (forecastTip); '' = none
+export function buildOption(pick: ChartPick, colours: Colours, narrow: boolean, width = 0, animate = wantsMotion(),
+  tipExtra?: (label: string) => string): Built {
   const n = pick.data.length
   const s = pick.ys.length
   const palette = colours.series
@@ -346,7 +361,8 @@ export function buildOption(pick: ChartPick, colours: Colours, narrow: boolean, 
       lineStyle: { color: colours.muted, type: 'dashed' }, shadowStyle: { color: fade(colours.line, 0.6) } },
     formatter: (params: unknown) => {
       const point = pick.data[first(params).dataIndex]
-      return point ? tipHtml(point.label, pick.ys.map((_, i) => ({ colour: colourOf(i), name: seriesName(i), text: valueAt(point, i) }))) : ''
+      return point ? tipHtml(point.label, pick.ys.map((_, i) => ({ colour: colourOf(i), name: seriesName(i), text: valueAt(point, i) })),
+        tipExtra?.(point.label) ?? '') : ''
     },
   }
 

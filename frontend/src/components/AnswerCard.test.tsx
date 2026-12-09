@@ -8,7 +8,7 @@ import { charts, lastChart } from '../test/fakeEcharts'
 import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { renderAt } from '../test/render'
 import type { Card } from '../types'
-import AnswerCard from './AnswerCard'
+import AnswerCard, { BREAKDOWN_QUESTIONS, forgetForecastCategories, monthQuestion } from './AnswerCard'
 
 // jsdom has no canvas: ECharts is a fake that keeps the option it would draw
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -705,5 +705,82 @@ describe('AnswerCard columns from the AI (chart_columns)', () => {
     render(<AnswerCard card={STOCK_CARD} autoRows />)
 
     expect(await screen.findByRole('img', { name: /stock_value_inr by description/ })).toBeInTheDocument()
+  })
+})
+
+// 09-Dec: a company-forecast answer (card.forecast) in a chat: "Break this forecast down" (3 follow-ups), a click on
+// a month asks that month by category, and the tooltip of a month shows its top categories
+describe('AnswerCard - the breakdown of a company forecast', () => {
+  beforeAll(async () => { await import('../charts/AnswerChart') }, 30_000)
+  afterEach(() => { forgetForecastCategories() })
+
+  const FORECAST: Card = {
+    ...OK, id: 21, text: 'what is my next 6 months sales', forecast: true, row_count: 3,
+    sql: "SELECT sales_month, forecast_inr FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start",
+    rows_url: '/api/questions/21/rows', excel_url: '/api/questions/21/excel',
+  }
+  const MONTHS = {
+    headers: [{ name: 'sales_month', num: false }, { name: 'forecast_inr', num: true }],
+    rows: [[{ text: 'Nov 2026', num: false }, { text: '547,715,300.00', num: true }],
+           [{ text: 'Dec 2026', num: false }, { text: '523,211,675.00', num: true }],
+           [{ text: 'Mar 2027', num: false }, { text: '585,758,436.00', num: true }]],
+    row_count: 3, truncated: false, rows_error: '',
+  }
+  const CATEGORIES = {
+    error: null,
+    months: [{ sales_month: 'Mar 2027', not_classified: 189702798.83, products_inr: 573291523.99,
+               top: [{ category: 'GCI', forecast_inr: 66976274.72 }, { category: 'Procon <Pumps>', forecast_inr: 61143345.73 }] }],
+  }
+  const replies = {
+    '/api/questions/21/rows': { body: MONTHS },
+    '/api/insights?forecast_categories=1': { body: CATEGORIES },
+  }
+
+  it('the three buttons ask their follow-up in the chat', async () => {
+    fakeFetch(replies)
+    const onFollowUp = vi.fn()
+    render(<AnswerCard card={FORECAST} autoRows onFollowUp={onFollowUp} />)
+    expect(await screen.findByText('Break this forecast down:')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'By category' }))
+    fireEvent.click(screen.getByRole('button', { name: 'By product' }))
+    fireEvent.click(screen.getByRole('button', { name: 'By customer' }))
+    expect(onFollowUp.mock.calls.map((c) => c[0])).toEqual([
+      BREAKDOWN_QUESTIONS.category, BREAKDOWN_QUESTIONS.product, BREAKDOWN_QUESTIONS.customer])
+  })
+
+  it('a click on a month asks that month by category; its tooltip names the top categories', async () => {
+    const fetch = fakeFetch(replies)
+    const onFollowUp = vi.fn()
+    render(<AnswerCard card={FORECAST} autoRows onFollowUp={onFollowUp} />)
+    await screen.findByRole('img', { name: /line chart/i })
+    // the categories are read once, then the chart's tooltip has them
+    await waitFor(() => {
+      const tip = lastChart().option?.tooltip?.formatter?.([{ dataIndex: 2, seriesIndex: 0 }]) as string
+      expect(tip).toContain('Top categories (forecast)')
+    })
+    const tip = lastChart().option?.tooltip?.formatter?.([{ dataIndex: 2, seriesIndex: 0 }]) as string
+    expect(tip).toContain('GCI')
+    expect(tip).toContain('6.7 Cr')
+    expect(tip).toContain('Procon &lt;Pumps&gt;')            // names are escaped
+    expect(tip).toContain('Not classified')
+    // a month with no category data gets no extra lines
+    expect(lastChart().option?.tooltip?.formatter?.([{ dataIndex: 0, seriesIndex: 0 }])).not.toContain('Top categories')
+    expect(fetch.mock.calls.filter(([u]) => u === '/api/insights?forecast_categories=1')).toHaveLength(1)
+
+    const click = lastChart().on.mock.calls.find(([name]) => name === 'click')?.[1]
+    click?.({ name: 'Mar 2027' })
+    expect(onFollowUp).toHaveBeenCalledWith(monthQuestion('Mar 2027'))
+    expect(monthQuestion('Mar 2027')).toBe('Split the Mar 2027 sales forecast by product category')
+  })
+
+  it('no buttons for an answer that is no company forecast, or outside a chat', async () => {
+    fakeFetch({ ...replies, '/api/questions/7/rows': { body: ROWS } })
+    const first = render(<AnswerCard card={OK} autoRows onFollowUp={vi.fn()} />)
+    await screen.findByRole('img', { name: /bar chart/i })
+    expect(screen.queryByText('Break this forecast down:')).toBeNull()
+    first.unmount()
+    render(<AnswerCard card={FORECAST} autoRows />)                 // a saved answer on its own: no follow-ups
+    await screen.findByRole('img', { name: /line chart/i })
+    expect(screen.queryByText('Break this forecast down:')).toBeNull()
   })
 })

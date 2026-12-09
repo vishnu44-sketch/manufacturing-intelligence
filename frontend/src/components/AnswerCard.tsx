@@ -8,14 +8,19 @@
 // 23-Nov: an ML question asked in the Assistant (status 'to_ml') was not answered there but sent to ML Insights.
 // 09-Dec: the Assistant answers ML questions itself, so no new answer gets 'to_ml'; an old one shows the chip
 // "ML QUESTION" and the button "Ask again here" (a new Assistant chat that asks the question at once: askPath).
+// 09-Dec: an answer from the company forecast (card.forecast) gets "Break this forecast down: By category · By
+// product · By customer" under its chart or table, a click on a month of the chart ("Split the Mar 2027 forecast
+// by product category") and the month's top categories in the tooltip (/api/insights?forecast_categories=1, read
+// once per page load). Each asks a follow-up in the same chat (onFollowUp); the AI writes that SQL as usual.
 // Drawn with Tailwind + shadcn/ui (src/components/ui); the status chips, error boxes and the token
 // notice keep their app.css look (as on History). Colours are token classes only (light and dark theme).
 import { Suspense, lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChartColumnBig, Check, ChevronRight, Copy, ExternalLink, Info, RotateCcw, Table2 } from 'lucide-react'
+import { ChartColumnBig, Check, ChevronRight, Copy, ExternalLink, Info, RotateCcw, Split, Table2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ApiError, AuthError, api, problemText } from '../api'
 import { chartAskedFromText, chartWish, namesChartKind, pickChart, splitSeries, unusualChartFromText, uprightWish } from '../charts/pickChart'
-import type { AiChartReply, Card, Rows, Status } from '../types'
+import { forecastTip } from '../charts/chartOption'
+import type { AiChartReply, Card, ForecastCategories, Rows, Status } from '../types'
 import { copyText } from '../lib/clipboard'
 import { askPath, Link } from '../router'
 import { ExcelLink } from './common'
@@ -182,6 +187,56 @@ function AiChartAsk({ card, kind }: { card: Card; kind: string }) {
   )
 }
 
+// 09-Dec: the follow-up questions of a company-forecast answer (asked in the same chat; the AI writes the SQL)
+export const BREAKDOWN_QUESTIONS = {
+  category: 'Split this sales forecast by product category, month by month',
+  product: 'Which 10 products are forecast to sell the most in these months?',
+  customer: 'Which 10 customers are forecast to buy the most in these months?',
+} as const
+export const monthQuestion = (month: string) => `Split the ${month} sales forecast by product category`
+
+// the top categories of each forecast month, read once per page load (the same for every forecast answer)
+let categoriesOnce: Promise<ForecastCategories | null> | null = null
+export function forgetForecastCategories() { categoriesOnce = null } // tests
+function forecastCategories(): Promise<ForecastCategories | null> {
+  categoriesOnce ??= api.forecastCategories().catch(() => { categoriesOnce = null; return null })
+  return categoriesOnce
+}
+
+/** 09-Dec: the hover lines of a forecast chart: label (a sales month) -> its top categories ('' = none known). */
+function useForecastTip(on: boolean): ((label: string) => string) | undefined {
+  const [data, setData] = useState<ForecastCategories | null>(null)
+  useEffect(() => {
+    if (!on) return
+    let live = true
+    forecastCategories().then((reply) => { if (live) setData(reply) })
+    return () => { live = false }
+  }, [on])
+  return useMemo(() => {
+    if (!on || !data || !data.months.length) return undefined
+    const byMonth = new Map(data.months.map((m) => [m.sales_month.toLowerCase(), m]))
+    return (label: string) => {
+      const month = byMonth.get(label.trim().toLowerCase())
+      return month ? forecastTip(month.top, month.not_classified) : ''
+    }
+  }, [on, data])
+}
+
+/** 09-Dec: "Break this forecast down" under a company-forecast answer: three follow-ups in the same chat. */
+function Breakdown({ onAsk }: { onAsk: (question: string) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5" data-breakdown="">
+      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-heading">
+        <Split aria-hidden="true" className="size-3.5 text-primary" />Break this forecast down:
+      </span>
+      <Button type="button" variant="outline" size="xs" onClick={() => onAsk(BREAKDOWN_QUESTIONS.category)}>By category</Button>
+      <Button type="button" variant="outline" size="xs" onClick={() => onAsk(BREAKDOWN_QUESTIONS.product)}>By product</Button>
+      <Button type="button" variant="outline" size="xs" onClick={() => onAsk(BREAKDOWN_QUESTIONS.customer)}>By customer</Button>
+      <span className="text-[12px] text-muted-foreground">or click a month on the chart to split that month by category</span>
+    </div>
+  )
+}
+
 /** 09-Dec: "Ask again here" under an old answer that sent an ML question to ML Insights (status 'to_ml'): the
  *  Assistant answers ML questions now, so a new chat here asks it at once (the full question of a follow-up, when
  *  it was written out). A link to /new?ask= rather than History's "Ask again" (/api/questions/<id>/again): it
@@ -235,8 +290,8 @@ function SqlBox({ sql, staff }: { sql: string; staff: boolean }) {
   )
 }
 
-export default function AnswerCard({ card, autoRows = false, staff = false }:
-  { card: Card; autoRows?: boolean; staff?: boolean }) {
+export default function AnswerCard({ card, autoRows = false, staff = false, onFollowUp }:
+  { card: Card; autoRows?: boolean; staff?: boolean; onFollowUp?: (question: string) => void }) {
   const [rows, setRows] = useState<RowsState>({ state: 'idle' })
   const autoLoaded = useRef(false) // once only (React's dev mode runs every effect twice)
   // a general answer never has rows, SQL or Excel (even if a card said it had)
@@ -289,6 +344,11 @@ export default function AnswerCard({ card, autoRows = false, staff = false }:
     ? (loaded.rows.length === 1 ? 'Only 1 row, so no chart can be drawn.' : "This answer can't be drawn as a chart.")
     : ''
   const folds = card.time_steps.length > 0 || (hasRows && card.sql) || card.sources.length > 0
+  // 09-Dec: a company-forecast answer in a chat: the breakdown buttons, a click on a month, the categories on hover
+  const breakdown = !!card.forecast && hasRows && !!onFollowUp && !!loaded && !loaded.rows_error && loaded.rows.length > 0
+  const forecastTipOf = useForecastTip(breakdown)
+  const askMonth = useMemo(() => (breakdown && onFollowUp ? (month: string) => onFollowUp(monthQuestion(month)) : undefined),
+    [breakdown, onFollowUp])
 
   return (
     <>
@@ -392,7 +452,7 @@ export default function AnswerCard({ card, autoRows = false, staff = false }:
         <Suspense fallback={<Wait>Drawing the chart…</Wait>}>
           <AnswerChart headers={loaded.headers} rows={loaded.rows} title={card.understood_as || card.text}
             kind={wishedKind} upright={upright} columns={chartColumns}
-            onShowTable={() => setView('table')} />
+            onShowTable={() => setView('table')} tipExtra={forecastTipOf} onPointClick={askMonth} />
         </Suspense>
       ) : loaded.rows.length > 0 ? (
         <>
@@ -431,6 +491,7 @@ export default function AnswerCard({ card, autoRows = false, staff = false }:
       ) : (
         <Box><CardContent className="text-[12.5px] text-muted-foreground">The query ran but returned no rows.</CardContent></Box>
       ))}
+      {breakdown && onFollowUp && <Breakdown onAsk={onFollowUp} />}
     </>
   )
 }

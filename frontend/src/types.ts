@@ -85,6 +85,9 @@ export interface Card {
   // 19-Nov: the result columns the AI named to draw ("CHART: bar | value: stock_qty | label: product_code"); only
   // used when the rows have them (pickChart checks), else pickChart picks the columns itself. {} / missing = none.
   chart_columns?: ChartColumns
+  // 09-Dec: an answer from the company forecast (ml_sales_forecast, level 'TOTAL'): its chart gets the breakdown
+  // buttons, a click on a month and the top categories on hover
+  forecast?: boolean
 }
 
 /** The columns of the answer rows the AI named for its chart: the number, the names on the axis, the split. */
@@ -784,4 +787,17 @@ export interface InsightsData {
   segments?: InsightsSegment[] | null
   cross_sell?: InsightsCrossSell | null
   reorder?: InsightsReorder | null
+}
+
+/** 09-Dec: /api/insights?forecast_categories=1 - per forecast sales month the top product categories (the hover
+ *  lines of a forecast chart in the Assistant). */
+export interface ForecastCategoryMonth {
+  sales_month: string
+  top: { category: string; forecast_inr: number }[]
+  not_classified: number
+  products_inr: number
+}
+export interface ForecastCategories {
+  months: ForecastCategoryMonth[]
+  error: string | null
 }
