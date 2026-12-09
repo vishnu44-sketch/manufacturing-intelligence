@@ -37,3 +37,6 @@ staticfiles/
 
 # 09-Dec: personal planning documents (kept on this PC only)
 machine-plan-ml/
+
+# 09-Dec: the app's data folder on the laptop (Cost Estimator: stored STEP files and the trained model file)
+/data/

@@ -50,7 +50,8 @@ def test_sign_in_me_and_sign_out(client, user):
 
     me = get(client, "api_me").json()
     assert me["username"] == "asha"
-    assert me["max_question_chars"] == agent.MAX_QUESTION_CHARS and me["examples"] == services.EXAMPLES
+    # 10-Dec: the examples are the AI's of the newest day (none made yet in a fresh test database)
+    assert me["max_question_chars"] == agent.MAX_QUESTION_CHARS and me["examples"] == []
 
     assert post(client, "api_logout", {}).status_code == 200
     assert get(client, "api_me").status_code == 401

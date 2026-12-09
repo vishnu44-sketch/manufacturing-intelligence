@@ -74,7 +74,8 @@ def test_docs_folder_gives_the_expected_chunks():
 
     # 50 examples (16-Nov: new customers this month so far and last month; 17-Nov: 8 on the ML results), each with
     # its SQL and its expected result
-    assert len(EXAMPLES) == 80  # 25-Nov: 68 + 7 raw-material reorder + 5 cross-sell (net); 18-Nov: + "What will our total sales be in 2027?", + Aug 2027 forecast / top customer;
+    # 09-Dec: 82 (+ 2 Predictive Maintenance examples on the simulated machine data)
+    assert len(EXAMPLES) == 82  # 25-Nov: 68 + 7 raw-material reorder + 5 cross-sell (net); 18-Nov: + "What will our total sales be in 2027?", + Aug 2027 forecast / top customer;
     # 19-Nov: + "Which products have the most stock right now?" (returns report_date);
     # 20-Nov: + active customers invoiced in a month (a count), customers of FY 2024-25 not in FY 2025-26,
     # credit notes as a % of sales for the last 6 complete sales months;
@@ -92,7 +93,7 @@ def test_docs_folder_gives_the_expected_chunks():
 
     # every data dictionary section about a table names that table (dim_ / fact_ / load_log / ml_)
     table_sections = [c for c in chunks if c["kind"] == "table"
-                      and c["heading"].startswith(("dim_", "fact_", "load_log", "ml_"))]
+                      and c["heading"].startswith(("dim_", "fact_", "load_log", "ml_", "sim_"))]   # 09-Dec: + sim_
     assert len(table_sections) >= 18
     for c in table_sections:
         table = c["heading"].split(" - ")[0]

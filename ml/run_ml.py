@@ -8,10 +8,12 @@
    invoice lines, sales order lines, customers, products, the calendar and the stock ledger (raw materials). Only data
    dated up to data_to = the newest invoice date (never after today) is used: the models work 'as of the newest
    data', not as of today.
-2. Each scenario (forecast, customer_risk, segments, cross_sell, reorder_plan) writes its
-   training data as CSV into ml_inputdata/ and trains its model.
+2. Each scenario (forecast, customer_risk, segments, cross_sell, reorder_plan, maintenance) writes its
+   training data as CSV into ml_inputdata/ and trains its model. 09-Dec: maintenance first makes SIMULATED machine
+   data (sim_* tables: machines, runs on the products' production days, readings, events) and trains on it.
 3. Only when EVERY scenario worked, the result tables are written: DROP + CREATE + INSERT of the ml_* tables,
-   only inside ss_gold (db.check_target refuses anything else), plus one line per scenario in ml_run_log.
+   (and the sim_* tables of maintenance), only inside ss_gold (db.check_target refuses anything else), plus one
+   line per scenario in ml_run_log.
 4. Prints a short summary per scenario (rows, key number, seconds).
 
 --dry-run trains and writes the CSV files but writes nothing into MySQL.
@@ -25,9 +27,9 @@ from pathlib import Path
 if __package__ in (None, ""):            # run as a file (python ml/run_ml.py): make "import ml" work
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ml import cross_sell, customer_risk, db, forecast, reorder_plan, segments  # noqa: E402
+from ml import cross_sell, customer_risk, db, forecast, maintenance, reorder_plan, segments  # noqa: E402
 
-SCENARIOS = [forecast, customer_risk, segments, cross_sell, reorder_plan]
+SCENARIOS = [forecast, customer_risk, segments, cross_sell, reorder_plan, maintenance]
 
 
 def read_inputs(engine):

@@ -1209,7 +1209,8 @@ describe('GraphPage Browse (09-Dec: "people don\'t remember names")', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/graph/browse?type=customer&offset=24&limit=24')
 
     fireEvent.change(within(list()).getByRole('searchbox', { name: 'Filter customers' }), { target: { value: 'Customer 0' } })
-    await waitFor(() => expect(within(list()).getAllByRole('button', { name: /^Customer \d/ })).toHaveLength(2))
+    // 09-Dec: the animated cards take longer to draw again when all test files run at once
+    await waitFor(() => expect(within(list()).getAllByRole('button', { name: /^Customer \d/ })).toHaveLength(2), { timeout: 5000 })
     expect(fetch.mock.calls.map(([url]) => url)).toContain('/api/graph/browse?type=customer&q=Customer+0&limit=24')
     expect(fetch.mock.calls.filter(([url]) => String(url).includes('q=Customer+')).length).toBe(1)  // once, after the last key
   })

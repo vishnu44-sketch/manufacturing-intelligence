@@ -40,6 +40,9 @@ import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
 import { Link } from '../router'
 import { TYPE_ICONS } from '../charts/graphLook'
+import { wantsMotion } from '../charts/chartOption'
+import { motion } from 'motion/react'
+import { CountText, ICON_POP, MotionCard, ShareBar } from './MotionCard'
 import type {
   GraphBrowseItem, GraphBrowseReply, GraphExplainReply, GraphGroup, GraphNode, GraphNodeReply, GraphNodeType, GraphPeriod,
   GraphSimilarReply, GraphTypesReply,
@@ -305,12 +308,14 @@ function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
 // ---------------------------------------------------------------- Browse (09-Dec: "people don't remember names")
 
 /** A node type's icon tile: its white icon on its colour (the same pictures as the graph's cards). */
-function TypeIcon({ type, className }: { type: GraphNodeType; className?: string }) {
+function TypeIcon({ type, className, fly }: { type: GraphNodeType; className?: string; fly?: boolean }) {
+  // 09-Dec: fly = the start card's icon and the list's icon are one (Motion layoutId): opening a list, it flies there
   return (
-    <span aria-hidden="true" className={cn('flex flex-none items-center justify-center rounded-lg text-white', className)}
+    <motion.span aria-hidden="true" layoutId={fly && wantsMotion() ? `browse-icon-${type}` : undefined}
+      className={cn('flex flex-none items-center justify-center rounded-lg text-white', ICON_POP, className)}
       style={{ background: TYPE_COLOURS[type] }}>
       <svg viewBox="0 0 24 24" className="size-[60%]"><path d={TYPE_ICONS[type]} fill="currentColor" /></svg>
-    </span>
+    </motion.span>
   )
 }
 
@@ -370,20 +375,21 @@ function BrowseStart({ fy, onList, back }: { fy: string; onList: (type: GraphNod
         </div>
       ) : (
         <ul className={cn(BROWSE_GRID, 'm-0 mt-4 list-none p-0')} aria-label="Lists">
-          {fresh.types.map((list) => (
+          {fresh.types.map((list, i) => (
             <li key={list.type} className="min-w-0">
-              <button type="button" className={cn(BROWSE_CARD, 'w-full p-4')} style={{ borderLeftColor: TYPE_COLOURS[list.type] }}
-                onClick={() => onList(list.type)}>
-                <TypeIcon type={list.type} className="size-11 rounded-xl" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-semibold text-heading">{list.name}</span>
-                  <span className="mt-0.5 block text-[12.5px] text-muted-foreground tabular-nums">
-                    {list.count.toLocaleString('en-IN')} with sales
+              <MotionCard colour={TYPE_COLOURS[list.type]} index={i}>
+                <button type="button" className={cn(BROWSE_CARD, 'h-full w-full p-4')} style={{ borderLeftColor: TYPE_COLOURS[list.type] }}
+                  onClick={() => onList(list.type)}>
+                  <TypeIcon type={list.type} className="size-11 rounded-xl" fly />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold text-heading">{list.name}</span>
+                    <CountText text={`${list.count.toLocaleString('en-IN')} with sales`}
+                      className="mt-0.5 block text-[12.5px] text-muted-foreground tabular-nums" />
+                    <CountText text={list.sales_text} className="mt-1.5 block text-[15px] font-semibold text-foreground tabular-nums" />
                   </span>
-                  <span className="mt-1.5 block text-[15px] font-semibold text-foreground tabular-nums">{list.sales_text}</span>
-                </span>
-                <ChevronRight aria-hidden="true" className="mt-1 size-4 flex-none text-faint transition-transform group-hover:translate-x-0.5" />
-              </button>
+                  <ChevronRight aria-hidden="true" className="mt-1 size-4 flex-none text-faint transition-transform duration-300 group-hover/mc:translate-x-1" />
+                </button>
+              </MotionCard>
             </li>
           ))}
         </ul>
@@ -460,6 +466,8 @@ function BrowseList({ type, parent, fy, onPick, onStart, onParent, back }: Brows
 
   const name = bandName(type)
   const total = reply?.total ?? 0
+  const top = items.reduce((most, item) => Math.max(most, item.sales ?? 0), 0) // the bars are against the biggest
+  const moving = wantsMotion()
   const label = reply?.parent?.label ?? parent?.label ?? ''
   return (
     <Card className="ui-scope gap-0 px-5 py-5 max-[760px]:px-3.5" role="region" aria-label={`Browse ${name.toLowerCase()}`}>
@@ -473,7 +481,7 @@ function BrowseList({ type, parent, fy, onPick, onStart, onParent, back }: Brows
         <span className="ml-auto">{back}</span>
       </nav>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <TypeIcon type={type} className="size-10 rounded-xl" />
+        <TypeIcon type={type} className="size-10 rounded-xl" fly />
         <div className="min-w-0 flex-1">
           <h2 className="m-0 text-base font-semibold text-heading [overflow-wrap:anywhere]">
             {name}{label ? <span className="font-normal text-muted-foreground"> of {label}</span> : null}
@@ -508,22 +516,33 @@ function BrowseList({ type, parent, fy, onPick, onStart, onParent, back }: Brows
         </div>
       ) : items.length ? (
         <ul className={cn(BROWSE_GRID, 'm-0 mt-4 list-none p-0', loading && 'opacity-60')} aria-label={name}>
-          {items.map((item) => (
-            <li key={item.id} className="min-w-0">
-              <button type="button" className={cn(BROWSE_CARD, 'h-full w-full')} style={{ borderLeftColor: TYPE_COLOURS[item.type] }}
-                title={item.label} onClick={() => onPick(browseNode(item))}>
-                <TypeIcon type={item.type} className="size-9" />
-                <span className="min-w-0 flex-1">
-                  <span className="line-clamp-2 text-[13.5px] leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{item.label}</span>
-                  {item.sub && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{item.sub}</span>}
-                  <span className="mt-1.5 flex flex-wrap gap-x-2 text-[12.5px] tabular-nums">
-                    <b className="font-semibold text-foreground">{item.sales_text}</b>
-                    {item.invoices ? <span className="text-muted-foreground">{item.invoices.toLocaleString('en-IN')} invoice{item.invoices === 1 ? '' : 's'}</span> : null}
-                  </span>
-                </span>
-              </button>
-            </li>
-          ))}
+            {items.map((item, i) => (
+              <motion.li key={item.id} className="min-w-0" layout={moving ? 'position' : false}>
+                <MotionCard colour={TYPE_COLOURS[item.type]} index={i % BROWSE_PAGE}>
+                  <button type="button" className={cn(BROWSE_CARD, 'h-full w-full')} style={{ borderLeftColor: TYPE_COLOURS[item.type] }}
+                    title={item.label} onClick={() => onPick(browseNode(item))}>
+                    <TypeIcon type={item.type} className="size-9" />
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-2 text-[13.5px] leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{item.label}</span>
+                      {item.sub && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{item.sub}</span>}
+                      <span className="mt-1.5 flex flex-wrap gap-x-2 text-[12.5px] tabular-nums">
+                        <b className="font-semibold text-foreground">{item.sales_text}</b>
+                        {item.invoices ? <span className="text-muted-foreground">{item.invoices.toLocaleString('en-IN')} invoice{item.invoices === 1 ? '' : 's'}</span> : null}
+                      </span>
+                      {top > 0 && item.sales != null && item.sales > 0 && (
+                        <ShareBar pct={(item.sales / top) * 100} colour={TYPE_COLOURS[item.type]}
+                          label={`${Math.round((item.sales / top) * 100)}% of the top one's net sales`} />
+                      )}
+                    </span>
+                    {/* 09-Dec: its place in the list (the biggest first) */}
+                    <span aria-hidden="true" data-rank={i + 1}
+                      className="flex-none rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-semibold text-muted-foreground tabular-nums">
+                      #{i + 1}
+                    </span>
+                  </button>
+                </MotionCard>
+              </motion.li>
+            ))}
         </ul>
       ) : !loading && !error ? (
         <div className="mt-4 rounded-lg border border-dashed border-input px-4 py-6 text-center text-[13px] text-muted-foreground">

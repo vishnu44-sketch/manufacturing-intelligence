@@ -122,3 +122,104 @@ def test_the_api_gives_it_to_a_signed_in_user_only(client, user, monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert body["error"] is None and body["months"][0]["top"][0]["category"] == "GCI"
+
+
+# ------------------------------------------------------------------ 10-Dec: actual sales by sales month
+MONTHLY_SQL = ("SELECT c.sales_month, c.sales_period_start AS period_start, c.sales_period_end AS period_end, "
+               "ROUND(SUM(il.net_taxable_value), 2) AS net_sales_inr FROM fact_invoice_lines il "
+               "JOIN dim_calendar c ON c.date_id = il.invoice_date_id WHERE c.sales_year = '2627' "
+               "GROUP BY c.sales_month, c.sales_period_start, c.sales_period_end ORDER BY c.sales_period_start")
+
+
+@pytest.mark.parametrize("sql, expected", [
+    (MONTHLY_SQL, True),
+    ("select c.sales_month, sum(il.net_taxable_value) from FACT_INVOICE_LINES il join dim_calendar c "
+     "on c.date_id = il.invoice_date_id group by c.sales_period_no, c.sales_month order by c.sales_period_no", True),
+    ("SELECT c.sales_month, SUM(il.net_taxable_value) FROM fact_invoice_lines il JOIN dim_calendar c "
+     "ON c.date_id = il.invoice_date_id GROUP BY 1 ORDER BY 1", True),
+    # split by something else: not a trend (its rows already have the split)
+    ("SELECT c.sales_month, p.product_category, SUM(il.net_taxable_value) FROM fact_invoice_lines il "
+     "JOIN dim_calendar c ON c.date_id = il.invoice_date_id JOIN dim_products p ON p.product_id = il.product_id "
+     "GROUP BY c.sales_month, p.product_category", False),
+    ("SELECT cu.customer_name, SUM(il.net_taxable_value) FROM fact_invoice_lines il JOIN dim_calendar c "
+     "ON c.date_id = il.invoice_date_id JOIN dim_customers cu ON cu.customer_id = il.customer_id "
+     "WHERE c.sales_month = 'Oct 2026' GROUP BY cu.customer_name", False),
+    # calendar months, one total, the forecast, orders: no
+    ("SELECT c.month_year, SUM(il.net_taxable_value) FROM fact_invoice_lines il JOIN dim_calendar c "
+     "ON c.date_id = il.invoice_date_id GROUP BY c.month_year", False),
+    ("SELECT SUM(il.net_taxable_value) FROM fact_invoice_lines il JOIN dim_calendar c "
+     "ON c.date_id = il.invoice_date_id WHERE c.sales_month = 'Oct 2026'", False),
+    (TOTAL_SQL, False),
+    ("SELECT c.sales_month, SUM(f.forecast_inr) FROM ml_sales_forecast f JOIN fact_invoice_lines il ON 1=0 "
+     "JOIN dim_calendar c ON 1=0 GROUP BY c.sales_month", False),
+    ("SELECT c.sales_month, SUM(so.line_value) FROM fact_sales_order_lines so JOIN dim_calendar c "
+     "ON c.date_id = so.order_date_id GROUP BY c.sales_month", False),
+    ("", False),
+    (None, False),
+])
+def test_an_actual_sales_trend_is_known_by_its_sql(sql, expected):
+    assert api.is_sales_trend(sql) is expected
+
+
+@pytest.mark.django_db
+def test_the_card_of_a_monthly_sales_answer_says_sales_trend(user):
+    card = api._card(_saved(user, MONTHLY_SQL))
+    assert card["sales_trend"] is True and card["forecast"] is False
+    assert api._card(_saved(user, TOTAL_SQL))["sales_trend"] is False
+    assert api._card(_saved(user, MONTHLY_SQL, status="error"))["sales_trend"] is False   # no rows: no breakdown
+
+
+SALES_ROWS = [  # in month order, biggest category first (as the SQL orders them)
+    ["Oct 2026", datetime.date(2026, 9, 21), "Not classified", Decimal("172627916.00")],
+    ["Oct 2026", datetime.date(2026, 9, 21), "GCI", Decimal("64198334.50")],
+    ["Oct 2026", datetime.date(2026, 9, 21), "Procon Pumps", Decimal("56211572.50")],
+    ["Oct 2026", datetime.date(2026, 9, 21), "YTH-PARTS", Decimal("52402301.50")],
+    ["Oct 2026", datetime.date(2026, 9, 21), "Trochoid pumps", Decimal("50000000.00")],
+    ["Nov 2026", datetime.date(2026, 10, 21), "GCI", Decimal("-1000.00")],
+]
+
+
+class FakeSales:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, sql, params=(), max_rows=500):
+        self.calls.append(sql)
+        assert sql == insights.SALES_CATEGORIES_SQL and params == ()
+        return {"columns": ["sales_month", "period_start", "category", "net_sales_inr"], "rows": SALES_ROWS,
+                "truncated": False}
+
+
+def test_each_sales_month_gets_its_top_3_categories_its_not_classified_and_its_total(monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", FakeSales())
+    reply = insights.sales_categories()
+    assert reply["error"] is None
+    oct_ = reply["months"][0]
+    assert oct_["top"] == [{"category": "GCI", "net_sales_inr": 64198334.5},
+                           {"category": "Procon Pumps", "net_sales_inr": 56211572.5},
+                           {"category": "YTH-PARTS", "net_sales_inr": 52402301.5}]
+    assert oct_["not_classified"] == 172627916.0
+    assert oct_["total_inr"] == 395440124.5             # every category, also the 4th and Not classified
+    assert reply["months"][1]["top"] == [{"category": "GCI", "net_sales_inr": -1000.0}]   # credit notes stay negative
+
+
+def test_the_sales_query_is_fixed_net_sales_by_sales_month_and_client_category():
+    sql = insights.SALES_CATEGORIES_SQL
+    assert "SUM(il.net_taxable_value)" in sql and "c.sales_month" in sql and "CURDATE()" in sql
+    assert "COALESCE(p.product_category, 'Not classified')" in sql and "%s" not in sql and "ml_" not in sql
+
+
+def test_sales_categories_mysql_down_is_a_message_not_a_500(monkeypatch):
+    def down(*args, **kwargs):
+        raise warehouse.WarehouseUnavailable("no MySQL")
+    monkeypatch.setattr(warehouse, "run_select_params", down)
+    assert insights.sales_categories() == {"months": [], "error": insights.SALES_CATEGORIES_FAILED}
+
+
+@pytest.mark.django_db
+def test_the_api_gives_the_sales_categories_to_a_signed_in_user_only(client, user, monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", FakeSales())
+    assert api_get(client, "api_insights", data={"sales_categories": "1"}).status_code == 401
+    client.force_login(user)
+    r = api_get(client, "api_insights", data={"sales_categories": "1"})
+    assert r.status_code == 200 and r.json()["months"][0]["top"][0]["category"] == "GCI"

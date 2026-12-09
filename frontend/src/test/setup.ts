@@ -5,6 +5,7 @@ import { cleanup, configure } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 import { forgetModels } from '../components/AskThread'
 import { forgetGraphPage } from '../components/graphData'
+import { forgetSuggestions } from '../suggestions'
 
 window.scrollTo = () => {}
 // findBy / waitFor wait up to 3 s (not 1 s): with all tests running at once the lazy pages and charts load slower
@@ -18,5 +19,6 @@ afterEach(() => {
   document.body.className = ''
   forgetGraphPage() // each test starts with an empty Knowledge graph page
   forgetModels() // and asks for the models list again (the administrators' model pill)
+  forgetSuggestions() // 10-Dec: and the AI's questions of the day
   window.localStorage.clear() // the small menu, the hidden details panel
 })

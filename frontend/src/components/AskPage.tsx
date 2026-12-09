@@ -399,12 +399,12 @@ export default function AskPage({ me }: { me: Me }) {
                   <div className="chat-item" id={`q-${card.id}`} key={card.id} ref={last ? newest : undefined}>
                     <QuestionBubble card={card} me={me} editable={!pending} onEdit={edit} />
                     <AnswerCard card={withNotice(card)} autoRows={last || card.id === justAsked} staff={me.is_staff}
-                      onFollowUp={followUp} />
+                      onFollowUp={followUp} suggest={last && !pending} />
                   </div>
                 )
               })}
               {pending && <PendingQuestion text={pending} live={live} />}
-              {start && <AskStart examples={me.examples} onPick={fillExample}>{composer}</AskStart>}
+              {start && <AskStart onPick={fillExample}>{composer}</AskStart>}
             </div>
           </div>
         </div>

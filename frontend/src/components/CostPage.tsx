@@ -1,0 +1,165 @@
+// 09-Dec: the Cost Estimator (/cost, every user) - CAD cost estimation, a proof of concept: what would it cost to make
+// this part with this material, route and batch size? From top to bottom:
+//   a banner - what is simulated (rates, routes, demo parts) and that the costing rule can be adapted to the company's;
+//   1. Part and drawing - pick a part (cards) or upload a STEP file; its geometry (CostPartPicker.tsx);
+//   2. Cost breakdown - material, route, batch size -> the estimate (CostEstimatePanel.tsx);
+//   3. What-if - 2-3 batch sizes and / or a second material side by side (CostEstimatePanel.tsx);
+//   4. Recent estimates.
+// It reads /api/cost/options, /api/cost/parts and /api/cost/history (costApi.ts); no AI call. Tailwind + shadcn/ui in
+// the theme's colour names only, so it follows the light and the dark theme; the grids fold to one column on a phone.
+import { Boxes, FlaskConical, History } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { AuthError, problemText } from '../api'
+import { costApi } from '../costApi'
+import type { CostHistoryItem, CostOptions, CostPart } from '../costTypes'
+import { runText } from './MlDashboard'
+import CostEstimatePanel from './CostEstimatePanel'
+import CostPartPicker, { type Subject, SubjectSummary } from './CostPartPicker'
+import { ErrorBox, NUM, Section, money, num } from './costShared'
+
+/** A key per subject: a new part or file starts the cost fields afresh. */
+function subjectKey(subject: Subject): string {
+  if (subject.kind === 'part') return `part-${subject.part.part_id}`
+  return `${subject.kind}-${subject.productCode}-${JSON.stringify(subject.geometry)}-${subject.kind === 'step' ? subject.fileName : ''}`
+}
+
+/** The banner: what is simulated, and what the page is (a proof of concept the company can adapt). */
+function Banner({ options, parts }: { options: CostOptions | null; parts: CostPart[] }) {
+  const simulated = [
+    ...(options?.materials.some((m) => m.simulated) ? ['the material rates'] : []),
+    ...(options?.routes.some((r) => r.simulated) ? ['the routes and their times'] : []),
+    ...(parts.some((p) => p.simulated) ? ['the demo parts'] : []),
+  ]
+  const list = simulated.length > 1 ? `${simulated.slice(0, -1).join(', ')} and ${simulated[simulated.length - 1]}` : simulated[0]
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-[13px] leading-relaxed"
+      role="note" aria-label="About this page" data-cost-banner="">
+      <FlaskConical aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-warning" />
+      <div className="min-w-0">
+        {list && (
+          <p className="m-0 font-semibold text-heading" data-cost-simulated="">
+            Simulated data: {list} {simulated.length > 1 ? 'are' : 'is'} made up for this demo - not the company's own costs.
+          </p>
+        )}
+        <p className="m-0 text-foreground">
+          A proof of concept of estimating manufacturing cost from a STEP file: material from the part's weight and an INR/kg
+          rate, machining from each operation's setup and run time at its hourly rate. The costing rule and its inputs can be
+          adapted to the company's own.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] | null; error: string; onRetry: () => void }) {
+  return (
+    <Section id="history" icon={History} title="Recent estimates" note="The latest estimates made on this page">
+      {error ? (
+        <ErrorBox action={<Button type="button" variant="outline" size="xs" onClick={onRetry}>Try again</Button>}>{error}</ErrorBox>
+      ) : !items ? (
+        <Skeleton className="h-24 w-full rounded-lg" />
+      ) : !items.length ? (
+        <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">No estimates yet.</div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border">
+          <Table aria-label="Recent estimates" className="text-[12.5px]">
+            <TableHeader>
+              <TableRow>
+                <TableHead>When</TableHead>
+                <TableHead>SAP item</TableHead>
+                <TableHead>Material</TableHead>
+                <TableHead className="text-right">Batch</TableHead>
+                <TableHead className="text-right">Per part</TableHead>
+                <TableHead className="text-right">Batch total</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((e) => (
+                <TableRow key={e.id} data-history={e.id}>
+                  <TableCell className="whitespace-nowrap">{runText(e.created_at)}</TableCell>
+                  <TableCell className="font-medium text-heading">{e.product_code || 'New design'}</TableCell>
+                  <TableCell>{e.material_grade}</TableCell>
+                  <TableCell className={NUM}>{num(e.batch_qty, 0)}</TableCell>
+                  <TableCell className={NUM}>{money(e.total_per_part)}</TableCell>
+                  <TableCell className={NUM}>{money(e.batch_total)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+export default function CostPage() {
+  const [data, setData] = useState<{ options: CostOptions; parts: CostPart[] } | null>(null)
+  const [error, setError] = useState('')
+  const [tries, setTries] = useState(0)
+  const [subject, setSubject] = useState<Subject | null>(null)
+  const [history, setHistory] = useState<CostHistoryItem[] | null>(null)
+  const [historyError, setHistoryError] = useState('')
+
+  useEffect(() => {
+    let gone = false
+    setError('')
+    Promise.all([costApi.options(), costApi.parts()])
+      .then(([options, reply]) => { if (!gone) setData({ options, parts: reply.parts ?? [] }) })
+      .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The cost estimator's data can't be read right now.")) })
+    return () => { gone = true }
+  }, [tries])
+
+  const readHistory = useCallback(() => {
+    setHistoryError('')
+    costApi.history()
+      .then((reply) => setHistory(reply.estimates ?? []))
+      .catch((err) => { if (!(err instanceof AuthError)) setHistoryError(problemText(err, "The recent estimates can't be read right now.")) })
+  }, [])
+  useEffect(readHistory, [readHistory])
+
+  const model = data?.options.model
+  return (
+    <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
+      <Banner options={data?.options ?? null} parts={data?.parts ?? []} />
+      {error ? (
+        <ErrorBox action={<Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
+          {error}
+        </ErrorBox>
+      ) : !data ? (
+        <>
+          <span className="sr-only" role="status">Loading…</span>
+          <Card className="flex flex-col gap-3 px-5 py-5" aria-hidden="true">
+            <Skeleton className="h-6 w-48" />
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
+              {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-28 rounded-xl" />)}
+            </div>
+          </Card>
+        </>
+      ) : (
+        <>
+          <Section id="part" step={1} icon={Boxes} title="Part and drawing"
+            note="Pick a part set up for costing, or upload a STEP file of its drawing revision - the geometry is read from it"
+            aside={model ? (
+              <span className="text-xs text-muted-foreground" data-cost-model="">
+                Machining model: {num(model.cases, 0)} cases, {num(model.test_designs, 0)} held-out designs
+                {model.mae_inr_per_part != null ? ` · MAE ${money(model.mae_inr_per_part)} per part` : ''}
+                {model.trained_at ? ` · trained ${runText(model.trained_at)}` : ''}
+              </span>
+            ) : undefined}>
+            <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} subject={subject} onSubject={setSubject} />
+            {subject && <SubjectSummary subject={subject} parts={data.parts} />}
+          </Section>
+          {subject && (
+            <CostEstimatePanel key={subjectKey(subject)} subject={subject} parts={data.parts} options={data.options}
+              onEstimated={readHistory} />
+          )}
+        </>
+      )}
+      <RecentEstimates items={history} error={historyError} onRetry={readHistory} />
+    </section>
+  )
+}

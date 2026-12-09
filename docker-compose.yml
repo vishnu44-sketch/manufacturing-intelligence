@@ -48,6 +48,7 @@ services:
       DJANGO_DEBUG: ${DOCKER_DJANGO_DEBUG:-False}   # never the laptop's DEBUG=True in a container
       PUBLIC_LINK: "off"                          # the quick link is the MCP server's, not the website's
       CLOUDFLARE_TUNNEL_TOKEN: ""
+      CAD_SERVICE_URL: http://mi-cad:8000         # 09-Dec: the STEP reader of the Cost Estimator (mi-cad below)
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # one worker = one copy of the search model in memory; its threads answer several people at once.
@@ -60,6 +61,13 @@ services:
     volumes:
       - app_data:/app/data
       - model_cache:/app/.fastembed_cache
+
+  # 09-Dec: the STEP reader of the Cost Estimator (cad/: CadQuery / OpenCascade in its own image). Only mi-web calls
+  # it, inside this network - no host port. When it is not running the page says so and estimates from typed geometry.
+  mi-cad:
+    build: ./cad
+    image: manufacturing-intelligence-cad:latest
+    restart: unless-stopped
 
 volumes:
   qdrant_data:

@@ -23,15 +23,6 @@ HISTORY_PAGE_SIZE = 25
 CHAT_SIZE = 20  # questions the Ask page shows of one chat (older ones of that chat: History)
 CHAT_GROUPS = ("Today", "Yesterday", "Previous 7 days", "Older")  # the chat list on the left
 
-# example questions shown under the question box (a click fills the box). 09-Dec: ML Insights is merged into the
-# Assistant - two of the four are ML questions (the sales forecast, the raw-material reorder plan); the sales one
-# still fits the Ask page's "Sales" card, the "Stock" card keeps its own stock question
-EXAMPLES = [
-    "Top 5 customers by invoice value in Aug 2026?",
-    "What will our sales be in the next 3 months?",
-    "How many sales orders are open and what is their value?",
-    "Which raw materials should we reorder first?",
-]
 
 # the Data page: what each ss_gold table holds, in plain words (a new table shows with its name only)
 TABLE_NOTES = {

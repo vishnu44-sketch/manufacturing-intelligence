@@ -1,8 +1,8 @@
 // The start screen of the Ask page: the heading, the question box in the middle (no "MySQL ss_gold" label: 12-Nov)
 // and the round send button, the four starter cards (a click fills the box, nothing is asked yet), and the
 // box moving to the bottom once a question is asked.
-// 09-Dec: under the cards the ML questions (the ML Dashboard cards' questions; a click fills the box), and
-// /new?ask=<question> asks that question once.
+// 09-Dec: under the cards the ML questions (a click fills the box), and /new?ask=<question> asks that question once.
+// 10-Dec: every question on it is the AI's of the day (GET /api/suggestions) - none is written in the code.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -11,12 +11,13 @@ import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import type { Card, ChatSummary } from '../types'
 import AskPage from './AskPage'
-import { starterQuestions } from './AskStart'
-import { ASK, ML_QUESTIONS } from './MlDashboard'
+import { DAY, SUGGESTIONS } from '../test/suggestions'
+
+const SEGMENTS = DAY.ml.segments as string
 
 describe('AskStart: the start screen', () => {
   it('shows the heading, the big question box and the four starter cards', async () => {
-    fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } } })
+    fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } }, ...SUGGESTIONS })
     renderAt('/new', <AskPage me={ASHA} />)
 
     const start = (await screen.findByRole('heading', { name: 'What would you like to know?' })).closest('#welcome') as HTMLElement
@@ -29,49 +30,52 @@ describe('AskStart: the start screen', () => {
     expect(document.querySelector('.composer')).toBeNull()
     expect(document.querySelector('.conv-head')).toBeNull()                        // no "New chat" head row (16-Nov)
     expect(screen.queryByRole('button', { name: 'Options for this chat' })).not.toBeInTheDocument()
-    const cards = within(within(start).getByRole('list', { name: 'Starter questions' })).getAllByRole('button')
+    const cards = within(await within(start).findByRole('list', { name: 'Starter questions' })).getAllByRole('button')
     expect(cards.map((c) => c.textContent)).toEqual([
       expect.stringMatching(/^Sales/), expect.stringMatching(/^Customers/),
       expect.stringMatching(/^Open orders/), expect.stringMatching(/^Stock/)])
   })
 
-  it('a starter card fills the box and does not ask', async () => {
-    const fetch = fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } } })
+  it('a starter card fills the box with the question of the AI and does not ask', async () => {
+    const fetch = fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } }, ...SUGGESTIONS })
     renderAt('/new', <AskPage me={ASHA} />)
 
     fireEvent.click(await screen.findByRole('button', { name: /^Stock/ }))
-    expect(screen.getByLabelText('Your question')).toHaveValue('Stock value by item group on the latest stock report')
-    fireEvent.click(screen.getByRole('button', { name: /^Customers/ }))            // one of the user's own examples
-    expect(screen.getByLabelText('Your question')).toHaveValue('Top 5 customers by invoice value in Aug 2026?')
+    expect(screen.getByLabelText('Your question')).toHaveValue(DAY.starters.stock)
+    fireEvent.click(screen.getByRole('button', { name: /^Customers/ }))
+    expect(screen.getByLabelText('Your question')).toHaveValue(DAY.starters.customers)
     expect(callsTo(fetch, '/api/ask')).toHaveLength(0)
     expect(callsTo(fetch, '/api/ask/stream')).toHaveLength(0)
   })
 
-  it('lists the ML questions under the cards; a click fills the box and does not ask (09-Dec)', async () => {
-    const fetch = fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } } })
+  it('lists the ML questions of the AI under the cards; a click fills the box and does not ask (09-Dec)', async () => {
+    const fetch = fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } }, ...SUGGESTIONS })
     renderAt('/new', <AskPage me={ASHA} />)
 
     const list = within(await screen.findByRole('list', { name: 'ML questions' }))
-    expect(list.getAllByRole('button').map((b) => b.textContent)).toEqual(ML_QUESTIONS)
+    expect(list.getAllByRole('button').map((b) => b.textContent)).toEqual([DAY.ml.forecast, DAY.ml.risk,
+      SEGMENTS, DAY.ml.cross_sell, DAY.ml.reorder])
     expect(screen.getByText('Forecasts and ML results')).toBeInTheDocument()
-    fireEvent.click(list.getByRole('button', { name: ASK.stock }))
-    expect(screen.getByLabelText('Your question')).toHaveValue('Which raw materials should we reorder first?')
+    fireEvent.click(list.getByRole('button', { name: DAY.ml.reorder }))
+    expect(screen.getByLabelText('Your question')).toHaveValue(DAY.ml.reorder)
     expect(callsTo(fetch, '/api/ask/stream')).toHaveLength(0)
   })
 
-  it('leaves out an ML question that a starter card shows already', async () => {
-    fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } } })
-    renderAt('/new', <AskPage me={{ ...ASHA, examples: [ASK.forecast] }} />)   // "sales": the Sales card takes it
-    expect(await screen.findByRole('button', { name: /^Sales/ })).toHaveTextContent(ASK.forecast)
-    const list = within(screen.getByRole('list', { name: 'ML questions' }))
-    expect(list.getAllByRole('button').map((b) => b.textContent)).toEqual(ML_QUESTIONS.filter((q) => q !== ASK.forecast))
+  it('10-Dec: before the AI made any questions there are no cards and no ML questions - none is written in the code', async () => {
+    fakeFetch({ '/api/chats': { body: { chats: [], removed: [] } },
+                '/api/suggestions': { body: { ...DAY, fresh: false, day: null, starters: {}, ml: {}, examples: [] } } })
+    renderAt('/new', <AskPage me={ASHA} />)
+    await screen.findByRole('heading', { name: 'What would you like to know?' })
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Starter questions' })).toBeNull())
+    expect(screen.queryByRole('list', { name: 'ML questions' })).toBeNull()
+    expect(screen.getByLabelText('Your question')).toBeInTheDocument()            // asking works as before
   })
 
   it('/new?ask=<question> asks it once in a new chat, also in StrictMode, and the address drops ?ask= (09-Dec)', async () => {
-    const chat: ChatSummary = { id: 8, title: ASK.segments, archived: false, created_at: '', created_text: '', updated_at: '',
+    const chat: ChatSummary = { id: 8, title: SEGMENTS, archived: false, created_at: '', created_text: '', updated_at: '',
                                 updated_text: '', group: 'Today', questions: 1 }
     const card: Card = {
-      id: 81, text: ASK.segments, status: 'ok', answer: 'There are 4 customer groups.', understood_as: '', backup_model: '',
+      id: 81, text: SEGMENTS, status: 'ok', answer: 'There are 4 customer groups.', understood_as: '', backup_model: '',
       token_notice: '', time_steps: [], sql: '', sources: [], secs: 1, tries: 1, row_count: null, has_rows: false,
       rows_url: '', excel_url: '', created_at: '', created_text: '', edited: false,
     }
@@ -85,12 +89,12 @@ describe('AskStart: the start screen', () => {
       '/api/chats': { body: { chats: [], removed: [] } }, '/api/ask/stream': stream,
       '/api/chats/8': { body: { chat, total: 1, earlier: 0, cards: [card] } },
     })
-    window.history.pushState(null, '', `/new?ask=${encodeURIComponent(ASK.segments)}`)
+    window.history.pushState(null, '', `/new?ask=${encodeURIComponent(SEGMENTS)}`)
     render(<StrictMode><RouterProvider><AskPage me={ASHA} /></RouterProvider></StrictMode>)
 
     expect(await screen.findByText('There are 4 customer groups.')).toBeInTheDocument()
     await waitFor(() => expect(window.location.pathname).toBe('/c/8'))
-    expect(callsTo(fetch, '/api/ask/stream')).toEqual([{ question: ASK.segments, chat_id: null }])   // once, no "mode"
+    expect(callsTo(fetch, '/api/ask/stream')).toEqual([{ question: SEGMENTS, chat_id: null }])   // once, no "mode"
   })
 
   it('an open chat has the question box at the bottom, without the start screen', async () => {
@@ -113,20 +117,5 @@ describe('AskStart: the start screen', () => {
     const tips = hint.parentElement!.querySelector('[title]')!
     expect(tips.getAttribute('title')).toMatch(/Follow-up questions work .* sales month \(21st to 20th\)/)
     expect(tips).toHaveTextContent(/the AI sees the last 3 questions of this chat/)    // read out by a screen reader
-  })
-})
-
-describe('starterQuestions', () => {
-  it('uses the fixed questions when no example fits', () => {
-    expect(starterQuestions([])).toEqual([
-      'Net sales of the last 6 sales months as a line chart', 'Top 10 customers this FY by net sales',
-      'List the open sales orders up to today', 'Stock value by item group on the latest stock report'])
-  })
-
-  it('gives each fitting example to one card, the most exact card first', () => {
-    const picked = starterQuestions(ASHA.examples)
-    expect(picked[1]).toBe('Top 5 customers by invoice value in Aug 2026?')            // Customers, not Sales
-    expect(picked[2]).toBe('How many sales orders are open and what is their value?')  // Open orders, not Sales
-    expect(picked[0]).toBe('Net sales of the last 6 sales months as a line chart')
   })
 })

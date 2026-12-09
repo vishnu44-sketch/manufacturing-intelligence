@@ -18,6 +18,8 @@
 // Before the models have run (ready: false) a calm note says so; a failed call shows the usual red box.
 // Drawn with Tailwind + shadcn/ui in the theme's colour names only (bg-card, text-heading, success / warning /
 // destructive ...), so the page follows the light and the dark theme. The charts (ECharts) load lazily.
+import { useSuggestions } from '../suggestions'
+import type { Suggestions } from '../types'
 import {
   ArrowRight, Boxes, ChevronDown, CircleAlert, Combine, Info, type LucideIcon, Search, Sparkles,
   TrendingDown, TrendingUp, UserRoundX, UsersRound,
@@ -40,20 +42,8 @@ import type {
 
 const InsightsChart = lazy(() => import('../charts/InsightsChart'))
 
-// the questions of the cards' "Ask about this" buttons - also the ML questions on the Assistant's start screen
-// (ML_QUESTIONS, AskStart.tsx; 09-Dec)
-export const ASK = {
-  forecast: 'What will our sales be in the next 6 months?',
-  risk: 'Which customers might stop buying?',
-  segments: 'What customer groups do we have?',
-  // 25-Nov: the cross-sell question (the key stays 'pairs', as it was)
-  pairs: 'What should we suggest to customers who buy FG00006?',
-  // 25-Nov: the reorder plan's question (the key stays 'stock', as it was)
-  stock: 'Which raw materials should we reorder first?',
-}
-
-/** 09-Dec: the 5 cards' questions in the cards' order - the ML questions on the Assistant's start screen. */
-export const ML_QUESTIONS = [ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock]
+// 10-Dec: the question of each card's "Ask about this" is the AI's of the day (useSuggestions) - none is written in
+// the code; a card the AI wrote no question for has no Ask button
 
 // the small type styles the page repeats
 const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
@@ -136,7 +126,8 @@ function AskLink({ question }: { question: string }) {
 
 /** A card of the page: an icon in a soft circle, the title and a short line under it, the Ask link at the right. */
 function InsightCard({ id, icon: Icon, tone, title, note, ask, wide, children }:
-  { id: string; icon: LucideIcon; tone: keyof typeof TONES; title: string; note: string; ask: string; wide?: boolean; children: ReactNode }) {
+  { id: string; icon: LucideIcon; tone: keyof typeof TONES; title: string; note: string; ask: keyof Suggestions['ml']; wide?: boolean; children: ReactNode }) {
+  const question = useSuggestions()?.ml[ask]
   return (
     <Card className={cn('flex min-w-0 flex-col gap-4 px-5 py-4.5 max-[760px]:px-3.5', wide && '@min-[980px]:col-span-2')}>
       <section aria-label={title} data-insight={id} className="flex min-w-0 flex-col gap-4">
@@ -148,7 +139,7 @@ function InsightCard({ id, icon: Icon, tone, title, note, ask, wide, children }:
             <h3 className="m-0 text-[15px] leading-snug font-semibold text-heading">{title}</h3>
             <div className={NOTE}>{note}</div>
           </div>
-          <AskLink question={ask} />
+          {question && <AskLink question={question} />}
         </div>
         {children}
       </section>
@@ -344,7 +335,7 @@ function ForecastCard({ forecast }: { forecast: InsightsForecast | null | undefi
       + months.map((m) => `${m.month} INR ${crore(m.forecast)} Cr (between ${crore(m.low)} and ${crore(m.high)} Cr)`).join(', ')
     : ''
   return (
-    <InsightCard id="forecast" icon={TrendingUp} tone="brand" title="Sales forecast" wide ask={ASK.forecast}
+    <InsightCard id="forecast" icon={TrendingUp} tone="brand" title="Sales forecast" wide ask="forecast"
       note={`Net sales of the last 12 sales months (21st to 20th) and the expected next ${months.length || 3}, with a likely range`}>
       {!forecast || !months.length ? <NoResults /> : (
         <>
@@ -418,7 +409,7 @@ function RiskCard({ risk }: { risk: InsightsData['risk'] }) {
   const customers: InsightsRiskCustomer[] = risk?.customers ?? []
   const [shown, more] = useFirstRows(customers)
   return (
-    <InsightCard id="risk" icon={UserRoundX} tone="red" title="Customers at risk" wide ask={ASK.risk}
+    <InsightCard id="risk" icon={UserRoundX} tone="red" title="Customers at risk" wide ask="risk"
       note="Customers who buy less or less often than before, and might stop buying">
       <CountPills counts={risk?.counts} order={['High', 'Medium', 'Low']} variants={RISK_VARIANT} label="Customers by risk" />
       {!customers.length ? <NoResults /> : (
@@ -464,7 +455,7 @@ function SegmentsCard({ segments }: { segments: InsightsSegment[] }) {
   const total = segments.reduce((sum, s) => sum + (s.customers || 0), 0)
   const label = `Customers in each group: ${segments.map((s) => `${s.segment_name} ${s.customers}`).join(', ')}`
   return (
-    <InsightCard id="segments" icon={UsersRound} tone="blue" title="Customer groups" ask={ASK.segments}
+    <InsightCard id="segments" icon={UsersRound} tone="blue" title="Customer groups" ask="segments"
       note="Customers grouped by how recently, how often and how much they buy">
       {!segments.length ? <NoResults /> : (
         <div className="flex flex-col gap-4">
@@ -637,7 +628,7 @@ function CrossSellCard({ crossSell }: { crossSell: InsightsData['cross_sell'] })
   const used = methods.find((m) => m.used === 'Y')
   const other = methods.find((m) => m.used !== 'Y')
   return (
-    <InsightCard id="cross-sell" icon={Combine} tone="green" title="Cross-sell suggestions" ask={ASK.pairs}
+    <InsightCard id="cross-sell" icon={Combine} tone="green" title="Cross-sell suggestions" ask="cross_sell"
       note="Products customers bought on the same invoices - what to suggest with a product">
       {!crossSell || !crossSell.products ? <NoResults /> : (
         <>
@@ -787,7 +778,7 @@ function ReorderCard({ reorder }: { reorder: InsightsData['reorder'] }) {
   const model = reorderModelText(reorder?.model)
   const report = reorder?.report_date ?? null
   return (
-    <InsightCard id="reorder" icon={Boxes} tone="amber" title="Raw-material reorder plan" wide ask={ASK.stock}
+    <InsightCard id="reorder" icon={Boxes} tone="amber" title="Raw-material reorder plan" wide ask="reorder"
       note={`What to order, from the ML forecast of each raw material's use in the next ${months.length || 3} months and the stock report of ${dayText(report)}`}>
       {!reorder || !reorder.materials ? <NoResults /> : (
         <>

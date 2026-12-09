@@ -32,8 +32,14 @@ asked, as for every admin choice), or the owner lists "local" in AI_MODEL_CHAIN.
 Groq's own settings (extra_body), and its errors have their own plain messages (calls.chat).
 python manage.py check_local_llm  sends it one tiny message to see that it works.
 """
+import json
+import logging
 import os
 import re
+import threading
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
 from ..rag import agent
@@ -49,7 +55,8 @@ MISSING_KEYS = {KEY: MISSING_KEY, KEY_2: MISSING_KEY_2}
 # 20-Nov: the company's local model (an OpenAI-compatible server inside the company)
 LOCAL_ID = "local"
 LOCAL_URL = "LOCAL_LLM_URL"              # its base address incl. /v1, e.g. http://10.0.0.5:11434/v1
-LOCAL_MODEL = "LOCAL_LLM_MODEL"          # the model's name on that server, e.g. qwen2.5:14b
+LOCAL_MODEL = "LOCAL_LLM_MODEL"          # optional (10-Dec): the model's name on that server, e.g. qwen2.5:14b;
+                                         # empty / "auto" = the model the server has loaded now (local_model_name)
 LOCAL_KEY = "LOCAL_LLM_API_KEY"          # optional: only if the server asks for a key (never printed)
 LOCAL_TIMEOUT = "LOCAL_LLM_TIMEOUT"      # optional: seconds one call may take
 LOCAL_LABEL = "LOCAL_LLM_LABEL"          # optional: the name on the answer card
@@ -60,7 +67,7 @@ LOCAL_NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
 LOCAL_TIMEOUT_SECS = 300                 # a CPU server: one answer can take minutes
 LOCAL_DUMMY_KEY = "local"                # sent when the server needs no key (the OpenAI client needs a value)
 LOCAL_HINT = "Runs on the company's CPU server - an answer can take a few minutes"
-LOCAL_MISSING = "The local AI model is not set up (LOCAL_LLM_URL / LOCAL_LLM_MODEL missing in .env)."
+LOCAL_MISSING = "The local AI model is not set up (LOCAL_LLM_URL missing in .env)."
 LOCAL_DOWN = "The local AI model could not be reached (LOCAL_LLM_URL) - check that the server is running."
 LOCAL_SLOW = ("The local AI model did not answer within {secs:g} s (LOCAL_LLM_TIMEOUT) - the server may still be busy. "
               "Try again, or raise LOCAL_LLM_TIMEOUT.")
@@ -127,11 +134,68 @@ def local_thinking():
     return os.getenv(LOCAL_THINKING, "").strip().lower() in ("on", "true", "yes", "1")
 
 
+# 10-Dec: the local model's name is read from the server itself ("the versions change every 2 days"): its
+# OpenAI-compatible list GET <LOCAL_LLM_URL>/models (Ollama, LM Studio, llama.cpp, vLLM). Read at most once per
+# LOCAL_LIST_SECS (also when it failed: a server that is off never slows every AI call down), LOCAL_LIST_WAIT s each.
+LOCAL_AUTO = "auto"
+LOCAL_LIST_SECS = 120
+LOCAL_LIST_WAIT = 4
+_listed = {"url": "", "at": -1e9, "names": []}
+_listing = threading.Lock()
+log = logging.getLogger(__name__)
+
+
+def local_server_models(url, force=False):
+    """The model names the local server lists now (GET <url>/models, in its order); [] when it cannot be read. The
+    last list is kept LOCAL_LIST_SECS (a failed read too: then the list read before it, if any, stays)."""
+    url = url.rstrip("/")
+    with _listing:
+        fresh = _listed["url"] == url and time.monotonic() - _listed["at"] < LOCAL_LIST_SECS
+        if fresh and not force:
+            return list(_listed["names"])
+        key = os.getenv(LOCAL_KEY, "").strip() or LOCAL_DUMMY_KEY
+        request = urllib.request.Request(f"{url}/models", headers={"Authorization": f"Bearer {key}"})
+        names = list(_listed["names"]) if _listed["url"] == url else []
+        try:
+            with urllib.request.urlopen(request, timeout=LOCAL_LIST_WAIT) as reply:
+                data = json.loads(reply.read().decode("utf-8") or "{}")
+            listed = [str(item.get("id") or "").strip() for item in data.get("data", []) if isinstance(item, dict)]
+            names = [name for name in listed if name]
+        except (urllib.error.URLError, OSError, ValueError, AttributeError) as exc:
+            log.info("The local AI server's model list could not be read: %s", type(exc).__name__)
+        _listed.update(url=url, at=time.monotonic(), names=names)
+        return list(names)
+
+
+def local_model_name(url, wanted=""):
+    """The model name to send to the local server (10-Dec: never a stale one):
+    - LOCAL_LLM_MODEL empty or "auto": the first model the server lists (the one it has loaded);
+    - a name the server lists: that name;
+    - a name it does not list (an older version, e.g. 'qwen3.6-35b' after 'qwen3.7-35b' came): the server's first model
+      of the same family ('qwen'), else its first model;
+    - the list cannot be read: the name as set ('auto' when none - the call then says the server is down)."""
+    wanted = (wanted or "").strip()
+    auto = not wanted or wanted.lower() == LOCAL_AUTO
+    names = local_server_models(url)
+    if not names:
+        return LOCAL_AUTO if auto else wanted
+    if not auto and wanted in names:
+        return wanted
+    if not auto:
+        same_family = [name for name in names if _family(name) == _family(wanted)]
+        if same_family:
+            return same_family[0]
+    return names[0]
+
+
 def local_model():
-    """The local model's ChainModel, or None when LOCAL_LLM_URL or LOCAL_LLM_MODEL is not set."""
-    url, name = os.getenv(LOCAL_URL, "").strip(), os.getenv(LOCAL_MODEL, "").strip()
-    if not (url and name):
+    """The local model's ChainModel, or None when LOCAL_LLM_URL is not set. 10-Dec: its name is the server's own
+    (local_model_name - LOCAL_LLM_MODEL is optional), so a new model version on the server is used at once and the
+    answer card says its name."""
+    url = os.getenv(LOCAL_URL, "").strip()
+    if not url:
         return None
+    name = local_model_name(url, os.getenv(LOCAL_MODEL, ""))
     label = os.getenv(LOCAL_LABEL, "").strip() or f"Local ({name})"
     return ChainModel(LOCAL_ID, LOCAL_KEY, name, label, True, base_url=url.rstrip("/"), timeout=local_timeout())
 

@@ -35,6 +35,9 @@ from portal.tests.test_ml_questions import ALLOWED
 pytestmark = pytest.mark.django_db  # agent.ask() saves a Question
 
 NOV_24 = datetime.date(2026, 11, 24)
+# 09-Dec: the months ahead count from today's sales month - on 05-Nov-2026 (sales month Nov 2026, the first forecast
+# month) they are the forecast months these ranking tests were written for
+NOV_05 = datetime.date(2026, 11, 5)
 DATA_END = datetime.date(2026, 10, 31)
 # the product master's groups (agent.product_groups): product_category / sap_segment names
 GROUPS = [("product_category", "Trochoid pumps"), ("product_category", "GCI"), ("product_category", "Coolant pumps"),
@@ -458,7 +461,7 @@ def test_no_forecast_level_no_ranking():
                                          "not the 12 asked."),
 ])
 def test_the_ranking_note(question, line):
-    assert qn.top_products_line(question, NOV_24, ends(DATA_END)) == line
+    assert qn.top_products_line(question, NOV_05, ends(DATA_END)) == line
 
 
 def test_the_ranking_query_is_let_through():
@@ -469,6 +472,7 @@ def test_the_ranking_query_is_let_through():
 
 def test_the_top_products_question_runs_once(monkeypatch, ml_chat, user, steps):
     ml_chat.results = [TOP_ROWS]
+    monkeypatch.setattr(agent, "today", lambda: NOV_05)
     fake = use_fake_ai(monkeypatch, [(f"```sql\n{TOP_SQL}\n```", 3000), (TOP_ANSWER, 800)])
 
     result = agent.ask(TOP_2, user, mode="ml")

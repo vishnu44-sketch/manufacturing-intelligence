@@ -184,6 +184,11 @@ ML_RESULTS_NOTE = ("these rows are ML results on the data up to data_to. Words: 
                    "top 20 are shown\" - never \"a larger set\", never call it the full list. "
                    "Say the data date once in a sentence as the date itself (e.g. \"based on data up to 31-Oct-2026\", "
                    "never \"the latest report date\") - no advice, no filler and no bare date at the end.")
+# 09-Dec: the answer step of a query on the Predictive Maintenance tables (sim_* and ml_maintenance_*) gets this note
+SIMULATED_NOTE = ("the machines, runs, readings and events are SIMULATED demo data, not real machine data - say so "
+                  "once in the answer. The model judges each reading's condition (No Failure, Tool Wear Failure, "
+                  "Heat Dissipation Failure); it does not forecast when a machine will break down.")
+_SIMULATED_TABLE = re.compile(r"\b(?:sim_[a-z_]+|ml_maintenance_[a-z_]+)\b", re.I)
 FAILED_ANSWER = ("Sorry, I could not write a working query for this question (3 tries). "
                  "Try asking it in a different or simpler way.")
 SQL_CUT_OFF = ("The query for this question was too long for the AI to finish this time. Please ask a narrower "
@@ -235,8 +240,9 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     # narrow so a normal question ("top customers last month", "sales by customer group", "which customers
     # stopped buying", "sales along with freight") picks no ml_ table (test_schema_select.py checks both)
     # 25-Nov: not for raw materials (their use forecast is ml_material_forecast, never sales)
+    # 09-Dec: "predictive maintenance" is the machine health model (ml_maintenance_*), no sales forecast
     "ml_sales_forecast": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d))(?=.*(?:"
-                         r"fore?ca?st|predic|project|expect|estimat|future|upcoming|outlook|"
+                         r"fore?ca?st|predic(?!tive[\s-]*mainten)|project|expect|estimat|future|upcoming|outlook|"
                          r"coming (?:months?|quarters?|year)|rest of (?:the |this )?(?:year|fy|financial year)|"
                          r"next (?:\d+ |two |three |six |few |twelve )?(?:sales )?"
                          r"(?:months?|quarters?|years?|fy\b|financial year)|"
@@ -289,16 +295,24 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     "ml_material_models": r"(?s)^(?=.*(?:\b(?:raw[\s-]*)?materials?\b|\brm\d|re-?order))"
                           r"(?=.*(?:\bmodels?\b|wape|backtest|algorithm|accura))",
     "ml_run_log": r"\bml\b|machine learning|run_ml|model",
+    # 09-Dec: Predictive Maintenance on SIMULATED machine data (ml/maintenance.py) - the model's judgement of each
+    # reading; the group below brings its model table and the 4 sim_ tables. "machine learning" is no machine.
+    "ml_maintenance_scores": r"\bmachines?\b(?![\s-]*learning)|mainten|tool[\s-]*wear|heat[\s-]*dissipat|\bfaults?\b|"
+                             r"break[\s-]*downs?\b|\bmc\d{2}\b|sensors?\b|\btorque\b|\brpm\b|rotational speed|"
+                             r"cooling service|tool (?:change|replacement)|downtime|\bsim_",
 }
 # 25-Nov: the 3 tables of ml/reorder_plan.py are one ML result - a question that picks one is shown all three (the use
 # forecast's value is at the plan's unit_cost, the plan's accuracy is the models' WAPE: docs/sql_examples.md)
 RAW_MATERIAL_ML_TABLES = ("ml_reorder_plan", "ml_material_forecast", "ml_material_models")
 # 25-Nov: the 2 tables of ml/cross_sell.py are one ML result too - the suggestions and how good they are (the backtest)
 CROSS_SELL_ML_TABLES = ("ml_cross_sell", "ml_cross_sell_backtest")
-ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES)
+# 09-Dec: Predictive Maintenance - the model's tables and the SIMULATED machine data they are made from, one result
+MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_machines", "sim_production_runs",
+                      "sim_machine_readings", "sim_machine_events")
+ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES)
 MAIN_TABLES = {"fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger", "load_log", "ml_sales_forecast",
                "ml_customer_risk", "ml_customer_segments", "ml_cross_sell", "ml_cross_sell_backtest", "ml_reorder_plan",
-               "ml_material_forecast", "ml_material_models", "ml_run_log"}
+               "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES}
 # a retry after a first try that showed only some tables gets the columns of the OTHER tables: the tables shown
 # before are still in the first request above it (03-Nov: the whole schema again cost ~550 tokens a retry)
 OTHER_TABLES_NOTE = ("\n\nThe rest of the ss_gold schema (the tables whose columns were not shown above; "
@@ -965,19 +979,24 @@ def is_ml_mode(result):
 # ml_product_pairs - the note now names each of the 5 ML result kinds with its meaning (and "ml_ tables"), so the AI
 # knows them by meaning, not by the words of one list (same size: under 480 characters; 25-Nov: about 500 with the
 # raw-material reorder plan in place of the stock run-out). 25-Nov: 'pairs' is now 'cross-sell' (ml_cross_sell).
+# 09-Dec: + 'maintenance' (machine faults of the simulated machine data, ml_maintenance_scores); 'segments' is said
+# shorter, so the note keeps its size (under 500 characters)
 ML_QUESTION_NOTE = ("\n(Assistant chat: if the answer comes from an ml_ table or is about the FUTURE, reply only "
                     "ML_QUESTION: <kind>, never SQL (even if an example has SQL). Kinds - forecast: "
-                    "what will sell / to produce; risk: who might stop buying; segments: customer groups by buying "
-                    "behaviour; cross-sell: what is bought with a product; reorder: raw materials to reorder "
-                    "or running out. What "
+                    "what will sell / to produce; risk: who might stop buying; segments: customer groups; "
+                    "cross-sell: what is bought with a product; reorder: raw materials to reorder "
+                    "or running out; maintenance: machine faults. What "
                     "already happened (a past period, 'stopped', 'last N months', stock now) and how the ML works: as "
                     "usual.)")
 ML_TOPICS = {"forecast": "sales forecast", "risk": "customers at risk", "segments": "customer groups",
-             "cross-sell": "cross-sell suggestions", "reorder": "raw-material reorder plan"}
+             "cross-sell": "cross-sell suggestions", "reorder": "raw-material reorder plan",
+             "maintenance": "machine health, simulated data"}
 # the topic word of an ML_QUESTION line, also when the AI wrote it in other words ("customer risk", "stock run out");
 # 25-Nov: 'runout' (the removed stock run-out) is now 'reorder' - an old "ML_QUESTION: runout" still finds it; 'pairs'
 # (the removed product pairs) is now 'cross-sell' - an old "ML_QUESTION: pairs" still finds it
-_ML_TOPIC_WORDS = (("reorder", r"re-?order|run\W*out|stock|days\s+left|material"),
+# 09-Dec: 'maintenance' first - "what was the machine producing" is no sales forecast ('produc')
+_ML_TOPIC_WORDS = (("maintenance", r"mainten|machine(?![\s-]*learning)|tool\s*wear|heat|fault|break\W*down|failure"),
+                   ("reorder", r"re-?order|run\W*out|stock|days\s+left|material"),
                    ("cross-sell", r"cross|pair|together|basket|bundl|suggest|up-?sell"),
                    ("risk", r"risk|churn|stop"), ("segments", r"segment|group|cluster"),
                    ("forecast", r"forecast|predict|future|sales|units|produc"))
@@ -1054,7 +1073,7 @@ ML_QUESTION_WORDS = re.compile(
     r"\b(ml|machine learning|models?|algorithms?|forecast\w*|predict\w*|accura\w*|mape|backtest\w*|"
     r"train(s|ed|ing)?|csv|input (data|files?)|datasets?|data science|holt|winters|arima|sarimax|k-?means|"
     r"cluster\w*|segment\w*|risk\w*|churn\w*|horizon|run-?out|bought together|market.basket|cross[- ]?sell\w*|"
-    r"hit[- ]?rate|re-?order\w*|safety stock|wape)\b", re.I)
+    r"hit[- ]?rate|re-?order\w*|safety stock|wape|maintenance|tool wear|machine health)\b", re.I)
 # one read-only query: the latest run of each scenario (with the data it was trained on), then the forecast's
 # model, months, backtest error, training months (18-Nov: "is that trained for 12 months?" - the training period is
 # DATA in ml_sales_forecast, written by ml/forecast.py) and its product months / products
@@ -1123,6 +1142,12 @@ ML_FACT_LINES = {
                      "date = report date + those days; order-by date = run-out date - lead time; risk priority "
                      "Critical (no stock), High (runs out within the lead time), Medium (at or below the reorder "
                      "point), Low (runs out within lead time + 30 days), else Adequate; raw_material_monthly_use.csv"),
+    # 09-Dec: Predictive Maintenance on SIMULATED machine data: ml/maintenance.py
+    "maintenance": ("Machine health (SIMULATED demo data)", "Random Forest on 5 readings every 10 minutes (air and "
+                    "process temperature K, speed rpm, torque Nm, tool wear min) of simulated 8-hour runs of 4 "
+                    "fictional machines making real products on their production days; it judges each reading: No "
+                    "Failure, Tool Wear Failure or Heat Dissipation Failure (no breakdown date forecast); checked on "
+                    "whole runs held out; maintenance_readings.csv"),
 }
 
 
@@ -1320,7 +1345,7 @@ def _picked_tables(question, hits, all_tables):
     """tables_for_question's own picking: the small tables, the tables the notes' examples / data-dictionary
     pieces name and the tables the question's words point to (never None)."""
     text = (question or "").lower()
-    name = r"\b(?:dim|fact|ml)_[a-z_]+|\bload_log\b"
+    name = r"\b(?:dim|fact|ml|sim)_[a-z_]+|\bload_log\b"   # 09-Dec: sim_ = the simulated machine data
     found = {t for t in ALWAYS_SHOWN if t in all_tables}
     for hit in hits:
         piece = hit.get("text", "").lower()
@@ -1351,10 +1376,10 @@ def schema_for_prompt(question, hits, ml_mode=False):
     return _schema_of(lines, chosen), False
 
 
-def _schema_of(lines, chosen):
-    """The columns of the chosen tables, then the names of the others."""
+def _schema_of(lines, chosen, unnamed=()):
+    """The columns of the chosen tables, then the names of the others (not the unnamed ones)."""
     shown = [line for table, line in lines.items() if table in chosen]
-    others = [table for table in lines if table not in chosen]
+    others = [table for table in lines if table not in chosen and table not in unnamed]
     return ("\n".join(shown) + "\nOther ss_gold tables (columns not shown - most questions like this "
             "do not need them): " + ", ".join(others))
 
@@ -1399,7 +1424,9 @@ def backup_ml_schema(question, hits, smallest=False):
         chosen.discard("ml_cross_sell_backtest")
     if smallest:
         chosen -= set(ALWAYS_SHOWN)
-    return _schema_of(lines, chosen)
+    # 09-Dec: the 4 sim_ tables (simulated machine data) are not even named when no maintenance word picked them - the
+    # backup's request is tight (~5,700 tokens with its reply); a machine question picks all of them (MAINTENANCE_TABLES)
+    return _schema_of(lines, chosen, unnamed={table for table in lines if table.startswith("sim_")})
 
 
 def explain(result, pdf_hits=(), on_token=None, on_rewrite=None):
@@ -1746,6 +1773,8 @@ def explain_values(result, max_rows, max_chars=None, pdf_hits=(), smallest=False
         data_dates += "\n\nData start: " + HISTORY_START_NOTE
     if _ML_TABLE.search(result.sql or ""):  # forecasts, risk scores ... (only then: no tokens on other answers)
         data_dates += "\n\nML results: " + ML_RESULTS_NOTE
+    if _SIMULATED_TABLE.search(result.sql or ""):  # 09-Dec: the machine data is simulated - every answer says so
+        data_dates += "\n\nSimulated data: " + SIMULATED_NOTE
     totals = ml_totals_note(result.sql)
     if totals:  # 18-Nov: the whole table's totals (a list cut short was told as "out of a larger set")
         data_dates += "\n\n" + totals

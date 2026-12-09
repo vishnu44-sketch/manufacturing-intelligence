@@ -31,12 +31,15 @@ pytestmark = pytest.mark.django_db  # agent.ask() saves a Question
 TODAY = datetime.date(2026, 11, 17)  # sales month Nov 2026 (21-Oct-2026 to 20-Nov-2026) is not over
 # 25-Nov: ml_stock_runout is replaced by the raw-material reorder plan's 3 tables (ml/reorder_plan.py), ml_product_pairs by
 # the cross-sell suggestions and their backtest (ml/cross_sell.py)
+# 09-Dec: + the Predictive Maintenance model's 2 tables (ml/maintenance.py) and the SIMULATED machine data (sim_*)
 ML_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
-             "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models"}
+             "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models",
+             "ml_maintenance_scores", "ml_maintenance_models"}
+SIM_TABLES = {"sim_machines", "sim_production_runs", "sim_machine_readings", "sim_machine_events"}
 GOLD_TABLES = {"dim_calendar", "dim_customers", "dim_fx_rates", "dim_products", "dim_sales_people",
                "dim_stock_movement_types", "dim_tax_codes", "fact_invoice_lines", "fact_sales_order_lines",
                "fact_stock_ledger", "load_log"}
-ALLOWED = GOLD_TABLES | ML_TABLES
+ALLOWED = GOLD_TABLES | ML_TABLES | SIM_TABLES
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 
 FORECAST_SQL = """SELECT f.sales_month, f.period_start, f.period_end, f.forecast_inr, f.low_inr, f.high_inr, f.mape_pct,
@@ -117,6 +120,11 @@ def test_the_docs_describe_every_ml_table():
     ("Which raw materials are critical or high priority?", "ml_reorder_plan"),
     ("What is the forecast use of raw materials for the next 3 months?", "ml_material_forecast"),
     ("Which model was chosen for the raw material forecast?", "ml_material_models"),
+    # 09-Dec: Predictive Maintenance (simulated machine data) - the scores bring the model and the sim_ tables
+    ("Which machines showed tool wear in October?", "ml_maintenance_scores"),
+    ("What was machine MC02 producing when it flagged a fault?", "sim_production_runs"),
+    ("How accurate is the predictive maintenance model?", "ml_maintenance_models"),
+    ("any heat dissipation problems on the lathes?", "sim_machine_readings"),
 ])
 def test_the_question_words_pick_the_ml_table(question, table):
     chosen = agent.tables_for_question(question, [], ALLOWED)

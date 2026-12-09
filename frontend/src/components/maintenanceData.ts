@@ -1,0 +1,149 @@
+// 09-Dec: the pure helpers of the Machine Health page (no React, so the tests can check them): the page's
+// addresses, the times as the app writes them, the model's result and the simulated condition in plain words,
+// whether the model caught / missed a reading, and the spans of readings the model flags (shaded on the charts).
+import type { FailureType, MaintenanceReading } from '../maintenanceTypes'
+
+export const MAINTENANCE_PATH = '/maintenance'
+
+/** The page's address: the start page, a machine's or a product's runs, or one run. */
+export function maintenancePath(at: { machine?: string; product?: string; run?: string } = {}): string {
+  const search = new URLSearchParams()
+  if (at.run) search.set('run', at.run)
+  else if (at.machine) search.set('machine', at.machine)
+  else if (at.product) search.set('product', at.product)
+  const text = search.toString()
+  return text ? `${MAINTENANCE_PATH}?${text}` : MAINTENANCE_PATH
+}
+
+export const NO_FAILURE = 'No Failure'
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const STAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/
+
+/** '2026-09-14T08:30:00' -> '14-Sep-2026' ('-' when none). */
+export function dayOf(iso: string | null | undefined): string {
+  const m = STAMP.exec(iso ?? '')
+  if (!m) return iso || '-'
+  return `${m[3]}-${MONTHS[Number(m[2]) - 1] ?? m[2]}-${m[1]}`
+}
+
+/** '2026-09-14T08:30:00' -> '8:30 AM' ('' when the stamp has no time). */
+export function clockOf(iso: string | null | undefined): string {
+  const m = STAMP.exec(iso ?? '')
+  if (!m || m[4] === undefined) return ''
+  const hour = Number(m[4])
+  return `${hour % 12 || 12}:${m[5]} ${hour < 12 ? 'AM' : 'PM'}`
+}
+
+/** '2026-09-14T08:30:00' -> '14-Sep-2026, 8:30 AM'. */
+export function timeText(iso: string | null | undefined): string {
+  const clock = clockOf(iso)
+  return clock ? `${dayOf(iso)}, ${clock}` : dayOf(iso)
+}
+
+/** A run's period: '14-Sep-2026, 8:00 AM – 4:00 PM' (one day) or both stamps in full. */
+export function periodText(start: string, end: string): string {
+  if (dayOf(start) === dayOf(end) && clockOf(end)) return `${timeText(start)} – ${clockOf(end)}`
+  return `${timeText(start)} – ${timeText(end)}`
+}
+
+/** A time on a chart's axis: '08:30' (with the day when the readings cross midnight: '14-Sep 08:30'). */
+export function axisTime(iso: string, withDay: boolean): string {
+  const m = STAMP.exec(iso)
+  if (!m || m[4] === undefined) return iso
+  const clock = `${m[4]}:${m[5]}`
+  return withDay ? `${m[3]}-${MONTHS[Number(m[2]) - 1] ?? m[2]} ${clock}` : clock
+}
+
+/** A fault probability as a share 0..100 (the API sends 0..1; a value above 1 is taken as a percent already). */
+export function probabilityPct(p: number | null | undefined): number {
+  if (!Number.isFinite(p)) return 0
+  const value = p as number
+  return Math.max(0, Math.min(100, value <= 1 ? value * 100 : value))
+}
+
+/** '87%', '<1%', '0%'. */
+export function probabilityText(p: number | null | undefined): string {
+  const pct = probabilityPct(p)
+  if (pct > 0 && pct < 1) return '<1%'
+  return `${Math.round(pct)}%`
+}
+
+export const isFault = (type: FailureType | null | undefined) => Boolean(type) && type !== NO_FAILURE
+
+/** The model's result in plain words. */
+export function resultText(type: FailureType): string {
+  if (!isFault(type)) return 'Consistent with normal operation'
+  if (type === 'Tool Wear Failure') return 'Possible tool wear issue'
+  if (type === 'Heat Dissipation Failure') return 'Possible heat dissipation issue'
+  return `Possible ${String(type).replace(/ failure$/i, '').toLowerCase()} issue`
+}
+
+/** A condition (a fault type) in plain words: 'Normal operation', 'Tool wear failure'. */
+export function conditionText(type: FailureType): string {
+  if (!isFault(type)) return 'Normal operation'
+  const text = String(type).toLowerCase()
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** A fault type's short name (the model card, the chart legend): 'Tool wear', 'Heat dissipation'. */
+export function faultName(type: FailureType): string {
+  return conditionText(type).replace(/ failure$/i, '')
+}
+
+export type Verdict = 'normal' | 'caught' | 'missed' | 'false-alarm' | 'other-fault'
+
+/** How the model did on one reading, against the simulated condition. */
+export function verdictOf(reading: Pick<MaintenanceReading, 'predicted_failure_type' | 'actual_failure_type'>): Verdict {
+  const said = isFault(reading.predicted_failure_type)
+  const was = isFault(reading.actual_failure_type)
+  if (!said && !was) return 'normal'
+  if (said && !was) return 'false-alarm'
+  if (!said && was) return 'missed'
+  return reading.predicted_failure_type === reading.actual_failure_type ? 'caught' : 'other-fault'
+}
+
+export const VERDICT_TEXT: Record<Verdict, string> = {
+  normal: 'Correct - both normal',
+  caught: 'Caught - the model found this fault',
+  missed: 'Missed - the model did not flag this fault',
+  'false-alarm': 'False alarm - flagged, but the machine was normal',
+  'other-fault': 'Flagged, but as another fault type',
+}
+
+export interface FlagSpan { from: number; to: number; type: FailureType }
+
+/** The runs of consecutive readings the model flags with the same fault type (index from..to, both included). */
+export function flaggedSpans(readings: Pick<MaintenanceReading, 'predicted_failure_type'>[]): FlagSpan[] {
+  const spans: FlagSpan[] = []
+  readings.forEach((r, i) => {
+    if (!isFault(r.predicted_failure_type)) return
+    const last = spans[spans.length - 1]
+    if (last && last.to === i - 1 && last.type === r.predicted_failure_type) last.to = i
+    else spans.push({ from: i, to: i, type: r.predicted_failure_type })
+  })
+  return spans
+}
+
+const stampMs = (iso: string) => {
+  const m = STAMP.exec(iso)
+  if (!m) return NaN
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0))
+}
+
+/** The reading nearest a time (an event drawn on the charts' reading axis); -1 when there is none. */
+export function nearestReading(times: string[], at: string): number {
+  const target = stampMs(at)
+  let best = -1
+  let gap = Infinity
+  times.forEach((t, i) => {
+    const d = Math.abs(stampMs(t) - target)
+    if (d < gap) { gap = d; best = i }
+  })
+  return best
+}
+
+/** Do the readings cross midnight (the axis then shows the day too)? */
+export function crossesDays(times: string[]): boolean {
+  return times.length > 1 && dayOf(times[0]) !== dayOf(times[times.length - 1])
+}

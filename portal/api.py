@@ -35,7 +35,7 @@ from django.utils.text import Truncator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
-from . import audit, charts, graph_explain, home, insights, knowledge_graph, services, sql_page
+from . import audit, charts, graph_explain, home, insights, knowledge_graph, services, sql_page, suggestions
 from .lc import llm
 from .models import AuditLog, Question, SavedQuery
 from .rag import agent, warehouse
@@ -159,6 +159,11 @@ def _card(saved, token_notice=""):
         # 09-Dec: an answer from the company forecast (ml_sales_forecast, level 'TOTAL'): its chart gets the breakdown
         # buttons (by category / product / customer), a click on a month and the top categories on hover
         "forecast": has_rows and is_company_forecast(saved.sql),
+        # 10-Dec: an answer of actual net sales by sales month (fact_invoice_lines, grouped by the month only): the
+        # same breakdown - by category / product / customer / state, a click on a month, its top categories on hover
+        "sales_trend": has_rows and is_sales_trend(saved.sql),
+        # 10-Dec: the AI's follow-up questions kept with this answer ([] = none asked for yet)
+        "followups": [q for q in (saved.followups or []) if isinstance(q, str)],
         "rows_url": reverse("api_rows", args=[saved.pk]) if has_rows else "",
         "excel_url": reverse("api_excel", args=[saved.pk]) if has_rows else "",
         "created_at": timezone.localtime(saved.created_at).isoformat(),
@@ -175,6 +180,25 @@ _TOTAL_LEVEL = re.compile(r"\blevel\s*(=|IN\s*\()\s*'TOTAL'", re.I)
 def is_company_forecast(sql):
     """True when an answer's SQL reads the company forecast (ml_sales_forecast WHERE level = 'TOTAL')."""
     return bool(sql) and bool(_FORECAST_TABLE.search(sql)) and bool(_TOTAL_LEVEL.search(sql))
+
+
+# 10-Dec: the SQL of an actual-sales trend: it reads the invoice lines, names the sales month, reads no ML table, and
+# every GROUP BY has only the month's own columns (a split by product, customer, state ... is not a trend - it has
+# its own rows already). Calendar months (month_year) are left out: the hover lines are per sales month (21st-20th).
+_INVOICE_TABLE = re.compile(r"\bfact_invoice_lines\b", re.I)
+_SALES_MONTH = re.compile(r"\bsales_month\b", re.I)
+_ML_TABLE = re.compile(r"\bml_\w+", re.I)
+_GROUP_BY = re.compile(r"\bGROUP\s+BY\s+(.+?)(?=\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|\bWINDOW\b|\)|;|$)", re.I | re.S)
+_MONTH_COLUMN = re.compile(r"^(?:\w+\.)?(?:sales_month|sales_period_\w+|sales_year|period_start|period_end|\d+)$", re.I)
+
+
+def is_sales_trend(sql):
+    """True when an answer's SQL is net sales by sales month: fact_invoice_lines, sales_month, no ml_ table, and each
+    GROUP BY lists only month columns (sales_month, sales_period_no / _start / _end, sales_year, period_start ...)."""
+    if not sql or not _INVOICE_TABLE.search(sql) or not _SALES_MONTH.search(sql) or _ML_TABLE.search(sql):
+        return False
+    groups = _GROUP_BY.findall(sql)
+    return bool(groups) and all(_MONTH_COLUMN.match(item.strip()) for group in groups for item in group.split(","))
 
 
 def _chart_columns(saved):
@@ -242,9 +266,23 @@ def sign_out(request):
 
 @api_view(["GET"])
 def me(request):
-    """Who is signed in, plus what the Ask screen needs: the example questions and the length limit."""
-    return JsonResponse({**_me(request.user), "examples": services.EXAMPLES,
+    """Who is signed in, plus what the Ask screen needs: the example questions and the length limit. 10-Dec: the
+    examples are the AI's of the newest day (suggestions.py; [] before the first were made) - no AI call here."""
+    return JsonResponse({**_me(request.user), "examples": suggestions.todays_examples(),
                          "max_question_chars": agent.MAX_QUESTION_CHARS})
+
+
+@api_view(["GET"])
+def suggested_questions(request):
+    """10-Dec: the questions of the start screens, all written by the AI (suggestions.py): {"day", "fresh",
+    "starters": {sales, customers, orders, stock}, "ml": {forecast, risk, segments, cross_sell, reorder},
+    "examples": [...], "making": bool}. The newest saved day at once (no AI call while the page waits); when it is
+    not today's, today's is made in the background (making true) - the page may ask again a little later."""
+    row = suggestions.latest()
+    making = False
+    if not row or row.day != agent.today():
+        making = suggestions.refresh_in_background()
+    return JsonResponse({**suggestions.as_reply(row), "making": making})
 
 
 # ------------------------------------------------------------------ chats
@@ -507,6 +545,23 @@ def question_rows(request, pk):
 
 
 @api_view(["POST"])
+def question_followups(request, pk):
+    """10-Dec: the 3 questions the AI suggests to ask next under one answer -> {"followups": [...]} (suggestions.py).
+    Saved with the answer: asked again, the same ones come back with no AI call. Only the asker's own answer gets a
+    new AI call (staff looking at another user's chat see what was saved); 404 for no answer, 503 / 502 with a
+    friendly message when no model answers."""
+    saved = services.own_question(request.user, pk)
+    if not suggestions.is_answer(saved):
+        return _error(404, "This question has no answer to follow up on.")
+    if saved.followups or saved.user_id != request.user.pk:
+        return JsonResponse({"followups": list(saved.followups or [])})
+    try:
+        return JsonResponse({"followups": suggestions.followups_for(saved)})
+    except suggestions.SuggestError as exc:
+        return _error(exc.status, str(exc))
+
+
+@api_view(["POST"])
 def question_chart(request, pk):
     """A chart the app cannot draw itself (a sankey, a gauge ...), made by the AI from one answered question's rows:
     {"kind": "sankey diagram"} -> {option, tokens, model, recorded}. The rows run again exactly as for /rows; one AI
@@ -621,7 +676,7 @@ def history(request):
 NOT_SET_UP = {"groq-main": ("Groq", "GROQ_MODEL"),
               "groq-main-2": ("Groq (2nd key)", llm.KEY_2),                # 19-Nov: the second Groq key
               "groq-backup": ("Groq backup", "GROQ_FALLBACK_MODEL"),
-              llm.LOCAL_ID: ("Local model", f"{llm.LOCAL_URL} / {llm.LOCAL_MODEL}")}  # 20-Nov: the company's own
+              llm.LOCAL_ID: ("Local model", llm.LOCAL_URL)}  # 20-Nov: the company's own (10-Dec: its name from the server)
 
 
 def _model_choice(model_id, found, in_chain):
@@ -632,8 +687,7 @@ def _model_choice(model_id, found, in_chain):
     hint = {"hint": llm.LOCAL_HINT} if model_id == llm.LOCAL_ID else {}
     if entry is None:
         label, setting = NOT_SET_UP[model_id]
-        verb = "" if model_id == llm.LOCAL_ID else "is "  # "LOCAL_LLM_URL / LOCAL_LLM_MODEL not set in .env"
-        return {"id": model_id, "label": label, "available": False, "note": f"{setting} {verb}not set in .env", **hint}
+        return {"id": model_id, "label": label, "available": False, "note": f"{setting} is not set in .env", **hint}
     row = {"id": model_id, "label": entry.label, "available": False, **hint}
     rest = agent.resting(model_id)
     if model_id not in in_chain:
@@ -1185,6 +1239,8 @@ def insights_page(request):
         return JsonResponse(reply, status=status)
     if "forecast_categories" in request.GET:  # 09-Dec: the hover lines of a forecast chart in the Assistant
         return JsonResponse(insights.forecast_categories())
+    if "sales_categories" in request.GET:  # 10-Dec: the hover lines of an actual-sales chart in the Assistant
+        return JsonResponse(insights.sales_categories())
     return JsonResponse(insights.build())
 
 

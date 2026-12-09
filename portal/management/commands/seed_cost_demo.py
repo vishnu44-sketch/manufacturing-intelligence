@@ -1,0 +1,115 @@
+"""09-Dec: fill the Cost Estimator's records with SIMULATED, clearly labelled demo values (portal/cost_demo.py):
+material rates, three part-family routes with their operations, and the pump components of the item master as parts
+with POC geometry, raw stock and (when portal/cost_samples/ has it) the STEP file. Every row says simulated=True.
+
+python manage.py seed_cost_demo                    check the item codes in ss_gold (read-only), then fill
+python manage.py seed_cost_demo --no-item-check    fill without reading ss_gold (descriptions from cost_demo.py)
+
+Safe to run again (idempotent): the same rows are updated, never doubled; a row someone entered for real
+(simulated=False) is never overwritten.
+"""
+import datetime
+from pathlib import Path
+
+from django.core.files import File
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+
+from portal import cost_demo
+from portal.models import CadPart, CostOperation, CostRoute, MaterialRate
+
+SAMPLES = Path(__file__).resolve().parents[2] / "cost_samples"
+
+
+def item_descriptions(codes):
+    """{product_code: description} of the codes found in ss_gold.dim_products (read-only user)."""
+    from portal.rag import warehouse
+    marks = ", ".join(["%s"] * len(codes))
+    found = warehouse.run_select_params(
+        f"SELECT product_code, product_description FROM dim_products WHERE product_code IN ({marks})", list(codes))
+    return {row[0]: row[1] for row in found["rows"]}
+
+
+class Command(BaseCommand):
+    help = "Fill the Cost Estimator with simulated demo materials, routes and parts (idempotent)."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--no-item-check", action="store_true",
+                            help="do not check the item codes in ss_gold (use the demo descriptions)")
+
+    def handle(self, *args, **options):
+        records = cost_demo.part_records()
+        if options["no_item_check"]:
+            items = {r["product_code"]: r["description"] for r in records}
+        else:
+            try:
+                items = item_descriptions([r["product_code"] for r in records])
+            except Exception as exc:  # noqa: BLE001 - MySQL down / no login: say so, change nothing
+                raise CommandError(f"Could not read the item master in ss_gold ({exc.__class__.__name__}). "
+                                   "Start MySQL, or run with --no-item-check.") from None
+        with transaction.atomic():
+            rates = self.seed_materials()
+            routes = self.seed_routes()
+            parts, files = self.seed_parts(records, items, routes)
+        self.stdout.write(f"Material rates: {rates}; routes: {len(routes)}; parts: {parts} "
+                          f"({files} STEP files stored). Every value is SIMULATED demo data.")
+
+    def seed_materials(self):
+        rate_date = datetime.date.fromisoformat(cost_demo.DEMO_RATE_DATE)
+        count = 0
+        for grade, (description, density, inr_per_kg) in cost_demo.MATERIALS.items():
+            row = MaterialRate.objects.filter(grade=grade, rate_date=rate_date).first()
+            if row and not row.simulated:
+                continue
+            MaterialRate.objects.update_or_create(grade=grade, rate_date=rate_date, defaults={
+                "description": description, "density_g_cm3": density, "inr_per_kg": inr_per_kg,
+                "source": cost_demo.SIMULATED_RATE, "simulated": True})
+            count += 1
+        return count
+
+    def seed_routes(self):
+        routes = {}
+        for key, (name, family, operations) in cost_demo.ROUTES.items():
+            route = CostRoute.objects.filter(name=name).first()
+            if route and not route.simulated:
+                routes[key] = route
+                continue
+            route, _ = CostRoute.objects.update_or_create(name=name, defaults={
+                "part_family": family, "simulated": True, "source": cost_demo.SIMULATED_ROUTE})
+            seqs = []
+            for seq, operation, centre, setup, run, rate in operations:
+                CostOperation.objects.update_or_create(route=route, seq=seq, defaults={
+                    "operation": operation, "work_centre": centre, "setup_min_per_batch": setup,
+                    "run_min_per_part": run, "hourly_rate_inr": rate, "source": cost_demo.SIMULATED_ROUTE})
+                seqs.append(seq)
+            route.operations.exclude(seq__in=seqs).delete()
+            routes[key] = route
+        return routes
+
+    def seed_parts(self, records, items, routes):
+        count = files = 0
+        for record in records:
+            code = record["product_code"]
+            if code not in items:
+                self.stderr.write(f"{code} is not in the item master - skipped.")
+                continue
+            part = CadPart.objects.filter(product_code=code, drawing_no=record["drawing_no"],
+                                          revision=record["revision"]).first()
+            if part and not part.simulated:
+                continue
+            fields = {key: record[key] for key in ("material_grade", "volume_mm3", "surface_area_mm2", "length_mm",
+                                                   "width_mm", "height_mm", "finished_weight_kg", "stock_form",
+                                                   "stock_weight_kg")}
+            fields.update(description=items[code], route=routes[record["route"]], engineering_confirmed=False,
+                          simulated=True, source=cost_demo.SIMULATED_PART, updated_at=timezone.now())
+            part, _ = CadPart.objects.update_or_create(product_code=code, drawing_no=record["drawing_no"],
+                                                       revision=record["revision"], defaults=fields)
+            count += 1
+            sample = SAMPLES / cost_demo.step_file_name(code, record["revision"])
+            stored = bool(part.step_file) and part.step_file.storage.exists(part.step_file.name)
+            if sample.exists() and not stored:
+                with sample.open("rb") as handle:
+                    part.step_file.save(sample.name, File(handle), save=True)
+                files += 1
+        return count, files

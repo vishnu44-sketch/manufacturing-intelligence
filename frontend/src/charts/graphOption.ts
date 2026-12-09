@@ -533,7 +533,10 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
       label: { show: false },
       itemStyle: { shadowBlur: 8, shadowOffsetY: 2, shadowColor: shadow },
       // under the pointer: a stronger shadow, nothing else fades
-      emphasis: { focus: 'none', scale: false, itemStyle: { shadowBlur: 16, shadowOffsetY: 3, shadowColor: colours.dark ? 'rgba(0,0,0,.7)' : 'rgba(17,16,16,.22)' }, lineStyle: { opacity: 0.95 } },
+      // 09-Dec: label off under the pointer too - ECharts drew the card's full name over it on hover (the card's
+      // picture already has the name; the tooltip has the full one)
+      emphasis: { focus: 'none', scale: false, label: { show: false }, itemStyle: { shadowBlur: 16, shadowOffsetY: 3, shadowColor: colours.dark ? 'rgba(0,0,0,.7)' : 'rgba(17,16,16,.22)' }, lineStyle: { opacity: 0.95 } },
+      select: { label: { show: false } }, blur: { label: { show: false } },
       lineStyle: { color: muted, opacity: colours.dark ? LINK_OPACITY_DARK : LINK_OPACITY, curveness: 0, width: 1.3 },
       edgeSymbol: ['none', 'none'],
       data: nodes,

@@ -67,7 +67,7 @@ class Command(BaseCommand):
         has_key = bool(os.getenv(llm.LOCAL_KEY, "").strip())
         timeout = llm.local_timeout()
         self.stdout.write(f"{llm.LOCAL_URL}:     {url or '(not set)'}")
-        self.stdout.write(f"{llm.LOCAL_MODEL}:   {name or '(not set)'}")
+        self.stdout.write(f"{llm.LOCAL_MODEL}:   {name or '(not set - the model the server has loaded is used)'}")
         self.stdout.write(f"{llm.LOCAL_KEY}: {'set' if has_key else 'not set (a dummy key is sent)'}")
         self.stdout.write(f"{llm.LOCAL_TIMEOUT}: {timeout:g} s")
         self.stdout.write(f"{llm.LOCAL_THINKING}: {'on' if llm.local_thinking() else 'off (thinking switched off)'}")
@@ -79,10 +79,15 @@ class Command(BaseCommand):
                                                  "(e.g. http://10.0.0.5:11434/v1 for Ollama)."))
         if url and opts["models"]:
             self.show_models(url, os.getenv(llm.LOCAL_KEY, "").strip() or llm.LOCAL_DUMMY_KEY)
-        if not (url and name):
+        if not url:
             raise CommandError(llm.LOCAL_MISSING)
 
+        # 10-Dec: the name is the server's own (llm.local_model_name): a new model version is picked up by itself
+        listed = llm.local_server_models(url, force=True)
         entry = llm.local_model()
+        self.stdout.write(f"The server lists: {', '.join(listed) if listed else '(could not be read)'}")
+        self.stdout.write(f"The app sends: {entry.model}" + ("" if not name or name == entry.model
+                                                              else f" (instead of {name}: the server has no such model)"))
         self.stdout.write(f"Asking {entry.label}: {PROMPT!r} (at most {MAX_TOKENS} tokens) ...")
         started = time.perf_counter()
         try:

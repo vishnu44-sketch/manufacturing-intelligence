@@ -1,7 +1,7 @@
 // The frame of every page: a top bar across the window (the "MI" mark and the product name on the left; on the
 // right "New chat" (a new Assistant chat), "History", the dark-mode button and the user's round badge, which opens a small menu with
 // the name, the role and "Sign out"), and under it the light menu on the left, in groups: Home (Home, Assistant),
-// Intelligence (Knowledge graph, ML Dashboard), Tools (History) and - for staff only - Administration (Users,
+// Intelligence (Knowledge graph, ML Dashboard, Machine Health), Tools (History) and - for staff only - Administration (Users,
 // Documents, Data, SQL, Audit, System). The page it is on is a filled pill. The browser tab shows "<page> · SS Manufacturing".
 // Above the page is a row with its title (a page can go without it: header={false}, as Home and the Assistant do).
 // The « button under the menu makes it small (icons only, the name on hover) on every page; » opens it again. The
@@ -10,7 +10,7 @@
 // 09-Dec: no "ML Insights" in the menu - its chat is the Assistant's now (one chat for data and ML questions), so
 // "New chat" is a new Assistant chat on every page, the ML Dashboard too.
 import {
-  ChevronsLeft, ChevronsRight, Clock, Database, FileText, History, House, LayoutDashboard, LogOut, type LucideIcon, Menu,
+  Calculator, ChevronsLeft, ChevronsRight, Clock, Database, FileText, HeartPulse, History, House, LayoutDashboard, LogOut, type LucideIcon, Menu,
   MessageSquareText, Moon, Network, Plus, Server, ShieldCheck, SquareTerminal, Sun, Users,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
@@ -23,7 +23,7 @@ import BrandMark from './BrandMark'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import './shell.css'
 
-export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | ''
+export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | ''
 
 /** A time as the clock shows it, in India time: "Friday, 06 November 2026 · 10:56 AM IST". */
 export function istText(at: Date): string {
@@ -61,9 +61,13 @@ const MENU: Group[] = [
   { name: 'Intelligence', entries: [
     { to: '/graph', item: 'graph', name: 'Knowledge graph', icon: Network },
     { to: ML_DASHBOARD_PATH, item: 'mldashboard', name: 'ML Dashboard', icon: LayoutDashboard },
+    // 09-Dec: Machine Health (Predictive Maintenance on simulated machine data), every user
+    { to: '/maintenance', item: 'maintenance', name: 'Machine Health', icon: HeartPulse },
   ] },
   { name: 'Tools', entries: [
     { to: '/history', item: 'history', name: 'History', icon: History },
+    // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user
+    { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
   ] },
   { name: 'Administration', staffOnly: true, entries: [
     { to: '/users', item: 'users', name: 'Users', icon: Users },
