@@ -9,7 +9,7 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - Fact tables (the numbers): `fact_invoice_lines` (invoice and credit note lines - sales), `fact_sales_order_lines` (sales order lines - orders booked), `fact_stock_ledger` (stock balances and movements, one snapshot per Inventory Audit Report date).
 - Dimension tables (the descriptions): `dim_calendar` (one row per day, financial year and sales month), `dim_customers`, `dim_products`, `dim_fx_rates` (INR to JPY rate windows), `dim_sales_people`, `dim_tax_codes` (GST codes on sales orders), `dim_stock_movement_types` (kinds of stock ledger row).
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
-- ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_invoice_alerts` (unusual invoices), `ml_product_pairs` (products bought together), `ml_stock_runout` (items running out of stock), `ml_run_log` (the ML runs).
+- ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_run_log` (the ML runs).
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
 - The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
@@ -465,7 +465,7 @@ Use it for 'when were the forecasts made / up to which date / how accurate is th
 
 Columns:
 - `run_id` INT: Run number: 1 = the first run of ml/run_ml.py, +1 on every run. The latest run = MAX(run_id).
-- `scenario` VARCHAR(30): Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'invoice_alerts', 'product_pairs' or 'stock_runout'.
+- `scenario` VARCHAR(30): Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'cross_sell' or 'reorder_plan' (before 25-Nov: 'product_pairs', 'stock_runout').
 - `result_table` VARCHAR(64): The ml_* table this scenario wrote, e.g. 'ml_sales_forecast'.
 - `rows_written` INT: Rows the scenario wrote into its result table in this run.
 - `metric_name` VARCHAR(60): Name of the scenario's key number, e.g. 'backtest MAPE % (last 6 months)' for the forecast.
@@ -473,29 +473,35 @@ Columns:
 - `seconds` DECIMAL(9,2): Seconds the scenario took (reading, training and preparing; not the writing).
 - `data_to` DATE: Newest invoice date in ss_gold the models used (e.g. 2026-10-31). Results are 'as of' this date.
 - `run_at` DATETIME: When this run wrote its results.
-- `trained_on` VARCHAR(255): The data this scenario was trained on / built from, in plain English, e.g. '30 complete sales months May 2024 - Oct 2026 (net sales per sales month)' for the forecast, 'invoices 02-Apr-2024 - 31-Oct-2026' for the customer groups, 'stock report 31-Oct-2026 + invoices 03-Aug-2026 - 31-Oct-2026 (the last 90 days)' for the stock run-out. NULL for runs before 18-Nov-2026.
+- `trained_on` VARCHAR(255): The data this scenario was trained on / built from, in plain English, e.g. '30 complete sales months May 2024 - Oct 2026 (net sales per sales month)' for the forecast, 'invoices 02-Apr-2024 - 31-Oct-2026' for the customer groups, '31 complete months Apr 2024 - Oct 2026 of raw-material use (Production issues in the stock ledger) per material, ...; stock report 31-Oct-2026' for the reorder plan. NULL for runs before 18-Nov-2026.
 
-## ml_sales_forecast - sales forecast for the next sales months (total and top products)
+## ml_sales_forecast - sales forecast for the next 6 sales months (total, every product, every customer)
 
 Table `ml_sales_forecast` (ML results: a FORECAST, not actual sales). Primary key: `forecast_id`.
-What one row is: the forecast net sales (before GST, like SUM(net_taxable_value)) of one future sales month: for the whole company (level 'TOTAL': the next 12 sales months after the newest complete sales month - Nov 2026 to Oct 2027 for the data to 31-Oct-2026) or for one product (level 'PRODUCT': the next 3 sales months - Nov 2026, Dec 2026, Jan 2027 - only for the top 10 products, one row per product and month). low_inr to high_inr = an 80 % range, wider for months further ahead. Never add forecast_inr to actual sales.
-Use it for 'what will our sales be next month / in the next 3 months / in the next 12 months', 'sales forecast', 'expected / projected sales', 'forecast for product X'. A product outside the top 10 has no forecast row. The model is TRAINED on the complete sales months of the past (train_from_month to train_to_month: May 2024 to Oct 2026 = 30 months) and FORECASTS the 12 months after them - the training period and the forecast months are different things.
+What one row is: the forecast of one future sales month at one level: 'TOTAL' = the whole company (net sales INR and all units), 'PRODUCT' = one product (units: forecast_units, low_units, high_units; and net sales INR) - every product sold in the last 12 complete sales months, 'CUSTOMER' = one customer (net sales INR only) - every customer that bought in them. All three levels have the same 6 sales months after the newest complete sales month (Nov 2026 to Apr 2027 for the data to 31-Oct-2026). low_* to high_* = an 80 % range, wider for months further ahead. ALWAYS filter one level - never add TOTAL, PRODUCT and CUSTOMER rows together. Never add forecast_inr to actual sales.
+Use it for 'what will our sales be next month / in the next 3 or 6 months', 'how many units of product X / of coolant pumps will we sell', 'top products / customers in the next months', 'forecast for customer X / for a state'. A product category = SUM of its PRODUCT rows (JOIN dim_products ON product_id); a state / customer group = SUM of its CUSTOMER rows (JOIN dim_customers ON customer_id). No forecast of units per customer, of a product for one customer, of sales persons, or after the last forecast month. One multivariate model (gradient boosting) learns from all products / customers together (own history, open orders, the season, the category's and the company's sales); it is TRAINED on the complete sales months of the past (train_from_month to train_to_month: May 2024 to Oct 2026 = 30 months) and FORECASTS the 6 months after them.
 
 Columns:
-- `forecast_id` INT (primary key): Row key: TOTAL rows first (in month order), then the PRODUCT rows (month by month).
-- `level` VARCHAR(10): 'TOTAL' = the whole company's net sales; 'PRODUCT' = one product (one of the top 10 by net sales of the last 12 complete sales months).
-- `product_id` INT: -> dim_products.product_id on PRODUCT rows; NULL on TOTAL rows.
-- `product_code` VARCHAR(30): SAP item code on PRODUCT rows, e.g. 'FG00123'; NULL on TOTAL rows.
-- `product_description` VARCHAR(255): Product description on PRODUCT rows; NULL on TOTAL rows.
+- `forecast_id` INT (primary key): Row key: TOTAL rows first (in month order), then the PRODUCT rows, then the CUSTOMER rows.
+- `level` VARCHAR(10): 'TOTAL' = the whole company; 'PRODUCT' = one product (units and INR); 'CUSTOMER' = one customer (INR only, forecast_units NULL). Always filter on one level: never add TOTAL, PRODUCT and CUSTOMER rows together.
+- `product_id` INT: -> dim_products.product_id on PRODUCT rows; NULL on TOTAL and CUSTOMER rows.
+- `product_code` VARCHAR(30): SAP item code on PRODUCT rows, e.g. 'FG00123'; NULL otherwise.
+- `product_description` VARCHAR(255): Product description on PRODUCT rows; NULL otherwise.
+- `customer_id` INT: -> dim_customers.customer_id on CUSTOMER rows; NULL on TOTAL and PRODUCT rows.
+- `customer_code` VARCHAR(20): SAP customer (BP) code on CUSTOMER rows, e.g. 'C0001'; NULL otherwise.
+- `customer_name` VARCHAR(255): Customer name on CUSTOMER rows (like dim_customers.customer_name); NULL otherwise.
 - `sales_month` VARCHAR(8): The forecast sales month, named like dim_calendar.sales_month, e.g. 'Nov 2026' (21-Oct-2026 .. 20-Nov-2026).
 - `period_start` DATE: First day of that sales month (the 21st of the previous month).
 - `period_end` DATE: Last day of that sales month (the 20th).
-- `horizon_months` TINYINT: How far ahead: 1 = the first sales month after the newest complete one, 2 = the next, ... 12 = the twelfth (TOTAL rows 1-12, PRODUCT rows 1-3).
+- `horizon_months` TINYINT: How far ahead: 1 = the first sales month after the newest complete one, ... 6 = the sixth.
+- `forecast_units` DECIMAL(15,1): Forecast units (like SUM(net_quantity)) on PRODUCT rows; on the TOTAL row all products' units together; NULL on CUSTOMER rows.
+- `low_units` DECIMAL(15,1): Low end of the 80 % range of the units (PRODUCT and TOTAL rows).
+- `high_units` DECIMAL(15,1): High end of the 80 % range of the units (PRODUCT and TOTAL rows).
 - `forecast_inr` DECIMAL(18,2): Forecast net sales in INR, before GST and freight (the model's best guess).
 - `low_inr` DECIMAL(18,2): Low end of the 80 % range in INR: the actual is expected to be above this 9 times in 10.
 - `high_inr` DECIMAL(18,2): High end of the 80 % range in INR: the actual is expected to be below this 9 times in 10.
-- `model_name` VARCHAR(80): Model that made the forecast, e.g. 'Holt-Winters (trend + multiplicative 12-month season)'; for products 'Share of the total forecast'.
-- `mape_pct` DECIMAL(9,2): Backtest accuracy: average error in % (MAPE) when the model forecast the last 6 complete sales months from the months before. Lower is better; 5 = 5 % average error.
+- `model_name` VARCHAR(80): Model that made the forecast, e.g. 'Gradient boosting (multivariate, all products together)'.
+- `mape_pct` DECIMAL(9,2): Backtest error in % when the model forecast the last 6 complete sales months from the months before: on TOTAL rows the MAPE of the company total, on PRODUCT / CUSTOMER rows the WAPE of all products / customers (SUM of the errors / SUM of the actuals). Lower is better.
 - `train_from_month` VARCHAR(8): First sales month the model was trained on (the oldest COMPLETE sales month of the data), e.g. 'May 2024'. The same on every row.
 - `train_to_month` VARCHAR(8): Last sales month the model was trained on (the newest COMPLETE sales month), e.g. 'Oct 2026'. The forecast starts with the month after it. The same on every row.
 - `train_months` SMALLINT: How many complete sales months the model was trained on (train_from_month .. train_to_month), e.g. 30. The same on every row.
@@ -550,68 +556,128 @@ Columns:
 - `last_invoice_date` DATE: Date of the customer's last invoice.
 - `run_at` DATETIME: When ml/run_ml.py made the groups.
 
-## ml_invoice_alerts - unusual invoices (price, quantity, large credit notes)
+## ml_cross_sell - cross-sell suggestions: what to suggest with a product (products bought together, market basket)
 
-Table `ml_invoice_alerts` (ML results: anomalies found by a model - lines to check, not proven errors). Primary key: `alert_id`.
-What one row is: one invoice line with a unit price or quantity far from that product's normal, or a credit note much larger than usual (at most 100 price, 60 quantity and 40 credit-note alerts).
-Use it for 'any unusual / strange / suspicious invoices', 'odd prices', 'anomalies', 'invoices to check'. Most unusual first: ORDER BY score DESC (alert_id 1 = the highest score).
-
-Columns:
-- `alert_id` INT (primary key): Alert key (1 = the highest score).
-- `alert_type` VARCHAR(20): 'Unusual price' (unit price far from the product's median price), 'Unusual quantity' (quantity far above the product's usual quantity) or 'Large credit note' (a credit note much bigger than usual).
-- `invoice_number` VARCHAR(30): Invoice number, e.g. 'SSMI/D/2526/169'. For a credit note: the ORIGINAL invoice it corrects (like fact_invoice_lines.invoice_number).
-- `note_number` VARCHAR(30): Credit note number on 'Large credit note' rows, e.g. 'SSMI/CN/2627/1'; NULL on the other rows.
-- `invoice_date` DATE: Invoice date; for a credit note the note date.
-- `customer_id` INT: -> dim_customers.customer_id (-1 = Unknown customer).
-- `customer_name` VARCHAR(255): Customer name (dim_customers.customer_name).
-- `product_code` VARCHAR(30): SAP item code of the line (for a credit note: of its biggest line).
-- `product_description` VARCHAR(255): Product description.
-- `value_inr` DECIMAL(18,2): The unusual value in INR: 'Unusual price' = the unit price; 'Unusual quantity' = the line's taxable value; 'Large credit note' = the note's taxable value (positive).
-- `typical_inr` DECIMAL(18,2): The normal value to compare with, INR: the product's median unit price; the product's median quantity x median price; the median credit note.
-- `quantity` DECIMAL(15,3): Quantity of the line on 'Unusual quantity' / 'Unusual price' rows; NULL on credit notes.
-- `typical_quantity` DECIMAL(15,3): The product's median quantity per invoice line on 'Unusual quantity' rows; NULL on the others.
-- `score` DECIMAL(9,2): How unusual: the robust z-score (distance from normal in 'normal spreads'). 3.5 or more is very unusual; higher = stronger.
-- `reason` VARCHAR(500): Why, in plain English, e.g. 'Unit price 41,000 is 31% below this product's usual 59,500 (seen on 48 lines)'.
-- `run_at` DATETIME: When ml/run_ml.py found the alert.
-
-## ml_product_pairs - products bought together (market basket)
-
-Table `ml_product_pairs` (ML results: association rules from the sales orders). Primary key: `product_a_id` + `product_b_id`.
-What one row is: two products that are often on the same sales order (cancelled orders left out), bought together more often than by chance (lift > 1). product_a = the product of the pair with fewer orders; each pair is stored once.
-Use it for 'which products are bought together', 'what else do customers buy with X', 'cross-sell'. For one product X search BOTH sides: product_a_description LIKE '%X%' OR product_b_description LIKE '%X%' (also the codes).
+Table `ml_cross_sell` (ML results: market-basket analysis of the invoices). Primary key: `product_code` + `suggestion_rank`.
+What one row is: one product bought (A: product_code) and one product to suggest with it (B: suggested_code), up to 5 per product ranked by rule_score (suggestion_rank 1 = best). Every invoice is one basket (credit / debit notes and the Unknown product left out); a rule is kept when the two were on at least 2 invoices together, confidence >= 2 % and lift >= 1.05; only suggestions that have stock or are on order (stock report of stock_report_date) are kept. The rules have a DIRECTION: A -> B is not the same row as B -> A (other confidence and rank). evidence 'strong' = on 5 or more invoices, 'weak' = only 2 - 4. The suggestions are purchase associations (bought on the same invoice), not proven technical compatibility.
+Use it for 'what should we suggest / cross-sell / upsell with X', 'what else do customers buy with X', 'which products are bought together (most often)', 'market basket', 'product pairs', 'bundles'. With product X: WHERE product_code = 'X' (or product_description LIKE '%...%') ORDER BY suggestion_rank. Which products lead to X being suggested: WHERE suggested_code = 'X'. A product group: product_category LIKE '%coolant pump%'. Overall strongest pairs: ORDER BY pair_invoices DESC with evidence = 'strong', each pair once. support_pct and confidence_pct are ALREADY percents - never multiply them by 100. How good the suggestions are: ml_cross_sell_backtest.
 
 Columns:
-- `product_a_id` INT: -> dim_products.product_id of product A (the one with fewer orders).
-- `product_a_code` VARCHAR(30): SAP item code of product A.
-- `product_a_description` VARCHAR(255): Description of product A.
-- `product_b_id` INT: -> dim_products.product_id of product B.
-- `product_b_code` VARCHAR(30): SAP item code of product B.
-- `product_b_description` VARCHAR(255): Description of product B.
-- `orders_together` INT: Sales orders that had both products.
-- `orders_a` INT: Sales orders that had product A.
-- `orders_b` INT: Sales orders that had product B.
-- `support_pct` DECIMAL(9,4): orders_together / all sales orders x 100 (how common the pair is overall). ALREADY a percent: 0.4816 = 0.48 % of all orders - write it as 0.48 %, never multiply it by 100.
-- `confidence_pct` DECIMAL(9,2): orders_together / orders_a x 100: of the orders with product A, this % also had product B. ALREADY a percent: 27.92 = 27.92 % - never multiply it by 100.
-- `lift` DECIMAL(9,2): How many times more often A and B are on one order than by chance (1 = chance; 2 = twice as often). A plain ratio, not a percent.
-- `min_orders` INT: The threshold of this run: pairs need at least this many orders together.
-- `run_at` DATETIME: When ml/run_ml.py found the pairs.
+- `product_id` INT: -> dim_products.product_id of the product bought (A).
+- `product_code` VARCHAR(30): SAP item code of the product bought (A), e.g. 'FG00006'.
+- `product_description` VARCHAR(255): Description of the product bought (A).
+- `product_category` VARCHAR(50): Client category of the product bought (dim_products.product_category).
+- `suggestion_rank` TINYINT: 1 = the best suggestion for this product ... 5.
+- `suggested_product_id` INT: -> dim_products.product_id of the suggested product (B).
+- `suggested_code` VARCHAR(30): SAP item code of the suggested product (B).
+- `suggested_description` VARCHAR(255): Description of the suggested product (B).
+- `suggested_category` VARCHAR(50): Client category of the suggested product.
+- `pair_invoices` INT: Invoices that had both products.
+- `product_invoices` INT: Invoices that had the product bought (A).
+- `support_pct` DECIMAL(9,4): pair_invoices / all invoices x 100. ALREADY a percent: 0.0104 = 0.01 % - never multiply it by 100.
+- `confidence_pct` DECIMAL(9,2): pair_invoices / product_invoices x 100: of the invoices with the product, this % also had the suggestion. ALREADY a percent (28.57 = 28.57 %).
+- `lift` DECIMAL(10,2): How many times more often the two are on one invoice than by chance (1 = chance). A plain ratio, not a percent.
+- `rule_score` DECIMAL(12,4): confidence x ln(1 + pair_invoices) x ln(1 + lift): the ranking score.
+- `evidence` VARCHAR(10): 'strong' = seen on 5 or more invoices; 'weak' = only 2 - 4 invoices (say so in an answer).
+- `suggested_stock` DECIMAL(15,3): Stock of the suggested product in the newest stock report (stock_report_date).
+- `suggested_incoming` DECIMAL(15,3): Quantity of the suggested product ordered from the supplier (dim_products.ordered_from_supplier_qty).
+- `stock_report_date` DATE: Date of the stock report the stock comes from.
+- `data_from` DATE: First invoice date used.
+- `data_to` DATE: Last invoice date used.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
 
-## ml_stock_runout - items that will run out of stock (days of stock left)
+## ml_cross_sell_backtest - how accurate the cross-sell suggestions are (backtest against the best sellers)
 
-Table `ml_stock_runout` (ML results: an ESTIMATE from the latest stock report and the last 90 days of sales). Primary key: `product_code`.
-What one row is: one item of the newest stock report: its stock, its average daily sales quantity over the last 90 days of invoices, the days the stock lasts at that speed and the date it runs out.
-Use it for 'which items will run out of stock soon', 'days of stock left', 'when will we run out of X'. Soonest first: ORDER BY days_left. Always say the report_date.
+Table `ml_cross_sell_backtest` (ML results: the backtest of the cross-sell rules). Primary key: `method`.
+What one row is: one way of suggesting 5 products, checked on the invoices of the last 6 months (test_period, 01-May-2026 - 31-Oct-2026) after learning from the older invoices (train_period, 02-Apr-2024 - 30-Apr-2026): 'Cross-sell rules (top 5)' (used = 'Y', the method of ml_cross_sell) and 'Best sellers (top 5)' (used = 'N': always suggest the 5 best-selling products - the simple rule to beat). For every product of a test invoice with 2 or more products: were its 5 suggestions on that invoice?
+Use it for 'how accurate / how good / how reliable are the cross-sell suggestions', 'what is the hit rate', 'is the cross-sell model better than suggesting best sellers'. Give both rows (the rules and the best sellers) with the periods. The _pct columns are ALREADY percents.
 
 Columns:
-- `product_id` INT: -> dim_products.product_id (-1 = an item of the report not in the item master).
-- `product_code` VARCHAR(30) (primary key): SAP item code, e.g. 'FG00123'.
-- `product_description` VARCHAR(255): Product description.
-- `item_group` VARCHAR(50): Item group from dim_products: 'Finished goods' are sold; raw materials, consumables and capital items never are (always 'No recent sales').
-- `report_date` DATE: Date of the stock report used (the newest fact_stock_ledger.report_date).
-- `stock_qty` DECIMAL(15,3): Stock quantity on report_date (the 'Closing balance' cumulative_qty).
-- `sold_qty_90d` DECIMAL(15,3): Quantity sold in the last 90 days of invoices up to data_to (SUM(net_quantity), credit notes subtract).
-- `avg_daily_sales_qty` DECIMAL(15,3): Average quantity sold per day = sold_qty_90d / 90.
-- `days_left` DECIMAL(9,1): Days the stock lasts at that speed = stock_qty / avg_daily_sales_qty. NULL when nothing was sold in the 90 days.
-- `runout_date` DATE: report_date + days_left: the day the stock runs out at the current speed. NULL when nothing was sold.
-- `status` VARCHAR(20): 'Out of stock' (stock 0 or less), 'Under 30 days', 'Under 90 days', 'OK' (90 days or more) or 'No recent sales'.
+- `method` VARCHAR(40) (primary key): 'Cross-sell rules (top 5)' (the model used) or 'Best sellers (top 5)' (the simple rule to beat).
+- `cases` INT: Product-on-a-test-invoice cases checked (test invoices with 2 or more products, products that have suggestions).
+- `hit_rate_pct` DECIMAL(6,2): Hit Rate@5 %: cases where at least one of the 5 suggestions was on the same invoice.
+- `precision_pct` DECIMAL(6,2): Precision@5 %: of the 5 suggestions, the % that were on the invoice.
+- `recall_pct` DECIMAL(6,2): Recall@5 %: of the other products on the invoice, the % that were suggested.
+- `products_with_rules` INT: Products that had suggestions in the training period.
+- `train_period` VARCHAR(40): Invoices the rules were learned on, e.g. '02-Apr-2024 - 30-Apr-2026'.
+- `test_period` VARCHAR(40): Invoices the rules were checked on, e.g. '01-May-2026 - 31-Oct-2026'.
+- `used` CHAR(1): 'Y' = the method used for ml_cross_sell; 'N' = the comparison.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_reorder_plan - raw-material reorder plan (which raw materials run out, what to reorder)
+
+Table `ml_reorder_plan` (ML results: an ESTIMATE from the newest stock report and the ML forecast use of the next 3 months). Primary key: `material_code`.
+What one row is: one raw material (item_group 'Raw material', codes RM...): its stock of the newest stock report (report_date) plus what is ordered from suppliers (stock_position), its forecast use (issues to production) of the next 3 calendar months, the days that stock lasts, the run-out date, the safety stock, reorder point and the recommended reorder quantity and value, and a risk_priority. Raw materials are never sold, so their use comes from the 'Production' issues of the stock ledger. Finished goods, consumables and capital items are NOT in it: the stock of any item now or on a past date is fact_stock_ledger.
+Use it for 'which items / raw materials will run out of stock soon', 'what should we reorder (first)', 'reorder quantity / value', 'days of stock left / when will we run out of RM0021', 'safety stock / reorder point of a material'. Most urgent first: ORDER BY priority_rank, stock_cover_days. runout_date and order_by_date are counted from report_date, not today: a date before today is already past (the material would have run out / the order is late unless new stock arrived). Always say the report_date. Adding reorder_qty / reorder_value up over materials is right.
+
+Columns:
+- `material_id` INT: -> dim_products.product_id of the raw material.
+- `material_code` VARCHAR(30) (primary key): SAP item code of the raw material, e.g. 'RM0021'.
+- `material_description` VARCHAR(255): Item description, e.g. 'Cast iron housing blank 21'.
+- `material_type` VARCHAR(100): The description without its number, e.g. 'Cast iron housing blank', 'Shaft FC200'.
+- `risk_priority` VARCHAR(10): 'Critical' = no stock (stock_position 0 or less); 'High' = runs out before a new order can arrive (stock_cover_days <= lead_time_days); 'Medium' = at or below the reorder point - order now; 'Low' = runs out within lead time + 30 days - order at the next review; 'Adequate' = enough stock.
+- `priority_rank` TINYINT: 1 Critical, 2 High, 3 Medium, 4 Low, 5 Adequate (ORDER BY priority_rank for the most urgent first).
+- `report_date` DATE: Date of the stock report the stock comes from (the newest fact_stock_ledger.report_date).
+- `current_stock` DECIMAL(15,3): Stock quantity on report_date (the 'Closing balance' cumulative_qty).
+- `incoming_qty` DECIMAL(15,3): Ordered from the supplier, not yet received (dim_products.ordered_from_supplier_qty).
+- `reserved_qty` DECIMAL(15,3): Ordered by customers (dim_products.ordered_by_customers_qty; 0 for raw materials).
+- `stock_position` DECIMAL(15,3): current_stock + incoming_qty - reserved_qty.
+- `lead_time_days` SMALLINT: Supplier lead time in days (dim_products.lead_time_days; when not set in SAP: the median of the raw materials).
+- `lead_time_source` VARCHAR(10): 'SAP' = from the item master; 'median' = not set in SAP, the median lead time used.
+- `minimum_inventory` DECIMAL(15,3): Minimum inventory level set in SAP (dim_products.minimum_inventory_qty).
+- `forecast_qty_3m` DECIMAL(15,3): ML forecast use of the next 3 calendar months (forecast_months), summed.
+- `avg_monthly_forecast` DECIMAL(15,3): forecast_qty_3m / 3.
+- `avg_daily_demand` DECIMAL(15,4): avg_monthly_forecast / 30.44.
+- `recent_monthly_std` DECIMAL(15,3): Standard deviation of the use in the last 6 complete months.
+- `lead_time_demand` DECIMAL(15,3): ceil(avg_daily_demand x lead_time_days): the use while an order is on its way.
+- `safety_stock` DECIMAL(15,3): ceil(1.65 x recent_monthly_std x sqrt(lead_time_days / 30.44)): extra stock for uneven use.
+- `reorder_point` DECIMAL(15,3): max(minimum_inventory, lead_time_demand + safety_stock): order when stock_position falls to this.
+- `order_up_to_level` DECIMAL(15,3): max(reorder_point, ceil(lead_time_demand + safety_stock + 30 days of demand)): the level an order fills up to.
+- `reorder_qty` DECIMAL(15,3): Recommended order quantity = order_up_to_level - stock_position when stock_position <= reorder_point, else 0.
+- `unit_cost` DECIMAL(15,2): Price per unit in INR (dim_products.amount).
+- `reorder_value` DECIMAL(15,2): reorder_qty x unit_cost, INR: the estimated value of the recommended order.
+- `stock_cover_days` DECIMAL(9,1): Days the stock_position lasts at avg_daily_demand. NULL when no use is forecast.
+- `runout_date` DATE: report_date + stock_cover_days: the day the stock runs out at the forecast use (counted from report_date, not today). NULL when no use is forecast.
+- `order_by_date` DATE: runout_date - lead_time_days: the last day to order so it arrives before the run-out. NULL when no use is forecast.
+- `forecast_months` VARCHAR(60): The 3 months forecast, e.g. 'Nov 2026, Dec 2026, Jan 2027'.
+- `model` VARCHAR(60): The model that made the forecast (the winner of the backtest).
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_material_forecast - raw-material use forecast for the next 3 calendar months
+
+Table `ml_material_forecast` (ML results: a FORECAST of the use of raw materials, not actual use). Primary key: `material_code` + `forecast_month`.
+What one row is: one raw material and one calendar month of the next 3 after the newest stock report (Nov 2026, Dec 2026, Jan 2027 for the report of 31-Oct-2026): the forecast use (quantity issued to production) with an 80 % range (low_qty to high_qty). Calendar months (1st to last day), not sales months. Made by the model chosen in ml_material_models.
+Use it for 'how much raw material will we use next month / in the next 3 months', 'forecast use of RM0021 per month', 'raw-material demand by material type'. Adding forecast_qty up over materials and months is right; NEVER add low_qty / high_qty up over many materials (that is no range of the total). Order months by month_start or months_ahead, never by the month name (it sorts alphabetically). Finished-goods sales forecasts are ml_sales_forecast, never this table.
+
+Columns:
+- `material_id` INT: -> dim_products.product_id of the raw material.
+- `material_code` VARCHAR(30): SAP item code, e.g. 'RM0021'.
+- `material_description` VARCHAR(255): Item description.
+- `material_type` VARCHAR(100): The description without its number, e.g. 'Cast iron housing blank'.
+- `forecast_month` VARCHAR(10): Calendar month forecast, e.g. 'Nov 2026'.
+- `month_start` DATE: First day of the month.
+- `month_end` DATE: Last day of the month.
+- `months_ahead` TINYINT: 1 = the month after the newest stock report, 2, 3.
+- `forecast_qty` DECIMAL(15,3): Forecast use (quantity issued to production) in the month.
+- `low_qty` DECIMAL(15,3): Low end of the 80 % range (10 % quantile). Never add low_qty up over many materials.
+- `high_qty` DECIMAL(15,3): High end of the 80 % range (90 % quantile). Never add high_qty up over many materials.
+- `model` VARCHAR(60): The model that made the forecast.
+- `data_to` DATE: The newest stock report date the forecast is made from.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_material_models - the models compared for the raw-material use forecast (accuracy)
+
+Table `ml_material_models` (ML results: the backtest of the raw-material use forecast). Primary key: `model`.
+What one row is: one model (Gradient Boosting, Random Forest, Extra Trees, or the simple rule 'Average of the last 6 months') with its error when it forecast the last 3 complete months held back (test_months, e.g. 'Aug 2026 - Oct 2026') from the months before. The lowest WAPE wins (chosen = 'Y') and makes ml_material_forecast and ml_reorder_plan.
+Use it for 'which model forecasts raw-material use', 'how accurate is the raw-material forecast / the reorder plan', 'model comparison'. wape_pct and total_error_pct are ALREADY percentages (10.49 = 10.49 %), never multiply them by 100.
+
+Columns:
+- `model` VARCHAR(60) (primary key): Model name, e.g. 'Random Forest', 'Average of the last 6 months'.
+- `wape_pct` DECIMAL(9,2): WAPE % = sum of |actual - forecast| / sum of actual over every material and test month (lower is better).
+- `mae` DECIMAL(15,3): Mean absolute error per material and month, in units.
+- `total_error_pct` DECIMAL(9,2): (forecast - actual) / actual of the total use of the test months, % (+ = too high).
+- `actual_units` DECIMAL(15,3): Actual use of the test months, all materials.
+- `predicted_units` DECIMAL(15,3): Forecast use of the test months, all materials.
+- `test_months` VARCHAR(40): The months held back, e.g. 'Aug 2026 - Oct 2026'.
+- `chosen` CHAR(1): 'Y' = the model with the lowest WAPE, used for the forecast; 'N' = not chosen.
 - `run_at` DATETIME: When ml/run_ml.py made this row.

@@ -142,7 +142,7 @@ def test_an_unrelated_follow_up_gets_no_previous_query(monkeypatch, mysql, user)
         question="Top customers in Aug 2026?"))
     assert user_text(fake.calls[0]).startswith("Earlier questions in this chat (oldest first):\n"
                                                "1. is that trined for 12 months ? (latest)\n\nNew question:")
-    assert user_text(fake.calls[1]).endswith("Question: Top customers in Aug 2026?")
+    assert user_text(fake.calls[1]).endswith(f"Question: Top customers in Aug 2026?{agent.ML_QUESTION_NOTE}")
 
 
 def test_an_unrelated_general_follow_up_gets_no_previous_query(monkeypatch, mysql, user):

@@ -34,24 +34,29 @@ from portal.tests.test_backup_model import too_large_error
 
 pytestmark = pytest.mark.django_db  # agent.ask() saves a Question
 
-QUESTION = "which items will run out of stock in the next 90 days?"
-RUNOUT_SQL = ("SELECT sr.product_code, sr.product_description, sr.item_group, sr.stock_qty, sr.avg_daily_sales_qty, "
-              "sr.days_left, sr.runout_date, sr.status, sr.report_date FROM ml_stock_runout sr "
-              "WHERE sr.status IN ('Out of stock', 'Under 30 days', 'Under 90 days') ORDER BY sr.days_left")
-RUNOUT_COLUMNS = ["product_code", "product_description", "item_group", "stock_qty", "avg_daily_sales_qty",
-                  "days_left", "runout_date", "status", "report_date"]
+# 25-Nov (run 7): the raw-material reorder plan (ml_reorder_plan) in place of the stock run-out - its 98 materials to
+# reorder (65 High, 33 Medium), most urgent first
+QUESTION = "which raw materials should we reorder now?"
+RUNOUT_SQL = ("SELECT r.material_code, r.material_description, r.risk_priority, r.stock_position, r.avg_daily_demand, "
+              "r.stock_cover_days, r.runout_date, r.order_by_date, r.reorder_qty, r.reorder_value, r.report_date "
+              "FROM ml_reorder_plan r WHERE r.reorder_qty > 0 ORDER BY r.priority_rank, r.stock_cover_days")
+RUNOUT_COLUMNS = ["material_code", "material_description", "risk_priority", "stock_position", "avg_daily_demand",
+                  "stock_cover_days", "runout_date", "order_by_date", "reorder_qty", "reorder_value", "report_date"]
 TODAY = datetime.date.today()          # agent.past_runout_note compares with the real today
-PAST = 30                              # the first 30 items' run-out dates are before today
-# 102 items, soonest first (as the SQL orders them)
+PAST = 30                              # the first 30 materials' run-out dates are before today
+LATE = 60                              # ... and the first 60 order-by dates (run-out date - 30 days lead time)
+ROWS = 98                              # the materials to reorder
 RUNOUT_ROWS = {"columns": RUNOUT_COLUMNS,
-               "rows": [[f"FG{1000 + i:05d}", f"HYDRAULIC CYLINDER ASSY {i} BORE 63 X STROKE 250 MM", "Finished goods",
-                         Decimal(f"{100 + i * 7}.000"), Decimal(f"{3 + i % 9}.456"), Decimal(f"{i * 0.9:.1f}"),
-                         TODAY + datetime.timedelta(days=i - PAST), "Under 30 days" if i < 60 else "Under 90 days",
-                         datetime.date(2026, 10, 31)] for i in range(102)],
+               "rows": [[f"RM{1 + i:04d}", f"Cast iron housing blank {1 + i}", "High" if i < 65 else "Medium",
+                         Decimal(f"{90 + i * 7}.000"), Decimal(f"{3 + i % 9}.4560"), Decimal(f"{i * 0.9:.1f}"),
+                         TODAY + datetime.timedelta(days=i - PAST), TODAY + datetime.timedelta(days=i - LATE),
+                         Decimal(f"{150 + i * 3}.000"), Decimal(f"{(150 + i * 3) * 2500}.00"),
+                         datetime.date(2026, 10, 31)] for i in range(ROWS)],
                "truncated": False}
-STOCK_NOTE = ("Stock run-out totals (worked out by the app): 12 Out of stock, 349 Under 30 days, 102 Under 90 days, "
-              "85 OK, 900 No recent sales - 1,448 items; stock report and data up to 31-Oct-2026.")
-ANSWER = "60 items run out within 30 days and 42 more within 90 days; 30 of them would have run out already."
+STOCK_NOTE = ("Raw-material reorder plan totals (worked out by the app): 0 Critical, 65 High, 33 Medium, 140 Low, "
+              "227 Adequate - 465 raw materials; to reorder: 98 materials, 21,549 units, INR 73,032,750.00; stock "
+              "report and data up to 31-Oct-2026.")
+ANSWER = ("98 raw materials need reordering (65 High, 33 Medium); 30 of them would have run out already and 60 orders are late.")
 CHARS_PER_TOKEN = 2.9   # a safe count for rows of numbers: tiktoken o200k counted 3.0-3.2 characters a token
 
 
@@ -62,7 +67,7 @@ def tokens(call):
 
 def rows_in(request):
     """The data rows the answer request shows (the lines of the table after its header line)."""
-    return len(re.findall(r"^FG\d{5} \| ", request, flags=re.M))
+    return len(re.findall(r"^RM\d{4} \| ", request, flags=re.M))
 
 
 def runout_sql_reply():
@@ -71,19 +76,21 @@ def runout_sql_reply():
 
 @pytest.fixture
 def runout(monkeypatch, ml_gold):
-    """The fake MySQL gives the 102 items; the run-out totals note as the real one says it."""
+    """The fake MySQL gives the 98 materials; the reorder plan's totals note as the real one says it."""
     ml_gold.results = [RUNOUT_ROWS]
-    monkeypatch.setattr(agent, "ml_totals_note", lambda sql: STOCK_NOTE if "ml_stock_runout" in (sql or "") else "")
+    monkeypatch.setattr(agent, "ml_totals_note", lambda sql: STOCK_NOTE if "ml_reorder_plan" in (sql or "") else "")
     return ml_gold
 
 
 def has_the_ml_facts(request, shown):
     """The rules and facts the answer must keep, whatever it is cut to."""
-    assert f"102 row(s); only the first {shown} are shown to you here, the user's table shows all 102" in request
+    assert f"{ROWS} row(s); only the first {shown} are shown to you here, the user's table shows all {ROWS}" in request
     assert "ML results: " + agent.ML_RESULTS_NOTE in request
     assert "\n\n" + STOCK_NOTE in request
-    # the run-out fact is worked out from ALL 102 rows (the AI sees far fewer)
-    assert f"Run-out dates (worked out by the app - use this): {PAST} of the 102 items" in request
+    # the run-out / order-by facts are worked out from ALL 98 rows (the AI sees far fewer)
+    assert f"Run-out / order-by dates (worked out by the app - use this): {PAST} of the {ROWS} items" in request
+    assert f"{LATE} of the {ROWS} items shown have an order-by date before today" in request
+    assert "the order for these is already late" in request
     return True
 
 
@@ -95,7 +102,7 @@ def test_the_backup_answer_request_of_102_rows_is_cut_and_keeps_the_facts(monkey
     result = agent.ask(QUESTION, user, mode="ml")
 
     assert result.status == "ok" and result.answer == ANSWER and result.model == BACKUP
-    assert fake.models == [MAIN, BACKUP, BACKUP] and len(result.rows) == 102
+    assert fake.models == [MAIN, BACKUP, BACKUP] and len(result.rows) == ROWS
     answer = fake.calls[2]
     request = answer[-1]["content"]
     assert rows_in(request) <= agent.FALLBACK_ROWS_FOR_ANSWER
@@ -127,7 +134,7 @@ def test_a_413_on_the_smallest_answer_too_shows_the_rows(monkeypatch, runout, us
 
     result = agent.ask(QUESTION, user, mode="ml")
 
-    assert result.status == "ok" and result.answer == agent.ROWS_ONLY_ANSWER and len(result.rows) == 102
+    assert result.status == "ok" and result.answer == agent.ROWS_ONLY_ANSWER and len(result.rows) == ROWS
     assert fake.models == [MAIN, BACKUP, BACKUP, BACKUP]                                 # tried once more, not again
 
 

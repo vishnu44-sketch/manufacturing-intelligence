@@ -71,6 +71,8 @@ class Question(models.Model):
         ("general", "General answer"),  # not about the data or documents ("who are you", "what is GST?"): the AI
                                         # answered it itself - no SQL, no rows (17-Nov)
         ("refused", "Refused"),    # a request to change data or to bend the rules - no SQL was run
+        ("to_ml", "Ask in ML Insights"),  # 23-Nov: an ML question asked in the Assistant (the AI replied ML_QUESTION):
+                                          # the card sends it to ML Insights - no SQL was run, no rows
         ("error", "Failed"),       # no working SQL after 3 tries, or a service was down
         ("memory", "Saved to memory"),  # old "Remember that ..." rows only (user memory removed 19-Nov): kept so
                                         # they still display; nothing new is saved with it

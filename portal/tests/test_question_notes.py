@@ -166,6 +166,94 @@ def test_questions_without_these_words_never_ask_for_the_data_end():
         qn.sql_notes(question, NOV_20, never)
 
 
+# ---------- 23-Nov: a quarter named with its year = a FY quarter (Q1 = Apr-Jun), never the calendar quarter ----------
+# "what were our sales in Q1 of FY 2025-26?" was filtered 01-Jan-2026 to 31-Mar-2026 by the local model (= Q4)
+
+NOV_23 = date(2026, 11, 23)
+FY_QUARTERS = "- quarters are FY quarters: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar"
+
+
+@pytest.mark.parametrize("number, start, end", [(1, "01-Apr-2025", "30-Jun-2025"), (2, "01-Jul-2025", "30-Sep-2025"),
+                                                (3, "01-Oct-2025", "31-Dec-2025"), (4, "01-Jan-2026", "31-Mar-2026")])
+def test_a_quarter_of_a_named_fy_gets_its_dates_and_filter(number, start, end):
+    lines = qn.sql_notes(f"what were our sales in Q{number} of FY 2025-26?", NOV_23, never)   # past: no data query
+    assert lines[0] == (f"- Q{number} of FY 2025-26 ({start} to {end}; calendar dates): c.financial_year = '2526' AND "
+                        f"c.fiscal_quarter = {number}.")
+    assert lines[1].startswith(FY_QUARTERS) and len(lines) == 2
+
+
+@pytest.mark.parametrize("question, label, code, number", [
+    ("Q2 of FY 2024-25 net sales", "Q2 of FY 2024-25 (01-Jul-2024 to 30-Sep-2024", "2425", 2),
+    ("sales in q3 fy 24-25", "Q3 of FY 2024-25 (01-Oct-2024 to 31-Dec-2024", "2425", 3),
+    ("revenue in the second quarter of FY 2025-26", "Q2 of FY 2025-26 (01-Jul-2025 to 30-Sep-2025", "2526", 2),
+    ("FY 2025-26 Q4 top customers", "Q4 of FY 2025-26 (01-Jan-2026 to 31-Mar-2026", "2526", 4),
+    ("Q1FY26 sales", "Q1 of FY 2025-26 (01-Apr-2025 to 30-Jun-2025", "2526", 1),      # FY26 = the FY ending in 2026
+    ("sales in quarter 1 of financial year 2025-2026", "Q1 of FY 2025-26 (01-Apr-2025", "2526", 1),
+])
+def test_other_ways_to_name_a_fy_quarter(question, label, code, number):
+    line = qn.sql_notes(question, NOV_23, never)[0]
+    assert line.startswith(f"- {label}") and f"c.financial_year = '{code}' AND c.fiscal_quarter = {number}" in line
+
+
+def test_quarters_that_share_one_fy_and_two_fys():
+    lines = qn.sql_notes("compare Q1 and Q2 of FY 2025-26", NOV_23, never)
+    assert [line[:26] for line in lines[:2]] == ["- Q1 of FY 2025-26 (01-Apr", "- Q2 of FY 2025-26 (01-Jul"]
+    lines = qn.sql_notes("Q2 FY25 vs Q2 FY26 sales", NOV_23, never)
+    assert "Q2 of FY 2024-25 (01-Jul-2024" in lines[0] and "Q2 of FY 2025-26 (01-Jul-2025" in lines[1]
+
+
+def test_a_quarter_of_this_or_last_year_comes_from_today():
+    """Nothing is fixed: on 23-Nov-2026 this year is FY 2026-27, on 05-Apr-2027 FY 2027-28."""
+    lines = qn.sql_notes("sales in the second quarter of this year", NOV_23, ends(DATA_END))
+    assert any(line.startswith("- Q2 of FY 2026-27 (01-Jul-2026 to 30-Sep-2026; calendar dates): c.financial_year = "
+                               "'2627' AND c.fiscal_quarter = 2.") for line in lines)
+    lines = qn.sql_notes("sales in Q4 of last year", APR_5, ends(date(2027, 3, 20)))
+    assert any(line == ("- Q4 of FY 2026-27 (01-Jan-2027 to 31-Mar-2027; calendar dates): c.financial_year = '2627' AND "
+                        "c.fiscal_quarter = 4; Q4 of FY 2026-27 has data only up to 20-Mar-2027 (incomplete).")
+               for line in lines)
+
+
+def test_a_quarter_not_over_or_not_in_the_data_says_so():
+    lines = qn.sql_notes("sales in Q3 of FY 2026-27", NOV_23, ends(DATA_END))
+    assert lines[0] == ("- Q3 of FY 2026-27 (01-Oct-2026 to 31-Dec-2026; calendar dates): c.financial_year = '2627' AND "
+                        "c.fiscal_quarter = 3, so far = up to today; Q3 of FY 2026-27 has data only up to 31-Oct-2026 "
+                        "(incomplete).")
+    lines = qn.sql_notes("sales in Q4 of FY 2026-27", NOV_23, ends(DATA_END))
+    assert lines[0].endswith("Q4 of FY 2026-27 has no invoice data yet (the invoice data ends 31-Oct-2026).")
+    # 05-Apr-2027: Q1 of FY 2027-28 is running
+    line = qn.sql_notes("sales in Q1 of FY 2027-28", APR_5, ends(date(2027, 3, 20)))[0]
+    assert line.startswith("- Q1 of FY 2027-28 (01-Apr-2027 to 30-Jun-2027;") and "so far = up to today" in line
+
+
+def test_a_quarter_with_a_calendar_year_is_the_fy_quarter_in_that_year():
+    line = qn.sql_notes("top customers in Q3 2026", NOV_23, ends(DATA_END))[0]
+    assert line.startswith("- Q3 2026 = Q3 of FY 2026-27 (01-Oct-2026 to 31-Dec-2026; calendar dates): "
+                           "c.financial_year = '2627' AND c.fiscal_quarter = 3")
+    line = qn.sql_notes("sales in Q4 2026", NOV_23, never)[0]                        # Jan-Mar 2026
+    assert line.startswith("- Q4 2026 = Q4 of FY 2025-26 (01-Jan-2026 to 31-Mar-2026")
+    assert qn.sql_notes("sales in calendar Q3 2026", NOV_23, never) == []           # the user says calendar
+
+
+def test_this_and_last_quarter_keep_their_one_line():
+    lines = qn.sql_notes("sales last quarter and this quarter", NOV_23, ends(DATA_END))
+    assert len(lines) == 2 and lines[0].startswith("- this quarter = Q3 of FY 2026-27")
+    assert lines[1].startswith("- last quarter = Q2 of FY 2026-27 (01-Jul-2026 to 30-Sep-2026")
+    # the same quarter also named with its FY: still one line for it
+    lines = qn.sql_notes("sales this quarter (Q3 of FY 2026-27)", NOV_23, ends(DATA_END))
+    assert sum("Q3 of FY 2026-27" in line for line in lines) == 1
+    lines = qn.sql_notes("sales last quarter", APR_5, ends(date(2027, 3, 20)))
+    assert len(lines) == 1 and lines[0].startswith("- last quarter = Q4 of FY 2026-27 (01-Jan-2027 to 31-Mar-2027")
+
+
+@pytest.mark.parametrize("question", [
+    "top customers in Japan", "sales in FY 2025-26", "q1 sales", "sales by quarter in FY 2025-26",
+    "How did our sales grow quarter by quarter over the last two financial years?", "Q1 of FY 2025-27 sales",
+    "sales on 2026-04-01", "stock of item Q1-200",
+])
+def test_no_quarter_note_without_a_quarter_and_its_year(question):
+    assert not any("fiscal_quarter" in line for line in qn.sql_notes(question, NOV_23, never))
+
+
 # ---------- products ----------
 
 @pytest.mark.parametrize("question, wanted", [
@@ -176,6 +264,7 @@ def test_questions_without_these_words_never_ask_for_the_data_end():
     ("give me product category wise total revenue in sep 2026", False),
     ("How many items have zero stock right now?", False),
     ("Which products are bought together most often?", False),
+    ("Which products can we cross-sell with coolant pumps?", False),   # 25-Nov: ml_cross_sell has its own codes
     ("top customers in Japan", False),
 ])
 def test_a_list_of_products_gets_the_product_code_line(question, wanted):
@@ -189,7 +278,9 @@ def test_a_list_of_products_gets_the_product_code_line(question, wanted):
     ("What are the top 10 products by quantity sold this year, and how much stock do we have of each?", True),
     ("How many units of FG00542 are on open sales orders, and how much of it do we have in stock?", True),
     ("What is our inventory value by warehouse?", True),
-    ("Which items will run out of stock soon?", False),             # ml_stock_runout
+    ("Which items will run out of stock soon?", False),             # ml_reorder_plan (25-Nov)
+    ("how many days of stock are left for RM0021?", False),
+    ("which raw materials should we reorder to keep enough stock?", False),
     ("top customers in Japan", False),
     ("net sales this year", False),
 ])
@@ -465,3 +556,101 @@ def test_the_sql_call_of_another_question_is_as_before(monkeypatch, mysql, user)
 
     assert all(qn.HEADING not in message["content"] and qn.ANSWER_HEADING not in message["content"]
                for call in fake.calls for message in call)
+
+
+# ---------- 24-Nov: the top products ahead - each product's ML forecast summed over the months asked ----------
+
+TOP_2 = "what is our next 6 month top 2 products can be sold"
+TOP_1_VALUE = "what is the top 1 product by sales value in the next 6 months"
+BEST_SELLERS = "which products will be our best sellers next quarter?"
+
+
+@pytest.fixture
+def forecast(monkeypatch):
+    """The forecast levels of ml_sales_forecast (24-Nov: Nov 2026 - Apr 2027 at every level) and the product groups."""
+    from portal.tests.test_forecast_level_checks import LEVELS
+    from portal.tests.test_forecast_scope import GROUPS
+    monkeypatch.setattr(agent, "forecast_levels", lambda: LEVELS)
+    monkeypatch.setattr(agent, "product_groups", lambda: GROUPS)
+    return LEVELS
+
+
+def test_the_top_products_ahead_get_the_forecast_in_units(forecast):
+    line = qn.top_products_line(TOP_2, NOV_23, ends(DATA_END))
+    assert line == (
+        "- top 2 products ahead: ml_sales_forecast level = 'PRODUCT', each product's forecast summed over Nov 2026 to "
+        "Apr 2027 (units: SUM(forecast_units), SUM(low_units), SUM(high_units), and SUM(forecast_inr)), GROUP BY "
+        "product_code, product_description, ORDER BY the summed forecast DESC LIMIT 2; labelled ML forecast, naming "
+        "those months.")
+    assert line in qn.sql_notes(TOP_2, NOV_23, ends(DATA_END))
+
+
+@pytest.mark.parametrize("question, parts", [
+    (TOP_1_VALUE, ["top 1 product ahead", "(INR: SUM(forecast_inr)", "LIMIT 1;"]),
+    (BEST_SELLERS, ["top products ahead", "over Nov 2026 to Jan 2027 (units"]),
+    ("top 5 products by units in the next 3 months", ["top 5 products ahead", "over Nov 2026 to Jan 2027 (units"]),
+    ("which products will sell the most next month", ["over Nov 2026 (units"]),
+])
+def test_other_wordings_of_the_top_products_ahead(forecast, question, parts):
+    line = qn.top_products_line(question, NOV_23, ends(DATA_END))
+    assert all(part in line for part in parts), line
+    assert "covers only" not in line
+
+
+def test_the_top_products_note_moves_with_the_forecast(monkeypatch, forecast):
+    later = {**forecast, "PRODUCT": ["Feb 2027", "Mar 2027", "Apr 2027", "May 2027", "Jun 2027", "Jul 2027"]}
+    monkeypatch.setattr(agent, "forecast_levels", lambda: later)
+    assert "summed over Feb 2027 to Jul 2027 (units" in qn.top_products_line(TOP_2, date(2027, 2, 25),
+                                                                              ends(date(2027, 1, 31)))
+    shorter = {**forecast, "PRODUCT": forecast["PRODUCT"][:3]}
+    monkeypatch.setattr(agent, "forecast_levels", lambda: shorter)
+    qn.clear_cache()
+    assert qn.top_products_line(TOP_2, NOV_23, ends(DATA_END)).endswith(
+        "naming those months - it covers only these months, not the 6 asked.")
+
+
+@pytest.mark.parametrize("question", [
+    "how many coolant pumps will be sold in next 6 months",       # units of a category: summed by the AI itself
+    "top 5 coolant pumps in the next 6 months",                   # a product group
+    "what will our total sales be next month",                    # the company total
+    "top products in the last 6 months",                          # the past
+    "least selling products in the next 3 months",                # the bottom of the list
+    "what is the sales forecast for FG01484 in the next 3 months",  # one product
+])
+def test_other_questions_get_no_top_products_note(forecast, question):
+    assert qn.top_products_line(question, NOV_23, ends(DATA_END)) == ""
+    assert not any(" ahead: ml_sales_forecast" in line for line in qn.sql_notes(question, NOV_23, ends(DATA_END)))
+    assert qn.top_products_answer_line(question, "SELECT forecast_inr FROM ml_sales_forecast") == ""
+
+
+def test_the_top_customers_ahead_get_the_customer_forecast(forecast):
+    line = qn.top_products_line("top customers next quarter", NOV_23, ends(DATA_END))
+    assert line.startswith("- top customers ahead: ml_sales_forecast level = 'CUSTOMER', each customer's forecast "
+                           "summed over Nov 2026 to Jan 2027 (INR:")
+
+
+def test_units_of_a_category_get_no_forecast_scope_note(forecast):
+    """24-Nov: the forecast has units per product, so "how many coolant pumps" is no longer told it has none."""
+    lines = qn.sql_notes("how many coolant pumps will be sold in next 6 months", NOV_23, ends(DATA_END))
+    assert not any("No forecast of" in line for line in lines)
+
+
+def test_the_assistants_request_with_the_ml_question_rule_has_no_top_products_note(forecast):
+    """The Assistant sends a forecast question to ML Insights (agent.ML_QUESTION_NOTE); ML Insights gets the note."""
+    assert not any(" ahead: ml_sales_forecast" in line
+                   for line in qn.sql_notes(TOP_2, NOV_23, ends(DATA_END), ml_to_insights=True))
+
+
+def test_the_answer_of_the_top_products_ahead(forecast):
+    sql = ("SELECT f.product_code, SUM(f.forecast_units) AS forecast_units FROM ml_sales_forecast f "
+           "WHERE f.level = 'PRODUCT' GROUP BY f.product_code")
+    assert qn.top_products_answer_line(TOP_2, sql) == (
+        "- give each product's ML forecast in units summed over Nov 2026 to Apr 2027 with its range (low - high), "
+        "and say these months.")
+    assert qn.top_products_answer_line(TOP_1_VALUE, sql) == (
+        "- give each product's ML forecast summed over Nov 2026 to Apr 2027 with its range (low - high), and say "
+        "these months.")
+    assert qn.top_products_answer_line(TOP_2, "SELECT p.product_code FROM fact_invoice_lines il") == (
+        "- the rows are actual sales - call them actual; the ML forecast is not in these rows.")
+    assert qn.top_products_answer_line(TOP_2, sql) in qn.answer_notes(TOP_2, sql, "product_code | forecast_units\n"
+                                                                                  "FG00542 | 858.0")

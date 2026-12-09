@@ -2,7 +2,7 @@
 
 18-Nov, answered by the backup model: "which model you used for forecast and how accurate it is?" got DATA NOT
 AVAILABLE: "How the forecast model works ... is not in the SS Manufacturing data." The right answer is the app's own
-facts: Holt-Winters, best of 5 models in a backtest, 4.16 % MAPE (last 6 months), trained on 30 sales months.
+facts: then Holt-Winters, 4.16 % MAPE; since 24-Nov one multivariate model, 3.9 % MAPE, trained on 30 sales months.
 Now, when the SQL writer replies NO_DATA (or only a MISSING line, no SQL) for the WHOLE question, our code checks
 agent.no_data_about_app_ml: the question names the app's ML, the reason names it too, and neither names a topic
 that is truly not in the data (profit, payments ...). Then the question goes to general_answer with the "This app's
@@ -25,8 +25,8 @@ pytestmark = pytest.mark.django_db  # agent.ask() saves a Question
 
 FORECAST_QUESTION = "which model you used for forecast and how accurate it is?"
 FORECAST_NO_DATA = "NO_DATA: How the forecast model works and how accurate it is is not in the SS Manufacturing data."
-FORECAST_ANSWER = ("The sales forecast uses Holt-Winters (trend + multiplicative 12-month season), the best of 5 "
-                   "models in a backtest, with about 4.16 % error (MAPE, last 6 months).")
+FORECAST_ANSWER = ("The sales forecast uses one multivariate gradient boosting model for all products and customers, "
+                   "with about 3.9 % error on the company total (MAPE, last 6 months).")
 RISK_QUESTION = "how do you calculate customer risk score?"
 PROFIT_QUESTION = "forecast our profit for next year"
 PROFIT_NO_DATA = ("NO_DATA: a profit forecast needs the cost of the items sold, and the SS Manufacturing data has "
@@ -110,5 +110,5 @@ def test_the_block_says_the_new_lines(monkeypatch):
     block = agent.ml_facts_note()
 
     assert "20 % days overdue (days since the last invoice" in block
-    assert "lowest MAPE on the last 6 complete months held back" in block
-    assert "money (net sales)" in block and "days left = stock quantity / average daily sales quantity" in block
+    assert "checked on the last 6 complete months held back" in block
+    assert "money (net sales)" in block and "days of stock = stock position / forecast daily use" in block

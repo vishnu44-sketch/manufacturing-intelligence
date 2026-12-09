@@ -135,7 +135,8 @@ def ml_picked(question):
 
 
 ML_VARIANTS = {
-    "ml_product_pairs": [
+    # 25-Nov: the cross-sell suggestions of the invoices (ml/cross_sell.py) in place of ml_product_pairs - the same words
+    "ml_cross_sell": [
         "which products customers buy together?", "what do customers usually buy together", "products bought together",
         "items purchased together", "what is ordered together most", "products sold together",
         "what goes together with FG00040", "products often bought with TX-675", "frequently bought items",
@@ -146,7 +147,13 @@ ML_VARIANTS = {
         "association rules of our products", "associative rule mining on the orders", "association mining",
         "rule mining for products", "run apriori on the sales orders", "fp-growth results", "FP growth itemsets",
         "frequent itemsets", "order baskets", "basket analysis", "frequently bought products",
-        "items bought together"],
+        "items bought together",
+        # 25-Nov: its own words
+        "what should we suggest with FG00006", "products to recommend with coolant pumps",
+        "what is usually on the same invoice as FG00006"],
+    "ml_cross_sell_backtest": [
+        "how good are the cross-sell suggestions", "hit rate of the suggestions", "Hit Rate@5",
+        "how accurate is the cross-sell", "cross-sell backtest", "precision@5 of the cross-sell rules"],
     "ml_customer_risk": [
         "which customers might stop buying", "customers likely to leave", "who will stop ordering from us",
         "churn risk", "customers at risk", "risk score of Allied Castings", "are we losing customers",
@@ -156,15 +163,22 @@ ML_VARIANTS = {
         "what customer groups do we have", "customer segments", "customer segmentation", "types of customers",
         "kinds of customers we have", "customer clusters", "RFM groups", "segment our customers",
         "which customers are occasional buyers", "groups of customers by buying"],
-    "ml_invoice_alerts": [
-        "any unusual invoices", "suspicious invoices", "odd prices last month", "strange invoices", "invoice outliers",
-        "anomalies in invoices", "anomalous prices", "invoice alerts", "which invoices to check",
-        "invoices that need review", "abnormal credit notes", "unusal invoices", "suspicous invoice lines",
-        "any red flags in billing"],
-    "ml_stock_runout": [
+    # 25-Nov: the raw-material reorder plan (ml/reorder_plan.py) in place of ml_stock_runout - the same words, plus its own
+    "ml_reorder_plan": [
         "which items will run out of stock soon", "items running out", "stock out soon", "stockouts next month",
         "what will be out of stock soon", "days of stock left", "items to reorder", "what should we reorder",
-        "when should we reorder FG00040", "how long will the stock last", "items runing out", "parts running low"],
+        "when should we reorder RM0021", "how long will the stock last", "items runing out", "parts running low",
+        "which raw materials should we reorder", "materials to reorder", "reorder quantity of RM0021",
+        "reorder value of the raw materials", "safety stock of RM0021", "reorder point of shafts",
+        "order by date of RM0388", "which raw materials are critical", "high priority raw materials",
+        "risk priority of the raw materials"],
+    "ml_material_forecast": [
+        "how much raw material will we use next month", "raw-material use forecast", "raw material consumption forecast",
+        "forecast use of RM0021", "expected material usage in Dec 2026", "raw material demand next quarter",
+        "how much raw material will production need in the coming months"],
+    "ml_material_models": [
+        "which model was chosen for the raw material forecast", "WAPE of the raw-material models",
+        "how accurate is the reorder plan model", "raw material backtest", "which algorithm forecasts material use"],
     "ml_sales_forecast": [
         "sales forecast", "forcast for next month", "predict sales", "sales prediction", "sales projection",
         "next 6 months sales", "next year sales", "future sales", "estimate next quarter",
@@ -175,10 +189,13 @@ ML_VARIANTS = {
 RULE_MINING_QUESTION = "which products in the order basket CSV dataset can be used for associative rule mining?"
 
 
-def test_the_18_nov_questions_pick_the_product_pairs():
-    assert ml_picked("which products customers buy together?") == {"ml_product_pairs"}
-    assert ml_picked(RULE_MINING_QUESTION) == {"ml_product_pairs"}
-    assert ml_picked("so what are the products whcih can get this type of associative") == {"ml_product_pairs"}
+def test_the_18_nov_questions_pick_the_cross_sell_tables():
+    """25-Nov: the 2 tables of ml/cross_sell.py come together (the suggestions and how good they are)."""
+    cross_sell = set(agent.CROSS_SELL_ML_TABLES)
+    assert ml_picked("which products customers buy together?") == cross_sell
+    assert ml_picked(RULE_MINING_QUESTION) == cross_sell
+    assert ml_picked("so what are the products whcih can get this type of associative") == cross_sell
+    assert ml_picked("hit rate of the cross-sell suggestions") == cross_sell
 
 
 @pytest.mark.parametrize("table, question", [(table, question) for table, questions in ML_VARIANTS.items()
@@ -200,6 +217,12 @@ def test_each_way_of_asking_picks_its_ml_table(table, question):
     "customers with orders overdue", "which products did customers order last month", "top items by quantity sold",
     "orders booked with delivery overdue", "which products are associated with Allied Castings",
     "rules for net sales", "how often did Allied Castings order in 2026",
+    # 23-Nov: the unusual invoices (ml_invoice_alerts) are removed - their questions pick no ml_ table
+    "any unusual invoices", "suspicious invoices", "anomalies in invoices", "invoice alerts",
+    # 25-Nov: raw materials' past / present data is the stock ledger, not the reorder plan
+    "raw material stock value now", "raw materials received in Oct 2026", "which customers re-ordered last month",
+    # 25-Nov: the cross-sell backtest's words stay narrow (its baseline is "best sellers")
+    "best sellers last month", "top 5 best sellers in FY 2026-27", "how accurate is the invoice data",
 ])
 def test_a_normal_question_picks_no_ml_table(question):
     assert ml_picked(question) == set()
@@ -208,12 +231,44 @@ def test_a_normal_question_picks_no_ml_table(question):
 EXAMPLES = [c for c in load_docs(DOCS) if c["kind"] == "example" and c["heading"].startswith("Q: ")]
 
 
+def no_such_forecast(question):
+    """A forecast question about what has no forecast (units, a product group, a product without forecast rows -
+    agent.forecast_scope with the forecast and the groups of test_forecast_scope): it still SEES ml_sales_forecast
+    (its words pick it, so the SQL step can tell what exists), but its SQL rightly gives the actual sales only."""
+    from portal.tests.test_forecast_scope import GROUPS, LEVELS
+    return agent.future_asked(question) and bool(agent.forecast_scope(question, LEVELS, GROUPS))
+
+
 @pytest.mark.parametrize("example", EXAMPLES, ids=lambda example: example["heading"][3:60])
 def test_every_docs_example_question_picks_the_ml_tables_of_its_sql(example):
     """docs/sql_examples.md: an ML example's question picks the ml_ tables its SQL uses; a normal example's
-    question picks none (its words alone, without the notes)."""
+    question picks none (its words alone, without the notes). 23-Nov: an example of a forecast that does not exist
+    ("How many coolant pumps will we sell in the next 6 months?") picks ml_sales_forecast and no other ml_ table,
+    while its SQL reads only the actual sales."""
+    question = example["heading"][3:]
     sql = example["text"].split("```sql", 1)[1].split("```", 1)[0]
-    assert ml_picked(example["heading"][3:]) == set(re.findall(r"\bml_[a-z_]+", sql)) - {"ml_run_log"}
+    wanted = set(re.findall(r"\bml_[a-z_]+", sql)) - {"ml_run_log"}
+    if not wanted and no_such_forecast(question):
+        wanted = {"ml_sales_forecast"}
+    for group in agent.ML_TABLE_GROUPS:   # 25-Nov: the reorder plan's 3 tables, the cross-sell's 2 are shown together
+        if wanted & set(group):
+            wanted |= set(group)
+    assert ml_picked(question) == wanted
+
+
+@pytest.mark.parametrize("question", [
+    "which raw materials should we reorder", "how much raw material will we use next month",
+    "which model was chosen for the raw material forecast"])
+def test_one_raw_material_table_shows_all_three(question):
+    """25-Nov: the use forecast's value is at the plan's unit_cost (docs example "How much raw material will we use in the
+    next 3 months?"), the plan's accuracy is the models' WAPE - the 3 tables of ml/reorder_plan.py come together."""
+    assert ml_picked(question) == set(agent.RAW_MATERIAL_ML_TABLES)
+
+
+@pytest.mark.parametrize("question", [
+    "how much raw material will we use next month", "forecast use of RM0021", "raw material demand next quarter"])
+def test_a_raw_material_forecast_never_picks_the_sales_forecast(question):
+    assert "ml_sales_forecast" not in ml_picked(question)
 
 
 def test_the_docs_have_ml_and_normal_examples():

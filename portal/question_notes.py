@@ -14,20 +14,36 @@ Now our code does it and gives the result as a fact line, only for the questions
     months up to the data end; a period the data end cuts -> "has data only up to <data end> (incomplete)";
   - a sales month named with its year that the data end cuts (only today's sales month and the one before it are
     looked at - an older one needs no data query: agent.data_coverage_notes tells the answer its real dates);
+  - (23-Nov) a quarter named with its year ("Q1 of FY 2025-26", "FY26 Q3", "Q2 of this year", "Q3 2026") -> its
+    calendar dates and c.financial_year = '2526' AND c.fiscal_quarter = 1 (period_check.named_quarters), FY quarters;
   - a list or ranking of products -> select each product's code next to its name;
   - (23-Nov) stock held (stock / inventory / on hand, not "run out of stock") -> from a stock report, with its
-    report_date selected (never dim_products.in_stock_qty);
+    report_date selected (never dim_products.in_stock_qty); items that ran out / were out of stock / had zero stock in
+    a past period or now -> the stock report(s) of that period (dates read from fact_stock_ledger), cumulative_qty <= 0,
+    never the ML reorder plan (ml_reorder_plan / ml_material_forecast: the future; lc/graph.py check_sql sends such
+    SQL back once: stock_out_problem);
+  - (25-Nov) raw materials running out / to reorder / days of stock left / their use ahead (not in the Assistant, whose
+    ML questions go to ML Insights) -> the ML raw-material reorder plan, counted from its report_date; it has no
+    finished goods;
   - (23-Nov) a profit / margin of one period (not a profit % between two periods) -> not in ss_gold: NO_DATA when the
     question asks only for that;
   - (23-Nov) active customers -> dim_customers.is_active; items with no sales -> every item of the master;
     exact calendar dates named (01-May-2026) -> used as given, never widened to sales periods;
   - (23-Nov) two or more charts in one question -> ONE value column for all of them, a series column naming each
     chart, a different label on every row of a chart (the shape the page splits into one chart per series).
+  - (23-Nov, 24-Nov) a forecast question asking what has no forecast (units per customer / place, a product for a
+    customer / place, sales persons, an item code without forecast rows: agent.forecast_scope) -> the forecasts that
+    exist (read from ml_sales_forecast, kept a while) and "say no such forecast exists, give the actual sales of the
+    last 6 complete sales months, labelled as actual";
+  - (24-Nov) a ranking of products / customers ahead ("top 2 products next 6 months") -> each one's ML forecast
+    summed over the months asked, from its own level (products in units unless a value is asked).
 - Answer request (the block goes at the very end, after the rows):
   - a forecast (forecast words, or SQL on ml_sales_forecast) -> forecast amounts rounded in Cr (the sentence of
     agent.ML_RESULTS_NOTE, with an example worked out from the result's own first row);
   - rows with a product_code column -> name each product with its code (the example: the result's first row);
   - (23-Nov) a split by period ("quarter by quarter", "each month") with 2-8 rows -> every period with its amount.
+  - (23-Nov) the same forecast question with no forecast -> say so plainly; forecast rows are not that forecast,
+    actual rows are actual.
 
 No line applies -> nothing is added and the request is exactly as before (no tokens). Nothing here is fixed: every
 date, code and month comes from today (agent.today()) and the data (agent.invoice_data_dates, kept a while).
@@ -41,7 +57,7 @@ import threading
 import time
 
 from . import period_check
-from .rag import agent
+from .rag import agent, warehouse
 
 log = logging.getLogger(__name__)
 
@@ -67,17 +83,34 @@ MOST_MONTHS = 36
 # a list / ranking of products (not of product categories / groups)
 _PRODUCT_GROUPS = re.compile(r"\b(?:product|item)[\s-]*(?:categor\w*|groups?|types?|lines?|famil\w*|wise)\b", re.I)
 _PRODUCTS = re.compile(r"\b(?:products?|items?|skus?)\b", re.I)
-_PAIRS = re.compile(r"\b(?:together|pairs?)\b", re.I)  # products bought together: ml_product_pairs has its own columns
+# products bought together / cross-sell suggestions: ml_cross_sell has its own code columns (product_code, suggested_code)
+_PAIRS = re.compile(r"\b(?:together|pairs?|cross[- ]?sell\w*)\b", re.I)
 _RANKING = re.compile(r"\b(?:top|which|list|show|rank\w*|most|least|best|worst|highest|lowest|biggest|smallest|"
                       r"each|every|bottom)\b|\bwhat\s+are\b", re.I)
 
-# 23-Nov: stock held (not "run out of stock soon": ml_stock_runout) and profit / margin (not in ss_gold)
+# 23-Nov: stock held (not "run out of stock soon": the ML reorder plan) and profit / margin (not in ss_gold)
 _STOCK = re.compile(r"\b(?:stocks?|inventor(?:y|ies)|on[\s-]hand)\b", re.I)
 _RUN_OUT = re.compile(r"\brun(?:s|ning)?[\s-]*out\b|\brunout\b", re.I)
 # the last N stock reports (23-Nov: "between the last two stock reports" took ORDER BY report_date LIMIT 2 of the
 # ledger rows - the same newest date twice)
 _LAST_REPORTS = re.compile(r"\b(?:last|latest|recent|newest|previous|past|two|three|four|\d+)\s+(?:(?:two|three|four|"
                            r"five|\d+)\s+)?(?:stock\s+|inventory\s+)?reports\b", re.I)
+# 23-Nov: items that ran out / were out of stock in a past period or now - an actual stock report, never the ML run-out
+# estimate (25-Nov: ml_reorder_plan: the future, "will run out", "days left", "run-out date"). "no stock movement" / "no stock
+# report" are not out of stock; "ran out of <something else>" is not about stock
+_STOCK_OUT = re.compile(r"\bran\s+out\b(?!\s+of\s+(?!stock|inventor)\w)|\b(?:has|have|had)\s+(?:already\s+)?run\s+out\b"
+                        r"|\bout\s+of\s+stock\b|\bstock[\s-]?outs?\b|\b(?:zero|no|nil|0|negative|empty)\s+(?:closing\s+)?"
+                        r"(?:stock|inventory|balance)\b(?!\s+(?:movements?|transactions?|transfers?|purchases?|reports?|"
+                        r"ledger|entr\w*|changes?|value\s+change))", re.I)
+_STOCK_FUTURE = re.compile(r"\bwill\b|\bwould\b|\bgoing\s+to\b|\bgonna\b|\bsoon\w*|\bnext\b|\bupcoming\b|\bfuture\b"
+                           r"|\bcoming\b|\bwithin\b|\bdays?\s+(?:of\s+\w+\s+)?left\b|\bdays\s+of\s+(?:stock|cover|"
+                           r"inventory|supply)\b|\brun[\s-]*out\s+dates?\b|\brunout\b|\brunning\s+(?:out|low|short)\b"
+                           r"|\babout\s+to\b|\blikely\b|\brisk\w*|\bexpect\w*|\bestimat\w*|\bforecast\w*|\bpredict\w*"
+                           r"|\bproject\w*|\bre-?order\w*|\bhow\s+long\b|\bml\b|\bmachine\s+learning\b|\bmodels?\b"
+                           r"|\bwhen\s+(?:will|would|do|does|should|might|could|can|is|are)\b", re.I)
+_RUNS_OUT = re.compile(r"\bruns?[\s-]*out\b", re.I)               # "which items run out first": the future
+_PAST_WORDS = re.compile(r"\b(?:did|didn'?t|has|have|had|hasn'?t|haven'?t|was|were)\b", re.I)
+_YEAR = re.compile(r"\b(?:in|during|of|for|through|throughout)\s+(?:the\s+)?(?:year\s+)?((?:19|20)\d\d)\b", re.I)
 _PROFIT = re.compile(r"\bprofit\w*|\bproft\w*|\bmargins?\b|\bmark[\s-]?ups?\b", re.I)
 # 23-Nov: "active customers" = the master's is_active flag (not "customers with invoices")
 _ACTIVE = re.compile(r"\b(?:in)?active\s+(?:customers?|clients?|buyers?|accounts?)\b", re.I)
@@ -193,9 +226,10 @@ def data_end(today):
 
 
 def clear_cache():
-    """Forget the kept data end (tests; a new data load)."""
+    """Forget the kept data end and the kept forecast levels / product groups (tests; a new data load)."""
     with _kept_lock:
         _kept.clear()
+    agent.clear_kept_reads()
 
 
 # ------------------------------------------------------------------ the SQL request's notes
@@ -291,6 +325,33 @@ def month_lines(question, today, end_of_data):
     return lines
 
 
+def quarter_lines(question, today, end_of_data):
+    """The lines for a quarter named with its year: "Q1 of FY 2025-26", "FY26 Q3", "Q2 of this year", "Q3 2026"
+    (period_check.named_quarters; "this / last quarter" are month_lines'). 23-Nov (local model): "what were our sales
+    in Q1 of FY 2025-26?" was filtered 01-Jan-2026 to 31-Mar-2026 (the calendar Q1 = Q4 of FY 2025-26). The data end
+    is asked only for a quarter from the last one on (one a data load can still be cutting)."""
+    text = question or ""
+    first, quarter, start, _ = fiscal_quarter(today)
+    before = fiscal_quarter(start - datetime.timedelta(days=1))
+    said = ({(first, quarter)} if _THIS_QUARTER.search(text) else set()) | (
+        {before[:2]} if _LAST_QUARTER.search(text) else set())
+    quarters = [q for q in period_check.named_quarters(text, today) if q[:2] not in said]
+    if not quarters:
+        return []
+    last = end_of_data() if any(end >= before[2] for _, _, _, end, _ in quarters) else None
+    lines = []
+    for first, number, start, end, as_fy in quarters:
+        label = f"Q{number} of {fy_text(first)[0]}"
+        head = label if as_fy else f"Q{number} {start.year} = {label}"
+        so_far = ", so far = up to today" if start <= today <= end else ""
+        lines.append(f"- {head} ({_day(start)} to {_day(end)}; calendar dates): c.financial_year = "
+                     f"'{fy_text(first)[1]}' AND c.fiscal_quarter = {number}{so_far}{_cut(label, start, end, last)}.")
+    return lines + ["- quarters are FY quarters: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar (never "
+                    "calendar_quarter unless the question says \"calendar\"). A quarter's total = one SUM over that "
+                    "filter with MIN / MAX(c.full_date) as its dates - no split by month or by anything the question "
+                    "does not ask for."]
+
+
 def product_line(question):
     """The product-code line for a list / ranking of products ('' = none)."""
     text = _PRODUCT_GROUPS.sub(" ", question or "")
@@ -300,13 +361,17 @@ def product_line(question):
     return ""
 
 
-def stock_line(question):
+def stock_line(question, today=None, report_dates=None, ml_to_insights=False):
     """The stock-report line for a question about stock held ('' = none). 23-Nov (local model): "how much stock do we
     have of each?" and "how much of FG00542 do we have in stock?" gave the right quantities but never said which stock
     report they are from - one read dim_products.in_stock_qty (the item master export), the other selected no
-    report_date (so answer_verify check 4 could not ask for it)."""
+    report_date (so answer_verify check 4 could not ask for it).
+    23-Nov: a question about items that ran out / were out of stock in a past period or now (past_stock_out) also gets
+    the stock report(s) of that period and how to count them (stock_out_text; report_dates = a function giving the
+    stock reports' dates, asked only for such a question)."""
     text = question or ""
-    if not _STOCK.search(text) or _RUN_OUT.search(text):
+    out = past_stock_out(text)
+    if not out and (not _STOCK.search(text) or _RUN_OUT.search(text) or _REORDER.search(text)):
         return ""
     line = ("- stock numbers come from a stock report (fact_stock_ledger; right now / current = the newest report_date), "
             "never from dim_products.in_stock_qty (an old item master export): SELECT sl.report_date with them, so the "
@@ -315,6 +380,177 @@ def stock_line(question):
         line += (" The last N stock reports = SELECT DISTINCT report_date FROM fact_stock_ledger ORDER BY report_date "
                  "DESC LIMIT N (without DISTINCT the ledger's rows give the newest date N times); select each "
                  "report's date as a column (e.g. older_report_date, newer_report_date) so the answer names them.")
+    if out:
+        line += " " + stock_out_text(text, today or agent.today(), report_dates, ml_to_insights)
+    return line
+
+
+# ------------------------------------------------------------------ 23-Nov: out of stock in the past / now
+# (local model, 23-Nov-2026: "which items ran out of stock in October 2026?" was answered from ml_stock_runout - the ML
+# estimate of when items WILL run out - while the stock report of 31-Oct-2026 has no item with stock 0 or less;
+# 25-Nov: that table is replaced by the raw-material reorder plan, the same trap)
+STOCK_REPORTS_SQL = "SELECT DISTINCT report_date FROM fact_stock_ledger ORDER BY report_date"
+MOST_NAMED_PERIODS = 4
+_RUNOUT_TABLE = re.compile(r"\bml_(?:reorder_plan|material_forecast)\b", re.I)
+
+
+def past_stock_out(question):
+    """True when the question asks which items ran out / were out of stock / had zero stock in a past period or now
+    (an actual stock report); False for the future ("will run out", "days left", "run-out date", "running out", an ML
+    estimate), for a question that asks both, and for stock movements / stock held."""
+    text = question or ""
+    if not _STOCK_OUT.search(text) or _STOCK_FUTURE.search(text):
+        return False
+    return not (_RUNS_OUT.search(text) and not _PAST_WORDS.search(text))
+
+
+def stock_report_dates():
+    """The stock reports' dates (DISTINCT fact_stock_ledger.report_date, oldest first), read from MySQL and kept a
+    while (agent._kept_read; qn.clear_cache forgets them); [] when MySQL cannot say."""
+    def read():
+        try:
+            rows = warehouse.run_select(agent.check_sql(STOCK_REPORTS_SQL, warehouse.allowed_tables()))["rows"]
+        except Exception:  # noqa: BLE001 - a note is a help: without the dates it names none
+            log.warning("stock report dates not read", exc_info=True)
+            return []
+        return [row[0] for row in rows if row and isinstance(row[0], datetime.date)]
+    return agent._kept_read("stock_reports", warehouse.run_select, read)
+
+
+def _named_days(text):
+    """The calendar days the question names (01-May-2026, 1 May 2026, 2026-05-01), each once, in order."""
+    days = []
+    for found in _DAY_DATE.finditer(text or ""):
+        try:
+            if found.group(1):
+                day = datetime.datetime.strptime(f"{found.group(1)} {found.group(2)[:3]} {found.group(3)}",
+                                                 "%d %b %Y").date()
+            else:
+                day = datetime.date(int(found.group(4)), int(found.group(5)), int(found.group(6)))
+        except ValueError:
+            continue
+        if day not in days:
+            days.append(day)
+    return days
+
+
+def _calendar_month(year, month):
+    """(label 'Oct 2026', first day, last day) of a calendar month."""
+    after = _shift(year, month, 1)
+    return month_name(year, month), datetime.date(year, month, 1), datetime.date(*after, 1) - datetime.timedelta(days=1)
+
+
+def stock_out_periods(question, today):
+    """[(label, first day, last day)] of the past period(s) a stock-out question names - calendar days, else calendar
+    months with their year ('end of September 2026' = Sep 2026), else last / this month (calendar, from today), else
+    years ('in 2025'); [] = none named: now, the newest stock report."""
+    text = question or ""
+    days = _named_days(text)
+    if days:
+        return [(_day(day), day, day) for day in days[:MOST_NAMED_PERIODS]]
+    periods = []
+    for name in agent.forecast_months_asked(text)[:MOST_NAMED_PERIODS]:
+        month = datetime.datetime.strptime(name, "%b %Y").date()
+        periods.append(_calendar_month(month.year, month.month))
+    if periods:
+        return periods
+    if _LAST_MONTH.search(text):
+        periods.append(_calendar_month(*_shift(today.year, today.month, -1)))
+    if _THIS_MONTH.search(text):
+        periods.append(_calendar_month(today.year, today.month))
+    if periods:
+        return periods
+    years = []
+    for year in _YEAR.findall(text):
+        if int(year) not in years:
+            years.append(int(year))
+    return [(str(year), datetime.date(year, 1, 1), datetime.date(year, 12, 31)) for year in years[:MOST_NAMED_PERIODS]]
+
+
+def _report_list(dates):
+    return "report_date IN (" + ", ".join(f"'{day:%Y-%m-%d}'" for day in dates) + ")"
+
+
+def stock_out_text(question, today, report_dates=None, ml_to_insights=False):
+    """The stock-out instruction: the stock report(s) of the period the question names (from the data: report_dates()
+    or stock_report_dates()), cumulative_qty <= 0 of their 'Closing balance' rows, one row per report, never
+    the ML reorder plan. Shared by the note (stock_line) and the SQL check's send-back (stock_out_problem)."""
+    periods = stock_out_periods(question, today)
+    dates = sorted((report_dates or stock_report_dates)() or [])
+    when = "now" if not periods else " and ".join(f"{'on' if first == last else 'in'} {label}"
+                                                  for label, first, last in periods)
+    if not dates:  # MySQL could not say: the instruction without the dates
+        reports = ("the newest stock report (MAX(report_date))" if not periods
+                   else "the stock report(s) dated in that period (SELECT DISTINCT report_date FROM fact_stock_ledger)")
+    elif not periods:
+        reports = f"the newest stock report, {_day(dates[-1])}: {_report_list(dates[-1:])}"
+    else:
+        picked = sorted({day for day in dates for _, first, last in periods if first <= day <= last})
+        if picked:
+            reports = (f"the stock report{'s' if len(picked) > 1 else ''} of that period, "
+                       f"{', '.join(_day(day) for day in picked)}: {_report_list(picked)}")
+        else:
+            start, end = min(first for _, first, _ in periods), max(last for _, _, last in periods)
+            near = [day for day in (max((d for d in dates if d < start), default=None),
+                                    min((d for d in dates if d > end), default=None)) if day]
+            reports = (f"no stock report is dated {when} - say so; the nearest report"
+                       f"{'s' if len(near) > 1 else ''}: {', '.join(_day(day) for day in near)}: {_report_list(near)}")
+    text = (f"Out of stock {when} = what already happened, from the stock report (never the ML run-out estimate): "
+            f"{reports}. Read the 'Closing balance' rows (dim_stock_movement_types.movement_type) of fact_stock_ledger "
+            "of that report_date: out of stock = cumulative_qty <= 0. One row per report, also when no item is out: "
+            "SELECT sl.report_date, SUM(sl.cumulative_qty <= 0) AS out_of_stock_items, COUNT(*) AS items_in_report, "
+            "GROUP_CONCAT(CASE WHEN sl.cumulative_qty <= 0 THEN p.product_code END) AS out_of_stock_codes ... GROUP BY "
+            "sl.report_date - the answer names the report date and says plainly when no item was out of stock. Never "
+            "ml_reorder_plan / ml_material_forecast (ML estimates of the future) for this question.")
+    if ml_to_insights:
+        text += " It is past data: answer it here with SQL, never ML_QUESTION."
+    return text
+
+
+def stock_out_problem(question, sql, today, report_dates=None, ml_to_insights=False):
+    """The send-back of lc/graph.py check_sql ('' = none): a past / present stock-out question (past_stock_out) whose
+    SQL reads the ML reorder plan (ml_reorder_plan / ml_material_forecast). Never for a future question or one that
+    asks both."""
+    found = _RUNOUT_TABLE.search(sql or "")
+    if not found or not past_stock_out(question):
+        return ""
+    return (f"the query reads {found.group(0).lower()} - an ML estimate of when raw materials WILL run out - but the "
+            "question asks which items were out of stock, an actual stock report. "
+            + stock_out_text(question, today, report_dates, ml_to_insights))
+
+
+# ------------------------------------------------------------------ 25-Nov: the raw-material reorder plan
+# ml/reorder_plan.py replaced the stock run-out of finished goods (ml_stock_runout) by a reorder plan of the RAW
+# MATERIALS (ml_reorder_plan) and their use forecast (ml_material_forecast). Its dates count from the stock report
+# (31-Oct-2026), so many run-out / order-by dates are already past on today's date; finished goods have no estimate.
+_REORDER = re.compile(r"\bre-?order\w*|\bsafety\s+stock\b|\border[\s-]?by\s+dates?\b|\bstock\s+cover\b|\brunout\b"
+                      r"|\bdays?\s+(?:of\s+(?:stock|cover|inventory|supply)|(?:of\s+\w+\s+)?left)\b"
+                      r"|\brun(?:s|ning)?[\s-]*(?:out|low|short)\b|\bout\s+of\s+stock\s+(?:soon|next|by|in|within)\b"
+                      r"|\b(?:be|go|goes|going|get|getting)\s+out\s+of\s+stock\b|\bhow\s+long\b.*\b(?:stock|inventory)\b",
+                      re.I | re.S)
+_MATERIALS = re.compile(r"\b(?:raw[\s-]*)?materials?\b|\brm\d", re.I)
+_AHEAD = re.compile(r"\b(?:will|next|coming|upcoming|future)\b", re.I)
+_FINISHED = re.compile(r"\bfinished[\s-]*goods?\b|\bfg\d|\bproducts?\b|\bpumps?\b", re.I)
+
+
+def reorder_line(question):
+    """The reorder-plan line for raw materials running out / to reorder / days of stock left / their use ahead
+    ('' = none; never for items out of stock in the past / now: past_stock_out, the stock report's)."""
+    text = question or ""
+    if past_stock_out(text):
+        return ""
+    reorder = _REORDER.search(text)
+    use_ahead = _MATERIALS.search(text) and (_FORECAST_WORDS.search(text) or _AHEAD.search(text))
+    if not (reorder or use_ahead):
+        return ""
+    line = ("- the ML reorder plan is of RAW MATERIALS only: ml_reorder_plan (one row per material: risk_priority - "
+            "ORDER BY priority_rank, stock_cover_days for the most urgent -, reorder_qty > 0 = to reorder, "
+            "reorder_value INR, runout_date, order_by_date) and ml_material_forecast (use per material and month). "
+            "SELECT report_date: its dates count from that stock report, not today - a runout_date / order_by_date "
+            "before today = already run out unless new stock arrived / the order is late.")
+    if _FINISHED.search(text) and not _MATERIALS.search(text):
+        line += (" It has no finished goods: for finished goods say no run-out estimate exists and give their stock "
+                 "of the newest stock report (fact_stock_ledger).")
     return line
 
 
@@ -395,12 +631,130 @@ def charts_line(question):
             "label on every row of a chart (e.g. month or date); CHART line: value / label / series = these.")
 
 
-def sql_notes(question, today, end_of_data=None):
-    """The lines of the SQL request's "For this question:" block ([] = none)."""
+SCOPE_MONTHS = 6   # the actual sales given instead of a forecast that does not exist: the last 6 complete sales months
+
+
+def _forecast_scope(question):
+    """(scope, levels) of a forecast question that asks what ml_sales_forecast has no forecast of (agent.forecast_scope:
+    units per customer / place, a product for a customer / place, sales persons, an item code without forecast rows) -
+    ({}, {}) for any other question (no read at all unless it is a future question with such a word)."""
+    text = question or ""
+    if not (agent.future_asked(text) and agent.may_ask_beyond_forecast(text)):
+        return {}, {}
+    levels = agent.kept_forecast_levels()
+    return agent.forecast_scope(text, levels), levels
+
+
+def _span(months):
+    return months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}"
+
+
+def forecasts_text(levels, codes=False):
+    """The forecasts that exist, all three levels (agent.forecasts_text)."""
+    return agent.forecasts_text(levels)
+
+
+def forecast_scope_line(question, today, end_of_data):
+    """23-Nov (demo, local model): "how many coolant pumps will be sold in next 6 months" got the company's TOTAL
+    forecast called "the forecast for coolant pump sales". 24-Nov: the multivariate forecast has units per product (so
+    coolant pumps = the SUM of their products' rows); for a forecast question that asks what still has no forecast
+    (units per customer / place, a product for a customer / place, sales persons, an item code without forecast rows):
+    which forecasts exist and what to answer instead - the actual sales of the last 6 complete sales months up to the
+    data end ('' = none)."""
+    scope, levels = _forecast_scope(question)
+    if not scope:
+        return ""
+    asked = agent.scope_text(scope)
+    if agent.actuals_asked(question):
+        actual = "the actual sales the question asks"
+    else:
+        last = end_of_data()
+        year, month = last_complete_sales_month(min(today, last) if last else today)
+        first = _shift(year, month, -(SCOPE_MONTHS - 1))
+        actual = (f"the actual sales of {agent.scope_subject(scope)} of the last {SCOPE_MONTHS} complete sales "
+                  f"months ({month_name(*first)} to {month_name(year, month)})")
+    return (f"- forecasts (ml_sales_forecast): {forecasts_text(levels)}. No forecast of {asked}: say so and give "
+            f"{actual}, labelled as actual - never another level's or item's forecast as that.")
+
+
+# 23-Nov / 24-Nov: a ranking ahead (agent.products_ranked_ahead / customers_ranked_ahead) - the top N asked, the months
+# asked, a value word
+_TOP_N = re.compile(r"\btop[\s-]*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b", re.I)
+_NEXT_PERIOD = re.compile(r"\b(?:next|coming|upcoming)\s+(?:(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|"
+                          r"eleven|twelve)\s+)?(?:sales\s+)?(months?|quarters?|years?)\b", re.I)
+_VALUE_WORDS = re.compile(r"\b(?:inr|rupees?|revenue|values?|amounts?|turnover|crores?|cr|lakhs?|worth)\b", re.I)
+
+
+def _number(word):
+    return int(word) if word.isdigit() else {"one": 1, **_NUMBERS}.get(word.lower())
+
+
+def _months_ahead(question):
+    """The months a question asks ahead ("next 6 months" 6, "next quarter" 3, "next year" 12), None when it names
+    none."""
+    found = _NEXT_PERIOD.search(question or "")
+    if not found:
+        return None
+    count = _number(found.group(1)) if found.group(1) else 1
+    return (count or 1) * {"m": 1, "q": 3, "y": 12}[found.group(2)[0].lower()]
+
+
+def _ranked_ahead(question):
+    """(levels, level, the forecast months that answer it, the 'covers only' words) of a ranking of products
+    ('PRODUCT') or customers ('CUSTOMER') ahead, (None, '', [], '') for any other question."""
+    if agent.products_ranked_ahead(question):
+        level = "PRODUCT"
+    elif agent.customers_ranked_ahead(question):
+        level = "CUSTOMER"
+    else:
+        return None, "", [], ""
+    levels = agent.kept_forecast_levels()
+    months, asked = levels.get(level) or [], _months_ahead(question)
+    if not months:
+        return None, "", [], ""
+    if asked and asked < len(months):
+        return levels, level, months[:asked], ""
+    only = f" - it covers only these months, not the {asked} asked" if asked and asked > len(months) else ""
+    return levels, level, months, only
+
+
+def top_products_line(question, today, end_of_data):
+    """24-Nov: "how many will our top products sell in the next 6 months" - a ranking ahead (products or customers):
+    each one's ML forecast summed over the months asked, from its own level of ml_sales_forecast ('' = none).
+    Products: units (SUM(forecast_units)) unless the question asks a value; customers: INR."""
+    levels, level, months, only = _ranked_ahead(question)
+    if levels is None:
+        return ""
+    thing = "product" if level == "PRODUCT" else "customer"
+    found = _TOP_N.search(question or "")
+    count = _number(found.group(1)) if found else None
+    top = f"top {count} {thing}{'' if count == 1 else 's'}" if count else f"top {thing}s"
+    if level == "PRODUCT" and not _VALUE_WORDS.search(question or ""):
+        measure = "units: SUM(forecast_units), SUM(low_units), SUM(high_units), and SUM(forecast_inr)"
+    else:
+        measure = "INR: SUM(forecast_inr), SUM(low_inr), SUM(high_inr)"
+    key = "product_code, product_description" if level == "PRODUCT" else "customer_id, customer_name"
+    limit = f" LIMIT {count}" if count else ""
+    return (f"- {top} ahead: ml_sales_forecast level = '{level}', each {thing}'s forecast summed over "
+            f"{_span(months)} ({measure}), GROUP BY {key}, ORDER BY the summed forecast DESC{limit}; labelled ML "
+            f"forecast, naming those months{only}.")
+
+
+def sql_notes(question, today, end_of_data=None, ml_to_insights=False, report_dates=None):
+    """The lines of the SQL request's "For this question:" block ([] = none).
+    ml_to_insights: the request has the Assistant's ML_QUESTION rule (agent.ML_QUESTION_NOTE) - a forecast question
+    goes to ML Insights, so no forecast_scope_line ("give the actual sales instead" would answer it here).
+    report_dates: a function giving the stock reports' dates (stock_report_dates when None; asked only for a question
+    about items out of stock in the past / now)."""
     end_of_data = end_of_data or (lambda: data_end(today))
     lines = ([fy_line(question, today)] + month_lines(question, today, end_of_data)
-             + [product_line(question), stock_line(question), profit_line(question), active_line(question),
-                no_sales_line(question), exact_dates_line(question), charts_line(question)])
+             + quarter_lines(question, today, end_of_data)
+             + [product_line(question), stock_line(question, today, report_dates, ml_to_insights),
+                profit_line(question), active_line(question),
+                no_sales_line(question), exact_dates_line(question), charts_line(question),
+                "" if ml_to_insights else reorder_line(question),
+                "" if ml_to_insights else forecast_scope_line(question, today, end_of_data),
+                "" if ml_to_insights else top_products_line(question, today, end_of_data)])
     return [line for line in lines if line]
 
 
@@ -474,11 +828,39 @@ def each_period_line(question, count):
             f"{count} rows, short) - not only the highest and the lowest; this replaces the 'more than 4 rows' rule.")
 
 
+def no_forecast_line(question, sql):
+    """23-Nov: the answer of a forecast question that asks what has no forecast (forecast_scope_line): say so plainly,
+    and never call forecast rows of another level / item, or actual rows, the forecast asked ('' = none)."""
+    scope, levels = _forecast_scope(question)
+    if not scope:
+        return ""
+    asked = agent.scope_text(scope)
+    rows = ("these ml_sales_forecast rows are not that forecast - never call them so" if _FORECAST_TABLE.search(sql or "")
+            else "the rows are actual sales - call them actual, never a forecast")
+    return (f"- there is no forecast of {asked} (forecasts: {forecasts_text(levels)}): say so plainly first; "
+            f"{rows}.")
+
+
+def top_products_answer_line(question, sql):
+    """The answer of a ranking ahead (top_products_line): each one's ML forecast summed over its months, with the
+    range, naming the months ('' = none)."""
+    levels, level, months, only = _ranked_ahead(question)
+    if levels is None:
+        return ""
+    thing = "product" if level == "PRODUCT" else "customer"
+    if not _FORECAST_TABLE.search(sql or ""):
+        return "- the rows are actual sales - call them actual; the ML forecast is not in these rows."
+    units = " in units" if level == "PRODUCT" and not _VALUE_WORDS.search(question or "") else ""
+    return (f"- give each {thing}'s ML forecast{units} summed over {_span(months)} with its range (low - high), and "
+            f"say these months{only}.")
+
+
 def answer_notes(question, sql, table, note=""):
     """The lines of the answer request's "For this answer:" block ([] = none)."""
     columns, row = _table(table)
-    lines = [forecast_line(question, sql, columns, row), product_answer_line(columns, row),
-             each_period_line(question, _row_count(note, table))]
+    lines = [no_forecast_line(question, sql), top_products_answer_line(question, sql),
+             forecast_line(question, sql, columns, row),
+             product_answer_line(columns, row), each_period_line(question, _row_count(note, table))]
     return [line for line in lines if line]
 
 
@@ -503,7 +885,8 @@ def with_notes(chain, values):
     right before "Question:"; 'documents' ends with the answer block). Other requests, or no note: as they are."""
     try:
         if chain == "sql" and "question" in values and "earlier" in values:
-            lines = sql_notes(asked_text(values["question"]), agent.today())
+            lines = sql_notes(asked_text(values["question"]), agent.today(),
+                              ml_to_insights=agent.ML_QUESTION_NOTE in str(values["question"]))
             if lines:
                 return {**values, "earlier": f"{values['earlier']}{HEADING}\n" + "\n".join(lines) + "\n"}
         elif chain == "answer" and "question" in values and "documents" in values:

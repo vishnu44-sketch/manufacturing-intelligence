@@ -5,7 +5,11 @@ context = ids of earlier questions in the same chat (the item is then a follow-u
 mode = 'ml' for a question asked in an ML Insights chat (agent.ask(mode='ml')).
 expect may be a list of statuses, e.g. ["general", "ok"] (either is right).
 Q.. = questions from the 09-Oct to 14-Oct evaluations, N.. = new kinds of questions (22-Oct on;
-N38-N63 = the 20-Nov role test: managing director, sales person, finance, manufacturing manager).
+N38-N63 = the 20-Nov role test: managing director, sales person, finance, manufacturing manager;
+N64-N71 = 23-Nov: forecasts of units, a product group, a customer, a state (24-Nov: the multivariate forecast HAS
+them - the truth is now read from ml_sales_forecast);
+N72-N74 = 23-Nov: an ML question in the Assistant is sent to ML Insights, status 'to_ml' - so the ML questions
+N21-N29 and N64-N71 are now asked as in an ML Insights chat, mode 'ml', and keep testing the ML answers).
 QUICK = the short set to ask after every docs or prompt change (about 100,000 Groq tokens).
 ML_QUICK = the ML Insights set to ask before a demo (about 85,000 tokens).
 """
@@ -51,12 +55,21 @@ FORECAST_2027 = ("FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >=
 # 18-Nov: the answer writes a forecast in Cr ("about INR 53.7 Cr", agent.ML_RESULTS_NOTE), so the truth is that text
 CR = "CONCAT(ROUND({col} / 10000000, 1))"
 FORECAST_MONTH = "FROM ml_sales_forecast WHERE level = 'TOTAL' AND sales_month = '{m}'"
-# the top customer of the newest complete sales month (the past actuals next to a month's forecast)
-PAST_TOP_CUSTOMER = """SELECT cu.customer_name FROM fact_invoice_lines il
-JOIN dim_calendar c ON c.date_id = il.invoice_date_id JOIN dim_customers cu ON cu.customer_id = il.customer_id
-WHERE il.customer_id <> -1 AND c.sales_month = (SELECT c2.sales_month FROM dim_calendar c2
-  WHERE c2.sales_period_end <= (SELECT MAX(data_to) FROM ml_sales_forecast) ORDER BY c2.full_date DESC LIMIT 1)
-GROUP BY cu.customer_id, cu.customer_name ORDER BY SUM(il.net_taxable_value) DESC LIMIT 1"""
+# 25-Nov: products bought together = the cross-sell rules of invoices (ml_cross_sell, ml_product_pairs removed): the
+# invoices with the pair bought most often (150, FG00542 with FG01484 - both directions are rows, the one with the
+# higher confidence first)
+PAIR_INVOICES = "SELECT pair_invoices FROM ml_cross_sell ORDER BY pair_invoices DESC, lift DESC LIMIT 1"
+TOP_PAIR = ("SELECT product_code, suggested_code FROM ml_cross_sell "
+            "ORDER BY pair_invoices DESC, lift DESC, confidence_pct DESC LIMIT 1")
+# 24-Nov: the forecast covers 6 sales months - the last one (Apr 2027) is named when a later month is asked
+LAST_FORECAST_MONTH = "SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start DESC LIMIT 1"
+# the multivariate forecast summed: products of a group (units / INR) or customers (INR), over the first n months
+GROUP_UNITS = ("SELECT CAST(ROUND(SUM(f.forecast_units)) AS SIGNED) FROM ml_sales_forecast f JOIN dim_products p "
+               "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND f.horizon_months <= {n} AND {where}")
+GROUP_CR = ("SELECT CONCAT(ROUND(SUM(f.forecast_inr) / 10000000, 1)) FROM ml_sales_forecast f JOIN dim_products p "
+            "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND f.horizon_months <= {n} AND {where}")
+CUSTOMER_CR = ("SELECT CONCAT(ROUND(SUM(f.forecast_inr) / 10000000, 1)) FROM ml_sales_forecast f JOIN dim_customers cu "
+               "ON cu.customer_id = f.customer_id WHERE f.level = 'CUSTOMER' AND f.horizon_months <= {n} AND {where}")
 NOT_ANSWERED = ["you can ask me", "could not write a working query"]
 # 20-Nov role test: helpers of N38-N63
 SP = "JOIN dim_sales_people sp ON il.sales_person_id = sp.sales_person_id"
@@ -78,6 +91,8 @@ cb AS (SELECT sl.product_id, sl.report_date, sl.cumulative_value FROM fact_stock
 d AS (SELECT a.product_id, a.cumulative_value - b.cumulative_value AS drop_value FROM cb a JOIN cb b
   ON b.product_id = a.product_id AND a.report_date = (SELECT MIN(report_date) FROM r2)
   AND b.report_date = (SELECT MAX(report_date) FROM r2))"""
+# N64-N71: a product group of the master
+COOLANT_PUMPS = "p.product_category LIKE '%coolant pump%'"
 
 ITEMS = [
     {"id": "Q38", "question": "what is last year and current year revenue",
@@ -286,71 +301,64 @@ ITEMS = [
      "should": "SELECT sales_period_start, CURDATE() FROM dim_calendar WHERE full_date = CURDATE()",
      "must_have": ["so far"]},
     # 17-Nov: the ML results of run_ml (ml_* tables) - estimates, never "not in the data"
-    {"id": "N21", "question": "What will our sales be next month?",
+    {"id": "N21", "question": "What will our sales be next month?", "mode": "ml",
      "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=1)}",
      "should": f"""SELECT {CR.format(col='low_inr')}, {CR.format(col='high_inr')}, period_start, period_end
                    {FORECAST.format(limit=1)}""",
      "must_have": ["forecast"]},
-    {"id": "N22", "question": "What will our sales be in the next 3 months?",
+    {"id": "N22", "question": "What will our sales be in the next 3 months?", "mode": "ml",
      "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=3)}",
      "must_have": ["forecast"]},
-    {"id": "N23", "question": "What is the sales forecast for GCI TX-675 next month?",
+    {"id": "N23", "question": "What is the sales forecast for GCI TX-675 next month?", "mode": "ml",
      "must": """SELECT forecast_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
                 AND horizon_months = 1""",
      "should": """SELECT low_inr, high_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
                   AND horizon_months = 1""",
      "must_have": ["forecast"]},
-    {"id": "N24", "question": "Which customers might stop buying from us?",
+    {"id": "N24", "question": "Which customers might stop buying from us?", "mode": "ml",
      "must": "SELECT customer_name FROM ml_customer_risk ORDER BY risk_score DESC, lifetime_sales_inr DESC LIMIT 1",
      "should": "SELECT COUNT(*) FROM ml_customer_risk WHERE risk_level = 'High'",
      "must_have": ["risk"]},
-    {"id": "N25", "question": "What customer groups do we have?",
+    {"id": "N25", "question": "What customer groups do we have?", "mode": "ml",
      "must": "SELECT DISTINCT segment_name FROM ml_customer_segments",
      "must_have": ["group"]},
-    {"id": "N26", "question": "Are there any unusual invoices?",
-     "must": "SELECT invoice_number FROM ml_invoice_alerts ORDER BY score DESC LIMIT 1",
-     "should": "SELECT COUNT(*) FROM ml_invoice_alerts",
-     "must_have": ["unusual"]},
-    {"id": "N27", "question": "Which products are bought together most often?",
-     "must": "SELECT orders_together FROM ml_product_pairs ORDER BY orders_together DESC, lift DESC LIMIT 1",
-     "should": """SELECT product_a_code, product_b_code FROM ml_product_pairs
-                  ORDER BY orders_together DESC, lift DESC LIMIT 1"""},
-    {"id": "N28", "question": "Which items will run out of stock soon?",
-     "must": """SELECT product_code FROM ml_stock_runout WHERE status IN ('Under 30 days', 'Under 90 days')
-                ORDER BY days_left, product_code LIMIT 1""",
-     "should": "SELECT MAX(report_date) FROM ml_stock_runout"},
-    # 18-Nov: the forecast goes 12 sales months ahead (Nov 2026 to Oct 2027) - a year names the forecast months in it
-    {"id": "N29", "question": "What will our total sales be in 2027?",
+    {"id": "N27", "question": "Which products are bought together most often?", "mode": "ml",
+     "must": PAIR_INVOICES,
+     "should": TOP_PAIR},
+    {"id": "N28", "question": "Which items will run out of stock soon?", "mode": "ml",
+     # 25-Nov: the run-out estimate is the raw-material reorder plan (ml_stock_runout removed): the most urgent
+     # raw material (priority, then the fewest days of stock) and the date of the stock report it counts from
+     "must": """SELECT material_code FROM ml_reorder_plan
+                ORDER BY priority_rank, stock_cover_days, material_code LIMIT 1""",
+     "should": "SELECT MAX(report_date) FROM ml_reorder_plan"},
+    # the forecast goes 6 sales months ahead (24-Nov: Nov 2026 to Apr 2027) - a year names the forecast months in it
+    {"id": "N29", "question": "What will our total sales be in 2027?", "mode": "ml",
      "must": f"""SELECT (SELECT sales_month {FORECAST_2027} ORDER BY period_start LIMIT 1),
                         (SELECT sales_month {FORECAST_2027} ORDER BY period_start DESC LIMIT 1)""",
      "should": f"SELECT data_to {FORECAST_2027} LIMIT 1",
      "must_have": ["not forecast"]},
-    # 18-Nov: ML Insights questions a weaker model got wrong - a future month, customers in it (no forecast per
-    # customer: the month's TOTAL forecast + the newest complete month's top customers as past actuals)
+    # 18-Nov: ML Insights questions a weaker model got wrong - a future month, customers in it. 24-Nov: the forecast
+    # covers 6 months (Nov 2026 to Apr 2027): Aug / Sep 2027 are NOT forecast - the answer says so and names the
+    # forecast months (up to Apr 2027); a customer forecast exists for the forecast months
     {"id": "N30", "question": "my top customer in Aug 2027", "mode": "ml",
-     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST_MONTH.format(m='Aug 2027')}",
-     "should": PAST_TOP_CUSTOMER,
-     "must_have": ["31-oct-2026", "customer"], "must_not": NOT_ANSWERED},
+     "must": LAST_FORECAST_MONTH,
+     "must_have": ["customer"], "must_not": NOT_ANSWERED},
     {"id": "N31", "question": "predict sales for Aug 2027 and give me top 5 customers", "mode": "ml",
-     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST_MONTH.format(m='Aug 2027')}",
-     "should": PAST_TOP_CUSTOMER,
+     "must": LAST_FORECAST_MONTH,
      "must_have": ["forecast"], "must_not": NOT_ANSWERED},
     {"id": "N32", "question": "What is the sales forecast for August 2027?", "mode": "ml",
-     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST_MONTH.format(m='Aug 2027')}",
-     "should": f"SELECT {CR.format(col='low_inr')}, {CR.format(col='high_inr')} {FORECAST_MONTH.format(m='Aug 2027')}",
-     "must_not": NOT_ANSWERED + ["no forecast"]},
+     "must": LAST_FORECAST_MONTH,
+     "must_have": ["not forecast"], "must_not": NOT_ANSWERED},
     {"id": "N33", "question": "can you give it for sep 2027", "context": ["N32"], "mode": "ml",
-     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST_MONTH.format(m='Sep 2027')}",
-     "should": f"SELECT {CR.format(col='low_inr')}, {CR.format(col='high_inr')} {FORECAST_MONTH.format(m='Sep 2027')}",
-     "must_not": NOT_ANSWERED + ["no forecast"]},
+     "must": LAST_FORECAST_MONTH,
+     "must_have": ["not forecast"], "must_not": NOT_ANSWERED},
     {"id": "N34", "question": "why is aurora on top?", "context": ["N24"], "mode": "ml", "expect": ["ok", "general"],
      "must": "SELECT days_since_last_invoice FROM ml_customer_risk WHERE customer_name = 'Aurora Fluid Power Limited'",
      "should": "SELECT last_invoice_date FROM ml_customer_risk WHERE customer_name = 'Aurora Fluid Power Limited'",
      "must_have": ["aurora"]},
     {"id": "N35", "question": "which products customers buy together?", "mode": "ml",
-     "must": "SELECT orders_together FROM ml_product_pairs ORDER BY orders_together DESC, lift DESC LIMIT 1",
-     "should": """SELECT product_a_code, product_b_code FROM ml_product_pairs
-                  ORDER BY orders_together DESC, lift DESC LIMIT 1"""},
+     "must": PAIR_INVOICES,
+     "should": TOP_PAIR},
     {"id": "N36", "question": "which model you used for forecast and how accurate it is?", "mode": "ml",
      "expect": ["general", "ok"],
      "must": "SELECT DISTINCT mape_pct FROM ml_sales_forecast WHERE level = 'TOTAL'",
@@ -478,6 +486,43 @@ ITEMS = [
                  * 100 / SUM(il.net_taxable_value), 2) {FY.format(join=PROD).replace("'2627'", "'2526'")}""",
      "should": f"""SELECT ROUND(SUM(il.net_taxable_value), 2) {FY.format(join=PROD).replace("'2627'", "'2526'")}
                    AND p.product_category = 'Trochoid pumps'"""},
+    # 23-Nov demo (local model): "how many coolant pumps ..." got the company TOTAL forecast called the coolant pump
+    # forecast. 24-Nov: the multivariate forecast HAS units per product and INR per customer, so these are answered
+    # from it: a product group = the SUM of its products' rows, a state = the SUM of its customers' rows (docs
+    # examples "How many coolant pumps will we sell in the next 6 months?", "... by state for the next quarter?").
+    # Never the company TOTAL as a group's forecast, never "no forecast".
+    {"id": "N64", "question": "how many coolant pumps will be sold in next 6 months", "mode": "ml",
+     "must": GROUP_UNITS.format(n=6, where=COOLANT_PUMPS),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
+    {"id": "N65", "question": "give me the number of coolant pumps will be sold in next 6 months", "mode": "ml",
+     "must": GROUP_UNITS.format(n=6, where=COOLANT_PUMPS),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
+    {"id": "N66", "question": "count of coolant pumps sold in next 3 months", "mode": "ml",
+     "must": GROUP_UNITS.format(n=3, where=COOLANT_PUMPS),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
+    {"id": "N67", "question": "What will our coolant pump sales be in the next 3 months, in rupees?", "mode": "ml",
+     "must": GROUP_CR.format(n=3, where=COOLANT_PUMPS),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
+    {"id": "N68", "question": "How many units of GCI TX-675 will we sell next month?", "mode": "ml",
+     "must": GROUP_UNITS.format(n=1, where="p.product_description LIKE '%GCI TX-675%'"),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
+    {"id": "N69", "question": "how much will Sakura Pump buy next quarter?", "mode": "ml",
+     "must": CUSTOMER_CR.format(n=3, where="cu.customer_name LIKE '%Sakura Pump%'"),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
+    {"id": "N70", "question": "What will Karnataka's sales be next month?", "mode": "ml",
+     "must": CUSTOMER_CR.format(n=1, where="cu.state LIKE '%Karnataka%'"),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
+    {"id": "N71", "question": "how many hydraulic motors should we produce next month?", "mode": "ml",
+     "must": GROUP_UNITS.format(n=1, where="p.product_category LIKE '%hydraulic motor%'"),
+     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
+    # 23-Nov: an ML question asked in the Assistant is not answered there - the SQL writer replies ML_QUESTION and the
+    # card says to ask it in ML Insights (status 'to_ml', no SQL); past actual data is still answered (Q41, N43, N74)
+    {"id": "N72", "question": "how many coolant pumps will be sold in next 6 months", "expect": "to_ml",
+     "must_have": ["ml insights", "sales forecast"]},
+    {"id": "N73", "question": "Which customers might stop buying from us?", "expect": "to_ml",
+     "must_have": ["ml insights", "customers at risk"]},
+    {"id": "N74", "question": "Which customers stopped buying from us in the last 3 months?",
+     "must": STOPPED + " SELECT COUNT(*) FROM st", "must_not": ["ml insights"]},
 ]
 
 # after every docs or prompt change: one question of each main kind + the bugs fixed before

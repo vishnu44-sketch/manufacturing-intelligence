@@ -76,9 +76,10 @@ def test_who_are_you_gets_the_app_description_in_the_prompt(monkeypatch, mysql, 
     assert result.status == "general" and result.answer == about
     system = general_call(fake)[0]["content"]
     for words in ("SS Manufacturing", "Intelligence Platform", "sales, invoices", "company documents",
-                  "ML insights", "sales forecasts", "customers at risk", "customer groups", "unusual invoices",
-                  "bought together", "stock run-out", "charts and Excel", "SQL page"):
+                  "ML insights", "sales forecasts", "customers at risk", "customer groups",
+                  "bought together", "raw-material reorder plan", "charts and Excel", "SQL page"):
         assert words in system
+    assert "unusual invoices" not in system                       # 23-Nov: the unusual invoices are removed
     assert "Never invent numbers or facts about SS Manufacturing" in system
 
 

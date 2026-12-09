@@ -1,9 +1,9 @@
-// ML Insights (/insights, every user): the page's own question box "Ask about forecasts and insights…" with 6 ready
+// ML Insights (/insights, every user): the page's own question box "Ask about forecasts and insights…" with 5 ready
 // questions to click (17-Nov). Asking there starts an ML chat (mode "ml") and shows the conversation right there - the
 // same live steps, streamed answer and answer cards as the Assistant (AskThread.tsx, AnswerCard.tsx); follow-ups
 // continue the same chat. The chat's address is /insights?chat=<id> (History opens ML chats here); /insights alone
 // reopens the latest ML chat (18-Nov), and the top bar's "New chat" on this page starts a new one (/insights?new=1).
-// 18-Nov: the 6 ML result cards moved to their own page, the ML Dashboard (/ml-dashboard, MlDashboard.tsx); a small
+// 18-Nov: the ML result cards moved to their own page, the ML Dashboard (/ml-dashboard, MlDashboard.tsx); a small
 // link at the top opens it. A card's "Ask about this" there comes back here as /insights?new=1&ask=<question>: the
 // question is asked once in a new ML chat, and the address then names that chat (a refresh does not ask again).
 import { ArrowRight, Sparkles } from 'lucide-react'
@@ -13,7 +13,7 @@ import { AuthError, api, problemText } from '../api'
 import { Link, ML_DASHBOARD_PATH, NEW_ML_CHAT_PATH, insightsPath, useRouter } from '../router'
 import type { Card as AnswerData, ChatDetail, Me } from '../types'
 import AnswerCard from './AnswerCard'
-import { PendingQuestion, QuestionBox, QuestionBubble, chatsOf, scrollTo, useAsk } from './AskThread'
+import { JumpButton, PendingQuestion, QuestionBox, QuestionBubble, chatsOf, scrollTo, useAsk, useFollow } from './AskThread'
 import { ASK } from './MlDashboard'
 import { Toaster } from './ui/sonner'
 
@@ -21,8 +21,8 @@ const NOTE = 'text-xs leading-relaxed text-muted-foreground'
 
 // ------------------------------------------------------------------------------------------------ the ML chat
 
-/** The ready questions under the box: the questions of the 6 cards. */
-const READY = [ASK.forecast, ASK.risk, ASK.segments, ASK.alerts, ASK.pairs, ASK.stock]
+/** The ready questions under the box: the questions of the 5 cards. */
+const READY = [ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock]
 
 /** The page's own conversation: the open ML chat (the address's ?chat=<id>) and the question being asked.
  *  18-Nov: /insights alone (e.g. the menu link) opens the latest ML chat again, as /ask opens the latest Assistant
@@ -126,14 +126,16 @@ function useMlChat(me: Me) {
 function MlChat({ me, chat }: { me: Me; chat: ReturnType<typeof useMlChat> }) {
   const { detail, loadError, question, setQuestion, justAsked, notices, asking, box, ask } = chat
   const newest = useRef<HTMLDivElement>(null)
-  const sending = useRef<HTMLDivElement>(null)
   const cards = detail?.cards ?? []
   const withNotice = (card: AnswerData) => (notices[card.id] ? { ...card, token_notice: notices[card.id] } : card)
   const busy = asking.pending !== null
+  // 23-Nov: the question being asked (also one from a card of the ML Dashboard) comes into view and its answer is
+  // followed while it is written, until the user scrolls up (AskThread.tsx, useFollow) - here the page itself scrolls
+  const live = asking.live
+  const follow = useFollow(busy, `${live?.steps.length}|${live?.text.length}|${cards.length}`, detail?.chat.id ?? null)
 
-  // show the newest answer, or the question being asked (also one asked from a card of the ML Dashboard)
-  useEffect(() => { if (detail) scrollTo(newest.current, 'start') }, [detail?.chat.id, cards.length]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (asking.pending) scrollTo(sending.current, 'start') }, [asking.pending])
+  // show the newest answer of a chat opened (an answer just asked is followed instead)
+  useEffect(() => { if (detail && !follow.inSession()) scrollTo(newest.current, 'start') }, [detail?.chat.id, cards.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <section aria-label="Ask about forecasts and insights" className="flex min-w-0 flex-col gap-3" data-ml-chat="">
@@ -150,7 +152,7 @@ function MlChat({ me, chat }: { me: Me; chat: ReturnType<typeof useMlChat> }) {
 
       {loadError && <div className="errbox">{loadError}</div>}
       {(cards.length > 0 || busy) && (
-        <div className="thread" aria-label="ML chat">
+        <div className="thread" aria-label="ML chat" ref={follow.threadRef}>
           {detail && detail.earlier > 0 && (
             <div className="text-center text-[12.5px] text-muted-foreground">
               {detail.earlier} earlier question{detail.earlier === 1 ? ' of this chat is' : 's of this chat are'} in History.
@@ -165,12 +167,18 @@ function MlChat({ me, chat }: { me: Me; chat: ReturnType<typeof useMlChat> }) {
               </div>
             )
           })}
-          {asking.pending && <PendingQuestion text={asking.pending} live={asking.live} itemRef={sending} />}
+          {asking.pending && <PendingQuestion text={asking.pending} live={asking.live} />}
         </div>
       )}
+      {/* "Jump to latest": held at the window's bottom while the thread runs on below it, just above the question box
+          once that is in view (no room of its own: -mt-3 takes back the gap) */}
+      <div className="sticky bottom-4 z-10 -mt-3 h-0">
+        <JumpButton follow={follow} className="absolute bottom-0 left-1/2 -translate-x-1/2" />
+      </div>
 
       <QuestionBox boxRef={box} value={question} onChange={setQuestion} onSend={() => ask(question)} pending={busy}
                    maxLength={me.max_question_chars} error={asking.error} formId="ml-composer" boxId="ml-q" choice={asking.choice}
+                   follow={follow}
                    label="Your question about forecasts and insights" placeholder="Ask about forecasts and insights…" />
       <ul aria-label="Ready questions" className="flex flex-wrap gap-2">
         {READY.map((text) => (

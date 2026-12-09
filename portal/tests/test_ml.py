@@ -1,9 +1,15 @@
 """The ML step (ml/) and the Insights API - on tiny fake frames, never a real MySQL write.
 
-- each scenario's core function: the forecast, the risk score, the customer groups, the unusual invoices,
-  the bought-together pairs and the stock run-out
-- the runner writes only ml_* tables inside ss_gold (anything else is refused before a statement runs)
-- /api/insights: sign-in needed, ready=false before the first run, the full shape with fake rows
+- each scenario's core function: the forecast, the risk score, the customer groups, (25-Nov, replaces the product
+  pairs) the cross-sell market-basket analysis: invoice_baskets(), build_rules() support / confidence / lift / score
+  and its thresholds, top_n() with the stock filter, split_date(), score(), backtest() and run() (two tables) - and
+  (25-Nov, replaces the stock run-out) the raw-material reorder plan: material_type(), the plan formulas
+  (reorder point, safety stock, reorder quantity, priorities), complete_months() and a small made-up ledger through
+  backtest / run (three tables)
+- the runner writes only ml_* tables inside ss_gold (anything else is refused before a statement runs); a scenario
+  may give {MlTable: rows}; the retired tables (ml_stock_runout, ml_product_pairs ...) are dropped on every write
+- /api/insights: sign-in needed, ready=false before the first run, the full shape with fake rows, and
+  ?cross_sell=<product code> (one product's top 5 suggestions)
 """
 import datetime
 from contextlib import contextmanager
@@ -13,7 +19,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ml import customer_risk, db, forecast, invoice_alerts, product_pairs, segments, stock_runout
+from ml import cross_sell, customer_risk, db, forecast, reorder_plan, run_ml, segments
 from portal import insights
 from portal.rag import warehouse
 from portal.tests.test_views_ask import api_get, api_post
@@ -21,71 +27,116 @@ from portal.tests.test_views_ask import api_get, api_post
 DATA_TO = datetime.date(2026, 10, 31)
 
 
-# ------------------------------------------------------------------ forecast
-def test_forecast_gives_twelve_months_inside_their_range():
-    months = np.arange(30)
-    season = 1 + 0.15 * (months % 12 == 10) - 0.08 * (months % 12 == 2)      # a March peak, a July dip
-    values = 100_000_000 * (1.17 ** (months / 12)) * season
-    result = forecast.forecast_total(values)
-    assert forecast.HORIZON == 12 and forecast.PRODUCT_HORIZON == 3
-    assert len(result["forecast"]) == len(result["low"]) == len(result["high"]) == 12
-    for low, value, high in zip(result["low"], result["forecast"], result["high"]):
-        assert 0 <= low <= value <= high
-    widths = [(high - low) / value for low, value, high in zip(result["low"], result["forecast"], result["high"])]
-    assert all(a < b for a, b in zip(widths, widths[1:]))                       # wider for each month further ahead
-    assert result["mape_pct"] < 10
-    assert result["model"] in {name for name, _, _ in forecast.MODELS}
-    assert len(result["backtest"]["actual"]) == len(result["backtest"]["error_pct_by_horizon"]) == 6
+# ------------------------------------------------------------------ forecast (24-Nov: one multivariate model)
+def _sales_data(products=12, customers=5, seed=7, last_day="2026-10-20"):
+    """30 complete sales months (May 2024 .. Oct 2026) of invoice lines: every product sold every day to one of the
+    customers, units with a March peak; the calendar of those days; products in 2 categories; customers."""
+    days = pd.date_range("2024-04-21", last_day)
+    rng = np.random.default_rng(seed)
+    n = len(days) * products
+    month = np.repeat(days.month, products)
+    units = rng.poisson(5, n) * (1 + 0.5 * (month == 3)) * np.tile(np.arange(1, products + 1), len(days))
+    lines = pd.DataFrame({"invoice_date": np.repeat(days, products),
+                          "product_id": np.tile(np.arange(1, products + 1), len(days)),
+                          "customer_id": rng.integers(1, customers + 1, n),
+                          "net_quantity": units.astype(float),
+                          "net_taxable_value": units * 1000.0})
+    lines["so_date"] = lines["invoice_date"] - pd.Timedelta(days=7)
+    start = [pd.Timestamp(d.year, d.month, 21) - pd.DateOffset(months=0 if d.day >= 21 else 1) for d in days]
+    calendar = pd.DataFrame({"full_date": days, "sales_period_start": start})
+    calendar["sales_period_end"] = [s + pd.DateOffset(months=1) - pd.Timedelta(days=1) for s in start]
+    calendar["sales_month"] = calendar["sales_period_end"].dt.strftime("%b %Y")
+    product_frame = pd.DataFrame({"product_id": range(1, products + 1),
+                                  "product_code": [f"FG{i:05d}" for i in range(1, products + 1)],
+                                  "product_description": [f"Item {i}" for i in range(1, products + 1)],
+                                  "product_category": ["Pumps" if i % 2 else "Motors" for i in range(1, products + 1)]})
+    customer_frame = pd.DataFrame({"customer_id": range(1, customers + 1),
+                                   "customer_code": [f"C{i:04d}" for i in range(1, customers + 1)],
+                                   "customer_name": [f"Customer {i}" for i in range(1, customers + 1)]})
+    orders = pd.DataFrame({"so_number": [1], "order_date": [pd.Timestamp("2026-10-15")], "customer_id": [1],
+                           "product_id": [1], "status": ["Open"], "quantity": [40.0], "total_amount": [40_000.0]})
+    return {"lines": lines, "calendar": calendar, "products": product_frame, "customers": customer_frame,
+            "orders": orders, "data_from": datetime.date(2024, 4, 21)}
 
 
 def test_forecast_months_come_from_the_calendar_and_go_on_past_its_end():
     calendar = pd.DataFrame({"full_date": [datetime.date(2026, 11, 1)], "sales_month": ["Nov 2026"],
                              "sales_period_start": [datetime.date(2026, 10, 21)],
                              "sales_period_end": [datetime.date(2026, 11, 20)]})
-    months = forecast.next_months(calendar, pd.Timestamp("2026-10-20"))
-    assert [m[0] for m in months] == ["Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027", "Mar 2027", "Apr 2027",
-                                      "May 2027", "Jun 2027", "Jul 2027", "Aug 2027", "Sep 2027", "Oct 2027"]
+    assert forecast.HORIZON == 6
+    assert [m[0] for m in forecast.next_months(calendar, pd.Timestamp("2026-10-20"))] == [
+        "Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027", "Mar 2027", "Apr 2027"]
+    months = forecast.next_months(calendar, pd.Timestamp("2026-10-20"), 12)
+    assert [m[0] for m in months][-1] == "Oct 2027"
     assert months[1][1] == pd.Timestamp("2026-11-21") and months[2][2] == pd.Timestamp("2027-01-20")
     assert months[-1][1:] == (pd.Timestamp("2027-09-21"), pd.Timestamp("2027-10-20"))
-    assert [m[0] for m in forecast.next_months(calendar, pd.Timestamp("2026-10-20"), 3)] == [
-        "Nov 2026", "Dec 2026", "Jan 2027"]
 
 
-def test_the_run_gives_12_total_months_and_3_months_of_the_top_products():
-    """30 complete sales months (May 2024 .. Oct 2026) of 12 products: 12 TOTAL rows (horizon 1-12), then the
-    top 10 products for the first 3 months only (horizon 1-3), month by month."""
-    days = pd.date_range("2024-04-21", "2026-10-20")
-    rng = np.random.default_rng(7)
-    lines = pd.DataFrame({"invoice_date": np.repeat(days, 12), "product_id": np.tile(np.arange(1, 13), len(days)),
-                          "net_taxable_value": rng.uniform(900, 1100, len(days) * 12)})
-    start = [pd.Timestamp(d.year, d.month, 21) - pd.DateOffset(months=0 if d.day >= 21 else 1) for d in days]
-    calendar = pd.DataFrame({"full_date": days, "sales_period_start": start})
-    calendar["sales_period_end"] = [s + pd.DateOffset(months=1) - pd.Timedelta(days=1) for s in start]
-    calendar["sales_month"] = calendar["sales_period_end"].dt.strftime("%b %Y")
-    products = pd.DataFrame({"product_id": range(1, 13), "product_code": [f"FG{i:05d}" for i in range(1, 13)],
-                             "product_description": [f"Item {i}" for i in range(1, 13)]})
-    inputs = {"lines": lines, "calendar": calendar, "products": products, "data_from": datetime.date(2024, 4, 21)}
+def test_the_helpers_of_the_multivariate_forecast():
+    y = np.array([[0, 0, 10, 10, 10, 10, 10, 10.0], [5, 5, 5, 0, 0, 0, 0, 0.0], [0, 0, 0, 0, 0, 0, 0, 0.0]])
+    assert forecast.active(y, 7, months=3).tolist() == [True, False, False]          # sold in the last 3 months
+    assert forecast.active(y, 7).tolist() == [True, True, False]                     # ... in the last 12
+    assert forecast.baseline(y, 7)[0].tolist() == [10.0] * forecast.HORIZON           # the average of 6 months
+    assert forecast.wape([10, 10], [12, 8]) == 20.0 and forecast.mape([10, 0], [12, 3]) == 20.0
+    units = np.array([[2, 2, 0, 0.0], [0, 0, 0, 0.0]])
+    inr = np.array([[200, 220, 0, 0.0], [0, 0, 0, 0.0]])
+    assert forecast.unit_price(units, inr, 3).tolist() == [105.0, 0.0]               # INR per unit; none sold: 0
+    # newcomers: the company's sales that the items active before do not explain (new items + unknown ones)
+    company = np.array([10, 10, 25.0])
+    items = np.array([[10, 10, 10.0], [0, 0, 10.0]])
+    assert forecast.newcomers(items, company, 2).tolist() == [10.0, 0.0, 15.0]
+    X = forecast.features({"y": items, "other": items, "first": np.array([0, 2]), "breadth": items,
+                           "orders": items, "company": company, "month_of_year": np.array([5, 6, 7])}, 2, 1)
+    assert X.shape == (2, 19) and X[0, 0] == 10.0 and X[1, 10] == 0                  # last month; months selling
 
-    rows, metric, summary = forecast.run(inputs, datetime.date(2026, 10, 31), datetime.datetime(2026, 11, 18),
+
+def test_the_run_gives_6_months_of_the_total_every_product_and_every_customer():
+    """30 complete sales months of 12 products and 5 customers: 6 TOTAL rows, then 6 months of every product (units
+    and INR), then 6 months of every customer (INR) - each row inside its range; the backtest is in the summary."""
+    inputs = _sales_data()
+    rows, metric, summary = forecast.run(inputs, datetime.date(2026, 10, 31), datetime.datetime(2026, 11, 24),
                                          lambda frame, name: None)
-
     total = [r for r in rows if r["level"] == "TOTAL"]
     product = [r for r in rows if r["level"] == "PRODUCT"]
-    assert [r["horizon_months"] for r in total] == list(range(1, 13))
-    assert (total[0]["sales_month"], total[-1]["sales_month"]) == ("Nov 2026", "Oct 2027")
+    customer = [r for r in rows if r["level"] == "CUSTOMER"]
+    assert [r["horizon_months"] for r in total] == list(range(1, 7))
+    assert (total[0]["sales_month"], total[-1]["sales_month"]) == ("Nov 2026", "Apr 2027")
+    assert len(product) == 12 * 6 and len({r["product_id"] for r in product}) == 12
+    assert len(customer) == 5 * 6 and {r["customer_name"] for r in customer} == {f"Customer {i}" for i in range(1, 6)}
     assert all(0 <= r["low_inr"] <= r["forecast_inr"] <= r["high_inr"] for r in rows)
-    assert len(product) == 30 and len({r["product_id"] for r in product}) == 10
-    assert [r["horizon_months"] for r in product] == [1] * 10 + [2] * 10 + [3] * 10
-    assert [r["sales_month"] for r in product[::10]] == ["Nov 2026", "Dec 2026", "Jan 2027"]
-    assert [r["forecast_id"] for r in rows] == list(range(1, 43))
-    assert metric[0] == "backtest MAPE % (last 6 months)" and "Oct 2027" in summary[-1]
-    # the training period is written on every row (18-Nov, "is that trained for 12 months?" - no: 30 months)
+    assert all(0 <= r["low_units"] <= r["forecast_units"] <= r["high_units"] for r in total + product)
+    assert all(r.get("forecast_units") is None for r in customer)                   # customers: INR only
+    # the biggest product (FG00012 sells 12 x the first) gets the most units; the total = the products + newcomers
+    by_product = {}
+    for r in product:
+        by_product[r["product_code"]] = by_product.get(r["product_code"], 0) + r["forecast_units"]
+    assert max(by_product, key=by_product.get) == "FG00012"
+    assert abs(sum(r["forecast_units"] for r in product if r["horizon_months"] == 1) - total[0]["forecast_units"]) \
+        < 0.05 * total[0]["forecast_units"]
+    assert [r["forecast_id"] for r in rows] == list(range(1, len(rows) + 1))
+    assert metric[0] == "backtest MAPE % (company total, last 6 months)" and metric[1] < 25
+    assert any(line.startswith("backtest product units: 6-month total per item WAPE") for line in summary)
+    assert any("rule" in line for line in summary) and "Apr 2027" in summary[-1]
     assert {(r["train_from_month"], r["train_to_month"], r["train_months"]) for r in rows} == {
         ("May 2024", "Oct 2026", 30)}
-    assert summary[0].startswith("trained on 30 complete sales months (May 2024 .. Oct 2026)")
-    assert forecast.trained_on(inputs, DATA_TO, rows) == (
-        "30 complete sales months May 2024 - Oct 2026 (net sales per sales month)")
-    assert set(rows[0]) <= set(forecast.TABLE.column_names)               # every value has its column
+    assert summary[0].startswith("trained on 30 complete sales months (May 2024 .. Oct 2026); forecast 6 months")
+    assert forecast.trained_on(inputs, DATA_TO, rows).startswith("30 complete sales months May 2024 - Oct 2026 (units")
+    assert all(set(r) <= set(forecast.TABLE.column_names) for r in rows)          # every value has its column
+
+
+def test_open_orders_count_what_is_ordered_and_not_invoiced_yet():
+    inputs = _sales_data(products=2, customers=1)
+    months = forecast.monthly_sales(inputs["lines"], inputs["calendar"], inputs["data_from"], DATA_TO)
+    complete = months[months["complete"]].reset_index(drop=True)
+    ids = np.array([1, 2])
+    orders = forecast.open_orders(inputs["lines"], inputs["orders"], "product_id", complete, ids, "net_quantity")
+    # each month end: the lines ordered (so_date = invoice - 7 days) on or before it and invoiced after it
+    last = inputs["lines"][(inputs["lines"]["product_id"] == 2)
+                           & (inputs["lines"]["so_date"] <= pd.Timestamp("2026-10-20"))
+                           & (inputs["lines"]["invoice_date"] > pd.Timestamp("2026-10-20"))]
+    assert orders[1, -1] == last["net_quantity"].sum() == 0          # the data ends on 20-Oct: nothing after it
+    assert orders[0, -1] == 40.0                                     # + the order still 'Open' for product 1
+    assert orders[1, -2] > 0                                         # Sep: the last 7 days' orders came in Oct
 
 
 def test_only_complete_sales_months_are_used():
@@ -152,70 +203,321 @@ def test_segments_give_named_groups():
     assert set(grouped["segment_no"]) <= {1, 2, 3, 4, 5}
 
 
-# ------------------------------------------------------------------ unusual invoices
-def _line(i, product_id=7, price=100.0, quantity=2.0, document_type="INVOICE", note=None, invoice=None):
-    return {"invoice_line_id": i, "document_type": document_type, "invoice_number": invoice or f"INV{i}",
-            "note_number": note, "invoice_date": datetime.date(2026, 5, 1), "customer_id": 1,
-            "product_id": product_id, "quantity": quantity, "unit_price": price,
-            "taxable_value": price * quantity, "net_taxable_value": price * quantity, "issue_reason": None}
+# ------------------------------------------------------------------ cross-sell (25-Nov, replaces the product pairs)
+def _baskets(products_per_basket, day="2025-06-01"):
+    """invoice_baskets()-shaped rows: one basket per set of products, all on `day` (or a list of days)."""
+    days = day if isinstance(day, list) else [day] * len(products_per_basket)
+    return pd.DataFrame([(f"b{i}", pd.Timestamp(days[i]), p) for i, products in enumerate(products_per_basket)
+                         for p in products], columns=["basket", "invoice_date", "product_id"])
 
 
-def test_an_obvious_price_outlier_is_flagged():
-    lines = pd.DataFrame([_line(i, price=100.0 + (i % 3)) for i in range(12)] + [_line(99, price=300.0)])
-    alerts = invoice_alerts.find_alerts(lines)
-    prices = [a for a in alerts if a["alert_type"] == "Unusual price"]
-    assert len(prices) == 1 and prices[0]["row"].invoice_number == "INV99"
-    assert prices[0]["value_inr"] == 300.0 and abs(prices[0]["typical_inr"] - 101) < 1
-    assert "above" in prices[0]["reason"]
+# 10 invoices: product 1 on 6, 2 on 3, 3 on 3, 4 on 5; together: 1+2 on 3, 1+3 on 2, 1+4 on 2, 2+3 on 1
+TEN = [{1, 2}, {1, 2}, {1, 2, 3}, {1, 3}, {3}, {4}, {4}, {4}, {4, 1}, {4, 1}]
 
 
-def test_a_huge_quantity_and_a_large_credit_note_are_flagged():
-    lines = [_line(i, quantity=2.0) for i in range(12)] + [_line(50, quantity=40.0)]
-    lines += [_line(60 + i, document_type="CREDIT_NOTE", note=f"CN{i}", price=10.0, quantity=1.0) for i in range(10)]
-    lines += [_line(80, document_type="CREDIT_NOTE", note="CN-BIG", price=150.0, quantity=1.0, invoice="INV3")]
-    kinds = {a["alert_type"]: a for a in invoice_alerts.find_alerts(pd.DataFrame(lines))}
-    assert kinds["Unusual quantity"]["row"].invoice_number == "INV50"
-    assert kinds["Large credit note"]["note_number"] == "CN-BIG"
-    assert "takes back" in kinds["Large credit note"]["reason"]
+def test_a_basket_is_one_invoice_without_credit_notes_and_the_unknown_product():
+    lines = pd.DataFrame({
+        "document_type": ["Invoice", "INVOICE", "invoice", "Credit Note", "Invoice", "Invoice", "Debit Note", "Invoice"],
+        "invoice_number": ["INV1", "INV1", "INV1", "CN1", "INV1", "INV2", "DN1", "INV1"],
+        "invoice_date": ["2026-05-01", "2026-05-01", "2026-05-01", "2026-05-01", "2026-05-01", "2026-05-02",
+                         "2026-05-02", "2025-04-03"],
+        "product_id": [1, 2, 2, 3, -1, 1, 4, 5]})
+    baskets = cross_sell.invoice_baskets(lines)
+    assert set(baskets.columns) == {"basket", "invoice_date", "product_id"}
+    by_basket = baskets.groupby("basket")["product_id"].apply(sorted).to_dict()
+    # product 2 twice on one invoice counts once; the credit / debit note and -1 are left out; the same invoice
+    # number on another date is another invoice
+    assert by_basket == {"2026-05-01|INV1": [1, 2], "2026-05-02|INV2": [1], "2025-04-03|INV1": [5]}
+    assert str(baskets["invoice_date"].dtype).startswith("datetime64")
 
 
-# ------------------------------------------------------------------ bought together
-def test_pairs_support_confidence_and_lift():
-    baskets = pd.DataFrame([("o1", 1), ("o1", 2), ("o2", 1), ("o2", 2), ("o3", 1), ("o3", 3), ("o4", 2), ("o5", 3)],
-                           columns=["order_key", "product_id"])
-    pairs, n = product_pairs.pair_stats(baskets, min_orders=1)
-    assert n == 1 and len(pairs) == 1          # 1+3 is bought together less than by chance (lift < 1)
-    pair = pairs.iloc[0]
-    assert (pair.product_a_id, pair.product_b_id, pair.orders_together) == (1, 2, 2)
-    assert pair.support_pct == pytest.approx(40.0)
-    assert pair.confidence_pct == pytest.approx(200 / 3)
-    assert pair.lift == pytest.approx(2 * 5 / 9)
+def test_rules_support_confidence_lift_and_score_in_both_directions():
+    rules, items = cross_sell.build_rules(_baskets(TEN))
+    assert dict(items) == {1: 6, 2: 3, 3: 3, 4: 5}
+    got = {(r.product_id, r.suggested_product_id): r for r in rules.itertuples()}
+    # 1+4 is on 2 invoices but less often than by chance (lift 0.67 < 1.05); 2+3 only on 1 invoice
+    assert set(got) == {(1, 2), (2, 1), (1, 3), (3, 1)}
+    one_two, two_one = got[(1, 2)], got[(2, 1)]
+    assert (one_two.pair_invoices, one_two.product_invoices, two_one.product_invoices) == (3, 6, 3)
+    assert one_two.support_pct == pytest.approx(30.0) and two_one.support_pct == pytest.approx(30.0)
+    assert one_two.confidence_pct == pytest.approx(50.0)          # 3 of the 6 invoices with 1 also had 2
+    assert two_one.confidence_pct == pytest.approx(100.0)         # all 3 invoices with 2 also had 1
+    assert one_two.lift == pytest.approx(0.5 / 0.3) and two_one.lift == pytest.approx(1.0 / 0.6)
+    assert one_two.rule_score == pytest.approx(0.5 * np.log(4) * np.log(1 + 0.5 / 0.3))
+    assert got[(1, 3)].confidence_pct == pytest.approx(100 / 3) and got[(1, 3)].lift == pytest.approx((2 / 6) / 0.3)
+    assert got[(3, 1)].lift == pytest.approx((2 / 3) / 0.6)
+    # best first per product
+    assert rules[rules["product_id"] == 1]["suggested_product_id"].tolist() == [2, 3]
 
 
-def test_an_order_is_its_number_and_financial_year():
-    orders = pd.DataFrame({"so_number": [1, 1, 1, 2], "product_id": [5, 6, 7, 8], "status": ["Closed", "Closed", "Open", "Canceled"],
-                           "order_date": [datetime.date(2025, 5, 1), datetime.date(2025, 6, 1), datetime.date(2026, 5, 1),
-                                          datetime.date(2025, 5, 1)]})
-    baskets = product_pairs.order_baskets(orders)
-    assert sorted(baskets["order_key"].unique()) == ["1/2025", "1/2026"]      # SO 2 was cancelled
-    assert sorted(baskets[baskets["order_key"] == "1/2025"]["product_id"]) == [5, 6]
+def test_the_rule_thresholds():
+    baskets = _baskets(TEN)
+    pairs = lambda rules: {(r.product_id, r.suggested_product_id) for r in rules.itertuples()}
+    assert pairs(cross_sell.build_rules(baskets, min_lift=1.5)[0]) == {(1, 2), (2, 1)}
+    assert pairs(cross_sell.build_rules(baskets, min_confidence=0.5)[0]) == {(1, 2), (2, 1), (3, 1)}   # not 1 -> 3
+    assert pairs(cross_sell.build_rules(baskets, min_pair=3)[0]) == {(1, 2), (2, 1)}
+    assert pairs(cross_sell.build_rules(baskets, min_lift=0.5)[0]) >= {(1, 4), (4, 1)}
+    empty, _ = cross_sell.build_rules(baskets, min_pair=4)
+    assert empty.empty and "rule_score" in empty.columns
 
 
-# ------------------------------------------------------------------ stock running out
-def test_runout_days_left_and_status():
+def test_top_n_keeps_the_best_suggestions_that_have_stock_and_ranks_them():
+    rules, _ = cross_sell.build_rules(_baskets(TEN))
+    every = cross_sell.top_n(rules)
+    assert every[every["product_id"] == 1][["suggested_product_id", "suggestion_rank"]].values.tolist() == [[2, 1], [3, 2]]
+    assert cross_sell.top_n(rules, n=1).groupby("product_id").size().max() == 1
+    no_stock_for_2 = cross_sell.top_n(rules, allowed={1, 3})
+    assert no_stock_for_2[no_stock_for_2["product_id"] == 1][["suggested_product_id", "suggestion_rank"]].values.tolist() == [[3, 1]]
+    assert set(cross_sell.top_n(rules, allowed=set())["product_id"]) == set()
+    empty, _ = cross_sell.build_rules(_baskets(TEN), min_pair=9)
+    assert "suggestion_rank" in cross_sell.top_n(empty).columns
+
+
+@pytest.mark.parametrize("data_to, end", [
+    (datetime.date(2026, 10, 31), "2026-04-30"), (datetime.date(2026, 10, 15), "2026-04-30"),
+    (datetime.date(2026, 3, 31), "2025-09-30"), (datetime.date(2026, 8, 31), "2026-02-28")])
+def test_split_date_is_the_month_end_6_months_before(data_to, end):
+    assert cross_sell.split_date(data_to) == pd.Timestamp(end)
+
+
+def test_score_hit_rate_precision_and_recall():
+    lookup = {1: [2, 3, 9, 8, 7, 6], 2: [1], 5: [6]}         # only the first 5 of product 1 count
+    result = cross_sell.score([{1, 2}, {1, 4, 5}, {2}], lookup)
+    # cases: 1 in {1,2} (1 of 5 right, all others found), 2 in {1,2} (1 of 1), 1 in {1,4,5} (none), 5 in {1,4,5}
+    # (none); 4 has no suggestions and the 1-product invoice is skipped
+    assert result == {"cases": 4, "hit_rate_pct": 50.0, "precision_pct": 30.0, "recall_pct": 50.0}
+    assert cross_sell.score([{1}], lookup) == {"cases": 0, "hit_rate_pct": None, "precision_pct": None, "recall_pct": None}
+
+
+def test_the_backtest_learns_on_the_older_invoices_and_checks_the_last_6_months():
+    train = [{1, 2}] * 5 + [{3}] * 3 + [{4}] * 2
+    test = [{1, 2}, {1, 3}, {5}]
+    days = ["2025-01-05"] * 4 + ["2026-04-30"] * 6 + ["2026-05-10", "2026-10-20", "2026-07-01"]
+    rules_result, best_sellers, covered, periods = cross_sell.backtest(_baskets(train + test, days),
+                                                                       datetime.date(2026, 10, 31))
+    assert covered == 2                                      # products 1 and 2 have rules in the training period
+    assert periods == ("05-Jan-2025 - 30-Apr-2026", "10-May-2026 - 20-Oct-2026")
+    # rules: 1 -> 2 and 2 -> 1 are right on {1,2}, 1 -> 2 misses on {1,3}
+    assert rules_result == {"cases": 3, "hit_rate_pct": 66.67, "precision_pct": 66.67, "recall_pct": 66.67}
+    # best sellers 1, 2, 3, 4 (without the product itself): one right of 3 each time
+    assert best_sellers == {"cases": 3, "hit_rate_pct": 100.0, "precision_pct": 33.33, "recall_pct": 100.0}
+
+
+def _cross_sell_inputs():
+    """21 invoices: 1+2 on 6 (strong), 1+3 on 2, 1+4 on 3 (4 has no stock and none on order), 5 alone on 10; a
+    credit note of 1+2 that must not count."""
+    baskets = [(1, 2)] * 6 + [(1, 3)] * 2 + [(1, 4)] * 3 + [(5,)] * 10
+    days = ["2025-06-10"] * 15 + ["2026-06-10"] * 6
+    rows = [("Invoice", f"INV{i}", days[i], p) for i, products in enumerate(baskets) for p in products]
+    rows += [("Credit Note", "CN1", "2026-06-11", 1), ("Credit Note", "CN1", "2026-06-11", 2)]
+    lines = pd.DataFrame(rows, columns=["document_type", "invoice_number", "invoice_date", "product_id"])
+    products = pd.DataFrame({"product_id": [1, 2, 3, 4, 5],
+                             "product_code": ["FG00006", "FG00020", "FG02434", "FG09999", "FG00500"],
+                             "product_description": ["Gear pump", "Seal kit", "Coupling", "Old item", "Motor"],
+                             "product_category": ["Pumps", "Spares", "Spares", "Pumps", "Motors"]})
     report = datetime.date(2026, 10, 31)
-    stock = pd.DataFrame({"report_date": report, "product_id": [1, 2, 3, 4, 5],
-                          "src_product_code": ["A", "B", "C", "D", "E"], "item_description": "x",
-                          "stock_qty": [Decimal("0"), Decimal("30"), Decimal("50"), Decimal("100"), Decimal("9")]})
-    sold = {1: 90, 2: 180, 3: 90, 4: 90}       # quantity sold in the last 90 days; item 5 sold nothing
-    lines = pd.DataFrame([{"product_id": p, "invoice_date": datetime.date(2026, 10, 1), "net_quantity": q}
-                          for p, q in sold.items()]
-                         + [{"product_id": 5, "invoice_date": datetime.date(2026, 6, 1), "net_quantity": 50}])
-    result = stock_runout.runout(stock_runout.stock_speed(stock, lines, report)).set_index("product_id")
-    assert list(result["status"]) == ["Out of stock", "Under 30 days", "Under 90 days", "OK", "No recent sales"]
-    assert result.loc[2, "days_left"] == 15.0 and result.loc[2, "avg_daily_sales_qty"] == 2.0
-    assert result.loc[2, "runout_date"] == pd.Timestamp("2026-11-15")
-    assert pd.isna(result.loc[5, "days_left"]) and pd.isna(result.loc[5, "runout_date"])
+    item_stock = pd.DataFrame({"product_id": [1, 2, 3, 4, 5], "stock_qty": [10.0, 4.0, 0.0, 0.0, np.nan],
+                               "incoming_qty": [0.0, 0.0, 25.0, 0.0, 0.0],
+                               "report_date": [report, report, report, report, None]})
+    return {"lines": lines, "products": products, "item_stock": item_stock}
+
+
+def test_the_cross_sell_run_gives_the_suggestions_and_the_backtest():
+    saved = []
+    results, metric, summary = cross_sell.run(_cross_sell_inputs(), DATA_TO, datetime.datetime(2026, 11, 25, 9, 0),
+                                              lambda frame, name: saved.append(name))
+    assert set(results) == {cross_sell.TABLE, cross_sell.BACKTEST_TABLE}
+    rows = results[cross_sell.TABLE]
+    got = {(r["product_code"], r["suggestion_rank"]): (r["suggested_code"], r["evidence"]) for r in rows}
+    # FG09999 (product 4) has no stock and none on order: never suggested; FG02434 only on order - suggested
+    assert got == {("FG00006", 1): ("FG00020", "strong"), ("FG00006", 2): ("FG02434", "weak"),
+                   ("FG00020", 1): ("FG00006", "strong"), ("FG02434", 1): ("FG00006", "weak"),
+                   ("FG09999", 1): ("FG00006", "weak")}
+    first = next(r for r in rows if (r["product_code"], r["suggestion_rank"]) == ("FG00006", 1))
+    assert first["pair_invoices"] == 6 and first["product_invoices"] == 11      # the credit note does not count
+    assert first["confidence_pct"] == round(600 / 11, 2) and first["lift"] == round((6 / 11) / (6 / 21), 2)
+    assert first["support_pct"] == round(600 / 21, 4)
+    assert first["product_description"] == "Gear pump" and first["suggested_category"] == "Spares"
+    assert (first["suggested_stock"], first["suggested_incoming"]) == (4.0, 0.0)
+    on_order = next(r for r in rows if r["suggested_code"] == "FG02434")
+    assert (on_order["suggested_stock"], on_order["suggested_incoming"]) == (0.0, 25.0)
+    assert first["stock_report_date"] == datetime.date(2026, 10, 31)
+    assert (first["data_from"], first["data_to"]) == (datetime.date(2025, 6, 10), datetime.date(2026, 6, 10))
+    assert all(set(r) == set(cross_sell.TABLE.column_names) for r in rows)
+    backtest = results[cross_sell.BACKTEST_TABLE]
+    assert [(b["method"], b["used"]) for b in backtest] == [(cross_sell.RULES, "Y"), (cross_sell.BEST_SELLERS, "N")]
+    assert backtest[0]["test_period"] == "10-Jun-2026 - 10-Jun-2026"
+    assert all(set(b) == set(cross_sell.BACKTEST_TABLE.column_names) for b in backtest)
+    assert metric == ("Hit Rate@5 % (backtest, last 6 months)", backtest[0]["hit_rate_pct"])
+    assert saved == ["cross_sell_all_rules.csv", "cross_sell_top5.csv"]
+    assert "4 products get suggestions (5 rows, 2 strong)" in summary[0]
+
+
+def test_no_invoices_give_empty_cross_sell_tables():
+    inputs = _cross_sell_inputs()
+    inputs["lines"] = inputs["lines"][inputs["lines"]["document_type"] == "Credit Note"]
+    results, metric, summary = cross_sell.run(inputs, DATA_TO, datetime.datetime(2026, 11, 25), lambda *a: None)
+    assert results == {cross_sell.TABLE: [], cross_sell.BACKTEST_TABLE: []} and metric[1] is None
+    assert summary == ["no invoices found"]
+
+
+# ------------------------------------------------------------------ raw-material reorder plan (25-Nov)
+def test_material_type_is_the_description_without_its_number():
+    assert reorder_plan.material_type("Cast iron housing blank 419") == "Cast iron housing blank"
+    assert reorder_plan.material_type("Rotor FC200 type 1") == "Rotor FC200"
+    assert reorder_plan.material_type("  Shaft   FC200  12 ") == "Shaft FC200"
+    assert reorder_plan.material_type("Gasket") == "Gasket"
+    assert reorder_plan.material_type(None) == ""
+
+
+def test_complete_months_end_with_the_newest_complete_month():
+    moves = pd.DataFrame({"posting_date": [pd.Timestamp("2024-04-03"), pd.Timestamp("2026-10-30")]})
+    on_month_end = reorder_plan.complete_months(moves, datetime.date(2026, 10, 31))
+    assert (str(on_month_end[0]), str(on_month_end[-1]), len(on_month_end)) == ("2024-04", "2026-10", 31)
+    mid_month = reorder_plan.complete_months(moves, datetime.date(2026, 10, 30))
+    assert str(mid_month[-1]) == "2026-09" and len(mid_month) == 30            # October is not complete yet
+
+
+def _materials(n=8):
+    return pd.DataFrame({
+        "material_code": [f"RM{i:04d}" for i in range(1, n + 1)],
+        "current_stock": [0, 200, 310, 400, 2000, 2000, 50, 2000.0][:n],
+        "incoming_qty": [0, 0, 0, 100, 0, 0, 0, 0.0][:n],
+        "reserved_qty": [0.0] * n,
+        "lead_time_days": [30, 30, 30, 30, 30, 30, 30, 0][:n],
+        "minimum_inventory": [0, 0, 0, 0, 0, 3000, 0, 0.0][:n],
+        "unit_cost": [100.0] * n})
+
+
+def test_the_plan_formulas_reorder_point_quantity_and_priority():
+    """900 units forecast for 3 months = 9.855 a day; lead time 30 days; std of the last 6 months 10:
+    lead-time demand ceil(295.66) = 296, safety stock ceil(1.65 x 10 x sqrt(30 / 30.44)) = 17, reorder point 313,
+    order-up-to level ceil(296 + 17 + 30 days x 9.855) = 609."""
+    forecast_3m = np.array([900, 900, 900, 900, 900, 900, 0, 900.0])
+    std = np.array([10, 10, 10, 10, 10, 10, 0, 10.0])
+    p = reorder_plan.plan(_materials(), forecast_3m, std, datetime.date(2026, 10, 31)).set_index("material_code")
+    first = p.loc["RM0001"]
+    assert first["avg_daily_demand"] == pytest.approx(900 / 3 / 30.44)
+    assert (first["lead_time_demand"], first["safety_stock"], first["reorder_point"], first["order_up_to_level"]) == (
+        296, 17, 313, 609)
+    assert list(p["risk_priority"]) == ["Critical", "High", "Medium", "Low", "Adequate", "Medium", "Adequate",
+                                        "Adequate"]
+    assert list(p["priority_rank"]) == [1, 2, 3, 4, 5, 3, 5, 5]
+    # Critical: no stock - order the whole level; runs out on the report date, order 30 days before
+    assert (first["reorder_qty"], first["reorder_value"], first["stock_cover_days"]) == (609, 60_900, 0)
+    assert first["runout_date"] == pd.Timestamp("2026-10-31") and first["order_by_date"] == pd.Timestamp("2026-10-01")
+    # High: 200 last 20.3 days - within the 30-day lead time
+    assert (p.loc["RM0002", "stock_cover_days"], p.loc["RM0002", "reorder_qty"]) == (20.3, 409)
+    assert p.loc["RM0002", "runout_date"] == pd.Timestamp("2026-11-20")
+    # Medium: 310 is at or below the reorder point 313 but lasts longer than the lead time
+    assert (p.loc["RM0003", "stock_cover_days"], p.loc["RM0003", "reorder_qty"]) == (31.5, 299)
+    # Low: 400 in stock + 100 from the supplier = 500 above the reorder point, lasts 50.7 <= 30 + 30 days
+    assert (p.loc["RM0004", "stock_position"], p.loc["RM0004", "stock_cover_days"], p.loc["RM0004", "reorder_qty"]) == (
+        500, 50.7, 0)
+    assert p.loc["RM0005", "reorder_qty"] == 0                                # Adequate: enough stock
+    # the minimum inventory of SAP is the reorder point when it is higher: 2000 <= 3000 -> order up to 3000
+    assert (p.loc["RM0006", "reorder_point"], p.loc["RM0006", "order_up_to_level"], p.loc["RM0006", "reorder_qty"]) == (
+        3000, 3000, 1000)
+    # no use forecast: no days left, no dates
+    assert pd.isna(p.loc["RM0007", "stock_cover_days"]) and pd.isna(p.loc["RM0007", "runout_date"])
+    assert pd.isna(p.loc["RM0007", "order_by_date"]) and p.loc["RM0007", "reorder_qty"] == 0
+    # no lead time in SAP (0): the median lead time of the others
+    assert (p.loc["RM0008", "lead_time_days"], p.loc["RM0008", "lead_time_source"]) == (30, "median")
+    assert set(p["lead_time_source"].drop("RM0008")) == {"SAP"}
+
+
+def _ledger(materials=6, months=20, seed=3):
+    """Made-up inputs of reorder_plan.run: `months` complete months (Mar 2025 .. Oct 2026) of Production issues
+    (negative) and purchase receipts of raw materials, a stock report on 31-Oct-2026, finished goods produced and
+    sold, one open order. The last material is never used (only bought)."""
+    rng = np.random.default_rng(seed)
+    month_starts = pd.period_range(end="2026-10", periods=months, freq="M").to_timestamp()
+    moves = []
+    for i in range(1, materials + 1):
+        for k, start in enumerate(month_starts):
+            if i < materials:
+                use = 40 * i * (1 + 0.2 * np.sin(k / 2)) + rng.normal(0, 3)
+                moves.append({"product_id": i, "posting_date": start + pd.Timedelta(days=14), "quantity": -round(use)})
+            moves.append({"product_id": i, "posting_date": start + pd.Timedelta(days=4), "quantity": 40.0 * i})
+    names = ["Cast iron housing blank 1", "Cast iron housing blank 2", "Shaft FC200 3", "Shaft FC200 4",
+             "Gasket 5", "Rotor FC200 type 6"][:materials]
+    material_frame = pd.DataFrame({
+        "material_id": range(1, materials + 1), "material_code": [f"RM{i:04d}" for i in range(1, materials + 1)],
+        "material_description": names, "current_stock": [10.0, 400, 50, 1000, 30, 80][:materials],
+        "incoming_qty": [0.0, 0, 100, 0, 0, 0][:materials], "reserved_qty": 0.0,
+        "lead_time_days": [30, 15, 22, None, 30, 30][:materials], "minimum_inventory": 0.0,
+        "unit_cost": [2500.0, 800, 120, 450, 60, 900][:materials]})
+    material_frame["material_type"] = material_frame["material_description"].map(reorder_plan.material_type)
+    days = pd.date_range(month_starts[0], "2026-10-31", freq="7D")
+    lines = pd.DataFrame({"product_id": 100, "invoice_date": days, "so_date": days - pd.Timedelta(days=5),
+                          "net_quantity": 20.0})
+    return {
+        "material_moves": pd.DataFrame(moves), "materials": material_frame,
+        "material_stock_date": datetime.date(2026, 10, 31), "lines": lines,
+        "products": pd.DataFrame({"product_id": [100, 1], "item_group": ["Finished goods", "Raw material"]}),
+        "fg_production": pd.DataFrame({"posting_date": days, "quantity": 21.0}),
+        "orders": pd.DataFrame({"status": ["Open"], "order_date": [pd.Timestamp("2026-10-20")], "quantity": [15.0]}),
+    }
+
+
+def test_the_backtest_scores_3_models_and_the_6_month_average_on_the_last_3_months():
+    panel, materials = reorder_plan.build_panel(_ledger())
+    assert panel["use"].shape == (6, 20) and panel["use"][-1].sum() == 0     # the last material is never used
+    assert list(materials["material_code"]) == [f"RM{i:04d}" for i in range(1, 7)]
+    rows, coverage, test = reorder_plan.backtest(panel)
+    assert test == "Aug 2026 - Oct 2026"
+    assert {r["model"] for r in rows} == {"Random Forest", "Extra Trees", "Gradient Boosting", reorder_plan.BASELINE}
+    assert [r["wape_pct"] for r in rows] == sorted(r["wape_pct"] for r in rows)   # best first
+    assert all(r["actual_units"] > 0 for r in rows) and 0 <= coverage <= 100
+    X, y = reorder_plan.training_rows(panel, 16)
+    assert X.shape[1] == len(reorder_plan.FEATURE_NAMES) and len(X) == len(y)
+
+
+def test_the_run_gives_the_plan_the_monthly_use_forecast_and_the_model_comparison():
+    saved = []
+    results, metric, summary = reorder_plan.run(_ledger(), DATA_TO, datetime.datetime(2026, 11, 25, 10),
+                                                lambda frame, name: saved.append(name))
+    assert set(results) == set(reorder_plan.TABLES) and reorder_plan.TABLE is reorder_plan.PLAN_TABLE
+    plan_rows, forecast_rows = results[reorder_plan.PLAN_TABLE], results[reorder_plan.FORECAST_TABLE]
+    model_rows = results[reorder_plan.MODELS_TABLE]
+    for table, rows in results.items():                                      # every value has its column
+        assert rows and all(set(r) <= set(table.column_names) for r in rows), table.name
+    # the plan: one row per raw material, a known priority, the reorder value = qty x unit cost
+    assert [r["material_code"] for r in plan_rows] == [f"RM{i:04d}" for i in range(1, 7)]
+    assert all(r["risk_priority"] in reorder_plan.PRIORITIES for r in plan_rows)
+    assert all(r["priority_rank"] == reorder_plan.PRIORITIES.index(r["risk_priority"]) + 1 for r in plan_rows)
+    assert all(r["reorder_value"] == pytest.approx(r["reorder_qty"] * r["unit_cost"]) for r in plan_rows)
+    assert all(r["report_date"] == DATA_TO and r["forecast_months"] == "Nov 2026, Dec 2026, Jan 2027" for r in plan_rows)
+    first = plan_rows[0]                                                     # 10 in stock, about 40 used a month
+    assert first["risk_priority"] in ("Critical", "High") and first["reorder_qty"] > 0
+    assert plan_rows[3]["lead_time_source"] == "median"                       # no lead time in SAP
+    assert plan_rows[-1]["stock_cover_days"] is None and plan_rows[-1]["reorder_qty"] == 0   # never used
+    # the use forecast: 3 calendar months per material, each inside its range; the 3 months = forecast_qty_3m
+    assert len(forecast_rows) == 6 * 3
+    assert [r["forecast_month"] for r in forecast_rows[:3]] == ["Nov 2026", "Dec 2026", "Jan 2027"]
+    assert forecast_rows[0]["month_start"] == datetime.date(2026, 11, 1)
+    assert forecast_rows[2]["month_end"] == datetime.date(2027, 1, 31)
+    assert all(0 <= r["low_qty"] <= r["forecast_qty"] <= r["high_qty"] for r in forecast_rows)
+    assert sum(r["forecast_qty"] for r in forecast_rows[:3]) == pytest.approx(first["forecast_qty_3m"], abs=0.01)
+    # the model comparison: 4 rows, the lowest WAPE chosen and used for the forecast
+    assert len(model_rows) == 4 and [r["chosen"] for r in model_rows] == ["Y", "N", "N", "N"]
+    assert model_rows[0]["wape_pct"] == min(r["wape_pct"] for r in model_rows)
+    assert all(r["model"] == model_rows[0]["model"] for r in plan_rows + forecast_rows)
+    assert {r["test_months"] for r in model_rows} == {"Aug 2026 - Oct 2026"}
+    assert metric == ("backtest WAPE % (raw-material use, last 3 months)", model_rows[0]["wape_pct"])
+    assert summary[0].startswith("6 raw materials, 20 complete months Mar 2025 - Oct 2026, stock report 31-Oct-2026")
+    assert "to reorder:" in summary[-1]
+    assert saved == ["raw_material_monthly_use.csv", "raw_material_reorder_plan.csv",
+                     "raw_material_monthly_forecast.csv", "raw_material_model_comparison.csv"]
+    assert reorder_plan.trained_on(_ledger(), DATA_TO, plan_rows).startswith(
+        "20 complete months Mar 2025 - Oct 2026 of raw-material use")
+
+
+def test_no_raw_material_moves_give_empty_tables():
+    inputs = {**_ledger(), "material_moves": pd.DataFrame(columns=["product_id", "posting_date", "quantity"])}
+    results, metric, summary = reorder_plan.run(inputs, DATA_TO, datetime.datetime(2026, 11, 25), lambda f, n: None)
+    assert results == {t: [] for t in reorder_plan.TABLES} and metric[1] is None
+    assert summary == ["no raw-material movements found"]
 
 
 # ------------------------------------------------------------------ the runner writes only ml_* in ss_gold
@@ -255,7 +557,8 @@ class FakeEngine:
 
             def execute(self, statement, *args):
                 engine.statements.append(str(statement))
-                return type("R", (), {"scalar": lambda self: engine.database})()
+                answer = engine.database if "DATABASE()" in str(statement) else 0
+                return type("R", (), {"scalar": lambda self: answer, "fetchall": lambda self: []})()
 
             def exec_driver_sql(self, statement, data):
                 engine.statements.append(statement)
@@ -278,6 +581,57 @@ def test_a_non_ml_table_is_refused_before_anything_runs():
     assert engine.statements == []
 
 
+def _dropped_on_write():
+    engine = FakeEngine("ss_gold")
+    db.write_results([], [], engine)
+    return [s for s in engine.statements if s.startswith("DROP")]
+
+
+def test_the_retired_tables_are_dropped_on_every_write():
+    """25-Nov: ml_stock_runout (the finished-goods stock run-out) is replaced by ml_reorder_plan and ml_product_pairs
+    by ml_cross_sell - no old rows stay."""
+    assert {"ml_stock_runout", "ml_invoice_alerts", "ml_product_pairs"} <= set(db.RETIRED_TABLES)
+    assert "DROP TABLE IF EXISTS `ss_gold`.`ml_product_pairs`" in _dropped_on_write()
+    engine = FakeEngine("ss_gold")
+    db.write_results([(reorder_plan.PLAN_TABLE, [])], [], engine)
+    drop_old = "DROP TABLE IF EXISTS `ss_gold`.`ml_stock_runout`"
+    drop_new = "DROP TABLE IF EXISTS `ss_gold`.`ml_reorder_plan`"
+    assert drop_old in engine.statements and drop_new in engine.statements
+    assert engine.statements.index(drop_old) < engine.statements.index(drop_new)
+    assert any(st.startswith("CREATE TABLE `ss_gold`.`ml_reorder_plan`") for st in engine.statements)
+
+
+def test_the_runner_takes_one_table_or_several_from_a_scenario(monkeypatch):
+    """A scenario's run() gives a list of rows (its TABLE) or {MlTable: rows} (reorder_plan: 3 tables, TABLE the
+    main one): every table is written, ml_run_log counts the rows of the main table."""
+    assert [m.SCENARIO for m in run_ml.SCENARIOS] == [
+        "sales_forecast", "customer_risk", "customer_segments", "cross_sell", "reorder_plan"]  # no stock_runout / pairs
+    one = type("One", (), {"SCENARIO": "one", "TABLE": forecast.TABLE,
+                           "run": staticmethod(lambda *a: ([{"forecast_id": 1}], ("m", 1.5), ["one ok"]))})
+    many_rows = {reorder_plan.PLAN_TABLE: [{"material_code": "RM0001"}, {"material_code": "RM0002"}],
+                 reorder_plan.FORECAST_TABLE: [{"material_code": "RM0001"}] * 3,
+                 reorder_plan.MODELS_TABLE: [{"model": "Random Forest"}]}
+    many = type("Many", (), {"SCENARIO": "reorder_plan", "TABLE": reorder_plan.PLAN_TABLE,
+                             "run": staticmethod(lambda *a: (many_rows, ("WAPE", 10.49), ["many ok"])),
+                             "trained_on": staticmethod(lambda inputs, data_to, rows: f"{len(rows)} materials")})
+    engine = type("E", (), {"dispose": lambda self: None})()
+    written = {}
+    monkeypatch.setattr(run_ml, "SCENARIOS", [one, many])
+    monkeypatch.setattr(db, "gold_engine", lambda: engine)
+    monkeypatch.setattr(run_ml, "read_inputs", lambda e: {"data_to": DATA_TO, "data_from": datetime.date(2024, 4, 2),
+                                                          "lines": [], "orders": [], "item_stock": []})
+    monkeypatch.setattr(db, "write_results", lambda results, log_rows, e: (
+        written.update(results=results, log_rows=log_rows) or ({}, 7)))
+    printed = []
+    summaries = run_ml.run(out=printed.append)
+    assert [table.name for table, _ in written["results"]] == [
+        "ml_sales_forecast", "ml_reorder_plan", "ml_material_forecast", "ml_material_models"]
+    assert [(r["scenario"], r["result_table"], r["rows_written"], r["trained_on"]) for r in written["log_rows"]] == [
+        ("one", "ml_sales_forecast", 1, None), ("reorder_plan", "ml_reorder_plan", 2, "2 materials")]
+    assert [s[:3] for s in summaries] == [("one", "ml_sales_forecast", 1), ("reorder_plan", "ml_reorder_plan", 2)]
+    assert any("Wrote run 7" in line for line in printed)
+
+
 def test_another_gold_database_in_env_is_refused(monkeypatch):
     monkeypatch.setenv("AI_GOLD_DATABASE", "other_db")
     with pytest.raises(db.WriteRefused):
@@ -285,8 +639,8 @@ def test_another_gold_database_in_env_is_refused(monkeypatch):
 
 
 def test_every_ml_table_and_column_has_a_comment():
-    for table in [db.RUN_LOG, forecast.TABLE, customer_risk.TABLE, segments.TABLE, invoice_alerts.TABLE,
-                  product_pairs.TABLE, stock_runout.TABLE]:
+    for table in [db.RUN_LOG, forecast.TABLE, customer_risk.TABLE, segments.TABLE, *cross_sell.TABLES,
+                  *reorder_plan.TABLES]:
         assert table.name.startswith("ml_") and table.comment
         assert all(comment for _, _, comment in table.columns)
         assert "COMMENT=" in table.create_sql() and "`ss_gold`." in table.create_sql()
@@ -300,38 +654,65 @@ def test_every_ml_table_and_column_has_a_comment():
                                      "invoices_last_12m", "lifetime_sales_inr", "run_at"],
                 "ml_customer_segments": ["customer_id", "customer_name", "segment_no", "segment_name", "recency_days",
                                          "invoices", "sales_inr", "first_invoice_date", "last_invoice_date", "run_at"],
-                "ml_invoice_alerts": ["alert_id", "alert_type", "invoice_number", "invoice_date", "customer_id",
-                                      "customer_name", "product_code", "product_description", "value_inr", "typical_inr",
-                                      "score", "reason", "run_at"],
-                "ml_product_pairs": ["product_a_code", "product_a_description", "product_b_code", "product_b_description",
-                                     "orders_together", "support_pct", "confidence_pct", "lift", "run_at"],
-                "ml_stock_runout": ["product_id", "product_code", "product_description", "report_date", "stock_qty",
-                                    "avg_daily_sales_qty", "days_left", "runout_date", "status", "run_at"]}
+                "ml_cross_sell": ["product_id", "product_code", "product_description", "product_category",
+                                  "suggestion_rank", "suggested_product_id", "suggested_code", "suggested_description",
+                                  "suggested_category", "pair_invoices", "product_invoices", "support_pct",
+                                  "confidence_pct", "lift", "rule_score", "evidence", "suggested_stock",
+                                  "suggested_incoming", "stock_report_date", "data_from", "data_to", "run_at"],
+                "ml_cross_sell_backtest": ["method", "cases", "hit_rate_pct", "precision_pct", "recall_pct",
+                                           "products_with_rules", "train_period", "test_period", "used", "run_at"],
+                "ml_reorder_plan": ["material_id", "material_code", "material_description", "material_type",
+                                    "risk_priority", "priority_rank", "report_date", "current_stock", "incoming_qty",
+                                    "stock_position", "lead_time_days", "safety_stock", "reorder_point", "reorder_qty",
+                                    "unit_cost", "reorder_value", "stock_cover_days", "runout_date", "order_by_date",
+                                    "forecast_qty_3m", "forecast_months", "model", "run_at"],
+                "ml_material_forecast": ["material_id", "material_code", "forecast_month", "month_start", "month_end",
+                                         "months_ahead", "forecast_qty", "low_qty", "high_qty", "model", "run_at"],
+                "ml_material_models": ["model", "wape_pct", "mae", "test_months", "chosen", "run_at"]}
     tables = {t.name: t for t in [db.RUN_LOG, forecast.TABLE, customer_risk.TABLE, segments.TABLE,
-                                  invoice_alerts.TABLE, product_pairs.TABLE, stock_runout.TABLE]}
+                                  *cross_sell.TABLES, *reorder_plan.TABLES]}
     for name, columns in contract.items():
         assert set(columns) <= set(tables[name].column_names), name
 
 
 # ------------------------------------------------------------------ /api/insights
+REPORT = datetime.date(2026, 10, 31)     # the stock report of the reorder plan
+MATERIAL_TABLES = ("ml_material_models", "ml_material_forecast")
+OPTIONAL_TABLES = MATERIAL_TABLES + ("ml_cross_sell_backtest",)    # read only when they are there
+LOOKUP_COLUMNS = ["product_code", "product_description", "product_category", "suggestion_rank", "suggested_code",
+                  "suggested_description", "suggested_category", "pair_invoices", "product_invoices", "support_pct",
+                  "confidence_pct", "lift", "evidence", "suggested_stock", "suggested_incoming", "stock_report_date"]
+
+
+def _suggestion(rank, code, invoices, confidence, lift, evidence, stock):
+    return ["FG00006", "Gear pump GP-6", "Gear pumps", rank, code, f"Item {code}", "Spares", invoices, 777,
+            Decimal("0.0104"), Decimal(confidence), Decimal(lift), evidence, Decimal(stock), Decimal("0.000"), REPORT]
+
+
 class FakeWarehouse:
     """Answers the fixed SQL of insights.py from fake rows; `tables` = the ml_* tables that exist."""
 
     def __init__(self, tables=()):
-        self.tables, self.calls = list(tables), []
+        self.tables, self.calls, self.params = list(tables), [], []
 
     def __call__(self, sql, params=(), max_rows=500):
         self.calls.append(sql)
+        self.params.append(tuple(params))
         answers = [
             ("information_schema.tables", ["name"], [[t] for t in self.tables]),
             ("FROM ml_run_log", ["run_at", "data_to"], [[datetime.datetime(2026, 11, 17, 16, 0), datetime.date(2026, 10, 31)]]),
             ("level = 'TOTAL'", ["month", "period_start", "period_end", "forecast", "low", "high", "model_name", "mape_pct"],
              [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20), Decimal("535000000.00"),
-               Decimal("498000000.00"), Decimal("571000000.00"), "Holt-Winters", Decimal("4.16")],
+               Decimal("498000000.00"), Decimal("571000000.00"), "Gradient boosting", Decimal("3.90")],
               ["Dec 2026", datetime.date(2026, 11, 21), datetime.date(2026, 12, 20), Decimal("520000000.00"),
-               Decimal("481000000.00"), Decimal("559000000.00"), "Holt-Winters", Decimal("4.16")]]),
-            ("level = 'PRODUCT'", ["product_code", "product_description", "month", "forecast", "low", "high"],
-             [["FG01484", "Pump", "Nov 2026", Decimal("16500000.00"), Decimal("14300000.00"), Decimal("18800000.00")]]),
+               Decimal("481000000.00"), Decimal("559000000.00"), "Gradient boosting", Decimal("3.90")]]),
+            ("level = 'PRODUCT'", ["product_code", "product_description", "month", "units", "low_units", "high_units",
+                                   "forecast"],
+             [["FG00542", "Pump", "Nov 2026", Decimal("143.0"), Decimal("120.5"), Decimal("170.2"),
+               Decimal("5400000.00")]]),
+            ("level = 'CUSTOMER'", ["customer_code", "customer_name", "month", "forecast", "low", "high"],
+             [["C0001", "Sakura Pump Japan Co., Ltd.", "Nov 2026", Decimal("18600000.00"), Decimal("12400000.00"),
+               Decimal("20900000.00")]]),
             ("FROM fact_invoice_lines", ["month", "actual"],
              [["Oct 2026", Decimal("517494500.00")], ["Sep 2026", Decimal("472683500.00")]]),
             ("GROUP BY risk_level", ["k", "n"], [["High", 118], ["Medium", 107], ["Low", 633]]),
@@ -341,21 +722,50 @@ class FakeWarehouse:
                datetime.date(2026, 7, 17), Decimal("0.00"), Decimal("1200000.00"), Decimal("-100.00")]]),
             ("FROM ml_customer_segments", ["segment_name", "customers", "sales_inr", "avg_recency_days", "avg_invoices"],
              [["Big regular buyers", 387, Decimal("8698526133.00"), Decimal("41.2345"), Decimal("33.1000")]]),
-            ("GROUP BY alert_type", ["k", "n"], [["Unusual price", 100], ["Large credit note", 12]]),
-            ("FROM ml_invoice_alerts", ["alert_type", "invoice_number", "invoice_date", "customer_name", "product_code",
-                                        "value_inr", "typical_inr", "reason"],
-             [["Large credit note", "SSMI/D/2627/5090", datetime.date(2026, 6, 1), "X", "FG01849", Decimal("462000.00"),
-               Decimal("13500.00"), "big"],
-              ["Unusual price", "SSMI/D/2425/3672", datetime.date(2024, 9, 1), "Y", "FG02665", Decimal("26827.50"),
-               Decimal("38880.00"), "low price"]]),
-            ("FROM ml_product_pairs", ["product_a_code", "product_a_description", "product_b_code", "product_b_description",
-                                       "orders_together", "confidence_pct", "lift"],
-             [["FG01289", "A", "FG02171", "B", 25, Decimal("60.98"), Decimal("196.66")]]),
-            ("GROUP BY status", ["k", "n"], [["Under 30 days", 349], ["No recent sales", 822]]),
-            ("FROM ml_stock_runout", ["product_code", "product_description", "stock_qty", "avg_daily_sales_qty", "days_left",
-                                      "runout_date", "status"],
-             [["FG00001", "Pump", Decimal("3.000"), Decimal("1.500"), Decimal("2.0"), datetime.date(2026, 11, 2),
-               "Under 30 days"]]),
+            # 25-Nov: the cross-sell suggestions (ml_cross_sell replaces ml_product_pairs)
+            ("AS strong_products", ["products", "suggestions", "strong", "strong_products", "stock_report_date", "data_to"],
+             [[2514, 8363, Decimal("1896"), 900, REPORT, datetime.date(2026, 10, 31)]]),
+            ("evidence = 'strong' ORDER BY", ["product_code", "product_description", "suggested_code",
+                                              "suggested_description", "pair_invoices", "product_invoices",
+                                              "confidence_pct", "lift", "rule_score", "evidence"],
+             [["FG00020", "Seal kit", "FG00006", "Gear pump", 33, 120, Decimal("27.50"), Decimal("9.71"),
+               Decimal("2.5000"), "strong"],
+              ["FG00006", "Gear pump", "FG00020", "Seal kit", 33, 777, Decimal("4.25"), Decimal("9.71"),
+               Decimal("0.3800"), "strong"],                       # the same two products: kept once
+              ["FG02434", "Coupling", "FG02595", "Shaft", 12, 40, Decimal("30.00"), Decimal("20.10"),
+               Decimal("0.3000"), "strong"]]),
+            ("FROM ml_cross_sell_backtest", ["method", "used", "cases", "hit_rate_pct", "precision_pct", "recall_pct",
+                                             "products_with_rules", "train_period", "test_period"],
+             [["Cross-sell rules (top 5)", "Y", 16367, Decimal("19.38"), Decimal("5.86"), Decimal("9.04"), 2300,
+               "02-Apr-2024 - 30-Apr-2026", "01-May-2026 - 31-Oct-2026"],
+              ["Best sellers (top 5)", "N", 16367, Decimal("16.23"), Decimal("3.47"), Decimal("5.47"), 2300,
+               "02-Apr-2024 - 30-Apr-2026", "01-May-2026 - 31-Oct-2026"]]),
+            ("FROM ml_cross_sell WHERE product_code = %s", LOOKUP_COLUMNS,
+             [_suggestion(1, "FG00020", 33, "4.25", "9.71", "strong", "120.000"),
+              _suggestion(2, "FG02434", 4, "0.51", "3.10", "weak", "0.000")] if tuple(params) == ("FG00006",) else []),
+            ("FROM dim_products WHERE product_code = %s", ["product_code", "product_description", "product_category"],
+             [["FG09999", "Old item", "Pumps"]] if tuple(params) == ("FG09999",) else []),
+            ("GROUP BY risk_priority", ["priority", "priority_rank", "materials", "reorder_materials", "reorder_qty",
+                                        "reorder_value", "report_date"],
+             [["High", 2, 65, Decimal("65"), Decimal("15943.000"), Decimal("56938290.00"), REPORT],
+              ["Medium", 3, 33, Decimal("33"), Decimal("5606.000"), Decimal("16094460.00"), REPORT],
+              ["Low", 4, 140, Decimal("0"), Decimal("0.000"), Decimal("0.00"), REPORT],
+              ["Adequate", 5, 227, Decimal("0"), Decimal("0.000"), Decimal("0.00"), REPORT]]),
+            ("FROM ml_reorder_plan", ["material_code", "material_description", "material_type", "risk_priority",
+                                      "current_stock", "incoming_qty", "stock_position", "lead_time_days",
+                                      "stock_cover_days", "runout_date", "order_by_date", "reorder_qty", "reorder_value"],
+             [["RM0033", "Cast iron housing blank 33", "Cast iron housing blank", "High", Decimal("58.000"),
+               Decimal("0.000"), Decimal("58.000"), 22, Decimal("11.1"), datetime.date(2026, 11, 11),
+               datetime.date(2026, 10, 20), Decimal("236.000"), Decimal("2076800.00")]]),
+            ("FROM ml_material_models", ["model", "wape_pct", "test_months", "chosen"],
+             [["Gradient Boosting", Decimal("10.49"), "Aug 2026 - Oct 2026", "Y"],
+              ["Random Forest", Decimal("10.80"), "Aug 2026 - Oct 2026", "N"],
+              ["Extra Trees", Decimal("10.87"), "Aug 2026 - Oct 2026", "N"],
+              ["Average of the last 6 months", Decimal("11.57"), "Aug 2026 - Oct 2026", "N"]]),
+            ("FROM ml_material_forecast", ["month", "month_start", "forecast_qty"],
+             [["Nov 2026", datetime.date(2026, 11, 1), Decimal("76622.111")],
+              ["Dec 2026", datetime.date(2026, 12, 1), Decimal("75190.288")],
+              ["Jan 2027", datetime.date(2027, 1, 1), Decimal("72245.650")]]),
         ]
         for marker, columns, rows in answers:
             if marker in sql:
@@ -391,9 +801,14 @@ def test_before_the_first_run_it_is_not_ready(client, user, fake_mysql):
     assert r.status_code == 200
     body = r.json()
     assert body["ready"] is False and body["run_at"] is None and body["data_to"] is None
-    assert body["forecast"]["months"] == [] and body["risk"]["customers"] == [] and body["pairs"] == []
+    assert body["forecast"]["months"] == [] and body["risk"]["customers"] == [] and "pairs" not in body
+    assert body["cross_sell"] == {"products": 0, "suggestions": 0, "strong": 0, "strong_products": 0,
+                                  "stock_report_date": None, "data_to": None, "rules": [], "backtest": None}
     assert body["risk"]["counts"] == {"High": 0, "Medium": 0, "Low": 0}
-    assert set(body["stockout"]["counts"]) == set(insights.STOCK_STATUSES)
+    assert body["reorder"]["counts"] == {p: 0 for p in insights.PRIORITIES}
+    assert body["reorder"]["items"] == [] and body["reorder"]["model"] is None and body["reorder"]["months"] == []
+    assert body["reorder"]["total"] == {"materials": 0, "reorder_qty": 0.0, "reorder_value": 0.0}
+    assert "stockout" not in body
 
 
 def test_mysql_down_is_not_a_500(client, user, monkeypatch):
@@ -406,25 +821,146 @@ def test_mysql_down_is_not_a_500(client, user, monkeypatch):
 
 
 def test_the_full_reply_with_fake_rows(client, user, fake_mysql):
-    fake_mysql(tables=insights.ML_TABLES)
+    fake = fake_mysql(tables=insights.ML_TABLES + OPTIONAL_TABLES)
     client.force_login(user)
     body = api_get(client, "api_insights").json()
     assert body["ready"] is True and body["error"] is None
     assert body["run_at"] == "2026-11-17T16:00:00" and body["data_to"] == "2026-10-31"
     fc = body["forecast"]
-    assert fc["model"] == "Holt-Winters" and fc["mape_pct"] == 4.16
+    assert fc["model"] == "Gradient boosting" and fc["mape_pct"] == 3.9
     assert fc["history"] == [{"month": "Sep 2026", "actual": 472683500.0}, {"month": "Oct 2026", "actual": 517494500.0}]
     assert fc["months"][0] == {"month": "Nov 2026", "period_start": "2026-10-21", "period_end": "2026-11-20",
                                "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0}
-    assert fc["products"][0]["product_code"] == "FG01484" and fc["products"][0]["forecast"] == 16500000.0
+    assert fc["products"][0] == {"product_code": "FG00542", "product_description": "Pump", "month": "Nov 2026",
+                                 "units": 143.0, "low_units": 120.5, "high_units": 170.2, "forecast": 5400000.0}
+    assert fc["customers"][0]["customer_name"] == "Sakura Pump Japan Co., Ltd." and fc["customers"][0]["low"] == 12400000.0
+    # 24-Nov: every product / customer has forecast rows - only the top 10 of each are read
+    assert all("LIMIT 10" in sql for sql in fake.calls if "level = 'PRODUCT'" in sql or "level = 'CUSTOMER'" in sql)
     assert body["risk"]["counts"] == {"High": 118, "Medium": 107, "Low": 633}
     assert body["risk"]["customers"][0]["risk_score"] == 100.0
     assert body["risk"]["customers"][0]["last_invoice_date"] == "2026-07-17"
     assert body["segments"][0] == {"segment_name": "Big regular buyers", "customers": 387, "sales_inr": 8698526133.0,
                                    "avg_recency_days": 41.2, "avg_invoices": 33.1}
-    assert body["alerts"]["counts"] == {"Unusual price": 100, "Unusual quantity": 0, "Large credit note": 12}
-    assert [a["alert_type"] for a in body["alerts"]["items"]] == ["Unusual price", "Large credit note"]
-    assert body["pairs"][0]["lift"] == 196.66
-    assert body["stockout"]["counts"]["Under 30 days"] == 349 and body["stockout"]["counts"]["OK"] == 0
-    assert body["stockout"]["items"][0]["days_left"] == 2.0
-    assert body["stockout"]["items"][0]["runout_date"] == "2026-11-02"
+    assert "alerts" not in body                                   # the Unusual invoices part is removed
+    # 25-Nov: the cross-sell part replaces the product pairs
+    assert "pairs" not in body and not any("ml_product_pairs" in sql for sql in fake.calls)
+    cs = body["cross_sell"]
+    assert (cs["products"], cs["suggestions"], cs["strong"], cs["strong_products"]) == (2514, 8363, 1896, 900)
+    assert cs["stock_report_date"] == "2026-10-31" and cs["data_to"] == "2026-10-31"
+    assert [(r["product_code"], r["suggested_code"]) for r in cs["rules"]] == [("FG00020", "FG00006"),
+                                                                              ("FG02434", "FG02595")]
+    assert cs["rules"][0] == {"product_code": "FG00020", "product_description": "Seal kit", "suggested_code": "FG00006",
+                              "suggested_description": "Gear pump", "pair_invoices": 33, "product_invoices": 120,
+                              "confidence_pct": 27.5, "lift": 9.71, "rule_score": 2.5, "evidence": "strong"}
+    rules_sql = [sql for sql in fake.calls if "evidence = 'strong' ORDER BY" in sql]
+    assert len(rules_sql) == 1 and "ORDER BY rule_score DESC" in rules_sql[0] and "LIMIT 40" in rules_sql[0]
+    assert cs["backtest"] == {
+        "train_period": "02-Apr-2024 - 30-Apr-2026", "test_period": "01-May-2026 - 31-Oct-2026",
+        "products_with_rules": 2300, "methods": [
+            {"method": "Cross-sell rules (top 5)", "used": "Y", "cases": 16367, "hit_rate_pct": 19.38,
+             "precision_pct": 5.86, "recall_pct": 9.04},
+            {"method": "Best sellers (top 5)", "used": "N", "cases": 16367, "hit_rate_pct": 16.23,
+             "precision_pct": 3.47, "recall_pct": 5.47}]}
+    assert not any("WHERE product_code" in sql for sql in fake.calls)      # no lookup in the page's reply
+    # 25-Nov: the raw-material reorder plan replaces the stock run-out
+    assert "stockout" not in body and not any("ml_stock_runout" in sql for sql in fake.calls)
+    reorder = body["reorder"]
+    assert reorder["report_date"] == "2026-10-31" and reorder["materials"] == 465
+    assert reorder["counts"] == {"Critical": 0, "High": 65, "Medium": 33, "Low": 140, "Adequate": 227}
+    assert reorder["priorities"][0] == {"priority": "Critical", "materials": 0, "reorder_materials": 0,
+                                        "reorder_qty": 0.0, "reorder_value": 0.0}
+    assert reorder["priorities"][1] == {"priority": "High", "materials": 65, "reorder_materials": 65,
+                                        "reorder_qty": 15943.0, "reorder_value": 56938290.0}
+    assert reorder["total"] == {"materials": 98, "reorder_qty": 21549.0, "reorder_value": 73032750.0}
+    assert reorder["items"][0] == {
+        "material_code": "RM0033", "material_description": "Cast iron housing blank 33",
+        "material_type": "Cast iron housing blank", "risk_priority": "High", "current_stock": 58.0, "incoming_qty": 0.0,
+        "stock_position": 58.0, "lead_time_days": 22, "stock_cover_days": 11.1, "runout_date": "2026-11-11",
+        "order_by_date": "2026-10-20", "reorder_qty": 236.0, "reorder_value": 2076800.0}
+    assert reorder["model"] == {"name": "Gradient Boosting", "wape_pct": 10.49, "test_months": "Aug 2026 - Oct 2026",
+                                "models": 4, "compared": [
+                                    {"model": "Gradient Boosting", "wape_pct": 10.49},
+                                    {"model": "Random Forest", "wape_pct": 10.8},
+                                    {"model": "Extra Trees", "wape_pct": 10.87},
+                                    {"model": "Average of the last 6 months", "wape_pct": 11.57}]}
+    assert reorder["months"] == [{"month": "Nov 2026", "month_start": "2026-11-01", "forecast_qty": 76622.111},
+                                 {"month": "Dec 2026", "month_start": "2026-12-01", "forecast_qty": 75190.288},
+                                 {"month": "Jan 2027", "month_start": "2027-01-01", "forecast_qty": 72245.65}]
+    items_sql = [sql for sql in fake.calls if "FROM ml_reorder_plan ORDER BY" in sql]
+    assert len(items_sql) == 1 and "LIMIT 10" in items_sql[0]
+    assert "ORDER BY priority_rank, stock_cover_days IS NULL, stock_cover_days" in items_sql[0]
+    # the range ends of many materials are never added up
+    assert not any("SUM(low_qty)" in sql or "SUM(high_qty)" in sql for sql in fake.calls)
+
+
+def test_the_reorder_plan_without_its_model_and_forecast_tables(client, user, fake_mysql):
+    """ml_reorder_plan alone (the other two tables missing): the plan is there, no model line, no months - and no
+    query of a missing table."""
+    fake = fake_mysql(tables=insights.ML_TABLES)
+    client.force_login(user)
+    body = api_get(client, "api_insights").json()
+    assert body["ready"] is True and body["error"] is None
+    assert body["reorder"]["counts"]["High"] == 65 and body["reorder"]["items"][0]["material_code"] == "RM0033"
+    assert body["reorder"]["model"] is None and body["reorder"]["months"] == []
+    assert not any("ml_material_" in sql for sql in fake.calls)
+    # ml_cross_sell without its backtest table: the suggestions, no backtest line
+    assert body["cross_sell"]["products"] == 2514 and body["cross_sell"]["backtest"] is None
+    assert not any("ml_cross_sell_backtest" in sql for sql in fake.calls)
+
+
+def test_the_cross_sell_part_is_left_out_without_its_table(client, user, fake_mysql):
+    """An ML run from before 25-Nov (ml_product_pairs, no ml_cross_sell): not ready, the cross-sell part empty."""
+    fake = fake_mysql(tables=[t for t in insights.ML_TABLES if t != "ml_cross_sell"] + ["ml_product_pairs"])
+    client.force_login(user)
+    body = api_get(client, "api_insights").json()
+    assert body["ready"] is False and body["error"] is None
+    assert body["cross_sell"]["rules"] == [] and body["cross_sell"]["backtest"] is None
+    assert not any("ml_cross_sell" in sql or "ml_product_pairs" in sql for sql in fake.calls[1:])
+
+
+# ------------------------------------------------------------------ /api/insights?cross_sell=<product code>
+def test_the_cross_sell_lookup_gives_one_products_top_5(client, user, fake_mysql):
+    fake = fake_mysql(tables=insights.ML_TABLES)
+    client.force_login(user)
+    r = api_get(client, "api_insights", data={"cross_sell": " fg00006 "})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["product_code"] == "FG00006" and body["error"] is None
+    assert body["product"] == {"product_code": "FG00006", "product_description": "Gear pump GP-6",
+                               "product_category": "Gear pumps"}
+    assert [s["suggestion_rank"] for s in body["suggestions"]] == [1, 2]
+    assert body["suggestions"][0] == {
+        "suggestion_rank": 1, "suggested_code": "FG00020", "suggested_description": "Item FG00020",
+        "suggested_category": "Spares", "pair_invoices": 33, "product_invoices": 777, "support_pct": 0.0104,
+        "confidence_pct": 4.25, "lift": 9.71, "evidence": "strong", "suggested_stock": 120.0,
+        "suggested_incoming": 0.0, "stock_report_date": "2026-10-31"}
+    # only the one fixed query, the code a driver parameter; never the whole page
+    assert len(fake.calls) == 1 and fake.params == [("FG00006",)]
+    assert "LIMIT 5" in fake.calls[0] and "ORDER BY suggestion_rank" in fake.calls[0]
+
+
+def test_the_cross_sell_lookup_of_a_product_without_suggestions_or_unknown(client, user, fake_mysql):
+    fake_mysql(tables=insights.ML_TABLES)
+    client.force_login(user)
+    known = api_get(client, "api_insights", data={"cross_sell": "FG09999"}).json()
+    assert known["suggestions"] == [] and known["product"]["product_description"] == "Old item"
+    unknown = api_get(client, "api_insights", data={"cross_sell": "FG12345"}).json()
+    assert unknown == {"product_code": "FG12345", "product": None, "suggestions": [], "error": None}
+
+
+@pytest.mark.parametrize("code", ["", "   ", "FG' OR 1=1 --", "x" * 40, "FG 0006"])
+def test_a_bad_cross_sell_code_is_a_400_and_reads_nothing(client, user, fake_mysql, code):
+    fake = fake_mysql(tables=insights.ML_TABLES)
+    client.force_login(user)
+    r = api_get(client, "api_insights", data={"cross_sell": code})
+    assert r.status_code == 400 and r.json()["suggestions"] == [] and r.json()["error"]
+    assert fake.calls == []
+
+
+def test_the_cross_sell_lookup_with_mysql_down_is_not_a_500(client, user, monkeypatch):
+    def down(*args, **kwargs):
+        raise warehouse.WarehouseUnavailable("no MySQL")
+    monkeypatch.setattr(warehouse, "run_select_params", down)
+    client.force_login(user)
+    r = api_get(client, "api_insights", data={"cross_sell": "FG00006"})
+    assert r.status_code == 200 and r.json()["suggestions"] == [] and r.json()["error"] == insights.LOOKUP_FAILED

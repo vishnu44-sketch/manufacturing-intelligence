@@ -1,31 +1,26 @@
 // Home (/, every user): the first page after signing in. From the top:
 // - the welcome banner (HomeHero.tsx): the greeting, the India-time clock, the sales month we are in and the
-//   FY, and a quick start with example questions;
+//   FY, the 4 headline numbers a manager looks at first (FY so far, last month, open orders, the ML forecast of
+//   the next month) and a quick start with example questions;
 // - the KPI cards (HomeKpiCards.tsx, each with its own look: net sales, customers, products, open orders,
 //   stock, the top customer and product - never after today): the number counting up the first time it
 //   shows, a small picture of the last sales months (or a few short facts as chips), the change; a click opens
 //   the Ask page with a question about that number filled in (nothing is asked until Ask is pressed);
-// - the user's last questions (a click opens the saved answer - no AI call) and the user's usage today;
-// - what the app is connected to (names and a green / red dot), the main tables with their records and
-//   dates, and how a question is answered step by step.
+// - the user's last questions (a click opens the saved answer - no AI call).
+// 23-Nov: what the app is connected to, the main tables and "How it works" moved to the System page (SystemPage.tsx,
+// staff only); the card grids, section titles, error box and icon circles below are shared with it.
 // Everything comes from one read-only call (/api/home, no AI call). A part that cannot be read shows its own small
 // message and the rest of the page still works (e.g. MySQL down: the KPI cards say so, the rest stays). An older
-// server without "trend", "ask", "facts", "name" or "recent" still works: those parts just do not show.
+// server without "headline", "trend", "ask", "facts", "name" or "recent" still works: those parts just do not show.
 // The card grids choose their columns from how many cards there are (8 KPI cards: 4 a row, 6: 3 a row), so the
 // last row is never left half empty, and every card in a row is as tall as the tallest.
-// Drawn with Tailwind + shadcn/ui (Card, Button, Badge, Progress, Separator, Skeleton); the page's root has the
+// Drawn with Tailwind + shadcn/ui (Card, Badge, Skeleton); the page's root has the
 // class "ui-scope" (see src/tailwind.css). app.css colours every <a> outside a cascade layer: the links' own
 // colours are marked (!). app.css also stops every animation when the person asked for less motion.
-import {
-  ArrowRight, BookOpenText, Bot, CalendarRange, ChartColumn, ChevronRight, CircleAlert, ClipboardList, CodeXml,
-  Database, FileText, History, type LucideIcon, MessageSquareText, Package, Plug, ReceiptText, ShieldCheck, Sparkles,
-  Users, Warehouse,
-} from 'lucide-react'
+import { ArrowRight, ChevronRight, CircleAlert, History, type LucideIcon, Sparkles } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
@@ -33,12 +28,12 @@ import { Link, questionPath } from '../router'
 import HomeFeatures from './HomeFeatures'
 import HomeHero from './HomeHero'
 import { KpiCard, KpiSkeleton } from './HomeKpiCards'
-import type { HomeConnection, HomeData, HomeRecent, HomeTable, Me } from '../types'
+import type { HomeData, HomeRecent, Me } from '../types'
 
 // the small type styles the page repeats
-const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
-const TITLE = 'm-0 text-[15px] font-semibold text-heading'
-const NOTE = 'text-xs leading-relaxed text-muted-foreground'
+export const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
+export const TITLE = 'm-0 text-[15px] font-semibold text-heading'
+export const NOTE = 'text-xs leading-relaxed text-muted-foreground'
 const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
 
 // The card grids. A grid measures the room it has (a container query: its wrapper has the class "@container"),
@@ -88,7 +83,7 @@ export function gridClass(count: number, most: number): string {
 }
 
 /** A grid of cards in its own measuring box (see STEPS). The cards in a row stretch to the same height. */
-function CardGrid({ count, most, className, label, list, grid, children }:
+export function CardGrid({ count, most, className, label, list, grid, children }:
   { count: number; most: number; className?: string; label?: string; list?: boolean; grid?: string; children: ReactNode }) {
   const Tag = list ? 'ul' : 'div'
   return (
@@ -114,23 +109,6 @@ const TONES = {
 }
 type Tone = keyof typeof TONES
 
-// how a question is answered, step by step (what the Ask page shows while it works): the title, a short line
-// shown under it, and the longer explanation (on hover, and read out by screen readers)
-const FLOW: [LucideIcon, string, string, string][] = [
-  [MessageSquareText, 'Your question', 'in plain English',
-    'You type a question in plain English. A follow-up ("and last month?") is first written out in full, so it can be answered on its own.'],
-  [BookOpenText, 'Find the notes', 'RAG in Qdrant',
-    'RAG: the notes closest to the question (our tables, columns and rules) are found in Qdrant and given to the AI.'],
-  [CodeXml, 'AI writes the SQL', 'one read-only SELECT',
-    'The AI model (Groq) writes one read-only SELECT from the question and the notes.'],
-  [ShieldCheck, 'SQL guard', 'our own check',
-    'Our own check reads the SQL before it runs: one SELECT only, only the allowed tables, nothing that changes data.'],
-  [Database, 'Read-only MySQL', 'ss_gold, 30 s limit',
-    'The SQL runs on MySQL ss_gold with a read-only user and a 30 second limit.'],
-  [ChartColumn, 'Answer, chart, Excel', 'ready to use',
-    'The AI writes a short answer from the rows; you also get the table, a chart and an Excel download.'],
-]
-
 // the label and look of a recent question's status
 const STATUS: Record<string, [string, 'success' | 'info' | 'secondary' | 'warning' | 'destructive']> = {
   ok: ['Answered', 'success'],
@@ -139,6 +117,7 @@ const STATUS: Record<string, [string, 'success' | 'info' | 'secondary' | 'warnin
   nodata: ['No data', 'secondary'],
   refused: ['Refused', 'warning'],
   general: ['General answer', 'info'], // not about the company: the AI's own answer
+  to_ml: ['Ask in ML Insights', 'info'], // an ML question asked in the Assistant (23-Nov)
   error: ['Failed', 'destructive'],
 }
 
@@ -162,7 +141,7 @@ export function usageColour(pct: number): string {
 }
 
 /** A section of the page: a title (and an optional line or link beside it) above its content. */
-function Section({ title, aside, children, label, className }:
+export function Section({ title, aside, children, label, className }:
   { title: string; aside?: ReactNode; children: ReactNode; label?: string; className?: string }) {
   return (
     <section aria-label={label ?? title} className={cn('flex min-w-0 flex-col gap-2.5', className)}>
@@ -175,7 +154,7 @@ function Section({ title, aside, children, label, className }:
   )
 }
 
-function PartError({ children }: { children: ReactNode }) {
+export function PartError({ children }: { children: ReactNode }) {
   return (
     <div className={ERROR_BOX} role="alert">
       <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
@@ -185,7 +164,7 @@ function PartError({ children }: { children: ReactNode }) {
 }
 
 /** An icon in a soft coloured circle. */
-function IconCircle({ icon: Icon, tone, className }: { icon: LucideIcon; tone: Tone; className?: string }) {
+export function IconCircle({ icon: Icon, tone, className }: { icon: LucideIcon; tone: Tone; className?: string }) {
   return (
     <span aria-hidden="true" className={cn('flex size-9 flex-none items-center justify-center rounded-full', TONES[tone], className)}>
       <Icon className="size-[18px]" />
@@ -258,144 +237,6 @@ function Recent({ data, examples }: { data: HomeData; examples: string[] }) {
   )
 }
 
-// ------------------------------------------------------------------------------------------------ connections
-
-function connectionIcon(key: string): LucideIcon {
-  if (key === 'groq') return Bot
-  if (key === 'docs') return BookOpenText
-  if (key === 'pdfs') return FileText
-  if (key === 'ss_gold' || key === 'app_db') return Database
-  return Plug
-}
-
-/** A green dot that pulses gently (connected), or a red one. */
-function StatusDot({ ok }: { ok: boolean }) {
-  return (
-    <span aria-hidden="true" data-dot={ok ? 'ok' : 'down'} className="relative flex size-2.5 flex-none">
-      {ok && <span className="absolute inset-0 animate-ping rounded-full bg-success opacity-50 [animation-duration:2.4s] motion-reduce:animate-none" />}
-      <span className={cn('relative size-2.5 rounded-full', ok ? 'bg-success' : 'bg-destructive')} />
-    </span>
-  )
-}
-
-function Connections({ lines }: { lines: HomeConnection[] }) {
-  return (
-    <CardGrid list count={lines.length} most={5} className="gap-3" label="Connections" grid="connections">
-      {lines.map((line) => (
-        <li key={line.key} className="min-w-0">
-          <Card className="flex h-full items-start gap-3 px-4 py-3.5" data-connection={line.key}>
-            <IconCircle icon={connectionIcon(line.key)} tone={line.ok ? 'grey' : 'danger'} className="rounded-lg" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="min-w-0 text-[13px] font-semibold text-heading [overflow-wrap:anywhere]">{line.name}</span>
-                <StatusDot ok={line.ok} />
-              </div>
-              <div className="text-[11.5px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{line.what}</div>
-              <div className={cn('mt-1 text-xs font-medium', line.ok ? 'text-success' : 'text-destructive')}>
-                <span className="sr-only">{line.ok ? 'Connected: ' : 'Not connected: '}</span>{line.note}
-              </div>
-            </div>
-          </Card>
-        </li>
-      ))}
-    </CardGrid>
-  )
-}
-
-// ------------------------------------------------------------------------------------------------ our data
-
-function tableIcon(table: string): LucideIcon {
-  const t = table.toLowerCase()
-  if (t.includes('invoice')) return ReceiptText
-  if (t.includes('customer')) return Users
-  if (t.includes('order')) return ClipboardList
-  if (t.includes('stock') || t.includes('inventory')) return Warehouse
-  if (t.includes('product') || t.includes('item')) return Package
-  return Database
-}
-
-function TableCard({ table, biggest }: { table: HomeTable; biggest: number }) {
-  // the thin bar: this table's records against the biggest table's (only for the eye; the number says it)
-  const share = biggest > 0 && table.rows > 0 ? Math.max(3, (table.rows / biggest) * 100) : 0
-  return (
-    <Card className="flex flex-col gap-2 px-4 py-3.5" data-table={table.table}>
-      <div className="flex items-center gap-2.5">
-        <IconCircle icon={tableIcon(table.table)} tone="blue" className="size-8 rounded-lg" />
-        <div className="min-w-0 flex-1">
-          <div className="text-[13.5px] font-semibold text-heading">{table.name}</div>
-          <code className="block truncate bg-transparent! p-0! text-[10.5px]! text-muted-foreground">{table.table}</code>
-        </div>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span className="text-[19px] font-semibold text-heading tabular-nums">{table.rows_text}</span>
-        <span className="text-xs text-muted-foreground">records</span>
-      </div>
-      <Progress value={share} aria-hidden="true" className="h-1.5" indicatorClassName="bg-info/70" />
-      {table.from && (
-        <div className="flex items-center gap-1.5 text-xs text-heading/80">
-          <CalendarRange aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
-          <span>{table.from} to {table.to}</span>
-        </div>
-      )}
-      <div className={NOTE}>{table.note}</div>
-      {table.after_today && (
-        <div className="rounded-md bg-warning-soft px-2 py-1 text-[11.5px] leading-snug text-warning">
-          Has test rows dated after today - the numbers above stop at today.
-        </div>
-      )}
-    </Card>
-  )
-}
-
-// ------------------------------------------------------------------------------------------------ how it works
-
-function HowItWorks({ model }: { model: string }) {
-  const stack = ['Django', 'React', 'LangChain', 'LangGraph', 'Qdrant', 'FastEmbed', `Groq (${model || 'AI model'})`,
-    'MCP server', 'ECharts', 'Tailwind + shadcn']
-  // a phone / narrow screen: the steps go down, joined by a line on the left; a wide screen: across, joined by arrows
-  return (
-    <Card className="flex flex-col gap-5 px-5 py-5 max-[760px]:px-3.5">
-      <ol className="flex flex-col min-[1100px]:flex-row" aria-label="How a question is answered">
-        {FLOW.map(([Icon, step, detail, explain], i) => {
-          const ends = i === 0 || i === FLOW.length - 1
-          return (
-            <li key={step} title={explain}
-              className={cn('relative flex gap-3 pb-5 last:pb-0',
-                'min-[1100px]:flex-1 min-[1100px]:flex-col min-[1100px]:items-center min-[1100px]:px-1.5 min-[1100px]:pb-0 min-[1100px]:text-center')}>
-              {i < FLOW.length - 1 && (
-                <span aria-hidden="true"
-                  className={cn('absolute top-11 bottom-1 left-5 w-px bg-border',
-                    'min-[1100px]:top-5 min-[1100px]:bottom-auto min-[1100px]:left-[calc(50%+28px)] min-[1100px]:right-[calc(-50%+28px)] min-[1100px]:h-px min-[1100px]:w-auto')}>
-                  <ChevronRight className={cn('absolute -bottom-2 left-1/2 size-3.5 -translate-x-1/2 rotate-90 text-faint',
-                    'min-[1100px]:-right-2 min-[1100px]:bottom-auto min-[1100px]:left-auto min-[1100px]:top-1/2 min-[1100px]:translate-x-0 min-[1100px]:-translate-y-1/2 min-[1100px]:rotate-0')} />
-                </span>
-              )}
-              <span aria-hidden="true"
-                className={cn('relative flex size-10 flex-none items-center justify-center rounded-full border',
-                  ends ? 'border-primary/20 bg-primary-soft text-primary' : 'border-border bg-muted text-heading')}>
-                <Icon className="size-[18px]" />
-              </span>
-              <div className="flex min-w-0 flex-col gap-0.5 pt-0.5 min-[1100px]:pt-2">
-                <span className="text-[10.5px] font-semibold tracking-[.06em] text-faint uppercase">Step {i + 1}</span>
-                <span className="text-[13px] leading-snug font-semibold text-heading">{step}</span>
-                <span className="text-[11.5px] leading-snug text-muted-foreground">{detail}</span>
-                <span className="sr-only">{explain}</span>
-              </div>
-            </li>
-          )
-        })}
-      </ol>
-      <Separator />
-      <div>
-        <div className={cn(CAPTION, 'mb-2')}>What we use</div>
-        <ul className="flex flex-wrap gap-1.5" aria-label="What we use">
-          {stack.map((name) => <li key={name}><Badge variant="outline" className="bg-muted px-2.5 py-1">{name}</Badge></li>)}
-        </ul>
-      </div>
-    </Card>
-  )
-}
-
 // ------------------------------------------------------------------------------------------------ the page
 
 export default function HomePage({ me }: { me: Me }) {
@@ -413,12 +254,11 @@ export default function HomePage({ me }: { me: Me }) {
   const loading = !data && !error
   const name = data?.first_name || me.name.split(' ')[0] || me.username
   const examples = me.examples.slice(0, 3)
-  const biggest = Math.max(0, ...(data?.tables ?? []).map((t) => t.rows || 0))
 
   return (
     <div className="mi-home ui-scope flex min-w-0 flex-col gap-7">
-      {/* 1. welcome, with the quick start */}
-      <HomeHero name={name} calendar={data?.calendar} loading={loading} examples={examples} />
+      {/* 1. welcome, with the 4 headline numbers and the quick start */}
+      <HomeHero name={name} calendar={data?.calendar} loading={loading} examples={examples} headline={data?.headline} />
 
       {/* the two big feature cards: the Assistant and the Knowledge graph (no data needed, so always shown) */}
       <HomeFeatures />
@@ -452,38 +292,6 @@ export default function HomePage({ me }: { me: Me }) {
           </Section>
         </div>
       )}
-
-      {/* 5. connections */}
-      {!error && (
-        <Section title="Connected" aside="Checked every minute">
-          {loading ? (
-            <CardGrid count={5} most={5} className="gap-3">
-              {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[76px] w-full rounded-xl" />)}
-            </CardGrid>
-          ) : data?.connections.length ? <Connections lines={data.connections} />
-            : <PartError>The connections can't be checked right now.{data?.connections_error ? ` ${data.connections_error}` : ''}</PartError>}
-        </Section>
-      )}
-
-      {/* 6. our data */}
-      {!error && (
-        <Section title="Our data" aside="MySQL ss_gold, read-only">
-          {loading ? (
-            <CardGrid count={6} most={3} className="gap-3.5">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-32 w-full rounded-xl" />)}</CardGrid>
-          ) : data?.tables_error ? (
-            <PartError>The tables can't be read right now. {data.tables_error}</PartError>
-          ) : (
-            <CardGrid count={data?.tables.length ?? 0} most={3} className="gap-3.5" grid="tables">
-              {data?.tables.map((table) => <TableCard key={table.table} table={table} biggest={biggest} />)}
-            </CardGrid>
-          )}
-        </Section>
-      )}
-
-      {/* 7. how it works (no data needed) */}
-      <Section title="How it works" aside="Every answer, step by step - point at a step for more">
-        <HowItWorks model={data?.model ?? ''} />
-      </Section>
     </div>
   )
 }

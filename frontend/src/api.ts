@@ -2,9 +2,9 @@
 // carries the CSRF token (Django's cookie) in the X-CSRFToken header. A 401 means "not signed in":
 // the app then shows its Login page. A 403 on a staff page means "no access".
 import type {
-  AiChartReply, AskMode, AskResponse, AuditData, AuditFilters, ChatDetail, ChatList, ChatSummary, DataTables, DocumentsData, EditResponse,
+  AiChartReply, AskMode, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ChatSummary, DataTables, DocumentsData, EditResponse,
   GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, HistoryMode, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
-  StreamEvent,
+  StreamEvent, SystemData,
 } from './types'
 
 // this app's own cookie name (nopsite/settings.py CSRF_COOKIE_NAME), then Django's default
@@ -221,8 +221,10 @@ export async function askStream(question: string, chatId: number | null,
 
 export const api = {
   me: () => request<Me>('GET', '/api/me'),
-  // the Home page: the KPI cards, the main tables, the connections and the user's usage (read-only, no AI call)
+  // the Home page: the 4 headline numbers, the KPI cards and the user's recent questions (read-only, no AI call)
   home: () => request<HomeData>('GET', '/api/home'),
+  // the System page (staff): the connections, the main tables and the AI model (read-only, no AI call)
+  system: () => request<SystemData>('GET', '/api/system'),
   login: async (username: string, password: string) => {
     await ensureCsrf()
     return request<{ username: string; is_staff: boolean }>('POST', '/api/login', { username, password })
@@ -262,6 +264,8 @@ export const api = {
     request<AuditData>('GET', `/api/audit${query(params)}`),
   // Insights: the saved results of the machine-learning models (read-only, no AI call)
   insights: () => request<InsightsData>('GET', '/api/insights'),
+  // 25-Nov: the top 5 cross-sell suggestions of one product code (read-only, no AI call)
+  crossSell: (code: string) => request<CrossSellLookup>('GET', `/api/insights${query({ cross_sell: code })}`),
   // the Knowledge graph (read-only, no AI call)
   // page: the next hits of the same search ("Show more": offset = the hits shown already, limit 1..10, at most 50)
   graphSearch: (q: string, types = '', page: { offset?: number; limit?: number } = {}) =>

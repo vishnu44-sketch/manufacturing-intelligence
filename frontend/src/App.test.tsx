@@ -9,8 +9,8 @@ import { callsTo, fakeFetch } from './test/fakeFetch'
 import { ASHA, BOSS } from './test/render'
 
 const EMPTY_CHATS = { body: { chats: [], removed: [] } }
-const HOME = { body: { first_name: 'Asha', today: '05-Nov-2026', calendar: null, kpis: [], kpi_error: '', tables: [],
-  tables_error: '', connections: [], connections_error: '', usage: null, usage_error: '', model: 'openai/gpt-oss-120b' } }
+const HOME = { body: { first_name: 'Asha', today: '05-Nov-2026', calendar: null, headline: [], kpis: [], kpi_error: '',
+  usage: null, usage_error: '' } }
 
 function open(path: string) {
   window.history.pushState(null, '', path)
@@ -43,7 +43,7 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Assistant' })).toHaveAttribute('href', '/ask')
     expect(menu().getByRole('link', { name: 'History' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Memory' })).not.toBeInTheDocument()   // 19-Nov: no Memory page
-    for (const name of [/Users/, /Documents/, /Data/, /Audit/]) {
+    for (const name of [/Users/, /Documents/, /Data/, /Audit/, /System/]) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
     }
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/me'])   // no staff data was asked for
@@ -75,6 +75,38 @@ describe('App', () => {
     expect(document.title).toBe('Audit log · SS Manufacturing')
     expect(parseRoute('/audit', '?page=3&user=asha')).toEqual(
       { kind: 'audit', page: 3, user: 'asha', action: '', from: '', to: '', q: '' })
+  })
+
+  it('says "no access" on the System page for a normal user without asking the API (23-Nov)', async () => {
+    const fetch = fakeFetch({ '/api/me': { body: ASHA } })
+
+    open('/system')
+
+    expect(await screen.findByText('You do not have access to this page')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'No access' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /System/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Connected' })).not.toBeInTheDocument()
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/me'])
+  })
+
+  it('shows the System menu item to staff and opens the page from /api/system (23-Nov)', async () => {
+    fakeFetch({
+      '/api/me': { body: BOSS },
+      '/api/system': { body: { connections: [{ key: 'ss_gold', name: 'MySQL ss_gold', what: 'Company data', ok: true, note: 'Reachable' }],
+                               connections_error: null, tables: [], tables_error: null, model: 'openai/gpt-oss-120b',
+                               checked_at: '2026-11-23T05:26:30Z' } },
+    })
+
+    open('/system')
+
+    expect(await screen.findByText('Reachable')).toBeInTheDocument()
+    const link = menu().getByRole('link', { name: 'System' })
+    expect(link).toHaveAttribute('href', '/system')
+    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('heading', { level: 1, name: 'System' })).toBeInTheDocument()
+    expect(document.title).toBe('System · SS Manufacturing')
+    expect(parseRoute('/system')).toEqual({ kind: 'system' })
+    expect(parseRoute('/system/')).toEqual({ kind: 'system' })
   })
 
   it('has no Memory page any more (19-Nov): the old /memory address is not found and asks the API nothing', async () => {
@@ -224,5 +256,6 @@ describe('App', () => {
     expect(parseRoute('/app/c/4')).toEqual({ kind: 'chat', id: 4 })
     expect(parseRoute('/history/')).toEqual({ kind: 'history', page: 1 })
     expect(parseRoute('/nothing')).toEqual({ kind: 'notfound' })
+    expect(parseRoute('/system')).toEqual({ kind: 'system' })
   })
 })

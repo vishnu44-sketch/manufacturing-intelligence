@@ -117,11 +117,16 @@ NO_CODE_ANSWER = ("In FY 2026-27 so far, the top product by sales value was GCI 
 CODE_ANSWER = ("In FY 2026-27 so far, the top product by sales value was GCI TX-675-3A 0.4kW (FG01484) with INR "
                "106,617,050.00, then Procon Pump PR-317-3A 7.5kW (FG01116) at INR 45,777,950.00 and Trochoid pump "
                "GX-280-1B 7.5kW (FG01656) at INR 44,293,585.00.")
-PAIRS_COLUMNS = ["product_a_code", "product_a_description", "product_b_code", "product_b_description",
-                 "orders_together"]
-PAIRS_ROWS = [["FG00580", "Coolant Unit HM-132-3A 0.75kW (415V 50Hz)", "FG01116",
-               "Procon Pump PR-317-3A 7.5kW (415V 50Hz)", 146],
-              ["FG00542", "YTH-PARTS TX-325-3A 2.2kW (415V 50Hz)", "FG01484", "GCI TX-675-3A 0.4kW (415V 50Hz)", 144]]
+# 25-Nov (run 8): the cross-sell suggestions of ml_cross_sell (product_code -> suggested_code)
+PAIRS_COLUMNS = ["product_code", "product_description", "suggested_code", "suggested_description", "pair_invoices"]
+PAIRS_ROWS = [["FG00542", "YTH-PARTS TX-325-3A 2.2kW (415V 50Hz)", "FG01484", "GCI TX-675-3A 0.4kW (415V 50Hz)", 150],
+              ["FG00580", "Coolant Unit HM-132-3A 0.75kW (415V 50Hz)", "FG01116",
+               "Procon Pump PR-317-3A 7.5kW (415V 50Hz)", 147]]
+# the 5 suggestions for FG00006 (one product asked about: its code is on every row)
+SUGGESTION_COLUMNS = ["product_code", "suggestion_rank", "suggested_code", "suggested_description", "pair_invoices"]
+SUGGESTION_ROWS = [["FG00006", 1, "FG00020", "Trochoid pump VT-924-3A 2.2kW (415V 50Hz)", 33],
+                   ["FG00006", 2, "FG02434", "Coolant pump PR-688-2C 0.4kW (415V 50Hz)", 31],
+                   ["FG00006", 3, "FG02595", "Trochoid pump TX-312-1B 7.5kW (415V 50Hz)", 28]]
 
 
 def test_products_named_without_codes_are_flagged():
@@ -132,16 +137,31 @@ def test_products_named_without_codes_are_flagged():
             "(FG01484)\" - the codes are in the product_code column of the rows.") in correction
 
 
-def test_product_pairs_named_without_codes_are_flagged():
-    """20-Nov N27: 'the Coolant Unit HM-132-3A 0.75kW and the Procon Pump PR-317-3A 7.5kW ...' - no code."""
-    answer = ("The Coolant Unit HM-132-3A 0.75kW and the Procon Pump PR-317-3A 7.5kW are bought together most often "
-              "(146 orders), then YTH-PARTS TX-325-3A 2.2kW with GCI TX-675-3A 0.4kW (144 orders).")
-    sql = "SELECT * FROM ml_product_pairs pp ORDER BY pp.orders_together DESC LIMIT 2"
+def test_products_bought_together_named_without_codes_are_flagged():
+    """20-Nov N27: 'the Coolant Unit HM-132-3A 0.75kW and the Procon Pump PR-317-3A 7.5kW ...' - no code (25-Nov: the
+    cross-sell rows of ml_cross_sell)."""
+    answer = ("YTH-PARTS TX-325-3A 2.2kW and GCI TX-675-3A 0.4kW are bought together most often (150 invoices), then "
+              "the Coolant Unit HM-132-3A 0.75kW with the Procon Pump PR-317-3A 7.5kW (147 invoices).")
+    sql = "SELECT * FROM ml_cross_sell cs ORDER BY cs.pair_invoices DESC LIMIT 2"
 
     found = answer_verify.product_code_problems(result_of(sql, PAIRS_COLUMNS, PAIRS_ROWS), answer)
 
-    assert len(found) == 1 and '"Coolant Unit HM-132-3A 0.75kW (FG00580)"' in found[0]
-    assert "product_a_code column" in found[0]
+    assert len(found) == 1 and '"YTH-PARTS TX-325-3A 2.2kW (FG00542)"' in found[0]
+    assert "product_code column" in found[0]
+
+
+def test_suggested_products_named_without_codes_are_flagged():
+    """25-Nov: suggested_code with suggested_description is a code column too."""
+    answer = ("Customers who buy it also buy the Trochoid pump VT-924-3A 2.2kW (33 invoices), the Coolant pump "
+              "PR-688-2C 0.4kW and the Trochoid pump TX-312-1B 7.5kW.")
+    sql = "SELECT * FROM ml_cross_sell WHERE product_code = 'FG00006' ORDER BY suggestion_rank"
+
+    found = answer_verify.product_code_problems(result_of(sql, SUGGESTION_COLUMNS, SUGGESTION_ROWS), answer)
+
+    assert len(found) == 1 and '"Trochoid pump VT-924-3A 2.2kW (FG00020)"' in found[0]
+    assert "suggested_code column" in found[0]
+    with_codes = answer.replace("2.2kW (33", "2.2kW (FG00020, 33")
+    assert answer_verify.product_code_problems(result_of(sql, SUGGESTION_COLUMNS, SUGGESTION_ROWS), with_codes) == []
 
 
 @pytest.mark.parametrize("columns, rows, answer", [
@@ -171,9 +191,9 @@ def test_answers_with_codes_or_without_a_product_list_are_not_flagged(columns, r
 @pytest.mark.parametrize("value, column, text", [
     (Decimal("31.000"), "units_on_open_orders", "31"),          # 20-Nov N62: was "31.000 units"
     (Decimal("191.000"), "units_in_stock", "191"),
-    (Decimal("2462.000"), "orders_together", "2,462"),
+    (Decimal("18.000"), "suggested_stock", "18"),                # 25-Nov: ml_cross_sell's stock of a suggestion
     (Decimal("12.500"), "units_in_stock", "12.500"),            # a real decimal stays
-    (Decimal("0.4816"), "support_pct", "0.4816"),
+    (Decimal("0.4687"), "support_pct", "0.4687"),
     (Decimal("466320.00"), "stock_value_inr", "466,320.00"),    # money keeps its 2 decimals
     (Decimal("1955500.00"), "net_sales_inr", "1,955,500.00"),
     (Decimal("18.000000"), "gst_rate", "18.00"),                # rates as before

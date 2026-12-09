@@ -32,13 +32,15 @@
 @source "./components/HomeHero.tsx";
 @source "./components/HomeFeatures.tsx";
 @source "./components/HomeKpiCards.tsx";
+/* the System page (staff, 23-Nov): the connections, the tables and how it works, moved from Home */
+@source "./components/SystemPage.tsx";
 @source "./components/SqlPage.tsx";
 @source "./components/SqlEditor.tsx";
 @source "./components/SqlTabs.tsx";
 @source "./components/SqlSaved.tsx";
 @source "./components/SqlSaveDialog.tsx";
 @source "./components/InsightsPage.tsx";
-/* the ML Dashboard: the 6 ML result cards (18-Nov, moved out of InsightsPage.tsx) */
+/* the ML Dashboard: the 5 ML result cards (18-Nov, moved out of InsightsPage.tsx) */
 @source "./components/MlDashboard.tsx";
 @source "./charts/InsightsChart.tsx";
 

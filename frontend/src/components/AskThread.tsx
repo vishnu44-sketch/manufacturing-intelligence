@@ -5,10 +5,12 @@
 // - QuestionBubble / Bubble / QuestionTime: a question on the right (the copy button, the pencil to edit it);
 // - PendingQuestion: the question being asked with "Thinking…", the live steps or the growing answer;
 // - QuestionBox: the rounded (pill) question box with the round send button inside (Enter sends, Shift+Enter a new line);
-// - useModelChoice / ModelPicker (18-Nov, administrators only): the small "which AI model answers" pill in the box.
+// - useModelChoice / ModelPicker (18-Nov, administrators only): the small "which AI model answers" pill in the box;
+// - useFollow / JumpButton / AutoScrollSwitch (23-Nov): the thread follows the answer while it is written (like
+//   ChatGPT), stops when the user scrolls up, "Jump to latest" brings it back; the "Auto-scroll" switch in the box.
 // The finished answer is AnswerCard (AnswerCard.tsx). Colours are Tailwind token classes only (light and dark theme).
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, ChevronDown, Copy, Cpu, Pencil } from 'lucide-react'
+import { type KeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowDownToLine, ArrowUp, Check, ChevronDown, Copy, Cpu, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { copyText } from '../lib/clipboard'
@@ -19,6 +21,7 @@ import { Button } from './ui/button'
 import { Card as Box } from './ui/card'
 import { Dots } from './ui/dots'
 import { Spinner } from './ui/spinner'
+import { Switch } from './ui/switch'
 import { Textarea } from './ui/textarea'
 
 /** The card of "Thinking…" and of the streamed steps. */
@@ -109,7 +112,8 @@ function LiveAnswer({ text }: { text: string }) {
 export type Live = { steps: string[]; text: string; model?: SlowModel }
 
 export function scrollTo(el: HTMLElement | null, block: ScrollLogicalPosition) {
-  el?.scrollIntoView?.({ block, behavior: 'smooth' }) // (jsdom has no scrollIntoView)
+  // (jsdom has no scrollIntoView); at once when the user asked for less motion
+  el?.scrollIntoView?.({ block, behavior: reducedMotion() ? 'auto' : 'smooth' })
 }
 
 /** The grow-with-the-text height of a question box (up to `most` px; past it the box scrolls). */
@@ -367,6 +371,255 @@ function ModelPicker({ choice, big }: { choice: ModelChoice; big: boolean }) {
   )
 }
 
+// ------------------------------------------------------------------------ following the answer (auto-scroll)
+// 23-Nov, like ChatGPT: when a question is sent the thread scrolls to it, and while the answer is written (the live
+// steps, the growing text, then the finished card whose rows and chart come a moment later) the view follows the
+// bottom. Scrolling up more than NEAR_BOTTOM px stops it (never against the user) and the round "Jump to latest"
+// button shows; it - or scrolling back down by hand - turns following on again. The "Auto-scroll" switch in the
+// question box turns following off (the button still shows when something new comes below); kept in this browser.
+
+/** Where the "Auto-scroll" choice is kept in this browser: "off" (nothing kept = on). */
+const FOLLOW_KEY = 'askAutoScroll'
+/** At most this far (px) from the bottom counts as "at the bottom". */
+const NEAR_BOTTOM = 80
+/** After the answer came, its card still grows (the rows load, the chart draws): it is followed this long (ms) ... */
+const SETTLE_MS = 6000
+/** ... and at least this long after each time it grew. */
+const GROW_MS = 2500
+
+/** The kept "Auto-scroll" choice (on unless turned off; on when this browser has no storage). */
+export function readAutoScroll(): boolean {
+  try {
+    return window.localStorage.getItem(FOLLOW_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+function keepAutoScroll(on: boolean) {
+  try {
+    if (on) window.localStorage.removeItem(FOLLOW_KEY)
+    else window.localStorage.setItem(FOLLOW_KEY, 'off')
+  } catch {
+    // not kept - the choice still works until the page is left
+  }
+}
+
+/** What scrolls the thread: its nearest parent with a scroll bar of its own (the Assistant's conversation on a
+ *  computer), or null for the page itself (the Assistant on a phone, ML Insights). Asked again each time: the
+ *  layout changes with the window's width. */
+export function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let up = el?.parentElement ?? null; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
+    if (/(auto|scroll|overlay)/.test(window.getComputedStyle(up).overflowY)) return up
+  }
+  return null
+}
+
+type Place = { top: number; height: number; view: number }
+
+function placeOf(box: HTMLElement | null): Place {
+  if (box) return { top: box.scrollTop, height: box.scrollHeight, view: box.clientHeight }
+  const page = document.scrollingElement ?? document.documentElement
+  return { top: window.scrollY || page.scrollTop, height: page.scrollHeight, view: window.innerHeight }
+}
+
+const below = (place: Place) => place.height - place.top - place.view
+
+/** The user asked for less motion (the system setting): scroll at once, not smoothly. */
+export function reducedMotion(): boolean {
+  try {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  } catch {
+    return false
+  }
+}
+
+function scrollToEnd(box: HTMLElement | null) {
+  const place = placeOf(box)
+  const top = Math.max(0, place.height - place.view)
+  const behavior: ScrollBehavior = reducedMotion() ? 'auto' : 'smooth'
+  if (!box) window.scrollTo({ top, behavior })
+  else if (typeof box.scrollTo === 'function') box.scrollTo({ top, behavior })
+  else box.scrollTop = top
+}
+
+/** What a page gets from useFollow: `threadRef` goes on the thread (.thread); `showJump` / `jump` for the
+ *  JumpButton; `autoScroll` / `setAutoScroll` for the switch (QuestionBox); `inSession()` is true while an answer
+ *  is written and a few seconds after it came - the page's own "show the newest answer" scroll waits then. */
+export type Follow = {
+  threadRef: (el: HTMLElement | null) => void
+  autoScroll: boolean
+  setAutoScroll: (on: boolean) => void
+  showJump: boolean
+  jump: () => void
+  inSession: () => boolean
+}
+
+/** Following the answer while it is written. `busy`: a question is being asked; `signal`: changes whenever the
+ *  thread's content changes (a step, a piece of the text, the finished card - a ResizeObserver also sees what
+ *  grows later, e.g. a chart); `chatKey`: the open chat - opening another one ends the following. */
+export function useFollow(busy: boolean, signal: unknown, chatKey: unknown = null): Follow {
+  const [autoScroll, setAuto] = useState(readAutoScroll)
+  const [thread, setThread] = useState<HTMLElement | null>(null)
+  const [atBottom, setAtBottom] = useState(true)
+  const [following, setFollowingNow] = useState(true)
+  const [hasNew, setHasNew] = useState(false) // something came below while the view did not follow
+  // the same for the event handlers (they cannot wait for a render): `until` = followed till then after the answer
+  const now = useRef({ el: null as HTMLElement | null, auto: autoScroll, following: true, busy: false,
+                       until: 0, lastTop: 0, frame: 0 })
+
+  const threadRef = useCallback((el: HTMLElement | null) => { now.current.el = el; setThread(el) }, [])
+  const box = useCallback(() => scrollParent(now.current.el), [])
+  const setFollowing = useCallback((on: boolean) => { now.current.following = on; setFollowingNow(on) }, [])
+  const inSession = useCallback(() => now.current.busy || Date.now() < now.current.until, [])
+
+  /** To the bottom, once per frame however many pieces came in it. */
+  const stick = useCallback(() => {
+    const st = now.current
+    if (st.frame) return
+    const go = () => { st.frame = 0; scrollToEnd(box()) }
+    if (typeof window.requestAnimationFrame === 'function') st.frame = window.requestAnimationFrame(go)
+    else go()
+  }, [box])
+
+  /** The thread's content changed: follow it, or say that something new is below. */
+  const grew = useCallback(() => {
+    const st = now.current
+    if (!st.el || !inSession()) return
+    if (!st.busy) st.until = Math.max(st.until, Date.now() + GROW_MS)
+    if (st.auto && st.following) {
+      stick()
+      return
+    }
+    const near = below(placeOf(box())) <= NEAR_BOTTOM
+    setAtBottom(near)
+    if (!near) setHasNew(true)
+  }, [box, inSession, stick])
+
+  // a question sent: it comes into view (also with the switch off - the user's own action) and following starts
+  useEffect(() => {
+    const st = now.current
+    const was = st.busy
+    st.busy = busy
+    if (busy && !was) {
+      st.until = 0
+      setFollowing(true)
+      setHasNew(false)
+      setAtBottom(true)
+      stick()
+    } else if (!busy && was) {
+      st.until = Date.now() + SETTLE_MS
+    }
+  }, [busy, setFollowing, stick])
+
+  useEffect(() => { grew() }, [signal, grew])
+
+  // what grows after a render (the chart drawn, the rows loaded, the window made narrower)
+  useEffect(() => {
+    if (!thread || typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(() => grew())
+    watch.observe(thread)
+    return () => watch.disconnect()
+  }, [thread, grew])
+
+  // the user's scrolling: up and away from the bottom stops following; back at the bottom it goes on again.
+  // (Scrolling down never stops it - the smooth scroll to the bottom goes down too.)
+  useEffect(() => {
+    const onScroll = (event: Event) => {
+      const st = now.current
+      if (!st.el) return
+      const scroller = box()
+      const target = event.target
+      if (scroller ? target !== scroller
+        : target !== document && target !== document.documentElement && target !== window) return
+      const place = placeOf(scroller)
+      const near = below(place) <= NEAR_BOTTOM
+      const up = place.top < st.lastTop - 1
+      st.lastTop = place.top
+      setAtBottom(near)
+      if (near) {
+        setFollowing(true)
+        setHasNew(false)
+      } else if (up) {
+        setFollowing(false)
+      }
+    }
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => window.removeEventListener('scroll', onScroll, { capture: true })
+  }, [box, setFollowing])
+
+  // another chat opened (not the one an answer just made): no following into it, no old "Jump" button
+  const lastKey = useRef(chatKey)
+  useEffect(() => {
+    const before = lastKey.current
+    lastKey.current = chatKey
+    if (before === chatKey || before === null || before === undefined || now.current.busy) return
+    now.current.until = 0
+    setHasNew(false)
+  }, [chatKey])
+
+  useEffect(() => () => {
+    const st = now.current
+    if (st.frame && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(st.frame)
+    st.frame = 0
+  }, [])
+
+  const setAutoScroll = useCallback((on: boolean) => {
+    now.current.auto = on
+    setAuto(on)
+    keepAutoScroll(on)
+    if (on) { // turned on: following goes on if the view is at the bottom now
+      const near = below(placeOf(box())) <= NEAR_BOTTOM
+      setFollowing(near)
+      setAtBottom(near)
+    }
+  }, [box, setFollowing])
+
+  const jump = useCallback(() => {
+    setFollowing(true)
+    setHasNew(false)
+    setAtBottom(true)
+    scrollToEnd(box())
+  }, [box, setFollowing])
+
+  // the button: away from the bottom and not following - while the answer is written, or something new came below;
+  // with the switch off only when something new came below
+  const showJump = !atBottom && (autoScroll ? !following && (busy || hasNew) : hasNew)
+  return { threadRef, autoScroll, setAutoScroll, showJump, jump, inSession }
+}
+
+/** The round "Jump to latest" button (a down arrow); the page places it (absolute / sticky) over the thread's
+ *  bottom, never over the question box. */
+export function JumpButton({ follow, className }: { follow: Follow; className?: string }) {
+  if (!follow.showJump) return null
+  return (
+    <Button type="button" variant="outline" size="icon" onClick={follow.jump} aria-label="Jump to latest" title="Jump to latest"
+            data-jump-latest=""
+            className={cn('z-10 rounded-full shadow-lg shadow-shadow/15 hover:bg-secondary',
+              'motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90', className)}>
+      <ArrowDown aria-hidden="true" className="size-4" />
+    </Button>
+  )
+}
+
+/** The small "Auto-scroll" switch in the question box (just left of the model pill): on = the thread follows the
+ *  answer while it is written. A real switch (role="switch": Space / Enter, read out with its name); on a phone
+ *  only the switch with a small icon shows. */
+export function AutoScrollSwitch({ on, onChange, big = false }: { on: boolean; onChange: (on: boolean) => void; big?: boolean }) {
+  return (
+    <label data-auto-scroll=""
+           title={on ? 'Auto-scroll on: the chat follows the answer while it is written'
+             : 'Auto-scroll off: the chat stays where you are while the answer is written'}
+           className={cn('inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2 text-xs font-medium',
+             'text-muted-foreground transition-colors hover:text-foreground', big ? 'h-10' : 'h-9')}>
+      <span aria-hidden="true" className="max-[700px]:hidden">Auto-scroll</span>
+      <ArrowDownToLine aria-hidden="true" className="hidden size-3.5 max-[700px]:block" />
+      <Switch checked={on} onCheckedChange={onChange} aria-label="Auto-scroll"
+              className="h-4 w-7 [&>span]:size-3 data-[state=checked]:[&>span]:translate-x-3" />
+    </label>
+  )
+}
+
 // ------------------------------------------------------------------------------------------- asking
 
 /** Asking with the streamed answer. `mode` "ml" asks as an ML Insights chat (it matters for a new chat only:
@@ -434,12 +687,13 @@ export function useAsk(mode?: AskMode, staff = false) {
  *  button are lined up at the bottom: centred on one row, the button stays at the bottom when the box grows.
  *  Focus: a soft glow in the brand colour around the pill. `big` (the Assistant's start screen): the same
  *  pill a little bigger. `choice` (from useAsk): for an administrator the small model pill sits just left of
- *  the send button; nothing for everyone else. */
+ *  the send button; nothing for everyone else. `follow` (from useFollow, 23-Nov): the small "Auto-scroll"
+ *  switch, just left of the model pill (or of the send button). */
 export function QuestionBox({ boxRef, value, onChange, onSend, pending, big = false, maxLength, error = '',
-  formId = 'composer', boxId = 'q', label = 'Your question', placeholder, choice }:
+  formId = 'composer', boxId = 'q', label = 'Your question', placeholder, choice, follow }:
   { boxRef: RefObject<HTMLTextAreaElement | null>; value: string; onChange: (text: string) => void; onSend: () => void
     pending: boolean; big?: boolean; maxLength: number; error?: string; formId?: string; boxId?: string; label?: string
-    placeholder: string; choice?: ModelChoice }) {
+    placeholder: string; choice?: ModelChoice; follow?: Follow }) {
   const filled = value.trim() !== ''
   // the box grows with the text: big up to 220 px, small up to 6 rows
   useEffect(() => { grow(boxRef.current, 0, big ? 220 : SMALL_BOX_MOST) }, [value, big, boxRef])
@@ -468,6 +722,7 @@ export function QuestionBox({ boxRef, value, onChange, onSend, pending, big = fa
                     big ? 'max-h-[220px]! min-h-10! py-2! text-[15px]!' : 'max-h-[156px]! min-h-9! py-1.5!')}
                   value={value} readOnly={pending} onChange={(e) => onChange(e.target.value)}
                   onKeyDown={onKey} placeholder={placeholder} />
+        {follow && <AutoScrollSwitch on={follow.autoScroll} onChange={follow.setAutoScroll} big={big} />}
         {choice?.models && <ModelPicker choice={choice} big={big} />}
         <Button type="submit" size="icon" aria-label="Ask" title="Ask (Enter)" disabled={pending || !filled}
                 className={cn('shrink-0 rounded-full', big ? 'size-10' : 'size-9',
