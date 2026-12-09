@@ -372,3 +372,45 @@ def forecast_categories():
         month["not_classified"] = round(month["not_classified"], 2)
     reply["months"] = list(months.values())
     return reply
+
+
+# 10-Dec: the hover lines of an actual-sales chart in the Assistant (/api/insights?sales_categories=1): per sales
+# month (21st to 20th, dim_calendar.sales_month) the top product categories of net sales (SUM(net_taxable_value):
+# credit notes already negative) and the 'Not classified' amount (service lines and products without a category).
+# One small grouped query (about 31 months x 8 groups), read-only, no AI call; never a day after today.
+SALES_CATEGORIES_SQL = (
+    "SELECT c.sales_month, MIN(c.sales_period_start) AS period_start, "
+    "COALESCE(p.product_category, 'Not classified') AS category, SUM(il.net_taxable_value) AS net_sales_inr "
+    "FROM fact_invoice_lines il JOIN dim_calendar c ON c.date_id = il.invoice_date_id "
+    "JOIN dim_products p ON p.product_id = il.product_id "
+    "WHERE c.full_date <= CURDATE() "
+    "GROUP BY c.sales_month, category ORDER BY period_start, net_sales_inr DESC")
+SALES_CATEGORIES_FAILED = "The sales by category can't be read right now."
+
+
+def sales_categories():
+    """{"months": [{"sales_month": "Oct 2026", "top": [{"category", "net_sales_inr"}, ...up to 3 real categories],
+    "not_classified": INR, "total_inr": INR of the month}], "error": None} - months in order; error = a text when
+    MySQL cannot be read now (never a 500)."""
+    reply = {"months": [], "error": None}
+    try:
+        rows = _rows(SALES_CATEGORIES_SQL)
+    except (warehouse.WarehouseUnavailable, warehouse.QueryError) as exc:
+        log.warning("Insights: the sales by category could not be read: %s", exc)
+        reply["error"] = SALES_CATEGORIES_FAILED
+        return reply
+    months = {}
+    for row in rows:  # in month order, biggest category first
+        month = months.setdefault(row["sales_month"], {"sales_month": row["sales_month"], "top": [],
+                                                       "not_classified": 0.0, "total_inr": 0.0})
+        amount = float(row["net_sales_inr"] or 0)
+        month["total_inr"] += amount
+        if row["category"] == NOT_CLASSIFIED:
+            month["not_classified"] += amount
+        elif len(month["top"]) < TOP_CATEGORIES:
+            month["top"].append({"category": row["category"], "net_sales_inr": round(amount, 2)})
+    for month in months.values():
+        month["total_inr"] = round(month["total_inr"], 2)
+        month["not_classified"] = round(month["not_classified"], 2)
+    reply["months"] = list(months.values())
+    return reply

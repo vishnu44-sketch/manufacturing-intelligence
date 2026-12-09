@@ -264,11 +264,23 @@ function tipHtml(label: string, rows: TipRow[], extra = ''): string {
 /** 09-Dec: the tooltip lines of one forecast month in the Assistant: its top product categories and the
  *  'Not classified' amount (forecast INR, short), and the hint that a click splits the month. */
 export function forecastTip(top: { category: string; forecast_inr: number }[], notClassified: number): string {
+  return categoryTip('Top categories (forecast)', top.map((c) => ({ category: c.category, amount: c.forecast_inr })),
+    notClassified)
+}
+
+/** 10-Dec: the same lines for a month of actual net sales, each with its share of the month ('GCI 12% · INR 6.4 Cr'). */
+export function salesTip(top: { category: string; net_sales_inr: number }[], notClassified: number, total: number): string {
+  return categoryTip('Top categories (net sales)', top.map((c) => ({ category: c.category, amount: c.net_sales_inr })),
+    notClassified, total)
+}
+
+function categoryTip(title: string, top: { category: string; amount: number }[], notClassified: number, total = 0): string {
   if (!top.length && !notClassified) return ''
+  const share = (value: number) => (total > 0 ? `${Math.round((value / total) * 100)}% · ` : '')
   const row = (name: string, value: number) =>
-    `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(name)}</span><b>${escapeHtml(shortValue(value))}</b></div>`
-  return '<div class="chart-tip-label" style="margin-top:6px">Top categories (forecast)</div>'
-    + top.map((c) => row(c.category, c.forecast_inr)).join('')
+    `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(name)}</span><b>${escapeHtml(share(value) + shortValue(value))}</b></div>`
+  return `<div class="chart-tip-label" style="margin-top:6px">${escapeHtml(title)}</div>`
+    + top.map((c) => row(c.category, c.amount)).join('')
     + (notClassified ? row('Not classified', notClassified) : '')
     + '<div style="margin-top:4px;opacity:.7">Click the point to split this month by category</div>'
 }

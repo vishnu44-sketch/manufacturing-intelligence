@@ -5,7 +5,8 @@
 - mysql_engine the ADMIN login of .env (MYSQL_HOST / PORT / USER / PASSWORD) - the same settings as
                loader/load_gold.py. It is a copy of the loader's 8 lines, not an import, because the Docker
                image holds ml/ but not loader/ (the loader folder is only mounted into the loader service).
-- check_target the safety rule of every write: only tables named ml_* and only inside ss_gold.
+- check_target the safety rule of every write: only tables named ml_* (09-Dec: or sim_*, the SIMULATED machine data
+               of ml/maintenance.py) and only inside ss_gold.
 - write_results DROP + CREATE + INSERT of the result tables, then one line per scenario in ml_run_log
                (ml_run_log keeps the history of the runs: it is created once and never dropped; a column added
                to it later is added to the existing table by add_missing_columns).
@@ -31,20 +32,22 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "ml_inputdata"   # the ML in
 load_dotenv(REPO_DIR / ".env")
 
 GOLD_DB = "ss_gold"                     # the ONLY database the ML step writes to
-ML_TABLE_NAME = re.compile(r"ml_[a-z0-9_]+")   # the ONLY tables it writes (created, dropped, filled)
+# the ONLY tables it writes (created, dropped, filled); 09-Dec: also sim_* = the simulated machine data of
+# ml/maintenance.py (machines, runs, readings, events - demo data, the prefix says so)
+ML_TABLE_NAME = re.compile(r"(?:ml|sim)_[a-z0-9_]+")
 
 
 class WriteRefused(Exception):
-    """A write to a table that is not ml_* or to a database that is not ss_gold was stopped."""
+    """A write to a table that is not ml_* / sim_* or to a database that is not ss_gold was stopped."""
 
 
 def check_target(database, table_name):
     """Raise WriteRefused unless the write goes to ss_gold and to a table named ml_<lower-case letters,
-    digits, _>. Every create, drop and insert of the ML step passes here first."""
+    digits, _> (or sim_<...>, 09-Dec). Every create, drop and insert of the ML step passes here first."""
     if database != GOLD_DB:
         raise WriteRefused(f"The ML step writes only into the database '{GOLD_DB}', not '{database}'.")
     if not isinstance(table_name, str) or not ML_TABLE_NAME.fullmatch(table_name):
-        raise WriteRefused(f"The ML step writes only ml_* tables, not '{table_name}'.")
+        raise WriteRefused(f"The ML step writes only ml_* and sim_* tables, not '{table_name}'.")
 
 
 class MlTable:
@@ -81,7 +84,7 @@ RUN_LOG = MlTable("ml_run_log", (
     "The latest run = MAX(run_id). data_to = the newest invoice date the models saw (they work 'as of the "
     "newest data', not as of today). The ml_* result tables always hold the LATEST run only."), [
     ("run_id", "INT NOT NULL", "Run number: 1 = the first run of ml/run_ml.py, +1 on every run. The latest run = MAX(run_id)."),
-    ("scenario", "VARCHAR(30) NOT NULL", "Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'cross_sell' or 'reorder_plan' (before 25-Nov: 'product_pairs', 'stock_runout')."),
+    ("scenario", "VARCHAR(30) NOT NULL", "Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'cross_sell', 'reorder_plan' or 'maintenance' (09-Dec, simulated machine data) (before 25-Nov: 'product_pairs', 'stock_runout')."),
     ("result_table", "VARCHAR(64)", "The ml_* table this scenario wrote, e.g. 'ml_sales_forecast'."),
     ("rows_written", "INT", "Rows the scenario wrote into its result table in this run."),
     ("metric_name", "VARCHAR(60)", "Name of the scenario's key number, e.g. 'backtest MAPE % (last 6 months)' for the forecast."),

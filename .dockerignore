@@ -22,3 +22,5 @@ ml_inputdata/*.csv
 frontend/node_modules
 portal/static/portal/app
 staticfiles
+# 09-Dec: the laptop's app data folder (Cost Estimator: STEP files, the model file)
+data

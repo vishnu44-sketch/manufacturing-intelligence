@@ -11,6 +11,9 @@
 //   /insights[?chat=<id>]  09-Dec: the old ML Insights page (its chat is now the Assistant's): goes on to the
 //                          Assistant - ?chat=<id> to that chat (/c/<id>), ?new=1 to /new, else /ask
 //   /ml-dashboard          the ML Dashboard: the 5 ML result cards (every user)
+//   /maintenance[?machine=MC01|?product=FG01484|?run=R0001]  09-Dec: Machine Health (Predictive Maintenance, every user):
+//                          the machines and products, a machine's / product's runs, or one run
+//   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
 //   /system                the System page: the connections, the main tables and how it works (staff)
 // The old Django addresses (/ask/, /ask/new/, /ask/c/<id>/, /ask/<id>/, /app/...) still open the same screens.
@@ -35,6 +38,8 @@ export type Route =
   // 09-Dec: an old ML Insights address - only goes on to the Assistant (oldInsightsPath)
   | { kind: 'insights'; chat: number | null; fresh: boolean }
   | { kind: 'mldashboard' }
+  | { kind: 'maintenance'; machine: string; product: string; run: string } // 09-Dec: Machine Health
+  | { kind: 'cost' } // 09-Dec: the Cost Estimator
   | { kind: 'audit'; page: number; user: string; action: string; from: string; to: string; q: string }
   | { kind: 'system' }
   | { kind: 'login' }
@@ -66,6 +71,11 @@ export function parseRoute(pathname: string, search = ''): Route {
     return { kind: 'insights', chat, fresh: chat === null && params.get('new') === '1' }
   }
   if (rest === '/ml-dashboard') return { kind: 'mldashboard' }
+  if (rest === '/maintenance') {
+    const pick = (name: string) => (params.get(name) ?? '').trim()
+    return { kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run') }
+  }
+  if (rest === '/cost') return { kind: 'cost' }
   if (rest === '/audit') {
     return {
       kind: 'audit', page: Math.max(1, Number(params.get('page')) || 1), user: params.get('user') ?? '',

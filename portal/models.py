@@ -1,4 +1,7 @@
+import os
+
 from django.conf import settings
+from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -122,6 +125,9 @@ class Question(models.Model):
     # (+ "series"; agent.chart_columns_line). The Ask page uses them when the rows have those columns, else picks the
     # columns itself; empty = none named, or saved before 19-Nov
     chart_columns = models.JSONField(null=True, blank=True)
+    # 10-Dec: the 3 follow-up questions the AI suggested under this answer (portal/suggestions.py) - asked once,
+    # kept, so a chat opened again shows the same ones; [] = none asked for yet, or the AI could not write them
+    followups = models.JSONField(default=list, blank=True)
     # 18-Nov: why another AI model than the chain's first answered ("chosen by you", "Groq's daily limit was reached",
     # the backup model's plain note) - saved so a reopened card says the same; '' = the first model answered, or the
     # question was saved before this field (the card then says it from the model name: api._model_fields)
@@ -256,3 +262,160 @@ class AuditLog(models.Model):
 
     def delete(self, *args, **kwargs):
         raise PermissionError("An audit log line cannot be deleted.")
+
+
+# ---------- 09-Dec: CAD Cost Estimation (the Cost Estimator page; the rule and the model are in portal/cost*.py) ----------
+
+class CadFileStorage(FileSystemStorage):
+    """09-Dec: the stored STEP files, in the app's data folder (cost.app_data_dir()/cad_files) - read every time,
+    so a test (or the Docker volume /app/data) decides where they go. Never served as a static or media URL."""
+
+    @property
+    def base_location(self):
+        from .cost import app_data_dir
+        return str(app_data_dir() / "cad_files")
+
+    @property
+    def location(self):
+        return os.path.abspath(self.base_location)
+
+
+def cad_file_storage():
+    return CadFileStorage()
+
+
+class CostRoute(models.Model):
+    """09-Dec: one manufacturing route (ordered operations) for a part family. simulated = demo values, not a
+    route engineering confirmed."""
+    name = models.CharField(max_length=120, unique=True)
+    part_family = models.CharField(max_length=60, blank=True)
+    simulated = models.BooleanField(default=True)
+    source = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class CostOperation(models.Model):
+    """09-Dec: one step of a route: setup minutes per batch, run minutes per part and the hourly rate (INR)."""
+    route = models.ForeignKey(CostRoute, on_delete=models.CASCADE, related_name="operations")
+    seq = models.PositiveIntegerField()
+    operation = models.CharField(max_length=80)          # e.g. 'CNC turning'
+    work_centre = models.CharField(max_length=80, blank=True)
+    setup_min_per_batch = models.FloatField()
+    run_min_per_part = models.FloatField()
+    hourly_rate_inr = models.FloatField()
+    source = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["route", "seq"]
+        constraints = [models.UniqueConstraint(fields=["route", "seq"], name="cost_operation_seq_per_route")]
+
+    def __str__(self):
+        return f"{self.route.name} {self.seq} {self.operation}"
+
+
+class MaterialRate(models.Model):
+    """09-Dec: a material grade's density and INR/kg on a rate date (the newest date is the one used)."""
+    grade = models.CharField(max_length=30)              # FC200, ADC12, SUS304 ...
+    description = models.CharField(max_length=100, blank=True)
+    density_g_cm3 = models.FloatField()
+    inr_per_kg = models.FloatField()
+    rate_date = models.DateField()
+    source = models.CharField(max_length=200, blank=True)
+    simulated = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["grade", "-rate_date"]
+        constraints = [models.UniqueConstraint(fields=["grade", "rate_date"], name="material_rate_per_date")]
+
+    def __str__(self):
+        return f"{self.grade} {self.inr_per_kg} INR/kg ({self.rate_date})"
+
+
+class CadPart(models.Model):
+    """09-Dec: an item (dim_products.product_code) with its drawing revision, STEP file, geometry and raw stock.
+    Units: mm, mm2, mm3, kg. simulated = a POC solid / demo values, not engineering's drawing."""
+    product_code = models.CharField(max_length=30)
+    description = models.CharField(max_length=200, blank=True)
+    drawing_no = models.CharField(max_length=60, blank=True)
+    revision = models.CharField(max_length=20, blank=True)
+    material_grade = models.CharField(max_length=30, blank=True)
+    route = models.ForeignKey(CostRoute, on_delete=models.SET_NULL, null=True, blank=True, related_name="parts")
+    step_file = models.FileField(upload_to="steps/", storage=cad_file_storage, blank=True, max_length=200)
+    volume_mm3 = models.FloatField(null=True, blank=True)
+    surface_area_mm2 = models.FloatField(null=True, blank=True)
+    length_mm = models.FloatField(null=True, blank=True)
+    width_mm = models.FloatField(null=True, blank=True)
+    height_mm = models.FloatField(null=True, blank=True)
+    finished_weight_kg = models.FloatField(null=True, blank=True)
+    stock_form = models.CharField(max_length=100, blank=True)   # e.g. 'Casting', 'Round bar 35 mm'
+    stock_weight_kg = models.FloatField(null=True, blank=True)  # raw stock issued per part
+    engineering_confirmed = models.BooleanField(default=False)
+    simulated = models.BooleanField(default=True)
+    source = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["product_code", "revision"]
+        constraints = [models.UniqueConstraint(fields=["product_code", "drawing_no", "revision"],
+                                               name="cad_part_per_drawing_revision")]
+
+    def __str__(self):
+        return f"{self.product_code} {self.drawing_no} rev {self.revision}"
+
+
+class CostEstimate(models.Model):
+    """09-Dec: one estimate a person made on the Cost Estimator page (the history): what went in, what came out."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                             related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+    part = models.ForeignKey(CadPart, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    product_code = models.CharField(max_length=30, blank=True)
+    material_grade = models.CharField(max_length=30, blank=True)
+    batch_qty = models.PositiveIntegerField(default=1)
+    total_per_part = models.FloatField(null=True, blank=True)
+    batch_total = models.FloatField(null=True, blank=True)
+    inputs = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    simulated = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+
+class CostModelRun(models.Model):
+    """09-Dec: one training of the machining-cost model (train_cost_model): its metrics and the model file."""
+    trained_at = models.DateTimeField(default=timezone.now)
+    cases = models.PositiveIntegerField(default=0)
+    designs = models.PositiveIntegerField(default=0)
+    test_designs = models.PositiveIntegerField(default=0)
+    mae_inr_per_part = models.FloatField(null=True, blank=True)
+    model_file = models.CharField(max_length=300, blank=True)
+    metrics = models.JSONField(default=dict, blank=True)
+    note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-trained_at", "-pk"]
+
+
+class DailySuggestions(models.Model):
+    """10-Dec: the day's questions the AI wrote for the start screens (portal/suggestions.py): the Assistant's starter
+    cards, its ML questions, the ML Dashboard's "Ask about this" and the Home page's examples - one row per day, made
+    once (in the background) from that day's facts; a page shows the newest row at once."""
+    day = models.DateField(unique=True)
+    questions = models.JSONField(default=dict)   # {"sales": "...", "forecast": "...", "examples": ["...", ...]}
+    model = models.CharField(max_length=100, blank=True, default="")
+    tokens = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-day"]
+
+    def __str__(self):
+        return f"Suggestions {self.day}"

@@ -262,6 +262,8 @@ describe('App', () => {
     expect(parseRoute('/history/')).toEqual({ kind: 'history', page: 1 })
     expect(parseRoute('/nothing')).toEqual({ kind: 'notfound' })
     expect(parseRoute('/system')).toEqual({ kind: 'system' })
+    expect(parseRoute('/cost')).toEqual({ kind: 'cost' }) // 09-Dec: the Cost Estimator
+    expect(parseRoute('/cost/')).toEqual({ kind: 'cost' })
   })
 })
 

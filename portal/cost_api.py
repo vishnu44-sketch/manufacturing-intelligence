@@ -1,0 +1,308 @@
+"""09-Dec: the Cost Estimator page's JSON API (/api/cost/...), in the style of api.py (api_view: a sign-in, JSON
+errors, a CSRF token on every POST). Every signed-in user may estimate; the records (parts, rates, routes) are
+read-only here. The costing rule and the STEP reader client are in cost.py, the model in cost_model.py.
+
+GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock) and what each still misses
+GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
+POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved
+POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running
+GET  /api/cost/history    the user's own estimates, newest first (50)
+"""
+import math
+
+from django.http import JsonResponse
+from django.utils import timezone
+
+from . import cost
+from .api import _body, _error, api_view
+from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
+
+HISTORY_SIZE = 50
+STEP_WARNING_TOLERANCE = 0.02   # 2 %: the uploaded solid vs the part's stored volume
+
+
+def _num(value):
+    return None if value is None else round(float(value), 4)
+
+
+def _material(rate):
+    return {"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg,
+            "rate_date": rate.rate_date.isoformat(), "source": rate.source, "simulated": rate.simulated,
+            "description": rate.description}
+
+
+def _current_rates():
+    """{grade: the MaterialRate with the newest rate date}."""
+    rates = {}
+    for rate in MaterialRate.objects.order_by("grade", "-rate_date"):
+        rates.setdefault(rate.grade.upper(), rate)
+    return rates
+
+
+def _operation(op):
+    return {"seq": op.seq, "operation": op.operation, "work_centre": op.work_centre,
+            "setup_min_per_batch": op.setup_min_per_batch, "run_min_per_part": op.run_min_per_part,
+            "hourly_rate_inr": op.hourly_rate_inr}
+
+
+def _geometry(part):
+    return {key: _num(getattr(part, key)) for key in cost.GEOMETRY_KEYS}
+
+
+def _part_missing(part, rates):
+    missing = []
+    if not part.step_file:
+        missing.append("STEP file")
+    if not part.engineering_confirmed:
+        missing.append("engineering confirmation of the drawing / STEP link")
+    if not part.material_grade:
+        missing.append("material grade")
+    elif part.material_grade.upper() not in rates:
+        missing.append(f"material rate for {part.material_grade}")
+    if part.route_id is None:
+        missing.append("manufacturing route")
+    if not part.stock_weight_kg and not part.volume_mm3:
+        missing.append("geometry or raw stock weight")
+    return missing
+
+
+@api_view(["GET"])
+def parts(request):
+    rates = _current_rates()
+    return JsonResponse({"parts": [{
+        "part_id": part.pk, "product_code": part.product_code, "description": part.description,
+        "drawing_no": part.drawing_no, "revision": part.revision, "material_grade": part.material_grade,
+        "has_step": bool(part.step_file), "geometry": _geometry(part), "route_id": part.route_id,
+        "engineering_confirmed": part.engineering_confirmed, "simulated": part.simulated,
+        "stock_form": part.stock_form, "missing": _part_missing(part, rates),
+    } for part in CadPart.objects.all()]})
+
+
+def _model_summary():
+    run = CostModelRun.objects.first()
+    if not run or not cost.model_path().exists():
+        return None
+    return {"trained_at": timezone.localtime(run.trained_at).isoformat(), "cases": run.cases,
+            "test_designs": run.test_designs, "mae_inr_per_part": run.mae_inr_per_part, "note": run.note}
+
+
+@api_view(["GET"])
+def options(request):
+    routes = CostRoute.objects.prefetch_related("operations")
+    return JsonResponse({
+        "materials": [_material(rate) for rate in sorted(_current_rates().values(), key=lambda r: r.grade)],
+        "routes": [{"route_id": route.pk, "name": route.name, "part_family": route.part_family,
+                    "simulated": route.simulated, "operations": [_operation(op) for op in route.operations.all()]}
+                   for route in routes],
+        "model": _model_summary(),
+        "step_reader": cost.step_reader_up(),
+    })
+
+
+class BadInput(ValueError):
+    pass
+
+
+def _positive_number(value, name, allow_none=True):
+    """A number >= 0 from the posted JSON (None stays None); BadInput otherwise."""
+    if value is None or value == "":
+        if allow_none:
+            return None
+        raise BadInput(f"{name} is needed.")
+    if isinstance(value, bool):
+        raise BadInput(f"{name} must be a number.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise BadInput(f"{name} must be a number.") from None
+    if not math.isfinite(number) or number < 0:
+        raise BadInput(f"{name} must be a number of 0 or more.")
+    return number
+
+
+def _batch_qty(value):
+    if value is None or value == "":
+        raise BadInput("batch_qty is needed (a whole number of parts).")
+    if isinstance(value, bool):
+        raise BadInput("batch_qty must be a whole number.")
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.lstrip("-").isdigit():
+            raise BadInput("batch_qty must be a whole number.")
+        value = int(value)
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise BadInput("batch_qty must be a whole number.")
+        value = int(value)
+    if not isinstance(value, int):
+        raise BadInput("batch_qty must be a whole number.")
+    if value > 1_000_000:
+        raise BadInput("batch_qty must be at most 1,000,000.")
+    return value
+
+
+def _resolve(data):
+    """The posted body -> (part or None, product_code, geometry dict, grade, route or None, batch_qty).
+    BadInput for anything malformed (400)."""
+    part = None
+    part_id = data.get("part_id")
+    if part_id not in (None, ""):
+        if isinstance(part_id, bool) or not str(part_id).isdigit():
+            raise BadInput("part_id must be a whole number.")
+        part = CadPart.objects.filter(pk=int(part_id)).select_related("route").first()
+        if part is None:
+            raise BadInput("No such part.")
+    product_code = data.get("product_code")
+    if product_code is not None and not isinstance(product_code, str):
+        raise BadInput("product_code must be text.")
+    product_code = (product_code or "").strip()[:30]
+    if part is None and product_code:
+        part = CadPart.objects.filter(product_code__iexact=product_code).select_related("route") \
+            .order_by("-revision", "-pk").first()
+    if part is not None:
+        product_code = part.product_code
+
+    typed = data.get("geometry") or {}
+    if not isinstance(typed, dict):
+        raise BadInput("geometry must be an object.")
+    geometry = _geometry(part) if part else {key: None for key in cost.GEOMETRY_KEYS}
+    for key in cost.GEOMETRY_KEYS:
+        if typed.get(key) not in (None, ""):
+            geometry[key] = _positive_number(typed[key], key)
+    if data.get("stock_weight_kg") not in (None, ""):
+        geometry["stock_weight_kg"] = _positive_number(data["stock_weight_kg"], "stock_weight_kg")
+
+    grade = data.get("material_grade")
+    if grade is not None and not isinstance(grade, str):
+        raise BadInput("material_grade must be text.")
+    grade = (grade or "").strip() or (part.material_grade if part else "")
+
+    route = None
+    route_id = data.get("route_id")
+    if route_id not in (None, ""):
+        if isinstance(route_id, bool) or not str(route_id).isdigit():
+            raise BadInput("route_id must be a whole number.")
+        route = CostRoute.objects.filter(pk=int(route_id)).first()
+        if route is None:
+            raise BadInput("No such route.")
+    elif part is not None:
+        route = part.route
+    stock_typed = typed.get("stock_weight_kg") not in (None, "") or data.get("stock_weight_kg") not in (None, "")
+    return part, product_code, geometry, grade, route, _batch_qty(data.get("batch_qty")), stock_typed
+
+
+def _stock_for_other_material(part, rate, rates, geometry, stock_typed):
+    """09-Dec: a what-if with another material than the part's own: the part's raw stock weight is in kg of ITS grade,
+    so the same stock volume is weighed again with the new density (geometry changed in place). Returns the
+    assumption line, or '' when nothing was changed (a typed stock weight is always used as it is)."""
+    if not part or stock_typed or not rate or not geometry.get("stock_weight_kg"):
+        return ""
+    own = rates.get((part.material_grade or "").upper())
+    if own is None or own.grade.upper() == rate.grade.upper():
+        if own is None and (part.material_grade or "").upper() != rate.grade.upper():
+            geometry["stock_weight_kg"] = None   # no density of its own grade: fall back to volume x density
+            return f"The stock weight recorded for {part.material_grade} is not used for {rate.grade}."
+        return ""
+    weight = geometry["stock_weight_kg"] * rate.density_g_cm3 / own.density_g_cm3
+    geometry["stock_weight_kg"] = round(weight, 4)
+    return (f"Stock weight for {rate.grade}: the recorded {part.material_grade} stock "
+            f"({part.stock_weight_kg:g} kg) x density {rate.density_g_cm3:g} / {own.density_g_cm3:g} = {weight:.3f} kg.")
+
+
+@api_view(["POST"])
+def estimate(request):
+    data = _body(request)
+    if data is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        part, product_code, geometry, grade, route, batch_qty, stock_typed = _resolve(data)
+    except BadInput as exc:
+        return _error(400, str(exc))
+
+    rates = _current_rates()
+    rate = rates.get(grade.upper()) if grade else None
+    material = ({"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg}
+                if rate else None)
+    rescaled = _stock_for_other_material(part, rate, rates, geometry, stock_typed)
+    operations = [_operation(op) for op in route.operations.all()] if route else []
+    result = cost.estimate(material, operations, batch_qty, geometry.get("stock_weight_kg"), geometry.get("volume_mm3"),
+                           grade=grade)
+
+    simulated = bool((part and part.simulated) or (rate and rate.simulated) or (route and route.simulated))
+    inputs = {"part_id": part.pk if part else None, "product_code": product_code,
+              "description": part.description if part else "",
+              "drawing_no": part.drawing_no if part else "", "revision": part.revision if part else "",
+              "geometry": geometry, "material_grade": grade, "route_id": route.pk if route else None,
+              "route_name": route.name if route else "", "batch_qty": batch_qty,
+              "rate_date": rate.rate_date.isoformat() if rate else None}
+    model = None
+    if result["ok"]:
+        weight = result["material"]["weight_kg"]
+        model = cost.model_prediction(cost.model_features(geometry, weight, material, operations, batch_qty))
+        if rescaled:
+            result["assumptions"].append(rescaled)
+        if rate:
+            result["assumptions"].append(f"Material rate {rate.grade}: {rate.inr_per_kg:g} INR/kg dated "
+                                         f"{rate.rate_date:%d-%b-%Y} ({rate.source or 'no source given'}).")
+        if route:
+            result["assumptions"].append(f"Route: {route.name} ({route.source or 'no source given'}).")
+        if simulated:
+            result["assumptions"].append("Simulated demo values are used (marked simulated) - not approved company "
+                                         "rates, times or drawings.")
+    reply = {"ok": result["ok"], "missing": result["missing"],
+             "message": "" if result["ok"] else "No estimate yet - missing: " + "; ".join(result["missing"]) + ".",
+             "inputs": inputs, "material": result["material"], "operations": result["operations"],
+             "machining_per_part": result["machining_per_part"], "total_per_part": result["total_per_part"],
+             "batch_qty": batch_qty, "batch_total": result["batch_total"], "model": model,
+             "assumptions": result["assumptions"], "simulated": simulated}
+    if result["ok"]:
+        CostEstimate.objects.create(user=request.user, part=part, product_code=product_code, material_grade=grade,
+                                    batch_qty=batch_qty, total_per_part=result["total_per_part"],
+                                    batch_total=result["batch_total"], inputs=inputs, result=reply, simulated=simulated)
+    return JsonResponse(reply)
+
+
+@api_view(["POST"])
+def step(request):
+    upload = request.FILES.get("file")
+    if upload is None:
+        return _error(400, "Choose a STEP file (.step or .stp).")
+    head = upload.read(2048)
+    upload.seek(0)
+    try:
+        cost.check_step_upload(upload.name, upload.size, head)
+    except cost.StepRejected as exc:
+        return _error(400, str(exc))
+    try:
+        found = cost.read_step(upload.name, upload.read())
+    except cost.StepReaderDown as exc:
+        return _error(503, str(exc))
+    except cost.StepRejected as exc:
+        return _error(400, str(exc))
+
+    geometry = {key: _num(found.get(key)) for key in cost.GEOMETRY_KEYS}
+    warnings = list(found.get("warnings") or [])
+    if (found.get("solids") or 0) > 1:
+        warnings.append(f"The file holds {found['solids']} solids - their volumes are added together.")
+    product_code = (request.POST.get("product_code") or "").strip()
+    if product_code:
+        part = CadPart.objects.filter(product_code__iexact=product_code).order_by("-revision", "-pk").first()
+        if part is None:
+            warnings.append(f"No drawing revision is recorded for {product_code} - check the item code.")
+        elif part.volume_mm3 and geometry["volume_mm3"]:
+            diff = abs(geometry["volume_mm3"] - part.volume_mm3) / part.volume_mm3
+            if diff > STEP_WARNING_TOLERANCE:
+                warnings.append(f"The volume differs by {diff:.0%} from the recorded geometry of {part.product_code} "
+                                f"rev {part.revision} - check the drawing revision with engineering.")
+    warnings.append("The finished weight needs a material: it is worked out from volume x density in the estimate.")
+    return JsonResponse({"geometry": geometry, "solids": found.get("solids"), "warnings": warnings})
+
+
+@api_view(["GET"])
+def history(request):
+    rows = CostEstimate.objects.filter(user=request.user)[:HISTORY_SIZE]
+    return JsonResponse({"estimates": [{
+        "id": row.pk, "created_at": timezone.localtime(row.created_at).isoformat(), "product_code": row.product_code,
+        "material_grade": row.material_grade, "batch_qty": row.batch_qty, "total_per_part": row.total_per_part,
+        "batch_total": row.batch_total,
+    } for row in rows]})

@@ -699,7 +699,7 @@ def _months_ahead(question):
     return (count or 1) * {"m": 1, "q": 3, "y": 12}[found.group(2)[0].lower()]
 
 
-def _ranked_ahead(question):
+def _ranked_ahead(question, today=None):
     """(levels, level, the forecast months that answer it, the 'covers only' words) of a ranking of products
     ('PRODUCT') or customers ('CUSTOMER') ahead, (None, '', [], '') for any other question."""
     if agent.products_ranked_ahead(question):
@@ -712,6 +712,15 @@ def _ranked_ahead(question):
     months, asked = levels.get(level) or [], _months_ahead(question)
     if not months:
         return None, "", [], ""
+    # 09-Dec: the months ahead count from today's sales month (forecast_months_line)
+    found = asked_forecast_months(question, today or agent.today())
+    if found:
+        (year, month), count, _how = found
+        wanted = [month_name(*_shift(year, month, i)) for i in range(count)]
+        kept = [m for m in wanted if m in months]
+        if kept:
+            only = f" - it covers only these months, not the {count} asked" if len(kept) < count else ""
+            return levels, level, kept, only
     if asked and asked < len(months):
         return levels, level, months[:asked], ""
     only = f" - it covers only these months, not the {asked} asked" if asked and asked > len(months) else ""
@@ -722,7 +731,7 @@ def top_products_line(question, today, end_of_data):
     """24-Nov: "how many will our top products sell in the next 6 months" - a ranking ahead (products or customers):
     each one's ML forecast summed over the months asked, from its own level of ml_sales_forecast ('' = none).
     Products: units (SUM(forecast_units)) unless the question asks a value; customers: INR."""
-    levels, level, months, only = _ranked_ahead(question)
+    levels, level, months, only = _ranked_ahead(question, today)
     if levels is None:
         return ""
     thing = "product" if level == "PRODUCT" else "customer"
@@ -738,6 +747,73 @@ def top_products_line(question, today, end_of_data):
     return (f"- {top} ahead: ml_sales_forecast level = '{level}', each {thing}'s forecast summed over "
             f"{_span(months)} ({measure}), GROUP BY {key}, ORDER BY the summed forecast DESC{limit}; labelled ML "
             f"forecast, naming those months{only}.")
+
+
+# 09-Dec: the months of a forecast question count from TODAY's sales month, not from the first forecast month (the data
+# ends 31-Oct, so the forecast starts Nov 2026 - already over on 09-Dec). "current month to next 4 months sales" got
+# only Dec 2026 (the "this month so far" line and no forecast months); the user's rule: "next 6 months" = this sales
+# month and the 5 after it (Dec 2026 ...), "this month to the next 4" = 5 months, "next month" = the one after this.
+# The line names the exact months (sales_month IN (...)) and what the forecast does not cover.
+_CURRENT = r"(?:this|current|curr?e?n?t|crnt|present)"
+_COUNT = r"(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_THIS_TO_NEXT = re.compile(rf"\b{_CURRENT}\s+(?:sales\s+)?month\s*(?:to|till|until|through|thru|and|plus|\+|-|&)\s*"
+                           rf"(?:the\s+)?(?:next|coming|upcoming)\s+{_COUNT}\s+(?:sales\s+)?months?\b", re.I)
+_NEXT_MONTHS = re.compile(rf"\b(?:next|coming|upcoming)\s+(?:{_COUNT}\s+)?(?:sales\s+)?(months?|quarters?)\b", re.I)
+_THIS_ONLY = re.compile(rf"\b{_CURRENT}\s+(?:sales\s+)?month\b(?!s)", re.I)
+
+
+def asked_forecast_months(question, today):
+    """(first (year, month), how many, how it was asked) of the months a forecast question asks, counted from today's
+    sales month; None when it names none. "next 6 months" = this month + 5; "this month to the next 4" = this + 4;
+    "next quarter" = this month + 2; "next month" = the month after this one; "this month" = this one."""
+    text = question or ""
+    current = sales_month_of(today)
+    found = _THIS_TO_NEXT.search(text)
+    if found:
+        n = _number(found.group(1)) or 1
+        return current, n + 1, f"this sales month and the next {n}"
+    found = _NEXT_MONTHS.search(text)
+    if found:
+        number, unit = found.group(1), found.group(2)[0].lower()
+        if unit == "m" and not number:
+            return _shift(*current, 1), 1, "next month = the one after this sales month"
+        count = (_number(number) if number else 1) * (3 if unit == "q" else 1)
+        return current, count, f"the next {count} months, counted from this sales month"
+    if _THIS_ONLY.search(text):
+        return current, 1, "this sales month"
+    return None
+
+
+def forecast_months_line(question, today):
+    """09-Dec: the exact forecast months of a future question ('' = none or not a sales forecast question): from
+    today's sales month (asked_forecast_months), only the months ml_sales_forecast has, and what it does not cover."""
+    text = question or ""
+    if not agent.future_asked(text) or _MATERIALS.search(text) or _REORDER.search(text):
+        return ""
+    asked = asked_forecast_months(text, today)
+    if not asked:
+        return ""
+    (year, month), count, how = asked
+    have = (agent.kept_forecast_levels() or {}).get("TOTAL") or []
+    if not have:
+        return ""
+    wanted = [month_name(*_shift(year, month, i)) for i in range(count)]
+    used = [m for m in wanted if m in have]
+    missing = [m for m in wanted if m not in have]
+    now = month_name(*sales_month_of(today))
+    line = (f"- forecast months asked ({how}; today {_day(today)} is in sales month {now}): {_span(wanted)}. ")
+    if not used:
+        return line + (f"None of them is forecast (ml_sales_forecast covers {_span(have)}): say so plainly, naming "
+                       "the months that are forecast.")
+    listed = ", ".join(f"'{m}'" for m in used)
+    line += (f"Use exactly f.sales_month IN ({listed}) - not horizon_months, not LIMIT from the first forecast month "
+             "- one row per month, the months added up, named in the answer")
+    if missing:
+        line += f"; {_span(missing)} {'is' if len(missing) == 1 else 'are'} not forecast - say so"
+    over = [m for m in have if m not in wanted and have.index(m) < have.index(used[0])]
+    if over:
+        line += f"; {_span(over)} is already over (not asked)"
+    return line + "."
 
 
 def sql_notes(question, today, end_of_data=None, ml_question_rule=False, report_dates=None):
@@ -757,7 +833,10 @@ def sql_notes(question, today, end_of_data=None, ml_question_rule=False, report_
                 no_sales_line(question), exact_dates_line(question), charts_line(question),
                 "" if ml_question_rule else reorder_line(question),
                 "" if ml_question_rule else forecast_scope_line(question, today, end_of_data),
-                "" if ml_question_rule else top_products_line(question, today, end_of_data)])
+                "" if ml_question_rule else top_products_line(question, today, end_of_data),
+                "" if ml_question_rule else forecast_months_line(question, today)])
+    if lines[-1]:  # 09-Dec: a forecast question's months replace the "this month so far" (actual sales) line
+        lines = [line for line in lines if not line.startswith("- this month = ")]
     return [line for line in lines if line]
 
 

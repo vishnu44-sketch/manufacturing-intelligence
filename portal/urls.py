@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, views
+from . import api, cost_api, maintenance_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -21,6 +21,8 @@ urlpatterns = [
     path("api/ask/stream", api.ask_stream, name="api_ask_stream"),  # the same, streamed while it runs
     path("api/questions/<int:pk>", api.question_detail, name="api_question"),  # one saved answer (no AI call)
     path("api/questions/<int:pk>/rows", api.question_rows, name="api_rows"),
+    path("api/questions/<int:pk>/followups", api.question_followups, name="api_followups"),  # 10-Dec: AI, on use
+    path("api/suggestions", api.suggested_questions, name="api_suggestions"),  # 10-Dec: the AI's start questions
     path("api/questions/<int:pk>/excel", api.question_excel, name="api_excel"),
     path("api/questions/<int:pk>/chart", api.question_chart, name="api_chart"),  # a chart made by the AI (tokens)
     path("api/questions/<int:pk>/edit", api.question_edit, name="api_edit"),  # ask an edited version
@@ -46,6 +48,16 @@ urlpatterns = [
     path("api/graph/explain", api.graph_explain_node, name="api_graph_explain"),  # AI sentences on a click (tokens)
     path("api/graph/types", api.graph_types, name="api_graph_types"),  # 09-Dec: the Browse start page's lists
     path("api/graph/browse", api.graph_browse, name="api_graph_browse"),  # 09-Dec: one page of a list
+    # 09-Dec: the Machine Health page (Predictive Maintenance on SIMULATED data, every user, read-only) - maintenance_api.py
+    path("api/maintenance", maintenance_api.overview, name="api_maintenance"),
+    path("api/maintenance/runs", maintenance_api.runs, name="api_maintenance_runs"),
+    path("api/maintenance/run", maintenance_api.run, name="api_maintenance_run"),
+    # 09-Dec: the Cost Estimator page (CAD cost estimation, every signed-in user) - see cost_api.py
+    path("api/cost/parts", cost_api.parts, name="api_cost_parts"),
+    path("api/cost/options", cost_api.options, name="api_cost_options"),
+    path("api/cost/estimate", cost_api.estimate, name="api_cost_estimate"),
+    path("api/cost/step", cost_api.step, name="api_cost_step"),  # a STEP file -> geometry (the mi-cad service)
+    path("api/cost/history", cost_api.history, name="api_cost_history"),
     re_path(r"^api(?:/(?P<rest>.*))?$", api.not_found),  # any other API address: JSON 404
     # every other address (not the admin, not a static file) is a page of the React app
     path("", views.react_app, name="react_app"),

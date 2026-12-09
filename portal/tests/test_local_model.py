@@ -67,7 +67,8 @@ def ids():
 def test_the_local_model_exists_only_with_url_and_model(monkeypatch, groq):
     assert "local" not in llm.known_models() and llm.local_model() is None
     monkeypatch.setenv("LOCAL_LLM_URL", URL)
-    assert "local" not in llm.known_models()                              # the model name is missing
+    # 10-Dec: no name set and the server's list cannot be read: it is still there, as "auto" (a call says it is down)
+    assert llm.known_models()["local"].model == "auto"
     monkeypatch.setenv("LOCAL_LLM_MODEL", NAME)
     entry = llm.known_models()["local"]
     assert (entry.id, entry.model, entry.label, entry.key_env, entry.full_request) == (
@@ -122,13 +123,21 @@ def test_local_thinking_is_off_unless_switched_on(monkeypatch, local):
 
 
 def test_check_local_llm_warns_about_a_url_without_http(monkeypatch, local):
-    monkeypatch.setenv("LOCAL_LLM_URL", "10.0.0.5:11434/v1")
+    monkeypatch.setenv("LOCAL_LLM_URL", "")
     monkeypatch.setenv("LOCAL_LLM_MODEL", "")
     from io import StringIO
     out = StringIO()
-    with pytest.raises(CommandError):
+    with pytest.raises(CommandError):                                   # no address: nothing to ask
         call_command("check_local_llm", stdout=out)
-    assert "must start with http://" in out.getvalue() and "LOCAL_LLM_THINKING: off" in out.getvalue()
+    assert "LOCAL_LLM_THINKING: off" in out.getvalue()
+    monkeypatch.setenv("LOCAL_LLM_URL", "10.0.0.5:11434/v1")
+    monkeypatch.setattr(llm, "make_llm", lambda *a, **k: (_ for _ in ()).throw(openai.APIConnectionError(
+        request=httpx.Request("POST", URL))))
+    out = StringIO()
+    with pytest.raises(CommandError):                                   # the call fails (no such server)
+        call_command("check_local_llm", stdout=out)
+    assert "must start with http://" in out.getvalue()
+    assert "The server lists: (could not be read)" in out.getvalue()
 
 
 def test_groqs_chat_model_is_unchanged(monkeypatch, local):
@@ -213,7 +222,7 @@ def test_a_chosen_local_model_not_set_up_says_so(monkeypatch, five_notes, user, 
     result = agent.ask("Top customers in Aug 2026?", user, model="local")
 
     assert fake.models == [] and result.status == "error"
-    assert result.answer == ("The local AI model is not set up (LOCAL_LLM_URL / LOCAL_LLM_MODEL missing in .env). "
+    assert result.answer == ("The local AI model is not set up (LOCAL_LLM_URL missing in .env). "
                              "Choose another model, or Auto.")
 
 
@@ -302,7 +311,7 @@ def models(client, staff):
 def test_the_models_list_shows_the_local_model_not_set_up(client, staff, groq):
     assert models(client, staff)["local"] == {
         "id": "local", "label": "Local model", "available": False,
-        "note": "LOCAL_LLM_URL / LOCAL_LLM_MODEL not set in .env",
+        "note": "LOCAL_LLM_URL is not set in .env",
         "hint": "Runs on the company's CPU server - an answer can take a few minutes"}
 
 
@@ -437,3 +446,100 @@ def test_the_models_list_reads_openai_and_ollama_replies(monkeypatch):
     assert check_local_llm.list_models(URL + "/", "k") == ["qwen2.5:14b"]
     assert check_local_llm.list_models(URL, "k") == ["llama3.1:8b"]
     assert seen == [URL + "/models", URL + "/models"]
+
+
+# ---------- 10-Dec: the local model's name comes from the server ("the versions change every 2 days") ----------
+
+class FakeServer:
+    """urllib.request.urlopen for GET <url>/models: an OpenAI-style list, and every address asked kept."""
+
+    def __init__(self, names):
+        self.names, self.asked, self.keys = names, [], []
+
+    def __call__(self, request, timeout=None):
+        import io
+        self.asked.append(request.full_url)
+        self.keys.append(request.get_header("Authorization"))
+        body = json.dumps({"object": "list", "data": [{"id": name, "object": "model"} for name in self.names]})
+        reply = io.BytesIO(body.encode("utf-8"))
+        reply.__enter__ = lambda *a: reply
+        reply.__exit__ = lambda *a: None
+        return _Reply(body)
+
+
+class _Reply:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body.encode("utf-8")
+
+
+@pytest.fixture
+def server(monkeypatch):
+    def use(names):
+        fake = FakeServer(names)
+        monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
+        return fake
+    return use
+
+
+@pytest.mark.parametrize("wanted, listed, sent", [
+    ("", ["qwen3.7-35b"], "qwen3.7-35b"),                              # nothing set: the loaded one
+    ("auto", ["qwen3.7-35b", "gemma3:27b"], "qwen3.7-35b"),            # "auto": the first listed
+    ("qwen3.6-35b", ["qwen3.6-35b", "qwen3.7-35b"], "qwen3.6-35b"),   # the set one is still there: it
+    ("qwen3.6-35b", ["gemma3:27b", "qwen3.7-35b"], "qwen3.7-35b"),    # a new version: the same family
+    ("qwen3.6-35b", ["gemma3:27b"], "gemma3:27b"),                     # no qwen any more: what the server has
+    ("qwen3.6-35b", [], "qwen3.6-35b"),                                # the list cannot be read: as set
+    ("", [], "auto"),
+])
+def test_the_name_sent_is_the_servers_own(monkeypatch, server, wanted, listed, sent):
+    server(listed)
+    assert llm.local_model_name(URL, wanted) == sent
+
+
+def test_the_card_names_the_model_the_server_has_now(monkeypatch, server):
+    fake = server(["qwen3.7-35b"])
+    monkeypatch.setenv("LOCAL_LLM_URL", URL + "/")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "qwen3.6-35b")                  # an older version in .env
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "test-local-key")
+    entry = llm.local_model()
+    assert (entry.model, entry.label) == ("qwen3.7-35b", "Local (qwen3.7-35b)")
+    assert fake.asked == [URL + "/models"] and fake.keys == ["Bearer test-local-key"]
+
+
+def test_the_list_is_read_once_in_a_while_also_when_the_server_is_off(monkeypatch, server):
+    fake = server(["qwen3.7-35b"])
+    for _ in range(5):
+        llm.local_server_models(URL)
+    assert len(fake.asked) == 1                                           # kept LOCAL_LIST_SECS
+    fake.names = ["qwen3.8-35b"]
+    assert llm.local_server_models(URL, force=True) == ["qwen3.8-35b"]  # a new version, read again
+    monkeypatch.setattr(llm, "_listed", {**llm._listed, "at": -1e9})      # the time is up ...
+
+    def off(*args, **kwargs):
+        raise llm.urllib.error.URLError("refused")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", off)
+    assert llm.local_server_models(URL) == ["qwen3.8-35b"]              # ... the server is off: the last list stays
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
+    assert llm.local_server_models(URL) == ["qwen3.8-35b"] and len(fake.asked) == 2   # not asked again so soon
+
+
+def test_check_local_llm_prints_what_the_server_lists_and_what_is_sent(monkeypatch, server):
+    server(["qwen3.7-35b"])
+    monkeypatch.setenv("LOCAL_LLM_URL", URL)
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "qwen3.6-35b")
+    monkeypatch.setattr(llm, "make_llm", lambda *a, **k: (_ for _ in ()).throw(openai.APIConnectionError(
+        request=httpx.Request("POST", URL))))
+    from io import StringIO
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command("check_local_llm", stdout=out)
+    assert "The server lists: qwen3.7-35b" in out.getvalue()
+    assert "The app sends: qwen3.7-35b (instead of qwen3.6-35b: the server has no such model)" in out.getvalue()

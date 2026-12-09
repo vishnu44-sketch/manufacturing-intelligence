@@ -8,7 +8,7 @@ import { charts, lastChart } from '../test/fakeEcharts'
 import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { renderAt } from '../test/render'
 import type { Card } from '../types'
-import AnswerCard, { BREAKDOWN_QUESTIONS, forgetForecastCategories, monthQuestion } from './AnswerCard'
+import AnswerCard, { forgetForecastCategories, forgetSalesCategories } from './AnswerCard'
 
 // jsdom has no canvas: ECharts is a fake that keeps the option it would draw
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -708,14 +708,14 @@ describe('AnswerCard columns from the AI (chart_columns)', () => {
   })
 })
 
-// 09-Dec: a company-forecast answer (card.forecast) in a chat: "Break this forecast down" (3 follow-ups), a click on
-// a month asks that month by category, and the tooltip of a month shows its top categories
-describe('AnswerCard - the breakdown of a company forecast', () => {
+// 09-Dec: a company-forecast answer (card.forecast): the tooltip of a month shows its top categories (10-Dec: the
+// fixed "Break this forecast down" buttons and the month click are gone - follow-ups come from the AI, see below)
+describe('AnswerCard - the top categories of a forecast month', () => {
   beforeAll(async () => { await import('../charts/AnswerChart') }, 30_000)
   afterEach(() => { forgetForecastCategories() })
 
   const FORECAST: Card = {
-    ...OK, id: 21, text: 'what is my next 6 months sales', forecast: true, row_count: 3,
+    ...OK, id: 21, text: 'what is my next 6 months sales', forecast: true, row_count: 3, followups: [],
     sql: "SELECT sales_month, forecast_inr FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start",
     rows_url: '/api/questions/21/rows', excel_url: '/api/questions/21/excel',
   }
@@ -731,29 +731,11 @@ describe('AnswerCard - the breakdown of a company forecast', () => {
     months: [{ sales_month: 'Mar 2027', not_classified: 189702798.83, products_inr: 573291523.99,
                top: [{ category: 'GCI', forecast_inr: 66976274.72 }, { category: 'Procon <Pumps>', forecast_inr: 61143345.73 }] }],
   }
-  const replies = {
-    '/api/questions/21/rows': { body: MONTHS },
-    '/api/insights?forecast_categories=1': { body: CATEGORIES },
-  }
 
-  it('the three buttons ask their follow-up in the chat', async () => {
-    fakeFetch(replies)
-    const onFollowUp = vi.fn()
-    render(<AnswerCard card={FORECAST} autoRows onFollowUp={onFollowUp} />)
-    expect(await screen.findByText('Break this forecast down:')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'By category' }))
-    fireEvent.click(screen.getByRole('button', { name: 'By product' }))
-    fireEvent.click(screen.getByRole('button', { name: 'By customer' }))
-    expect(onFollowUp.mock.calls.map((c) => c[0])).toEqual([
-      BREAKDOWN_QUESTIONS.category, BREAKDOWN_QUESTIONS.product, BREAKDOWN_QUESTIONS.customer])
-  })
-
-  it('a click on a month asks that month by category; its tooltip names the top categories', async () => {
-    const fetch = fakeFetch(replies)
-    const onFollowUp = vi.fn()
-    render(<AnswerCard card={FORECAST} autoRows onFollowUp={onFollowUp} />)
+  it('the tooltip of a month names its top categories; no fixed buttons', async () => {
+    const fetch = fakeFetch({ '/api/questions/21/rows': { body: MONTHS }, '/api/insights?forecast_categories=1': { body: CATEGORIES } })
+    render(<AnswerCard card={FORECAST} autoRows onFollowUp={vi.fn()} />)
     await screen.findByRole('img', { name: /line chart/i })
-    // the categories are read once, then the chart's tooltip has them
     await waitFor(() => {
       const tip = lastChart().option?.tooltip?.formatter?.([{ dataIndex: 2, seriesIndex: 0 }]) as string
       expect(tip).toContain('Top categories (forecast)')
@@ -763,24 +745,90 @@ describe('AnswerCard - the breakdown of a company forecast', () => {
     expect(tip).toContain('6.7 Cr')
     expect(tip).toContain('Procon &lt;Pumps&gt;')            // names are escaped
     expect(tip).toContain('Not classified')
-    // a month with no category data gets no extra lines
     expect(lastChart().option?.tooltip?.formatter?.([{ dataIndex: 0, seriesIndex: 0 }])).not.toContain('Top categories')
     expect(fetch.mock.calls.filter(([u]) => u === '/api/insights?forecast_categories=1')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'By category' })).toBeNull()          // 10-Dec: no fixed questions
+  })
+})
 
-    const click = lastChart().on.mock.calls.find(([name]) => name === 'click')?.[1]
-    click?.({ name: 'Mar 2027' })
-    expect(onFollowUp).toHaveBeenCalledWith(monthQuestion('Mar 2027'))
-    expect(monthQuestion('Mar 2027')).toBe('Split the Mar 2027 sales forecast by product category')
+// 10-Dec: an answer of actual net sales by sales month (card.sales_trend): the tooltip of a month shows its top
+// categories with their share
+describe('AnswerCard - the top categories of a month of actual sales', () => {
+  beforeAll(async () => { await import('../charts/AnswerChart') }, 30_000)
+  afterEach(() => { forgetSalesCategories() })
+
+  const SALES: Card = {
+    ...OK, id: 22, text: 'show net sales month by month from Aug 2026 to Oct 2026', sales_trend: true, row_count: 3,
+    followups: [], sql: 'SELECT c.sales_month, ROUND(SUM(il.net_taxable_value), 2) AS net_sales_inr FROM fact_invoice_lines il '
+      + 'JOIN dim_calendar c ON c.date_id = il.invoice_date_id GROUP BY c.sales_month, c.sales_period_start',
+    rows_url: '/api/questions/22/rows', excel_url: '/api/questions/22/excel',
+  }
+  const MONTHS = {
+    headers: [{ name: 'sales_month', num: false }, { name: 'net_sales_inr', num: true }],
+    rows: [[{ text: 'Aug 2026', num: false }, { text: '466,556,045.75', num: true }],
+           [{ text: 'Sep 2026', num: false }, { text: '472,683,542.23', num: true }],
+           [{ text: 'Oct 2026', num: false }, { text: '517,494,492.75', num: true }]],
+    row_count: 3, truncated: false, rows_error: '',
+  }
+  const CATEGORIES = {
+    error: null,
+    months: [{ sales_month: 'Oct 2026', not_classified: 172627916, total_inr: 517494492.75,
+               top: [{ category: 'GCI', net_sales_inr: 64198334.5 }, { category: 'Procon Pumps', net_sales_inr: 56211572.5 }] }],
+  }
+
+  it('the tooltip of a month names its top categories with their share', async () => {
+    const fetch = fakeFetch({ '/api/questions/22/rows': { body: MONTHS }, '/api/insights?sales_categories=1': { body: CATEGORIES } })
+    render(<AnswerCard card={SALES} autoRows onFollowUp={vi.fn()} />)
+    await screen.findByRole('img', { name: /chart/i })
+    await waitFor(() => {
+      const tip = lastChart().option?.tooltip?.formatter?.([{ dataIndex: 2, seriesIndex: 0 }]) as string
+      expect(tip).toContain('Top categories (net sales)')
+    })
+    const tip = lastChart().option?.tooltip?.formatter?.([{ dataIndex: 2, seriesIndex: 0 }]) as string
+    expect(tip).toContain('GCI')
+    expect(tip).toContain('12% · ')                          // 6.4 Cr of 51.7 Cr
+    expect(tip).toContain('Not classified')
+    expect(lastChart().option?.tooltip?.formatter?.([{ dataIndex: 0, seriesIndex: 0 }])).not.toContain('Top categories')
+    expect(fetch.mock.calls.filter(([u]) => u === '/api/insights?sales_categories=1')).toHaveLength(1)
+    expect(fetch.mock.calls.filter(([u]) => u === '/api/insights?forecast_categories=1')).toHaveLength(0)
+  })
+})
+
+// 10-Dec: "Ask next" - the AI's follow-up questions under an answer in a chat (none is written in the code)
+describe('AnswerCard - the follow-ups the AI suggests', () => {
+  const GENERAL: Card = { ...OK, id: 30, status: 'general', has_rows: false, sql: '', rows_url: '', excel_url: '', followups: [] }
+  const NEXT = ['Which categories made the Oct 2026 sales?', 'How do Oct 2026 sales compare with Oct 2025?']
+
+  it('the newest answer asks the AI once and shows its questions; a click asks one in the chat', async () => {
+    const fetch = fakeFetch({ '/api/questions/30/followups': { body: { followups: NEXT } } })
+    const onFollowUp = vi.fn()
+    render(<AnswerCard card={GENERAL} onFollowUp={onFollowUp} suggest />)
+    expect(await screen.findByRole('button', { name: NEXT[0] })).toBeInTheDocument()
+    expect(screen.getByText(/suggested by the AI/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: NEXT[1] }))
+    expect(onFollowUp).toHaveBeenCalledWith(NEXT[1])
+    const calls = fetch.mock.calls.filter(([u]) => u === '/api/questions/30/followups')
+    expect(calls).toHaveLength(1)
+    expect((calls[0][1] as RequestInit).method).toBe('POST')
   })
 
-  it('no buttons for an answer that is no company forecast, or outside a chat', async () => {
-    fakeFetch({ ...replies, '/api/questions/7/rows': { body: ROWS } })
-    const first = render(<AnswerCard card={OK} autoRows onFollowUp={vi.fn()} />)
-    await screen.findByRole('img', { name: /bar chart/i })
-    expect(screen.queryByText('Break this forecast down:')).toBeNull()
+  it('kept questions show with no AI call; an older answer never asks', async () => {
+    const fetch = fakeFetch({})
+    const first = render(<AnswerCard card={{ ...GENERAL, followups: NEXT }} onFollowUp={vi.fn()} suggest />)
+    expect(screen.getByRole('button', { name: NEXT[0] })).toBeInTheDocument()
     first.unmount()
-    render(<AnswerCard card={FORECAST} autoRows />)                 // a saved answer on its own: no follow-ups
-    await screen.findByRole('img', { name: /line chart/i })
-    expect(screen.queryByText('Break this forecast down:')).toBeNull()
+    render(<AnswerCard card={GENERAL} onFollowUp={vi.fn()} />)                  // not the newest: nothing asked
+    expect(screen.queryByText(/Ask next/)).toBeNull()
+    expect(fetch.mock.calls.filter(([u]) => String(u).includes('/followups'))).toHaveLength(0)
+  })
+
+  it('no AI answer: no suggestions, and outside a chat or for a failed answer nothing at all', async () => {
+    const fetch = fakeFetch({ '/api/questions/30/followups': { status: 503, body: { detail: 'The AI is busy.' } } })
+    const first = render(<AnswerCard card={GENERAL} onFollowUp={vi.fn()} suggest />)
+    await waitFor(() => expect(fetch.mock.calls.filter(([u]) => String(u).includes('/followups'))).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByText(/Ask next/)).toBeNull())
+    first.unmount()
+    render(<AnswerCard card={{ ...GENERAL, followups: NEXT }} suggest />)       // a saved answer on its own page
+    expect(screen.queryByText(/Ask next/)).toBeNull()
   })
 })

@@ -88,6 +88,8 @@ export interface Card {
   // 09-Dec: an answer from the company forecast (ml_sales_forecast, level 'TOTAL'): its chart gets the breakdown
   // buttons, a click on a month and the top categories on hover
   forecast?: boolean
+  sales_trend?: boolean // 10-Dec: actual net sales by sales month: its chart shows the top categories on hover
+  followups?: string[] // 10-Dec: the AI's questions to ask next, kept with the answer ([] = none asked for yet)
 }
 
 /** The columns of the answer rows the AI named for its chart: the number, the names on the axis, the split. */
@@ -799,5 +801,27 @@ export interface ForecastCategoryMonth {
 }
 export interface ForecastCategories {
   months: ForecastCategoryMonth[]
+  error: string | null
+}
+
+// 10-Dec: per sales month of the actual sales the top product categories (GET /api/insights?sales_categories=1)
+export interface SalesCategoryMonth {
+  sales_month: string
+  top: { category: string; net_sales_inr: number }[]
+  not_classified: number
+  total_inr: number
+}
+// 10-Dec: the AI's questions of the day (GET /api/suggestions) - none is written in the code
+export interface Suggestions {
+  day: string | null
+  fresh: boolean // made today
+  making: boolean // today's are being made in the background
+  starters: Partial<Record<'sales' | 'customers' | 'orders' | 'stock', string>>
+  ml: Partial<Record<'forecast' | 'risk' | 'segments' | 'cross_sell' | 'reorder', string>>
+  examples: string[]
+}
+
+export interface SalesCategories {
+  months: SalesCategoryMonth[]
   error: string | null
 }

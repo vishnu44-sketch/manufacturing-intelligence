@@ -43,6 +43,19 @@ def no_groq_key(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_local_server(monkeypatch):
+    """10-Dec: no test reads a real local AI server's model list (llm.local_server_models): the read fails at once,
+    and the kept list starts empty - a test of the list gives its own fake server (test_local_model.py)."""
+    from portal.lc import llm
+
+    def refused(*args, **kwargs):
+        raise llm.urllib.error.URLError("no local AI server in the tests")
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", refused)
+    monkeypatch.setattr(llm, "_listed", {"url": "", "at": -1e9, "names": []})
+
+
 def _no_real_openai_call(*args, **kwargs):
     raise AssertionError("A test tried to call the real AI through LangChain (openai) - use a fake chat model.")
 

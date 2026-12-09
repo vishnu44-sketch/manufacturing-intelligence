@@ -252,7 +252,7 @@ def test_every_docs_example_question_picks_the_ml_tables_of_its_sql(example):
         wanted = {"ml_sales_forecast"}
     for group in agent.ML_TABLE_GROUPS:   # 25-Nov: the reorder plan's 3 tables, the cross-sell's 2 are shown together
         if wanted & set(group):
-            wanted |= set(group)
+            wanted |= set(group) & ML_TABLES   # 09-Dec: the maintenance group also has the sim_ tables (no ml_ table)
     assert ml_picked(question) == wanted
 
 

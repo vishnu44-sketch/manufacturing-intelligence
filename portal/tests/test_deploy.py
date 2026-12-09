@@ -146,3 +146,17 @@ def test_the_mysql_setup_script_gives_only_the_needed_rights_and_may_run_again()
     assert "s/[\\]/&&/g" in text                                                    # the sed that failed on 12-Nov
     assert 'GOLD="${AI_GOLD_DATABASE:-ss_gold}"' in text and "ai_gold" not in text  # 16-Nov: the POC's own database
     assert "*.sh text eol=lf" in (REPO / ".gitattributes").read_text(encoding="utf-8")
+
+
+def test_compose_runs_the_step_reader_inside_the_network_only():
+    """09-Dec: mi-cad (the Cost Estimator's STEP reader, cad/) - its own image, no host port, called by mi-web."""
+    compose = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
+    block = compose.split("  mi-cad:", 1)[1].split("\nvolumes:", 1)[0]
+    assert "build: ./cad" in block and "restart: unless-stopped" in block
+    assert "ports:" not in block                                          # internal only
+    assert "CAD_SERVICE_URL: http://mi-cad:8000" in compose
+    dockerfile = (REPO / "cad" / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.11-slim" in dockerfile and "requirements.txt" in dockerfile
+    assert "cadquery==" in (REPO / "cad" / "requirements.txt").read_text(encoding="utf-8")
+    deploy = (REPO / "DEPLOY.md").read_text(encoding="utf-8")
+    assert "mi-cad" in deploy and "seed_cost_demo" in deploy and "train_cost_model" in deploy

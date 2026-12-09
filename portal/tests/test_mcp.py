@@ -136,7 +136,10 @@ def test_example_questions_come_from_the_docs():
     # 25-Nov: 75 (the stock run-out example rewritten for the raw-material reorder plan, + 7 reorder plan / raw-material
     # use forecast / model comparison examples); 25-Nov: 80 (the products-bought-together example rewritten for the
     # cross-sell suggestions, + 5 cross-sell examples: one product, a category, the direction, the counts, the accuracy)
-    assert len(questions) == 80 and "Which items are below their minimum inventory level right now?" in questions
+    # 09-Dec: 82 (+ 2 Predictive Maintenance examples on the simulated machine data: machines with signs of a problem
+    # and what they made, the model's accuracy)
+    assert len(questions) == 82 and "Which items are below their minimum inventory level right now?" in questions
+    assert "How accurate is the predictive maintenance model?" in questions
     assert "Which raw materials should we reorder first?" in questions
     assert "What should we suggest to a customer who buys FG00006?" in questions
     assert "How accurate are the cross-sell suggestions?" in questions

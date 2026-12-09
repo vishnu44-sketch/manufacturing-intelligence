@@ -52,7 +52,12 @@ LATEST_CLOSE = ("FROM fact_stock_ledger sl JOIN dim_stock_movement_types mt ON s
                 "AND sl.report_date = (SELECT MAX(report_date) FROM fact_stock_ledger)")
 MONTH = ("SELECT ROUND(SUM(il.net_taxable_value), 2) FROM fact_invoice_lines il JOIN dim_calendar c "
          "ON il.invoice_date_id = c.date_id WHERE c.sales_month = '{m}'")
-FORECAST = "FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start LIMIT {limit}"
+# 09-Dec: months ahead count from TODAY's sales month (question_notes.forecast_months_line): "next 3 months" = this
+# sales month and the 2 after it, "next month" = the one after this month (limit "1 OFFSET 1")
+FORECAST = "FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT {limit}"
+AHEAD = ("f.sales_month IN (SELECT sales_month FROM (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' "
+         "AND period_end >= CURDATE() ORDER BY period_start LIMIT {n}) m)")
+NEXT_MONTH = "1 OFFSET 1"
 FORECAST_2027 = ("FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= '2027-01-01' "
                  "AND period_start <= '2027-12-31'")
 # 18-Nov: the answer writes a forecast in Cr ("about INR 53.7 Cr", agent.ML_RESULTS_NOTE), so the truth is that text
@@ -68,11 +73,11 @@ TOP_PAIR = ("SELECT product_code, suggested_code FROM ml_cross_sell "
 LAST_FORECAST_MONTH = "SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start DESC LIMIT 1"
 # the multivariate forecast summed: products of a group (units / INR) or customers (INR), over the first n months
 GROUP_UNITS = ("SELECT CAST(ROUND(SUM(f.forecast_units)) AS SIGNED) FROM ml_sales_forecast f JOIN dim_products p "
-               "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND f.horizon_months <= {n} AND {where}")
+               "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND " + AHEAD + " AND {where}")
 GROUP_CR = ("SELECT CONCAT(ROUND(SUM(f.forecast_inr) / 10000000, 1)) FROM ml_sales_forecast f JOIN dim_products p "
-            "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND f.horizon_months <= {n} AND {where}")
+            "ON p.product_id = f.product_id WHERE f.level = 'PRODUCT' AND " + AHEAD + " AND {where}")
 CUSTOMER_CR = ("SELECT CONCAT(ROUND(SUM(f.forecast_inr) / 10000000, 1)) FROM ml_sales_forecast f JOIN dim_customers cu "
-               "ON cu.customer_id = f.customer_id WHERE f.level = 'CUSTOMER' AND f.horizon_months <= {n} AND {where}")
+               "ON cu.customer_id = f.customer_id WHERE f.level = 'CUSTOMER' AND " + AHEAD + " AND {where}")
 NOT_ANSWERED = ["you can ask me", "could not write a working query"]
 # 20-Nov role test: helpers of N38-N63
 SP = "JOIN dim_sales_people sp ON il.sales_person_id = sp.sales_person_id"
@@ -305,18 +310,18 @@ ITEMS = [
      "must_have": ["so far"]},
     # 17-Nov: the ML results of run_ml (ml_* tables) - estimates, never "not in the data"
     {"id": "N21", "question": "What will our sales be next month?",
-     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=1)}",
+     "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=NEXT_MONTH)}",
      "should": f"""SELECT {CR.format(col='low_inr')}, {CR.format(col='high_inr')}, period_start, period_end
-                   {FORECAST.format(limit=1)}""",
+                   {FORECAST.format(limit=NEXT_MONTH)}""",
      "must_have": ["forecast"]},
     {"id": "N22", "question": "What will our sales be in the next 3 months?",
      "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=3)}",
      "must_have": ["forecast"]},
     {"id": "N23", "question": "What is the sales forecast for GCI TX-675 next month?",
      "must": """SELECT forecast_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
-                AND horizon_months = 1""",
+                AND """ + AHEAD.format(n=NEXT_MONTH).replace("f.sales_month", "sales_month"),
      "should": """SELECT low_inr, high_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
-                  AND horizon_months = 1""",
+                  AND """ + AHEAD.format(n=NEXT_MONTH).replace("f.sales_month", "sales_month"),
      "must_have": ["forecast"]},
     {"id": "N24", "question": "Which customers might stop buying from us?",
      "must": "SELECT customer_name FROM ml_customer_risk ORDER BY risk_score DESC, lifetime_sales_inr DESC LIMIT 1",
@@ -506,16 +511,16 @@ ITEMS = [
      "must": GROUP_CR.format(n=3, where=COOLANT_PUMPS),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
     {"id": "N68", "question": "How many units of GCI TX-675 will we sell next month?",
-     "must": GROUP_UNITS.format(n=1, where="p.product_description LIKE '%GCI TX-675%'"),
+     "must": GROUP_UNITS.format(n=NEXT_MONTH, where="p.product_description LIKE '%GCI TX-675%'"),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
     {"id": "N69", "question": "how much will Sakura Pump buy next quarter?",
      "must": CUSTOMER_CR.format(n=3, where="cu.customer_name LIKE '%Sakura Pump%'"),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
     {"id": "N70", "question": "What will Karnataka's sales be next month?",
-     "must": CUSTOMER_CR.format(n=1, where="cu.state LIKE '%Karnataka%'"),
+     "must": CUSTOMER_CR.format(n=NEXT_MONTH, where="cu.state LIKE '%Karnataka%'"),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
     {"id": "N71", "question": "how many hydraulic motors should we produce next month?",
-     "must": GROUP_UNITS.format(n=1, where="p.product_category LIKE '%hydraulic motor%'"),
+     "must": GROUP_UNITS.format(n=NEXT_MONTH, where="p.product_category LIKE '%hydraulic motor%'"),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
     # 23-Nov: an ML question asked in the Assistant was not answered there - the SQL writer replied ML_QUESTION and the
     # card said to ask it in ML Insights (status 'to_ml', no SQL); past actual data is still answered (Q41, N43, N74).

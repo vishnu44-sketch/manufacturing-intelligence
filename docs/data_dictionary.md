@@ -10,6 +10,7 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - Dimension tables (the descriptions): `dim_calendar` (one row per day, financial year and sales month), `dim_customers`, `dim_products`, `dim_fx_rates` (INR to JPY rate windows), `dim_sales_people`, `dim_tax_codes` (GST codes on sales orders), `dim_stock_movement_types` (kinds of stock ledger row).
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
 - ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_run_log` (the ML runs).
+- Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy).
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
 - The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
@@ -493,7 +494,7 @@ Columns:
 - `sales_month` VARCHAR(8): The forecast sales month, named like dim_calendar.sales_month, e.g. 'Nov 2026' (21-Oct-2026 .. 20-Nov-2026).
 - `period_start` DATE: First day of that sales month (the 21st of the previous month).
 - `period_end` DATE: Last day of that sales month (the 20th).
-- `horizon_months` TINYINT: How far ahead: 1 = the first sales month after the newest complete one, ... 6 = the sixth.
+- `horizon_months` TINYINT: How far ahead of the DATA: 1 = the first sales month after the newest complete one, ... 6 = the sixth. Not 'from today': a question's months ahead count from today's sales month (period_end >= CURDATE()).
 - `forecast_units` DECIMAL(15,1): Forecast units (like SUM(net_quantity)) on PRODUCT rows; on the TOTAL row all products' units together; NULL on CUSTOMER rows.
 - `low_units` DECIMAL(15,1): Low end of the 80 % range of the units (PRODUCT and TOTAL rows).
 - `high_units` DECIMAL(15,1): High end of the 80 % range of the units (PRODUCT and TOTAL rows).
@@ -680,4 +681,105 @@ Columns:
 - `predicted_units` DECIMAL(15,3): Forecast use of the test months, all materials.
 - `test_months` VARCHAR(40): The months held back, e.g. 'Aug 2026 - Oct 2026'.
 - `chosen` CHAR(1): 'Y' = the model with the lowest WAPE, used for the forecast; 'N' = not chosen.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## sim_machines - SIMULATED machines of the Predictive Maintenance demo
+
+Table `sim_machines` (SIMULATED demo data, not real machines; made by `python manage.py run_ml`). Primary key: `machine_id`.
+What one row is: one fictional machine: MC01 CNC Lathe L-01, MC02 CNC Lathe L-02 (CNC lathes), MC03 Machining Centre VMC-03, MC04 Machining Centre VMC-04 (vertical machining centres). Every answer about machines says the data is simulated (business rule 'Machine health').
+
+Columns:
+- `machine_id` VARCHAR(10) (primary key): Machine id, e.g. 'MC01'.
+- `machine_name` VARCHAR(60): Display name, e.g. 'CNC Lathe L-01'.
+- `machine_type` VARCHAR(40): 'CNC lathe' or 'Vertical machining centre'.
+- `simulated` CHAR(1): 'Y' always.
+
+## sim_production_runs - SIMULATED production runs: which machine made which product when
+
+Table `sim_production_runs` (SIMULATED demo data). Primary key: `run_id`.
+What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01484, FG00542, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01484'.
+
+Columns:
+- `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (in time order).
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `product_code` VARCHAR(30): SAP item code of the real product made, e.g. 'FG01484' (-> dim_products.product_code).
+- `product_description` VARCHAR(255): Its description from dim_products.
+- `run_start` DATETIME: Start of the run.
+- `run_end` DATETIME: End of the run (run_start + 8 hours).
+- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear' or 'heat_dissipation'.
+- `simulated` CHAR(1): 'Y' always.
+
+## sim_machine_readings - SIMULATED machine readings every 10 minutes (temperatures, speed, torque, tool wear)
+
+Table `sim_machine_readings` (SIMULATED demo data). Primary key: `reading_id`.
+What one row is: one reading of a run (48 per run, every 10 minutes): the 5 measurements and the simulated condition. A tool wear failure = tool wear from about 200 min; a heat dissipation failure = process_temp_k - air_temp_k under 8.6 K at under 1,380 rpm. The model's judgement of the same reading is ml_maintenance_scores (same reading_id).
+
+Columns:
+- `reading_id` INT (primary key): Reading number.
+- `run_id` VARCHAR(10): -> sim_production_runs.run_id.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `product_code` VARCHAR(30): SAP item code made in the run (-> dim_products.product_code).
+- `reading_time` DATETIME: When the reading was taken, inside its run.
+- `air_temp_k` DECIMAL(5,1): Air temperature, kelvin (about 296 - 304).
+- `process_temp_k` DECIMAL(5,1): Process temperature, kelvin (about 305 - 314).
+- `rotational_speed_rpm` INT: Spindle speed, rpm.
+- `torque_nm` DECIMAL(5,1): Torque, Nm.
+- `tool_wear_min` INT: Minutes of cutting since the last tool change.
+- `target` TINYINT: 1 = a simulated fault, 0 = normal.
+- `failure_type` VARCHAR(30): 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'.
+
+## sim_machine_events - SIMULATED machine events: fault alarms, tool replacements, cooling services
+
+Table `sim_machine_events` (SIMULATED demo data). Primary key: `event_id`.
+What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear) or 'Cooling service' (heat dissipation) after the fault, with the readings back to normal. Normal runs have no events.
+
+Columns:
+- `event_id` INT (primary key): Event number (time order).
+- `run_id` VARCHAR(10): -> sim_production_runs.run_id.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `event_time` DATETIME: When it happened.
+- `event_type` VARCHAR(30): 'Fault flagged', 'Tool replacement' or 'Cooling service'.
+- `outcome` VARCHAR(255): What was seen or done.
+
+## ml_maintenance_scores - predictive maintenance: the model's judgement of every machine reading
+
+Table `ml_maintenance_scores` (ML results on SIMULATED readings). Primary key: `reading_id`.
+What one row is: one reading of sim_machine_readings with the model's judgement (predicted_failure_type, fault_probability) next to the simulated actual condition. It judges the reading's condition at that time; it does NOT forecast breakdown dates. Use it for 'which machines showed signs of a problem / tool wear / overheating', 'when was a fault flagged'. Join sim_production_runs on run_id for the product and sim_machines on machine_id for the name.
+
+Columns:
+- `reading_id` INT (primary key): -> sim_machine_readings.reading_id.
+- `run_id` VARCHAR(10): -> sim_production_runs.run_id.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `product_code` VARCHAR(30): SAP item code made in the run.
+- `reading_time` DATETIME: When the reading was taken.
+- `predicted_failure_type` VARCHAR(30): The model's judgement: 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'.
+- `fault_probability` DECIMAL(5,4): 1 - the model's probability of 'No Failure' (0.8123 = 81.23 %).
+- `flagged` CHAR(1): 'Y' = the model sees a fault; 'N' = normal.
+- `actual_failure_type` VARCHAR(30): The simulated actual condition.
+- `in_test` CHAR(1): 'Y' = a held-out run the model never saw in training.
+- `model` VARCHAR(40): 'Random Forest'.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_maintenance_models - how accurate the predictive maintenance model is
+
+Table `ml_maintenance_models` (ML results on SIMULATED readings: the model's test). Primary key: `model`.
+What one row is: the model (Random Forest on the 5 readings) and its result on whole runs held out from training: per fault type the readings caught / missed and recall %, the normal readings wrongly flagged (false_flag_pct) and accuracy. All _pct columns are ALREADY percentages.
+
+Columns:
+- `model` VARCHAR(40) (primary key): 'Random Forest'.
+- `chosen` CHAR(1): 'Y' = used for ml_maintenance_scores.
+- `features` VARCHAR(120): The readings it learns from.
+- `train_runs` INT: Runs it was trained on.
+- `test_runs` INT: Whole runs held out to test it.
+- `test_readings` INT: Readings of those runs.
+- `accuracy_pct` DECIMAL(6,2): % of the held-out readings judged right.
+- `normal_readings` INT: Held-out normal readings.
+- `false_flags` INT: Normal readings flagged as a fault.
+- `false_flag_pct` DECIMAL(6,2): false_flags / normal_readings, %.
+- `tool_wear_readings`, `tool_wear_caught`, `tool_wear_missed` INT: Held-out tool wear failure readings, judged right, not judged right.
+- `tool_wear_recall_pct` DECIMAL(6,2): tool_wear_caught / tool_wear_readings, %.
+- `heat_dissipation_readings`, `heat_dissipation_caught`, `heat_dissipation_missed` INT: The same for heat dissipation failures.
+- `heat_dissipation_recall_pct` DECIMAL(6,2): heat_dissipation_caught / heat_dissipation_readings, %.
+- `fault_recall_pct` DECIMAL(6,2): All fault readings judged right / all fault readings, %.
+- `fault_runs`, `fault_runs_caught` INT: Held-out runs with a fault, and those with at least one fault reading judged right.
 - `run_at` DATETIME: When ml/run_ml.py made this row.

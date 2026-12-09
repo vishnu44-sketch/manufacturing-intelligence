@@ -1479,7 +1479,7 @@ Expected: (run of 24-Nov-2026, data to 31-Oct-2026) sales month Nov 2026 (21-Oct
 
 ## Q: What are the sales forecasts for the next 3 months?
 
-Also asked as: sales forecast for the next 3 sales months / next quarter; expected sales Nov 2026 to Jan 2027; what will sales be in the coming months; forecast vs actual this month; the company's forecast for the next 6 months (LIMIT 6; the whole company).
+Also asked as: sales forecast for the next 3 sales months / next quarter; what will sales be in the coming months; forecast vs actual this month; the company's forecast for the next 6 months (LIMIT 6; the whole company); from this month to the next 4 months (LIMIT 5); next month only (LIMIT 1 OFFSET 1).
 
 ```sql
 WITH actual AS (
@@ -1504,13 +1504,13 @@ SELECT f.sales_month,
        a.actual_so_far_inr,
        a.actual_to,
        SUM(f.forecast_inr) OVER () AS forecast_inr_all_months
-FROM (SELECT * FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start LIMIT 3) f
+FROM (SELECT * FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 3) f
 LEFT JOIN actual a ON a.sales_month = f.sales_month
 ORDER BY f.period_start;
 ```
 
-Why: the level 'TOTAL' rows of ml_sales_forecast are the next 6 sales months after the data (data_to), Nov 2026 to Apr 2027; the first 3 in period order are the next 3 sales months ("next quarter"). For another number of months change the LIMIT (the next 6 months = LIMIT 6 = all forecast months); more than 6 months ahead is not forecast - say so. One row per month with its range and the months added up (forecast_inr_all_months) - adding the forecast months is right when the answer names them. A forecast month that already has invoices (sales month Nov 2026: invoices of 21-31 Oct only) also gets its actual so far, in its own column - never added to forecast_inr.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 3 rows, mape_pct 3.9 - Nov 2026 about 54.8 Cr (51.4 - 58.2; actual so far 189,269,525.00); Dec 2026 about 52.3 Cr (48.8 - 55.9); Jan 2027 about 53.5 Cr (49.5 - 57.4); the 3 months about 160.6 Cr. The next 6 months (LIMIT 6) add Feb 2027 53.4 Cr, Mar 2027 58.6 Cr, Apr 2027 54.6 Cr = about 327.1 Cr.
+Why: the level 'TOTAL' rows are the 6 sales months after the data (Nov 2026 to Apr 2027). Months ahead count from TODAY's sales month (period_end >= CURDATE(); months already over left out): "next 3 months" = this month and the 2 after it. Another number: change the LIMIT; fewer rows than asked = not forecast - say so. One row per month with its range and the months added up (forecast_inr_all_months) - adding the forecast months is right when the answer names them. A forecast month that already has invoices (sales month Nov 2026: invoices of 21-31 Oct only) also gets its actual so far, in its own column - never added to forecast_inr.
+Expected: (today 09-Dec-2026 = sales month Dec 2026, data to 31-Oct-2026) 3 rows, mape_pct 3.9 - Dec 2026 about 52.3 Cr (48.8 - 55.9); Jan 2027 about 53.5 Cr (49.5 - 57.4); Feb 2027 about 53.4 Cr; the 3 months about 159.2 Cr. This month to the next 4 (LIMIT 5) add Mar 2027 58.6 Cr, Apr 2027 54.6 Cr = about 272.4 Cr; the next 6 months give these 5 only (Apr 2027 is the last forecast month).
 
 ## Q: What will our total sales be in 2027?
 
@@ -1570,15 +1570,15 @@ SELECT f.customer_id,
        MAX(f.mape_pct) AS mape_pct,
        MAX(f.data_to) AS data_to
 FROM ml_sales_forecast f
+JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 3) m ON m.sales_month = f.sales_month
 WHERE f.level = 'CUSTOMER'
-  AND f.horizon_months <= 3
 GROUP BY f.customer_id, f.customer_name
 ORDER BY forecast_inr DESC
 LIMIT 5;
 ```
 
-Why: level 'CUSTOMER' has every customer that bought in the last 12 complete sales months, one row per customer and month, in INR (forecast_units is NULL: there is no unit forecast per customer). "Next quarter" = horizon_months <= 3 (Nov 2026 to Jan 2027); "next 6 months" = all rows; "next month" = horizon_months = 1. Each customer's months are added up (SUM per customer), the answer names the months, and the range of one customer's months added up (low_inr to high_inr) is a wide, careful range. One named customer: WHERE f.customer_name LIKE '%Lotus Hydraulics%' with one row per month instead. mape_pct on CUSTOMER rows = the backtest error of all customers' 6-month totals - customers buy in jumps, so give it as "about X % average error per customer".
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 5 rows, Nov 2026 to Jan 2027: Sakura Pump Japan Co., Ltd. about 5.59 Cr (3.74 - 6.27 Cr); Crescent Tech Industries Limited 5.21 Cr; Lotus Hydraulics Limited 4.68 Cr; Tejas Metal Works Private Limited 4.21 Cr; Southern Machine Tools Limited 2.19 Cr.
+Why: level 'CUSTOMER' has every customer that bought in the last 12 complete sales months, one row per customer and month, in INR (forecast_units is NULL: there is no unit forecast per customer). The months come from TODAY's sales month (m: LIMIT 3 = this month and the 2 after it; "next month" = LIMIT 1 OFFSET 1). Each customer's months are added up (SUM per customer), the answer names the months, and the range of one customer's months added up (low_inr to high_inr) is a wide, careful range. One named customer: WHERE f.customer_name LIKE '%Lotus Hydraulics%' with one row per month instead. mape_pct on CUSTOMER rows = the backtest error of all customers' 6-month totals - customers buy in jumps, so give it as "about X % average error per customer".
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026; these amounts were for Nov 2026 to Jan 2027) 5 rows: Sakura Pump Japan Co., Ltd. about 5.59 Cr (3.74 - 6.27 Cr); Crescent Tech Industries Limited 5.21 Cr; Lotus Hydraulics Limited 4.68 Cr; Tejas Metal Works Private Limited 4.21 Cr; Southern Machine Tools Limited 2.19 Cr.
 
 ## Q: What is the sales forecast for GCI TX-675 next month?
 
@@ -1600,13 +1600,13 @@ SELECT f.product_code,
        f.data_to,
        COUNT(*) OVER () AS matches
 FROM ml_sales_forecast f
+JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 1 OFFSET 1) m ON m.sales_month = f.sales_month
 WHERE f.level = 'PRODUCT'
-  AND f.horizon_months = 1
   AND (f.product_description LIKE '%GCI TX-675%' OR f.product_code LIKE '%GCI TX-675%')
 ORDER BY f.forecast_units DESC;
 ```
 
-Why: level 'PRODUCT' has every product sold in the last 12 complete sales months, one row per product and month (Nov 2026 to Apr 2027): units (forecast_units, low_units to high_units) and INR (forecast_inr = the units x the product's recent price). "Next month" = horizon_months = 1; for several months leave that filter out (or horizon_months <= 3) and ORDER BY f.product_code, f.period_start. Match the typed name with LIKE on the description and the code, one row per product. No row = the product had no sale in the last 12 complete months, so it is not forecast - say so.
+Why: level 'PRODUCT' has every product sold in the last 12 complete sales months, one row per product and month (Nov 2026 to Apr 2027): units (forecast_units, low_units to high_units) and INR (forecast_inr = the units x the product's recent price). "Next month" = the month after TODAY's sales month (m: LIMIT 1 OFFSET 1); for the next N months use LIMIT N (from this month) and ORDER BY f.product_code, f.period_start. Match the typed name with LIKE on the description and the code, one row per product. No row = the product had no sale in the last 12 complete months, so it is not forecast - say so.
 Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 1 row: FG01484 GCI TX-675-3A 0.4kW (415V 50Hz), sales month Nov 2026: about 72 units (71 - 111), INR 10,097,493.70 = about 1.0 Cr (1.01 - 1.57 Cr). All 6 months: Nov 72, Dec 106, Jan 110, Feb 103, Mar 114, Apr 112 units.
 
 ## Q: What are the top 2 products we will sell in the next 6 months?
@@ -1625,14 +1625,14 @@ SELECT f.product_code,
        COUNT(*) AS forecast_months,
        MAX(f.data_to) AS data_to
 FROM ml_sales_forecast f
+JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 6) m ON m.sales_month = f.sales_month
 WHERE f.level = 'PRODUCT'
-  AND f.horizon_months <= 6
 GROUP BY f.product_code, f.product_description
 ORDER BY forecast_units DESC
 LIMIT 2;
 ```
 
-Why: the ML forecast HAS units per product (level 'PRODUCT'): each product's units over the months asked = SUM(forecast_units) per product, ranked. "Next 6 months" = horizon_months <= 6 (Nov 2026 to Apr 2027, all forecast months); "next quarter" = <= 3; "next month" = = 1. "How many / sold / best sellers" ranks by units; "sales value / revenue / INR" by SUM(forecast_inr). The answer calls them the ML forecast, names the months, gives each product with its code, units and range - never actual past sales as the forecast.
+Why: the ML forecast HAS units per product (level 'PRODUCT'): each product's units over the months asked = SUM(forecast_units) per product, ranked. The months come from TODAY's sales month (m: LIMIT 6 = this month and the 5 after it, as many as are forecast; "next quarter" = LIMIT 3; "next month" = LIMIT 1 OFFSET 1). "How many / sold / best sellers" ranks by units; "sales value / revenue / INR" by SUM(forecast_inr). The answer calls them the ML forecast, names the months, gives each product with its code, units and range - never actual past sales as the forecast.
 Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 2 rows, Nov 2026 to Apr 2027: FG00542 YTH-PARTS TX-325-3A 2.2kW about 858 units (748 - 1,029), INR 3.25 Cr; FG02256 Coolant pump PR-550-2C 1.5kW about 806 units (619 - 902), INR 0.52 Cr.
 
 ## Q: How many coolant pumps will we sell in the next 6 months?
@@ -1651,8 +1651,8 @@ SELECT f.sales_month,
        MAX(f.data_to) AS data_to
 FROM ml_sales_forecast f
 JOIN dim_products p ON p.product_id = f.product_id
+JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 6) m ON m.sales_month = f.sales_month
 WHERE f.level = 'PRODUCT'
-  AND f.horizon_months <= 6
   AND p.product_category LIKE '%coolant pump%'
 GROUP BY f.sales_month, f.period_start, f.period_end
 ORDER BY f.period_start;
@@ -1674,8 +1674,8 @@ SELECT COALESCE(cu.state, cu.country, 'Unknown') AS state,
        MAX(f.data_to) AS data_to
 FROM ml_sales_forecast f
 JOIN dim_customers cu ON cu.customer_id = f.customer_id
+JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 3) m ON m.sales_month = f.sales_month
 WHERE f.level = 'CUSTOMER'
-  AND f.horizon_months <= 3
 GROUP BY COALESCE(cu.state, cu.country, 'Unknown')
 ORDER BY forecast_inr DESC
 LIMIT 10;
@@ -1709,7 +1709,8 @@ forecast AS (
   SELECT f.customer_id, ROUND(SUM(f.forecast_inr), 2) AS forecast_inr_next_3_months
   FROM ml_sales_forecast f
   JOIN named n ON n.customer_id = f.customer_id
-  WHERE f.level = 'CUSTOMER' AND f.horizon_months <= 3
+  JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 3) m ON m.sales_month = f.sales_month
+  WHERE f.level = 'CUSTOMER'
   GROUP BY f.customer_id
 )
 SELECT n.customer_id,
@@ -2228,3 +2229,59 @@ ORDER BY series, period_start;
 
 Why: two (or more) charts in one question = ONE result with ONE value column for all the charts (UNION ALL of the parts), the chart's name in a `series` column and a `label` that differs on every row of a chart - here the sales month for one chart and the invoice date (YYYY-MM-DD) for the other - never one value column per chart (net_sales_inr for one, daily_sales_inr for the other, half empty) and never the month name repeated on the daily rows. The page draws one chart per series; the CHART line names those columns: "CHART: line | value: net_sales_inr | label: label | series: series". "The last 6 months" = the last 6 COMPLETE sales months (21st to 20th) up to the data end, MAX(invoice_date); "last month" = the sales month before today's (CURDATE()), as in "What were last month's sales" - its days run only up to the data end, and days without invoices show 0 (dim_calendar days, LEFT JOIN). The whole union is sorted by series and period_start (no LIMIT, so no part is cut); a part with its own ORDER BY / LIMIT goes in parentheses. The answer names both periods with their dates and says the data ends on the last day shown.
 Expected: (23-Nov-2026, data to 31-Oct-2026) 17 rows: 'last 6 months' May 2026 459,457,491.70; Jun 2026 514,347,284.15; Jul 2026 434,659,336.50; Aug 2026 466,556,045.75; Sep 2026 472,683,542.23; Oct 2026 517,494,492.75; 'last month by day (Nov 2026)' 11 days 2026-10-21 11,592,826.00 to 2026-10-31 15,608,278.00 (2026-10-25 0.00, highest 2026-10-26 41,466,448.00; the 11 days add up to 189,269,525.00 - the month has data only up to 31-Oct-2026).
+
+## Q: Which machines showed signs of a problem and what were they producing?
+
+Also asked as: which machines showed tool wear in October; what was machine MC02 producing when it flagged a fault; which machine is overheating; machine health; predictive maintenance alerts per machine and product.
+
+```sql
+SELECT m.machine_id,
+       m.machine_name,
+       r.product_code,
+       r.product_description,
+       COUNT(DISTINCT s.run_id) AS flagged_runs,
+       SUM(s.predicted_failure_type = 'Tool Wear Failure') AS tool_wear_readings,
+       SUM(s.predicted_failure_type = 'Heat Dissipation Failure') AS heat_dissipation_readings,
+       MIN(s.reading_time) AS first_flag_time,
+       MAX(s.reading_time) AS last_flag_time,
+       MAX(s.fault_probability) AS max_fault_probability
+FROM ml_maintenance_scores s
+JOIN sim_production_runs r ON r.run_id = s.run_id
+JOIN sim_machines m ON m.machine_id = s.machine_id
+WHERE s.flagged = 'Y'
+GROUP BY m.machine_id, m.machine_name, r.product_code, r.product_description
+ORDER BY m.machine_id, flagged_runs DESC, r.product_code;
+```
+
+Why: the machine data is SIMULATED (say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
+Expected: (run of 09-Dec-2026, simulated data) 12 rows, every machine with all 3 products; MC02 CNC Lathe L-02 with FG01484 GCI TX-675-3A 0.4kW: 6 flagged runs, 20 tool wear and 13 heat dissipation readings, last 19-Oct-2026 12:20. Tool wear in Oct 2026: MC02 only (R0086 FG00542, R0087 FG01484).
+
+## Q: How accurate is the predictive maintenance model?
+
+Also asked as: how good is the machine health model; how many faults did the maintenance model catch or miss; how often does it flag normal readings; tool wear recall; heat dissipation recall.
+
+```sql
+SELECT mm.model,
+       mm.chosen,
+       mm.train_runs,
+       mm.test_runs,
+       mm.test_readings,
+       mm.accuracy_pct,
+       mm.tool_wear_caught,
+       mm.tool_wear_missed,
+       mm.tool_wear_recall_pct,
+       mm.heat_dissipation_caught,
+       mm.heat_dissipation_missed,
+       mm.heat_dissipation_recall_pct,
+       mm.normal_readings,
+       mm.false_flags,
+       mm.false_flag_pct,
+       mm.fault_runs,
+       mm.fault_runs_caught,
+       mm.run_at
+FROM ml_maintenance_models mm
+ORDER BY mm.chosen DESC, mm.model;
+```
+
+Why: the model was tested on whole runs it never saw (test_runs) of the SIMULATED machine data (say so): fault readings caught / missed per fault type, normal readings wrongly flagged (false_flag_pct) and accuracy - all _pct ALREADY percents.
+Expected: (run of 09-Dec-2026) Random Forest, 64 runs trained, 23 held out (1,104 readings): accuracy 98.37 %; tool wear 33 caught, 1 missed (97.06 %); heat dissipation 26 caught, 10 missed (72.22 %); 7 of 1,034 normal readings flagged (0.68 %); all 12 fault runs caught.

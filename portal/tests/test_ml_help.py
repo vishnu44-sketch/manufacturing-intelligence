@@ -70,11 +70,13 @@ def test_the_note_no_longer_sends_anything_to_ml_insights():
     note = agent.ML_QUESTION_NOTE
     assert "ML Insights" not in note and "(for ML Insights)" not in note
     assert len(note) < 500                                 # about 100 tokens, only on a request without the ML help
-    for word in ("ML_QUESTION: <kind>", "forecast", "risk", "segments", "cross-sell", "reorder", "already happened"):
+    for word in ("ML_QUESTION: <kind>", "forecast", "risk", "segments", "cross-sell", "reorder", "maintenance",
+                 "already happened"):
         assert word in note
     for kind, meaning in (("forecast", "what will sell"), ("risk", "who might stop buying"),
                           ("segments", "customer groups"), ("cross-sell", "what is bought with a product"),
-                          ("reorder", "raw materials to reorder or running out")):
+                          ("reorder", "raw materials to reorder or running out"),
+                          ("maintenance", "machine faults")):   # 09-Dec: the simulated machine data
         assert f"{kind}: {meaning}" in note
     assert "ML_QUESTION" not in agent.SQL_SYSTEM_PROMPT    # never in the system prompt
     assert "ML_QUESTION" not in agent.ML_MODE_NOTE and "ML Insights" not in agent.ML_MODE_NOTE
@@ -92,6 +94,10 @@ def test_the_note_no_longer_sends_anything_to_ml_insights():
     ("ml_question: customers who might stop buying", "risk"),
     ("ML_QUESTION: stock run-out / days left", "reorder"),
     ("ML_QUESTION: runout", "reorder"),              # 25-Nov: the old kind word still finds the reorder plan
+    ("ML_QUESTION: maintenance", "maintenance"),     # 09-Dec: machine health (simulated machine data)
+    ("ML_QUESTION: machine faults / tool wear", "maintenance"),
+    ("ML_QUESTION: what the machine was producing at the fault", "maintenance"),   # never the sales forecast
+    ("ML_QUESTION: machine learning sales forecast", "forecast"),
     ("<think>future units?</think>\nML_QUESTION: forecast", "forecast"),
     ("ML_QUESTION", ""),
 ])
@@ -109,6 +115,7 @@ def test_a_reply_with_sql_is_never_an_ml_question():
     ("ML_QUESTION: forecast", "ML question (sales forecast) - using the ML models"),
     ("ML_QUESTION: risk", "ML question (customers at risk) - using the ML models"),
     ("ML_QUESTION: reorder", "ML question (raw-material reorder plan) - using the ML models"),
+    ("ML_QUESTION: maintenance", "ML question (machine health, simulated data) - using the ML models"),
     ("ML_QUESTION", "ML question - using the ML models"),
     ("", "ML question - using the ML models"),
 ])

@@ -2,7 +2,7 @@
 // carries the CSRF token (Django's cookie) in the X-CSRFToken header. A 401 means "not signed in":
 // the app then shows its Login page. A 403 on a staff page means "no access".
 import type {
-  AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ForecastCategories, ChatSummary, DataTables, DocumentsData, EditResponse,
+  AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ForecastCategories, SalesCategories, Suggestions, ChatSummary, DataTables, DocumentsData, EditResponse,
   GraphBrowseReply, GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, GraphTypesReply, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
   StreamEvent, SystemData,
 } from './types'
@@ -66,8 +66,9 @@ async function send(method: 'GET' | 'POST', url: string, body?: unknown, accept 
   }
 }
 
-/** Throws AuthError on a 401 (after telling the app) and ApiError on any other failure. */
-function check(response: Response, data: unknown) {
+/** Throws AuthError on a 401 (after telling the app) and ApiError on any other failure.
+ *  09-Dec: exported, for the Cost Estimator's STEP upload (costApi.ts, a multipart POST). */
+export function check(response: Response, data: unknown) {
   if (response.status === 401) {
     onUnauthorized?.()
     throw new AuthError('Please sign in.')
@@ -80,7 +81,8 @@ function check(response: Response, data: unknown) {
   }
 }
 
-async function request<T>(method: 'GET' | 'POST', url: string, body?: unknown): Promise<T> {
+// 09-Dec: exported, so a page can keep its own API calls in its own file (costApi.ts)
+export async function request<T>(method: 'GET' | 'POST', url: string, body?: unknown): Promise<T> {
   const response = await send(method, url, body)
   let data: unknown = null
   try {
@@ -266,6 +268,10 @@ export const api = {
   crossSell: (code: string) => request<CrossSellLookup>('GET', `/api/insights${query({ cross_sell: code })}`),
   // 09-Dec: the top product categories of each forecast month (the hover lines of a forecast chart)
   forecastCategories: () => request<ForecastCategories>('GET', '/api/insights?forecast_categories=1'),
+  salesCategories: () => request<SalesCategories>('GET', '/api/insights?sales_categories=1'), // 10-Dec
+  // 10-Dec: the AI's questions - to ask next under an answer (kept with it), and the day's for the start screens
+  followups: (id: number) => request<{ followups: string[] }>('POST', `/api/questions/${id}/followups`, {}),
+  suggestions: () => request<Suggestions>('GET', '/api/suggestions'),
   // the Knowledge graph (read-only, no AI call)
   // page: the next hits of the same search ("Show more": offset = the hits shown already, limit 1..10, at most 50)
   graphSearch: (q: string, types = '', page: { offset?: number; limit?: number } = {}) =>

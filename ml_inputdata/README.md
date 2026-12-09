@@ -18,3 +18,5 @@ into the ml_* tables in ss_gold.
 - `raw_material_monthly_forecast.csv` - the forecast use of the next 3 months per raw material, with the 80 % range.
 - `raw_material_reorder_plan.csv` - the reorder plan per raw material (stock, open purchase orders, lead time, safety stock, reorder point, reorder quantity and value, days of stock left, risk priority).
 - `raw_material_model_comparison.csv` - the models compared in the backtest (WAPE on the last 3 complete months).
+- `maintenance_readings.csv` - (09-Dec) the SIMULATED machine readings (ml/maintenance.py): run, machine, product, time, air and process temperature, speed, torque, tool wear and the simulated failure_type - what the predictive maintenance model learns from (the held-out runs too).
+- `maintenance_model.csv` - its result on the whole runs held out (caught / missed per fault type, normal readings flagged, accuracy).

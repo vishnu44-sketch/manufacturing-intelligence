@@ -6,6 +6,8 @@ One Docker image runs two services (docker-compose.yml), next to their own Qdran
   build and the admin's) are served by WhiteNoise, so DEBUG can be off. http://127.0.0.1:8094
 - `mi-mcp` - the MCP server for other chatbots (http://127.0.0.1:8096/mcp), with the optional
   Cloudflare link (see the top of docker-entrypoint.sh).
+- `mi-cad` (09-Dec) - the STEP reader of the Cost Estimator page, its own small image from `cad/` (CadQuery).
+  No host port: only mi-web calls it. See section 9.
 
 The image builds the React app itself (a Node stage), runs `collectstatic`, and copies `docs/` and
 `pdfs/`. Secrets are never in the image: both services read `.env` when they start.
@@ -219,7 +221,7 @@ MySQL server is never touched. A sales month runs from the 21st of the previous 
 
 ## 7. ML: forecast, customers at risk, groups, cross-sell, raw-material reorder plan
 
-`ml/run_ml.py` reads ss_gold, trains five small models (scikit-learn, statsmodels) and writes their results back
+`ml/run_ml.py` reads ss_gold, trains six small models (scikit-learn, statsmodels) and writes their results back
 into ss_gold as `ml_*` tables (only ml_* tables, only inside ss_gold - it refuses anything else). The raw-material
 reorder plan (25-Nov) writes three tables: `ml_reorder_plan`, `ml_material_forecast` and `ml_material_models`; it
 replaces the old stock run-out estimate. The cross-sell suggestions (25-Nov, market-basket analysis of the invoices)
@@ -261,6 +263,15 @@ MCP server answers ML questions the same way. The ML Dashboard page stays; its "
 Assistant. On the office PC this change needs only the usual update (pull, `docker compose up -d --build`,
 `ingest_docs`); `ml/run_ml.py` need not run again - the ml_* tables stay as they are.
 
+Predictive Maintenance (09-Dec, the Machine Health page `/api/maintenance`): run_ml's step `maintenance`
+(`ml/maintenance.py`, about 2 s) first makes SIMULATED machine data - 4 machines, about 87 runs of FG01484, FG00542
+and FG00006 on their real production days, 48 readings each, fault events - and writes it as `sim_machines`,
+`sim_production_runs`, `sim_machine_readings`, `sim_machine_events` (the only non-ml_ tables run_ml may write; the same
+data on every run), then trains its model and writes `ml_maintenance_scores` and `ml_maintenance_models`. The office
+command is unchanged: after pulling, `docker compose build`, then
+`docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py`, then
+`docker compose restart mi-web mi-mcp` (the AI must see the 6 new tables) and `ingest_docs` (the new docs pieces).
+
 ## 8. Before a demo: test each model
 
 The golden questions (`portal/evals/questions.py`) are asked with ONE model of the chain - as an admin's model
@@ -282,3 +293,45 @@ Nothing goes into History. On the laptop (Qdrant running; add `--memory-store` w
   chosen for a demo of the ML answers.
 - The golden questions that were asked in ML Insights chats are asked in the Assistant since 09-Dec, so each ML
   question there also costs the one extra AI call of the ML rerun (section 7).
+
+## 9. CAD Cost Estimation: the Cost Estimator page and the STEP reader (mi-cad)
+
+09-Dec. The Cost Estimator answers "what would this part cost to make with this material, route and batch size?".
+The costing rule (`portal/cost.py`): material = raw stock weight per part x INR/kg (else volume x density); each
+operation = setup minutes / batch + run minutes per part, in hours x the hourly rate; machining = their sum; per
+part = material + machining; batch = per part x batch quantity. Direct costs only (no overheads or margin).
+
+- Records (the History database, migration `0022_cost_estimation`): `CadPart` (item code + drawing revision + STEP
+  file + geometry + raw stock), `MaterialRate`, `CostRoute` / `CostOperation`, `CostEstimate` (each person's
+  estimates), `CostModelRun` (the model's trainings). Everything the demo fills is marked simulated.
+- The STEP files and the model file live in the app's data folder: `/app/data` in Docker (the app_data volume:
+  `cad_files/` and `cost_model/cost_model.joblib`), `data/` next to `manage.py` on the laptop (not in git).
+  `APP_DATA_DIR` in `.env` moves it.
+- The STEP reader is its own small service `mi-cad` (`cad/service.py` + `cad/Dockerfile`: python 3.11-slim with
+  CadQuery / OpenCascade from pip wheels - no conda). It has NO host port: only `mi-web` calls it, at
+  `CAD_SERVICE_URL` (compose sets `http://mi-cad:8000`). It accepts `.step` / `.stp` up to 20 MB, reads each file
+  in a temporary folder in a child process with a 60 s limit (`CAD_PARSE_TIMEOUT`), and keeps nothing. Its image is
+  large (over 1 GB: OpenCascade + VTK); it needs no `.env`, no volume and no database.
+- When mi-cad is not running (or not built) the page says "The STEP reader is not running - enter the geometry by
+  hand" and still estimates from typed geometry. On the laptop there is no mi-cad: that message is expected there.
+
+First time (office PC, after pulling this change):
+
+    docker compose build mi-web mi-cad
+    docker compose up -d
+    docker compose exec mi-web python manage.py seed_cost_demo      (simulated materials, routes, parts; safe to repeat)
+    docker compose exec mi-web python manage.py train_cost_model    (about 10 s; RM0011 kept back for the demo)
+
+On the laptop:
+
+    venv\Scripts\python.exe manage.py migrate
+    venv\Scripts\python.exe manage.py seed_cost_demo
+    venv\Scripts\python.exe manage.py train_cost_model
+
+- `seed_cost_demo` checks the item codes in ss_gold (read-only user); `--no-item-check` skips that. It never
+  overwrites a row entered for real (simulated = False).
+- The model's labels come from the costing rule with simulated rates and times, so its error (MAE, INR per part,
+  whole designs held out) shows how closely it reproduces the rule - not real job costs. Train it again after the
+  rates or routes change. The demo STEP files (simple POC solids) are in `portal/cost_samples/`.
+- Only this service is added to the shared Docker: one more container, no port on the office PC, no change to
+  the other apps.

@@ -605,7 +605,8 @@ def test_the_runner_takes_one_table_or_several_from_a_scenario(monkeypatch):
     """A scenario's run() gives a list of rows (its TABLE) or {MlTable: rows} (reorder_plan: 3 tables, TABLE the
     main one): every table is written, ml_run_log counts the rows of the main table."""
     assert [m.SCENARIO for m in run_ml.SCENARIOS] == [
-        "sales_forecast", "customer_risk", "customer_segments", "cross_sell", "reorder_plan"]  # no stock_runout / pairs
+        "sales_forecast", "customer_risk", "customer_segments", "cross_sell", "reorder_plan",
+        "maintenance"]  # no stock_runout / pairs; 09-Dec: + maintenance (simulated machine data, test_maintenance.py)
     one = type("One", (), {"SCENARIO": "one", "TABLE": forecast.TABLE,
                            "run": staticmethod(lambda *a: ([{"forecast_id": 1}], ("m", 1.5), ["one ok"]))})
     many_rows = {reorder_plan.PLAN_TABLE: [{"material_code": "RM0001"}, {"material_code": "RM0002"}],

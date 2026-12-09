@@ -1,51 +1,34 @@
 // The start screen of the Ask page (a new / empty chat): in the middle of the page a big heading, one grey
 // line, the question box (AskPage passes it in as children, so the box stays AskPage's own) and under it
-// four starter cards - Sales, Customers, Open orders, Stock. A click on a card puts a fitting question in
-// the box (the user's own example questions where they fit, else a fixed one); the user presses send.
-// 09-Dec: under the cards a row of small ML questions - the questions of the ML Dashboard's cards (forecast, at-risk
-// customers, groups, cross-sell, reorder), which were the ready questions of the ML Insights page until its chat
-// became the Assistant's. A click puts the question in the box, as the cards do (one a card shows already is left out).
+// four starter cards - Sales, Customers, Open orders, Stock - and a row of small ML questions (forecast, at-risk
+// customers, groups, cross-sell, reorder). A click puts the question in the box; the user presses send.
+// 10-Dec: every question here is the AI's of the day (useSuggestions, GET /api/suggestions) - none is written in the
+// code; a card or chip the AI wrote no question for is left out (before the first day's were made: none).
 // Drawn with Tailwind token classes only, so it follows the light and the dark theme.
 import type { ReactNode } from 'react'
 import { Boxes, ClipboardList, Sparkles, TrendingUp, Users, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { ML_QUESTIONS } from './MlDashboard'
+import { useSuggestions } from '../suggestions'
+import type { Suggestions } from '../types'
 
-interface Starter {
-  title: string
-  icon: LucideIcon
-  fits: RegExp // an example question with these words is used for this card
-  question: string // else this one
-}
-
-// in the order they show; the examples are handed out most exact first (see starterQuestions)
-const STARTERS: Starter[] = [
-  { title: 'Sales', icon: TrendingUp, fits: /\b(sales|invoice|revenue)/i,
-    question: 'Net sales of the last 6 sales months as a line chart' },
-  { title: 'Customers', icon: Users, fits: /\bcustomer/i,
-    question: 'Top 10 customers this FY by net sales' },
-  { title: 'Open orders', icon: ClipboardList, fits: /\bopen\b.*\borders?\b|\borders?\b.*\bopen\b/i,
-    question: 'List the open sales orders up to today' },
-  { title: 'Stock', icon: Boxes, fits: /\b(stock|inventory)/i,
-    question: 'Stock value by item group on the latest stock report' },
+type StarterKey = keyof Suggestions['starters']
+type MlKey = keyof Suggestions['ml']
+// the cards: their title and picture (the question on each is the AI's)
+const STARTERS: { key: StarterKey; title: string; icon: LucideIcon }[] = [
+  { key: 'sales', title: 'Sales', icon: TrendingUp },
+  { key: 'customers', title: 'Customers', icon: Users },
+  { key: 'orders', title: 'Open orders', icon: ClipboardList },
+  { key: 'stock', title: 'Stock', icon: Boxes },
 ]
+const ML_KEYS: MlKey[] = ['forecast', 'risk', 'segments', 'cross_sell', 'reorder']
 
-/** The question behind each starter card: one of the user's example questions when it fits the card (each
- *  example is used once; "Open orders", "Stock" and "Customers" choose before the wide "Sales"), else the fixed one. */
-export function starterQuestions(examples: string[]): string[] {
-  const left = [...examples]
-  const picked: string[] = STARTERS.map((starter) => starter.question)
-  for (const i of [2, 3, 1, 0]) {
-    const at = left.findIndex((example) => STARTERS[i].fits.test(example))
-    if (at >= 0) picked[i] = left.splice(at, 1)[0]
-  }
-  return picked
-}
-
-export default function AskStart({ examples, onPick, children }:
-  { examples: string[]; onPick: (question: string) => void; children: ReactNode }) {
-  const questions = starterQuestions(examples)
-  const mlQuestions = ML_QUESTIONS.filter((question) => !questions.includes(question))
+export default function AskStart({ onPick, children }: { onPick: (question: string) => void; children: ReactNode }) {
+  const day = useSuggestions()
+  const starters = STARTERS.flatMap((starter) => {
+    const question = day?.starters[starter.key]
+    return question ? [{ ...starter, question }] : []
+  })
+  const mlQuestions = ML_KEYS.flatMap((key) => (day?.ml[key] ? [day.ml[key] as string] : []))
   return (
     <div id="welcome" className="mx-auto my-auto flex w-full max-w-[760px] flex-col items-center px-1 pt-10 pb-6 max-[700px]:pt-4">
       <h2 className="text-center text-[32px] leading-tight font-bold tracking-tight text-heading max-[700px]:text-2xl">
@@ -57,10 +40,10 @@ export default function AskStart({ examples, onPick, children }:
 
       <div className="mt-7 w-full max-[700px]:mt-5">{children}</div>
 
-      <ul aria-label="Starter questions" className="mt-4 grid w-full grid-cols-2 gap-3 max-[600px]:grid-cols-1">
-        {STARTERS.map((starter, i) => (
-          <li key={starter.title}>
-            <button type="button" title={questions[i]} onClick={() => onPick(questions[i])}
+      {starters.length > 0 && <ul aria-label="Starter questions" className="mt-4 grid w-full grid-cols-2 gap-3 max-[600px]:grid-cols-1">
+        {starters.map((starter) => (
+          <li key={starter.key}>
+            <button type="button" title={starter.question} onClick={() => onPick(starter.question)}
                     className={cn('group/start flex h-full w-full items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3 text-left shadow-xs',
                       'transition-[border-color,box-shadow] hover:border-primary/50 hover:shadow-md',
                       'focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/20 focus-visible:outline-none')}>
@@ -69,14 +52,14 @@ export default function AskStart({ examples, onPick, children }:
               </span>
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-sm font-semibold text-heading group-hover/start:text-primary">{starter.title}</span>
-                <span className="truncate text-xs text-muted-foreground">{questions[i]}</span>
+                <span className="truncate text-xs text-muted-foreground">{starter.question}</span>
               </span>
             </button>
           </li>
         ))}
-      </ul>
+      </ul>}
 
-      <div className="mt-5 flex w-full flex-col items-center gap-2" data-ml-questions="">
+      {mlQuestions.length > 0 && <div className="mt-5 flex w-full flex-col items-center gap-2" data-ml-questions="">
         <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <Sparkles aria-hidden="true" className="size-3.5 text-primary" />Forecasts and ML results
         </div>
@@ -92,7 +75,7 @@ export default function AskStart({ examples, onPick, children }:
             </li>
           ))}
         </ul>
-      </div>
+      </div>}
 
       <div className="mt-5 text-center text-[11px] leading-normal text-faint">
         Enter to send · Shift+Enter for a new line · A month name means the sales month (21st to 20th) unless you
