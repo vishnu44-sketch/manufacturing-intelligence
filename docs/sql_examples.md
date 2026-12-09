@@ -910,7 +910,7 @@ Expected: newest invoice 31-Oct-2026, no invoice on or after 31-Jul-2026 (92 day
 
 ## Q: How many items have zero stock right now?
 
-Also asked as: items out of stock; zero stock items now; items with no stock in the latest stock report; negative stock items.
+Also asked as: items out of stock; zero stock items now; what is out of stock right now; items with no stock in the latest stock report; negative stock items; which items ran out of stock / were out of stock / had zero stock in a past month or on a past date (use the stock report(s) dated in that period, sl.report_date IN (...), instead of MAX - never the ML tables ml_reorder_plan / ml_material_forecast, which estimate the future run-out of raw materials).
 
 ```sql
 SELECT sl.report_date,
@@ -1446,11 +1446,12 @@ Expected: report 2026-10-31: 1,545 items with a minimum set, 122 below their min
 
 ## Q: What will our sales be next month?
 
-Also asked as: sales forecast for next month; expected / projected sales next month; how much will we sell next month; revenue prediction for the coming month.
+Also asked as: sales forecast for next month; expected / projected sales next month; how much will we sell next month (the whole company, in INR); revenue prediction for the coming month.
 
 ```sql
 WITH f AS (
-  SELECT sales_month, period_start, period_end, forecast_inr, low_inr, high_inr, mape_pct, model_name, data_to
+  SELECT sales_month, period_start, period_end, forecast_inr, low_inr, high_inr, forecast_units, mape_pct, model_name,
+         data_to
   FROM ml_sales_forecast
   WHERE level = 'TOTAL'
   ORDER BY period_start
@@ -1462,6 +1463,7 @@ SELECT f.sales_month,
        f.forecast_inr,
        f.low_inr,
        f.high_inr,
+       f.forecast_units,
        f.mape_pct,
        f.model_name,
        f.data_to,
@@ -1472,12 +1474,12 @@ SELECT f.sales_month,
 FROM f;
 ```
 
-Why: a forecast is in the ML results (ml_sales_forecast, an estimate made by run_ml from the invoices up to data_to) - never NO_DATA. 'TOTAL' rows = the whole company; "next month" = the first forecast sales month (the sales month after the newest complete one in the data - the same month as the product forecasts). The answer calls it a forecast and gives forecast_inr with its range (low_inr to high_inr, an 80 % range), the model's average error (mape_pct %), the sales month's dates and data_to. When that month has already started, its actual sales so far (actual_so_far_inr, invoices up to actual_to) are given next to the forecast - never added to it.
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) sales month Nov 2026 (21-Oct-2026 to 20-Nov-2026): forecast 534,887,655.19 (range 498,487,638.37 to 571,287,672.01), mape_pct 4.16, Holt-Winters; actual so far 189,269,525.00 (invoices up to 31-Oct-2026).
+Why: a forecast is in the ML results (ml_sales_forecast, an estimate made by run_ml from the invoices up to data_to) - never NO_DATA. level = 'TOTAL' = the whole company; "next month" = the first forecast sales month (the sales month after the newest complete one in the data). The answer calls it a forecast and gives forecast_inr with its range (low_inr to high_inr, an 80 % range), the model's average error (mape_pct %), the sales month's dates and data_to. When that month has already started, its actual sales so far (actual_so_far_inr, invoices up to actual_to) are given next to the forecast - never added to it.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) sales month Nov 2026 (21-Oct-2026 to 20-Nov-2026): forecast 547,715,300 = about 54.8 Cr (range 51.4 - 58.2 Cr), 12,286 units, mape_pct 3.9; actual so far 189,269,525.00 (invoices up to 31-Oct-2026).
 
 ## Q: What are the sales forecasts for the next 3 months?
 
-Also asked as: sales forecast for the next 3 sales months; expected sales Nov 2026 to Jan 2027; what will sales be in the coming months; forecast vs actual this month; forecast for the next 6 / 12 months (change the LIMIT).
+Also asked as: sales forecast for the next 3 sales months / next quarter; expected sales Nov 2026 to Jan 2027; what will sales be in the coming months; forecast vs actual this month; the company's forecast for the next 6 months (LIMIT 6; the whole company).
 
 ```sql
 WITH actual AS (
@@ -1496,23 +1498,23 @@ SELECT f.sales_month,
        f.forecast_inr,
        f.low_inr,
        f.high_inr,
+       f.forecast_units,
        f.mape_pct,
        f.data_to,
        a.actual_so_far_inr,
-       a.actual_to
-FROM ml_sales_forecast f
+       a.actual_to,
+       SUM(f.forecast_inr) OVER () AS forecast_inr_all_months
+FROM (SELECT * FROM ml_sales_forecast WHERE level = 'TOTAL' ORDER BY period_start LIMIT 3) f
 LEFT JOIN actual a ON a.sales_month = f.sales_month
-WHERE f.level = 'TOTAL'
-ORDER BY f.period_start
-LIMIT 3;
+ORDER BY f.period_start;
 ```
 
-Why: the 'TOTAL' rows of ml_sales_forecast are the next 12 sales months after the data (data_to), Nov 2026 to Oct 2027; the first 3 in period order are the next 3 sales months. For another number of months change the LIMIT (the next 6 months = LIMIT 6; the next 12 months / all forecast months = no LIMIT); more than 12 months ahead is not forecast. A forecast month that already has invoices (sales month Nov 2026 = 21-Oct-2026 to 20-Nov-2026: invoices of 21-31 Oct only) also gets its actual so far from fact_invoice_lines, in its own column - never added to forecast_inr. Each month: forecast_inr, low_inr to high_inr, mape_pct.
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) 3 rows, mape_pct 4.16 - Nov 2026 534,887,655.19 (498,487,638.37 to 571,287,672.01; actual so far 189,269,525.00, invoices up to 31-Oct-2026); Dec 2026 520,192,526.92 (481,252,539.80 to 559,132,514.04); Jan 2027 546,371,110.54 (501,753,327.90 to 590,988,893.18).
+Why: the level 'TOTAL' rows of ml_sales_forecast are the next 6 sales months after the data (data_to), Nov 2026 to Apr 2027; the first 3 in period order are the next 3 sales months ("next quarter"). For another number of months change the LIMIT (the next 6 months = LIMIT 6 = all forecast months); more than 6 months ahead is not forecast - say so. One row per month with its range and the months added up (forecast_inr_all_months) - adding the forecast months is right when the answer names them. A forecast month that already has invoices (sales month Nov 2026: invoices of 21-31 Oct only) also gets its actual so far, in its own column - never added to forecast_inr.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 3 rows, mape_pct 3.9 - Nov 2026 about 54.8 Cr (51.4 - 58.2; actual so far 189,269,525.00); Dec 2026 about 52.3 Cr (48.8 - 55.9); Jan 2027 about 53.5 Cr (49.5 - 57.4); the 3 months about 160.6 Cr. The next 6 months (LIMIT 6) add Feb 2027 53.4 Cr, Mar 2027 58.6 Cr, Apr 2027 54.6 Cr = about 327.1 Cr.
 
 ## Q: What will our total sales be in 2027?
 
-Also asked as: sales of next year; total sales of 2027; forecast for the whole year; sales this quarter / next quarter (forecast); full-year forecast.
+Also asked as: sales of next year; total sales of 2027; forecast for the whole year; next 12 months forecast; full-year forecast.
 
 ```sql
 SELECT f.sales_month, f.period_start, f.period_end,
@@ -1526,12 +1528,12 @@ WHERE f.level = 'TOTAL' AND f.period_end >= '2027-01-01' AND f.period_start <= '
 ORDER BY f.period_start;
 ```
 
-Why: there are no actual sales after data_to (31-Oct-2026), and the forecast covers only the next 12 sales months (Nov 2026 to Oct 2027) - so a year (or quarter) question gets the forecast months INSIDE the period, one row per month, with range, accuracy and data_to, and forecast_months_in_period says how many. The answer names those months with their amounts and says the rest of the period is not forecast; never add the months up into the year's total, and the data date is data_to, never a period end.
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) 10 rows, mape_pct 4.16, data_to 2026-10-31 - sales months Jan 2027 to Oct 2027 (21-Dec-2026 to 20-Oct-2027) are forecast in 2027: Jan 2027 about 54.6 Cr (range 50.2 - 59.1 Cr), Feb 2027 54.0 Cr (49.2 - 58.7), Mar 2027 62.8 Cr (56.8 - 68.8), Apr 2027 57.6 Cr (51.7 - 63.4), May 2027 54.6 Cr (48.7 - 60.6), Jun 2027 56.3 Cr (49.8 - 62.9), Jul 2027 50.0 Cr (43.9 - 56.1), Aug 2027 53.7 Cr (46.8 - 60.7), Sep 2027 56.3 Cr (48.6 - 64.0), Oct 2027 58.3 Cr (50.0 - 66.7); Nov and Dec 2027 are not forecast and have no actual sales yet.
+Why: there are no actual sales after data_to (31-Oct-2026), and the forecast covers only the next 6 sales months (Nov 2026 to Apr 2027) - so a year question gets the forecast months INSIDE the year, one row per month, with range, accuracy and data_to, and forecast_months_in_period says how many. The answer names those months with their amounts and says the rest of the year is not forecast; never call those months the year's total, and the data date is data_to, never a period end.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 4 rows, mape_pct 3.9 - sales months Jan 2027 to Apr 2027 are forecast in 2027: Jan 2027 about 53.5 Cr (49.5 - 57.4 Cr), Feb 2027 53.4 Cr (49.1 - 57.7), Mar 2027 58.6 Cr (53.5 - 63.6), Apr 2027 54.6 Cr (49.6 - 59.7); May to Dec 2027 are not forecast and have no actual sales yet.
 
-## Q: What is the sales forecast for August 2027?
+## Q: What is the sales forecast for March 2027?
 
-Also asked as: predict sales for Aug 2027; expected sales in Sep 2027; how much will we sell in August 2027; sales of a future month; forecast for one month; and for Sep 2027? (change the sales_month).
+Also asked as: predict sales for Mar 2027; expected sales in Feb 2027; how much will we sell in March 2027; sales of a future month; forecast for one month; and for Aug 2027? (change the sales_month).
 
 ```sql
 SELECT f.sales_month,
@@ -1540,70 +1542,47 @@ SELECT f.sales_month,
        ROUND(f.forecast_inr, 2) AS forecast_inr,
        ROUND(f.low_inr, 2) AS low_inr,
        ROUND(f.high_inr, 2) AS high_inr,
+       f.forecast_units,
        f.mape_pct,
        f.horizon_months,
        f.data_to
 FROM ml_sales_forecast f
-WHERE f.level = 'TOTAL' AND f.sales_month = 'Aug 2027'
+WHERE f.level = 'TOTAL' AND f.sales_month = 'Mar 2027'
 ORDER BY f.period_start;
 ```
 
-Why: a month after data_to (31-Oct-2026) has no actual sales - it is in the future, so it is answered from the forecast, never "no data". A month name is its sales month, written like 'Aug 2027' ('August 2027' = sales_month 'Aug 2027', 21-Jul-2027 to 20-Aug-2027). Company sales = the 'TOTAL' rows (never 'PRODUCT': those are only the top 10 products for Nov 2026 to Jan 2027). One row per month asked (several months: sales_month IN (...)), with the range, mape_pct and data_to. No row = that month is not forecast (only Nov 2026 to Oct 2027 are) - say so.
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) 1 row: Aug 2027 (21-Jul-2027 to 20-Aug-2027) forecast 537,112,731.17 = about 53.7 Cr (range 467,665,000.80 to 606,560,461.54 = 46.8 - 60.7 Cr), mape_pct 4.16, horizon 10 months; Sep 2027 gives 562,931,379.32 = about 56.3 Cr (48.6 - 64.0 Cr).
+Why: a month after data_to (31-Oct-2026) has no actual sales - it is in the future, so it is answered from the forecast, never "no data". A month name is its sales month, written like 'Mar 2027' ('March 2027' = sales_month 'Mar 2027', 21-Feb-2027 to 20-Mar-2027). Company sales = level 'TOTAL'. One row per month asked (several months: sales_month IN (...)), with the range, mape_pct and data_to. No row = that month is not forecast (only Nov 2026 to Apr 2027 are; e.g. Aug 2027) - say so plainly.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 1 row: Mar 2027 (21-Feb-2027 to 20-Mar-2027) forecast 585,758,436 = about 58.6 Cr (range 53.5 - 63.6 Cr), 13,330 units, mape_pct 3.9, horizon 5 months. Aug 2027 gives no row: not forecast.
 
-## Q: Who will our top customer be in Aug 2027?
+## Q: Which customers will buy the most in the next quarter?
 
-Also asked as: my top customer in Aug 2027; predict sales for Aug 2027 and give me the top 5 customers; which customers will buy the most next year; forecast per customer; how much will customer X buy in a future month.
+Also asked as: top 5 customers in the next 3 months; my top customer next month; forecast per customer; how much will Lotus Hydraulics buy in the next 6 months; customer-wise sales forecast; expected sales of customer X.
 
 ```sql
-WITH f AS (
-  SELECT sales_month, period_start, period_end, forecast_inr, low_inr, high_inr, mape_pct, data_to
-  FROM ml_sales_forecast
-  WHERE level = 'TOTAL' AND sales_month = 'Aug 2027'
-),
-past_month AS (
-  SELECT c.sales_month, c.sales_period_start, c.sales_period_end
-  FROM dim_calendar c
-  WHERE c.sales_period_end <= (SELECT MAX(data_to) FROM ml_sales_forecast)
-  ORDER BY c.full_date DESC
-  LIMIT 1
-),
-past_top AS (
-  SELECT cu.customer_name, ROUND(SUM(il.net_taxable_value), 2) AS past_sales_inr
-  FROM fact_invoice_lines il
-  JOIN past_month pm ON il.invoice_date BETWEEN pm.sales_period_start AND pm.sales_period_end
-  JOIN dim_customers cu ON cu.customer_id = il.customer_id
-  WHERE il.customer_id <> -1
-  GROUP BY cu.customer_id, cu.customer_name
-  ORDER BY past_sales_inr DESC
-  LIMIT 5
-)
-SELECT f.sales_month AS forecast_month,
-       f.period_start,
-       f.period_end,
-       ROUND(f.forecast_inr, 2) AS total_forecast_inr,
-       ROUND(f.low_inr, 2) AS low_inr,
-       ROUND(f.high_inr, 2) AS high_inr,
-       f.mape_pct,
-       f.data_to,
-       'none - only the company total is forecast' AS customer_forecast,
-       pm.sales_month AS past_month,
-       pm.sales_period_start AS past_from,
-       pm.sales_period_end AS past_to,
-       pt.customer_name AS past_top_customer,
-       pt.past_sales_inr
-FROM past_top pt
-CROSS JOIN past_month pm
-LEFT JOIN f ON TRUE
-ORDER BY pt.past_sales_inr DESC;
+SELECT f.customer_id,
+       f.customer_name,
+       MIN(f.period_start) AS period_start,
+       MAX(f.period_end) AS period_end,
+       ROUND(SUM(f.forecast_inr), 2) AS forecast_inr,
+       ROUND(SUM(f.low_inr), 2) AS low_inr,
+       ROUND(SUM(f.high_inr), 2) AS high_inr,
+       COUNT(*) AS forecast_months,
+       MAX(f.mape_pct) AS mape_pct,
+       MAX(f.data_to) AS data_to
+FROM ml_sales_forecast f
+WHERE f.level = 'CUSTOMER'
+  AND f.horizon_months <= 3
+GROUP BY f.customer_id, f.customer_name
+ORDER BY forecast_inr DESC
+LIMIT 5;
 ```
 
-Why: there is NO forecast per customer - ml_sales_forecast has only the company 'TOTAL' (12 months) and the top 10 products (3 months). So the answer says plainly the data ends on data_to (31-Oct-2026) and no customer is forecast, gives the month's TOTAL forecast with its range, and the top customers of the newest complete sales month (the last one ending on or before data_to) as PAST actuals, labelled as past - never as next year's customers, never "no data" alone and never a "you can ask me" reply. The forecast is joined with LEFT JOIN: a month that is not forecast still gives the past customers (forecast columns empty - say that month is not forecast).
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) 5 rows: Aug 2027 (21-Jul-2027 to 20-Aug-2027) total forecast 537,112,731.17 = about 53.7 Cr (46.8 - 60.7 Cr), mape_pct 4.16, no customer forecast; past top customers of Oct 2026 (21-Sep-2026 to 20-Oct-2026): Sakura Pump Japan Co., Ltd. 28,239,876.00; Crescent Tech Industries Limited 18,474,783.00; Lotus Hydraulics Limited 15,124,495.50; Southern Machine Tools Limited 12,407,843.00; Tejas Metal Works Private Limited 10,439,525.00.
+Why: level 'CUSTOMER' has every customer that bought in the last 12 complete sales months, one row per customer and month, in INR (forecast_units is NULL: there is no unit forecast per customer). "Next quarter" = horizon_months <= 3 (Nov 2026 to Jan 2027); "next 6 months" = all rows; "next month" = horizon_months = 1. Each customer's months are added up (SUM per customer), the answer names the months, and the range of one customer's months added up (low_inr to high_inr) is a wide, careful range. One named customer: WHERE f.customer_name LIKE '%Lotus Hydraulics%' with one row per month instead. mape_pct on CUSTOMER rows = the backtest error of all customers' 6-month totals - customers buy in jumps, so give it as "about X % average error per customer".
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 5 rows, Nov 2026 to Jan 2027: Sakura Pump Japan Co., Ltd. about 5.59 Cr (3.74 - 6.27 Cr); Crescent Tech Industries Limited 5.21 Cr; Lotus Hydraulics Limited 4.68 Cr; Tejas Metal Works Private Limited 4.21 Cr; Southern Machine Tools Limited 2.19 Cr.
 
 ## Q: What is the sales forecast for GCI TX-675 next month?
 
-Also asked as: forecast for product FG01484; how much of this product will we sell next month; which products will sell the most next month; product-wise sales forecast.
+Also asked as: forecast for product FG01484; how many units of this product will we sell next month / in the next 6 months; how much of this product will we sell (units and INR); product-wise sales forecast.
 
 ```sql
 SELECT f.product_code,
@@ -1611,6 +1590,9 @@ SELECT f.product_code,
        f.sales_month,
        f.period_start,
        f.period_end,
+       f.forecast_units,
+       f.low_units,
+       f.high_units,
        f.forecast_inr,
        f.low_inr,
        f.high_inr,
@@ -1621,11 +1603,138 @@ FROM ml_sales_forecast f
 WHERE f.level = 'PRODUCT'
   AND f.horizon_months = 1
   AND (f.product_description LIKE '%GCI TX-675%' OR f.product_code LIKE '%GCI TX-675%')
-ORDER BY f.forecast_inr DESC;
+ORDER BY f.forecast_units DESC;
 ```
 
-Why: product forecasts ('PRODUCT' rows) exist only for the top 10 products by sales, for the next 3 sales months (Nov 2026, Dec 2026, Jan 2027; one row per product and month). "Next month" = horizon_months = 1; for the next 3 months of a product leave that filter out and ORDER BY f.product_code, f.period_start (a later month has no product forecast). Match the typed name with LIKE on the description and the code, one row per product. No row = no forecast for that product (it is not one of the top 10) - say so, never estimate one from past sales. "Which products will sell the most next month" = the same without the LIKE.
-Expected: (run of 18-Nov-2026, data to 31-Oct-2026) 1 row: FG01484 GCI TX-675-3A 0.4kW (415V 50Hz), sales month Nov 2026: forecast 16,517,213.63 (14,327,784.52 to 18,862,236.33), mape_pct 6.48. 'Coolant pump' gives no row (no coolant pump is in the top 10).
+Why: level 'PRODUCT' has every product sold in the last 12 complete sales months, one row per product and month (Nov 2026 to Apr 2027): units (forecast_units, low_units to high_units) and INR (forecast_inr = the units x the product's recent price). "Next month" = horizon_months = 1; for several months leave that filter out (or horizon_months <= 3) and ORDER BY f.product_code, f.period_start. Match the typed name with LIKE on the description and the code, one row per product. No row = the product had no sale in the last 12 complete months, so it is not forecast - say so.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 1 row: FG01484 GCI TX-675-3A 0.4kW (415V 50Hz), sales month Nov 2026: about 72 units (71 - 111), INR 10,097,493.70 = about 1.0 Cr (1.01 - 1.57 Cr). All 6 months: Nov 72, Dec 106, Jan 110, Feb 103, Mar 114, Apr 112 units.
+
+## Q: What are the top 2 products we will sell in the next 6 months?
+
+Also asked as: next 6 month top 2 products can be sold; how many units will our top products sell in the next 6 months; best sellers next quarter; which products will sell the most next month; top 5 products by sales value in the next 6 months (rank by SUM(f.forecast_inr) then).
+
+```sql
+SELECT f.product_code,
+       f.product_description,
+       MIN(f.period_start) AS period_start,
+       MAX(f.period_end) AS period_end,
+       ROUND(SUM(f.forecast_units), 1) AS forecast_units,
+       ROUND(SUM(f.low_units), 1) AS low_units,
+       ROUND(SUM(f.high_units), 1) AS high_units,
+       ROUND(SUM(f.forecast_inr), 2) AS forecast_inr,
+       COUNT(*) AS forecast_months,
+       MAX(f.data_to) AS data_to
+FROM ml_sales_forecast f
+WHERE f.level = 'PRODUCT'
+  AND f.horizon_months <= 6
+GROUP BY f.product_code, f.product_description
+ORDER BY forecast_units DESC
+LIMIT 2;
+```
+
+Why: the ML forecast HAS units per product (level 'PRODUCT'): each product's units over the months asked = SUM(forecast_units) per product, ranked. "Next 6 months" = horizon_months <= 6 (Nov 2026 to Apr 2027, all forecast months); "next quarter" = <= 3; "next month" = = 1. "How many / sold / best sellers" ranks by units; "sales value / revenue / INR" by SUM(forecast_inr). The answer calls them the ML forecast, names the months, gives each product with its code, units and range - never actual past sales as the forecast.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 2 rows, Nov 2026 to Apr 2027: FG00542 YTH-PARTS TX-325-3A 2.2kW about 858 units (748 - 1,029), INR 3.25 Cr; FG02256 Coolant pump PR-550-2C 1.5kW about 806 units (619 - 902), INR 0.52 Cr.
+
+## Q: How many coolant pumps will we sell in the next 6 months?
+
+Also asked as: how many coolant pumps will be sold in next 6 months; count / number / units / pieces / quantity of a product group (coolant pumps, hydraulic motors, GCI ...) in the next 3 / 6 months; how many hydraulic motors should we produce next month; coolant pump sales forecast in rupees; category-wise forecast.
+
+```sql
+SELECT f.sales_month,
+       f.period_start,
+       f.period_end,
+       ROUND(SUM(f.forecast_units), 1) AS forecast_units,
+       ROUND(SUM(f.forecast_inr), 2) AS forecast_inr,
+       COUNT(DISTINCT f.product_id) AS products_forecast,
+       ROUND(SUM(SUM(f.forecast_units)) OVER (), 1) AS forecast_units_all_months,
+       ROUND(SUM(SUM(f.forecast_inr)) OVER (), 2) AS forecast_inr_all_months,
+       MAX(f.data_to) AS data_to
+FROM ml_sales_forecast f
+JOIN dim_products p ON p.product_id = f.product_id
+WHERE f.level = 'PRODUCT'
+  AND f.horizon_months <= 6
+  AND p.product_category LIKE '%coolant pump%'
+GROUP BY f.sales_month, f.period_start, f.period_end
+ORDER BY f.period_start;
+```
+
+Why: a product group = the SUM of its products' forecast rows (level 'PRODUCT' JOIN dim_products on product_id; match the user's words in the singular with LIKE: '%coolant pump%' finds 'Coolant pumps', not 'Coolant Units'; '%hydraulic motor%' finds 'Hydraulic motors'). One row per forecast month plus the months added up; products_forecast says how many products of the group are forecast (sold in the last 12 complete months). Give the units (and INR) as the ML forecast with the months. Do not add up low_units / high_units over many products - that is not a range of the group; give the forecast and the model's accuracy instead. Never use the 'TOTAL' rows (the whole company) for a group.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 6 rows, 313 coolant pump products: Nov 2026 about 999 units (4.35 Cr); Dec 2026 962; Jan 2027 990; Feb 2027 973; Mar 2027 1,145; Apr 2027 1,015; about 6,085 units in the 6 months (26.1 Cr). (Actual in the last 6 complete months, May to Oct 2026: 5,442 units.)
+
+## Q: What is the sales forecast by state for the next quarter?
+
+Also asked as: state-wise forecast; which state will buy the most next quarter; forecast for Maharashtra; export vs domestic forecast (dim_customers.country); forecast by customer group.
+
+```sql
+SELECT COALESCE(cu.state, cu.country, 'Unknown') AS state,
+       MIN(f.period_start) AS period_start,
+       MAX(f.period_end) AS period_end,
+       ROUND(SUM(f.forecast_inr), 2) AS forecast_inr,
+       COUNT(DISTINCT f.customer_id) AS customers_forecast,
+       MAX(f.data_to) AS data_to
+FROM ml_sales_forecast f
+JOIN dim_customers cu ON cu.customer_id = f.customer_id
+WHERE f.level = 'CUSTOMER'
+  AND f.horizon_months <= 3
+GROUP BY COALESCE(cu.state, cu.country, 'Unknown')
+ORDER BY forecast_inr DESC
+LIMIT 10;
+```
+
+Why: a state, country or customer group = the SUM of its customers' forecast rows (level 'CUSTOMER' JOIN dim_customers on customer_id), in INR - there is no unit forecast per customer or state. These sums cover the customers that are forecast (bought in the last 12 complete months), so they add up to a little less than the 'TOTAL' forecast (which also has new customers) - say so when comparing. Do not add up low_inr / high_inr over many customers.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) Nov 2026 to Jan 2027: Karnataka about 21.2 Cr, Maharashtra 20.3 Cr, Telangana 20.0 Cr, Delhi 14.5 Cr, Gujarat 13.0 Cr ...
+
+## Q: How many units will Lotus Hydraulics buy next quarter?
+
+Also asked as: how many pumps will customer X order in the next 3 months; units per customer next month; how many coolant pumps will Sakura Pump buy next quarter; quantity forecast of a customer or a state.
+
+```sql
+WITH data_end AS (
+  SELECT MAX(invoice_date) AS data_to FROM fact_invoice_lines
+),
+months AS (
+  SELECT DISTINCT c.sales_month, c.sales_period_start, c.sales_period_end
+  FROM dim_calendar c
+  CROSS JOIN data_end d
+  WHERE c.sales_period_end <= d.data_to
+  ORDER BY c.sales_period_start DESC
+  LIMIT 6
+),
+named AS (
+  SELECT cu.customer_id, cu.customer_name
+  FROM dim_customers cu
+  WHERE cu.customer_name LIKE '%Lotus Hydraulics%'
+),
+forecast AS (
+  SELECT f.customer_id, ROUND(SUM(f.forecast_inr), 2) AS forecast_inr_next_3_months
+  FROM ml_sales_forecast f
+  JOIN named n ON n.customer_id = f.customer_id
+  WHERE f.level = 'CUSTOMER' AND f.horizon_months <= 3
+  GROUP BY f.customer_id
+)
+SELECT n.customer_id,
+       n.customer_name,
+       m.sales_month,
+       m.sales_period_start AS period_start,
+       m.sales_period_end AS period_end,
+       ROUND(COALESCE(SUM(il.net_quantity), 0), 3) AS actual_units_sold,
+       ROUND(COALESCE(SUM(il.net_taxable_value), 0), 2) AS actual_net_sales_inr,
+       fc.forecast_inr_next_3_months,
+       d.data_to,
+       'no unit forecast per customer - units are ACTUAL past sales; the forecast is INR' AS forecast_note
+FROM named n
+CROSS JOIN months m
+CROSS JOIN data_end d
+LEFT JOIN forecast fc ON fc.customer_id = n.customer_id
+LEFT JOIN fact_invoice_lines il ON il.customer_id = n.customer_id
+  AND il.invoice_date BETWEEN m.sales_period_start AND m.sales_period_end
+GROUP BY n.customer_id, n.customer_name, m.sales_month, m.sales_period_start, m.sales_period_end,
+         fc.forecast_inr_next_3_months, d.data_to
+ORDER BY n.customer_name, m.sales_period_start;
+```
+
+Why: customer forecasts (level 'CUSTOMER') are in INR only - there is NO forecast of units per customer or state, and none of one product for one customer. So the answer says plainly there is no unit forecast for a customer, gives the customer's INR forecast for the months asked (the ML forecast), and the ACTUAL units of the last 6 complete sales months labelled as past sales - never the past units as a forecast, never a product's forecast (all customers together) as this customer's. A typed name can match several customers: one row per customer and month (GROUP BY its id and name), each with its own forecast.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 18 rows - 3 customers match: Lotus Hydraulics Limited (May to Oct 2026: 184, 161, 230, 221, 280, 304 units; INR forecast Nov 2026 to Jan 2027 about 4.68 Cr), Lotus Hydraulics Co., Ltd. (3 units in Oct 2026; forecast about 0.53 lakh) and Lotus Hydraulics Pvt Ltd (no units; forecast about 0.82 lakh).
 
 ## Q: Which customers might stop buying from us?
 
@@ -1672,77 +1781,402 @@ ORDER BY segment_sales_inr DESC;
 Why: customer groups by buying behaviour (how recently, how often, how much) are the segments of ml_customer_segments, found by a clustering model - one row per segment with its customers and sales. SAP's own customer_group ('Local Customer' / 'Foreign Customer', dim_customers) only when the user says local / foreign / SAP group. The customers of one segment: SELECT customer_name, sales_inr ... WHERE segment_name = '...'.
 Expected: (run of 17-Nov-2026, data to 31-Oct-2026) 5 groups: Big regular buyers 387 customers, 8,698,526,132.79; Regular buyers 1,330, 2,641,732,728.45; New customers 1,395, 1,066,053,204.50; Lapsed 678, 513,159,072.20; Occasional buyers 284, 10,488,744.00.
 
-## Q: Are there any unusual invoices?
+## Q: What should we suggest to a customer who buys FG00006?
 
-Also asked as: strange or suspicious invoices; invoices with odd prices; unusual quantities; large credit notes; anomalies in billing; invoices to check.
+Also asked as: what can we cross-sell with FG00006; what else do customers buy with FG00006; upsell for Coolant pump PR-543-2C; which products go with FG00006; what to offer with this product; recommendations for a product.
 
 ```sql
-SELECT a.alert_type,
-       a.invoice_number,
-       a.invoice_date,
-       a.customer_name,
-       a.product_code,
-       a.product_description,
-       a.value_inr,
-       a.typical_inr,
-       a.score,
-       a.reason,
-       COUNT(*) OVER () AS alerts,
-       COUNT(*) OVER (PARTITION BY a.alert_type) AS alerts_of_this_type
-FROM ml_invoice_alerts a
-ORDER BY a.score DESC
-LIMIT 20;
+SELECT cs.product_code,
+       cs.product_description,
+       cs.suggestion_rank,
+       cs.suggested_code,
+       cs.suggested_description,
+       COALESCE(cs.suggested_category, 'Not classified') AS suggested_category,
+       cs.pair_invoices,
+       cs.product_invoices,
+       cs.confidence_pct,
+       cs.lift,
+       cs.evidence,
+       cs.suggested_stock,
+       cs.suggested_incoming,
+       cs.stock_report_date,
+       cs.data_to
+FROM ml_cross_sell cs
+WHERE cs.product_code = 'FG00006'
+ORDER BY cs.suggestion_rank;
 ```
 
-Why: unusual invoice lines are found by a model (ml_invoice_alerts): 'Unusual price', 'Unusual quantity' or 'Large credit note', most unusual first (score), with the value, the typical value and the reason. They are lines to check, not proven errors. alerts = all alerts, alerts_of_this_type = per alert type.
-Expected: (run of 17-Nov-2026, data to 31-Oct-2026) 172 alerts (100 Unusual price, 60 Unusual quantity, 12 Large credit note); most unusual SSMI/D/2425/3672 of 21-Sep-2024, Nilgiri Tech Industries Pvt. Ltd., FG02665: unit price 26,827.50 vs usual 38,880.00 (score 7.42).
+Why: the cross-sell suggestions of one product are the rows of ml_cross_sell with product_code = that product (the product bought, A), best first by suggestion_rank (1 to 5, ranked by rule_score). A name instead of a code: WHERE cs.product_description LIKE '%PR-543-2C%'. confidence_pct = of the invoices with FG00006, the % that also had the suggestion (ALREADY a percent: 4.25 = 4.25 %, never x 100); lift = how many times more often than by chance. Say whether each suggestion is 'strong' (5 or more invoices) or 'weak' (2 - 4), give its stock (stock report of stock_report_date) and call them products customers bought on the same invoice - purchase associations, not proven technical compatibility. The direction matters: these are the suggestions FOR FG00006, not the products that suggest it (suggested_code = 'FG00006').
+Expected: (run of 25-Nov-2026, invoices 02-Apr-2024 to 31-Oct-2026, stock report 31-Oct-2026) 5 rows, all strong, FG00006 on 777 invoices: 1 FG00020 Trochoid pump VT-924-3A 2.2kW (33 invoices, confidence 4.25 %, lift 9.71, stock 18), 2 FG02434 Coolant pump PR-688-2C 0.4kW (31, 3.99 %, lift 9.98, stock 11 + 5 on order), 3 FG02595 Trochoid pump TX-312-1B 7.5kW (28, 3.60 %, 9.77), 4 FG01040 YTH-PARTS CP-941-2C 0.75kW (31, 3.99 %, 6.08), 5 FG00603 YTH-PARTS PR-647-3A 1.5kW (26, 3.35 %, 8.50).
 
 ## Q: Which products are bought together?
 
-Also asked as: products often bought together; what else do customers buy with FG00040; cross-sell; product pairs; market basket.
+Also asked as: which products are bought together most often; products often bought together; strongest cross-sell rules; top product pairs; market basket; association rules; bundles we could offer.
 
 ```sql
-SELECT pp.product_a_code,
-       pp.product_a_description,
-       pp.product_b_code,
-       pp.product_b_description,
-       pp.orders_together,
-       pp.support_pct,
-       pp.confidence_pct,
-       pp.lift
-FROM ml_product_pairs pp
-ORDER BY pp.orders_together DESC, pp.lift DESC
+WITH rules AS (
+  SELECT cs.*,
+         ROW_NUMBER() OVER (PARTITION BY LEAST(cs.product_code, cs.suggested_code),
+                                         GREATEST(cs.product_code, cs.suggested_code)
+                            ORDER BY cs.confidence_pct DESC) AS pair_row,
+         COUNT(*) OVER () AS suggestion_rows,
+         SUM(cs.evidence = 'strong') OVER () AS strong_suggestions
+  FROM ml_cross_sell cs
+)
+SELECT r.product_code,
+       r.product_description,
+       r.suggested_code,
+       r.suggested_description,
+       r.pair_invoices,
+       r.confidence_pct,
+       r.lift,
+       r.support_pct,
+       r.evidence,
+       r.suggested_stock,
+       r.suggestion_rows,
+       r.strong_suggestions,
+       r.data_to
+FROM rules r
+WHERE r.pair_row = 1 AND r.evidence = 'strong'
+ORDER BY r.pair_invoices DESC, r.lift DESC
 LIMIT 10;
 ```
 
-Why: pairs of products on the same sales orders (ml_product_pairs, cancelled orders left out; each pair once, product A = the one with fewer orders): orders_together = sales orders with both, support_pct = the % of all sales orders with both, confidence_pct = of the orders with product A the % that also have B (both are already percentages: support_pct 0.4816 = 0.48 %, never x 100), lift above 1 = bought together more often than by chance. With one product X ("bought with X"): WHERE pp.product_a_description LIKE '%X%' OR pp.product_b_description LIKE '%X%' OR pp.product_a_code LIKE '%X%' OR pp.product_b_code LIKE '%X%', and name the other product of each pair.
-Expected: (run of 17-Nov-2026, data to 31-Oct-2026) 242 pairs; top FG00580 Coolant Unit HM-132-3A + FG01116 Procon Pump PR-317-3A on 146 orders (confidence 27.92 %, lift 11.77), then FG00542 + FG01484 on 144 orders (lift 1.98).
+Why: ml_cross_sell has each pair in both directions (A -> B, B -> A), so each pair is kept once (the direction with the higher confidence), strong rules only (5+ invoices). Most often = most invoices with both (pair_invoices); support_pct and confidence_pct are ALREADY percents (0.4687 = 0.47 %, never x 100); lift above 1 = more often than by chance. Purchase associations, not proven compatibility. suggestion_rows / strong_suggestions = the whole table, not only the 10 shown.
+Expected: (run of 25-Nov-2026) 10 rows of 8,363 suggestions (1,896 strong): first FG00542 with FG01484 on 150 invoices (confidence 9.83 %, lift 2.00), then FG00580 with FG01116 on 147 invoices (confidence 27.32 %, lift 11.90).
+
+## Q: What can we cross-sell to customers who buy coolant pumps?
+
+Also asked as: cross-sell for coolant pumps; what do coolant pump buyers also buy; products to suggest with hydraulic motors / GCI / Procon pumps; basket of a product category; upsell for a product group.
+
+```sql
+WITH pumps AS (
+  SELECT cs.*
+  FROM ml_cross_sell cs
+  WHERE cs.product_category LIKE '%coolant pump%'
+)
+SELECT p.suggested_code,
+       p.suggested_description,
+       COALESCE(p.suggested_category, 'Not classified') AS suggested_category,
+       COUNT(*) AS coolant_pumps_suggesting_it,
+       SUM(p.pair_invoices) AS pair_invoices,
+       ROUND(AVG(p.confidence_pct), 2) AS avg_confidence_pct,
+       ROUND(AVG(p.lift), 2) AS avg_lift,
+       SUM(p.evidence = 'strong') AS strong_rules,
+       MAX(p.suggested_stock) AS suggested_stock,
+       (SELECT COUNT(DISTINCT x.product_code) FROM pumps x) AS coolant_pumps_with_suggestions
+FROM pumps p
+GROUP BY p.suggested_code, p.suggested_description, p.suggested_category
+ORDER BY coolant_pumps_suggesting_it DESC, pair_invoices DESC
+LIMIT 10;
+```
+
+Why: a product group is the category of the product bought (product_category, the client classification; match the user's words in the singular with LIKE: '%coolant pump%' finds 'Coolant pumps', not 'Coolant Units'). Unclassified products (product_category NULL, e.g. FG00006) are not in the group - say so if the user names one. One row per suggested product: how many coolant pumps suggest it and on how many invoices in all (pair_invoices added up over those rules), with the average confidence and lift - never add confidence_pct or lift up. strong_rules = how many of those rules are strong; say when a suggestion rests mostly on weak rules (2 - 4 invoices). A suggestion may itself be a coolant pump.
+Expected: (run of 25-Nov-2026) 10 rows, 231 coolant pumps have suggestions: first FG02256 Coolant pump PR-550-2C 1.5kW (Not classified) suggested for 24 coolant pumps on 176 invoices (avg confidence 15.28 %, 10 strong rules, stock 128), then FG01484 GCI TX-675-3A 0.4kW (23 pumps, 75 invoices) and FG00542 YTH-PARTS TX-325-3A 2.2kW (20 pumps, 54 invoices).
+
+## Q: For which products is FG00020 suggested?
+
+Also asked as: which products lead to FG00020 being suggested; FG00020 is bought with which products; where does FG00020 come up as a cross-sell; who should we offer FG00020 to (by product).
+
+```sql
+SELECT cs.product_code,
+       cs.product_description,
+       COALESCE(cs.product_category, 'Not classified') AS product_category,
+       cs.suggestion_rank,
+       cs.suggested_code,
+       cs.suggested_description,
+       cs.pair_invoices,
+       cs.product_invoices,
+       cs.confidence_pct,
+       cs.lift,
+       cs.evidence,
+       COUNT(*) OVER () AS products_suggesting_it
+FROM ml_cross_sell cs
+WHERE cs.suggested_code = 'FG00020'
+ORDER BY cs.suggestion_rank, cs.rule_score DESC
+LIMIT 20;
+```
+
+Why: the direction matters - the products that point TO FG00020 are the rows with suggested_code = 'FG00020' (the products bought, A), not product_code = 'FG00020' (that would be what to suggest WITH FG00020). Ordered by the rank FG00020 has in each product's list (1 = its best suggestion), then by rule_score. Name each product with its evidence: a weak rule (2 - 4 invoices, e.g. 2 invoices of 4) can have a very high confidence and lift only because the product is rare - say so.
+Expected: (run of 25-Nov-2026) 13 products suggest FG00020 Trochoid pump VT-924-3A 2.2kW; 6 have it as their first suggestion, e.g. FG02434 Coolant pump PR-688-2C 0.4kW (37 invoices of 128, confidence 28.91 %, lift 66.08, strong), FG01040 (28 invoices, strong) and FG00006 (33 invoices of 777, confidence 4.25 %, strong); FG03575 (2 invoices of 4, weak) also ranks it first.
+
+## Q: How many products have cross-sell suggestions?
+
+Also asked as: how many products have suggestions; how many cross-sell rules are strong; how many suggestions are weak; how big is the cross-sell table; how many different products are suggested.
+
+```sql
+SELECT COUNT(DISTINCT cs.product_code) AS products_with_suggestions,
+       COUNT(*) AS suggestions,
+       SUM(cs.evidence = 'strong') AS strong_suggestions,
+       SUM(cs.evidence = 'weak') AS weak_suggestions,
+       COUNT(DISTINCT CASE WHEN cs.evidence = 'strong' THEN cs.product_code END) AS products_with_a_strong_suggestion,
+       COUNT(DISTINCT cs.suggested_code) AS different_products_suggested,
+       MIN(cs.data_from) AS data_from,
+       MAX(cs.data_to) AS data_to,
+       MAX(cs.stock_report_date) AS stock_report_date
+FROM ml_cross_sell cs;
+```
+
+Why: one row per product bought and suggestion (at most 5 per product), so the products are COUNT(DISTINCT product_code) and the suggestions are the rows. evidence 'strong' = on 5 or more invoices together, 'weak' = 2 - 4 - most suggestions are weak, so the answer says how many are strong. Only suggestions with stock or on order (stock report of stock_report_date) are in the table; the invoices used are data_from to data_to.
+Expected: (run of 25-Nov-2026) 2,514 products have suggestions; 8,363 suggestions: 1,896 strong and 6,467 weak; 602 products have at least one strong suggestion; 797 different products are suggested; invoices 02-Apr-2024 to 31-Oct-2026, stock report 31-Oct-2026.
+
+## Q: How accurate are the cross-sell suggestions?
+
+Also asked as: how good is the cross-sell model; hit rate of the suggestions; is cross-sell better than suggesting best sellers; how reliable are the product recommendations; backtest of the cross-sell rules; precision and recall of the suggestions.
+
+```sql
+SELECT b.method,
+       b.used,
+       b.cases,
+       b.hit_rate_pct,
+       b.precision_pct,
+       b.recall_pct,
+       b.products_with_rules,
+       b.train_period,
+       b.test_period
+FROM ml_cross_sell_backtest b
+ORDER BY b.used DESC;
+```
+
+Why: the cross-sell rules were learned on the older invoices (train_period) and checked on the invoices of the last 6 months (test_period): for every product on a test invoice with 2 or more products, were its 5 suggestions on that invoice? Hit Rate@5 = cases with at least one right suggestion, Precision@5 = the share of the 5 suggestions that were right, Recall@5 = the share of the other products on the invoice that were suggested (all ALREADY percents, never x 100). used = 'Y' is the method of ml_cross_sell; 'Best sellers (top 5)' (always suggest the 5 best-selling products) is the simple rule to beat - give both so the user sees the gain.
+Expected: (run of 25-Nov-2026) 2 rows on 16,367 cases (2,249 products with rules), trained 02-Apr-2024 - 30-Apr-2026, tested 01-May-2026 - 31-Oct-2026: Cross-sell rules (top 5) Hit Rate@5 19.38 %, Precision@5 5.86 %, Recall@5 9.04 %; Best sellers (top 5) 16.23 %, 3.47 %, 5.47 %.
 
 ## Q: Which items will run out of stock soon?
 
-Also asked as: items running out of stock; days of stock left; when will we run out; stock-out risk; items to reorder before they run out.
+Also asked as: which raw materials may run out; raw materials running out of stock soon; stock-out risk; materials at risk of running out; which materials are critical / high priority; items that will run short before a new order arrives.
 
 ```sql
-SELECT r.product_code,
-       r.product_description,
-       r.report_date,
-       r.stock_qty,
-       r.avg_daily_sales_qty,
-       r.days_left,
-       r.runout_date,
-       DATEDIFF(r.runout_date, CURDATE()) AS days_from_today,
-       r.status,
-       SUM(r.status = 'Under 30 days') OVER () AS items_under_30_days,
-       SUM(r.status = 'Under 90 days') OVER () AS items_under_90_days,
-       (SELECT COUNT(*) FROM ml_stock_runout o WHERE o.status = 'Out of stock') AS items_out_of_stock
-FROM ml_stock_runout r
-WHERE r.status IN ('Under 30 days', 'Under 90 days')
-ORDER BY r.days_left, r.product_code
+WITH plan AS (
+  SELECT r.*,
+         SUM(r.risk_priority = 'Critical') OVER () AS critical_materials,
+         SUM(r.risk_priority = 'High') OVER () AS high_materials,
+         SUM(r.risk_priority = 'Medium') OVER () AS medium_materials,
+         SUM(r.risk_priority = 'Low') OVER () AS low_materials,
+         COUNT(*) OVER () AS raw_materials_planned
+  FROM ml_reorder_plan r
+)
+SELECT p.material_code,
+       p.material_description,
+       p.risk_priority,
+       p.report_date,
+       p.current_stock,
+       p.incoming_qty,
+       p.forecast_qty_3m,
+       p.stock_cover_days,
+       p.runout_date,
+       DATEDIFF(p.runout_date, CURDATE()) AS runout_days_from_today,
+       p.lead_time_days,
+       p.order_by_date,
+       p.reorder_qty,
+       p.critical_materials,
+       p.high_materials,
+       p.medium_materials,
+       p.low_materials,
+       p.raw_materials_planned
+FROM plan p
+WHERE p.risk_priority IN ('Critical', 'High', 'Medium')
+ORDER BY p.priority_rank, p.stock_cover_days, p.material_code
 LIMIT 50;
 ```
 
-Why: run-out = the stock of the latest stock report (report_date) divided by the recent average daily sales (ml_stock_runout, an estimate): soonest first, with the estimated runout_date counted from report_date, not today: days_from_today < 0 = the run-out date is already past - say the item would have run out by then (before today) unless new stock arrived. 'Out of stock' items have run out already (counted apart); 'No recent sales' items are not running out. Always keep the count columns (items_under_30_days ...) - the list is cut at 50, so the answer says e.g. "349 items are under 30 days; the 50 soonest are shown", never "the full list". Always say the report_date.
-Expected: (run of 17-Nov-2026, data to 31-Oct-2026) stock report 31-Oct-2026: 349 items under 30 days, 357 under 90 days, 0 out of stock; first FG00966 Coolant pump GX-597-1B 3.7kW (stock 4, 0.600 sold a day, 6.7 days, runs out 06-Nov-2026 = days_from_today -11 on 17-Nov-2026: already past); 50 rows shown of 349 + 357.
+Why: the run-out estimate is made for RAW MATERIALS only, from the ML reorder plan (ml_reorder_plan, an estimate): the stock of the newest stock report (report_date) plus what is ordered from suppliers, used up at the ML forecast use of the next 3 months. Most urgent first: priority_rank (1 Critical = no stock, 2 High = runs out before a new order can arrive, 3 Medium = at or below the reorder point - order now), then the fewest days of stock (stock_cover_days). runout_date is counted from report_date, not today: runout_days_from_today < 0 = the date is already past - say the material would have run out by then unless new stock arrived; order_by_date before today = the order is already late. The counts are taken BEFORE the filter, so they hold for all the materials: the list is cut at 50, so the answer says e.g. "65 materials are High and 33 Medium (0 Critical); the 50 most urgent are shown", never "the full list", and names the 140 Low ones (run out within the lead time + 30 days) as the next to watch. Always say the report_date. Finished goods have no run-out estimate: their stock now is in fact_stock_ledger (see "How many items have zero stock right now?").
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) stock report 31-Oct-2026: 0 Critical, 65 High, 33 Medium, 140 Low of 465 raw materials; 50 rows; first RM0033 Cast iron housing blank 33 (stock 58, 11.1 days, runs out 11-Nov-2026 = runout_days_from_today -14 on 25-Nov-2026: already past; order_by_date 20-Oct-2026), then RM0026, RM0451, RM0003 Cover plate SUS304 type 3, RM0021.
+
+## Q: Which raw materials should we reorder first?
+
+Also asked as: what to reorder now; what should we order; reorder list; purchase suggestions; recommended order quantities; which orders are late; what do we need to buy.
+
+```sql
+WITH plan AS (
+  SELECT r.*,
+         COUNT(*) OVER () AS materials_to_reorder,
+         SUM(r.reorder_qty) OVER () AS total_reorder_qty,
+         SUM(r.reorder_value) OVER () AS total_reorder_value_inr,
+         SUM(r.order_by_date < CURDATE()) OVER () AS orders_already_late
+  FROM ml_reorder_plan r
+  WHERE r.reorder_qty > 0
+)
+SELECT p.material_code,
+       p.material_description,
+       p.risk_priority,
+       p.report_date,
+       p.stock_position,
+       p.reorder_point,
+       p.reorder_qty,
+       p.unit_cost,
+       p.reorder_value,
+       p.runout_date,
+       p.lead_time_days,
+       p.order_by_date,
+       GREATEST(DATEDIFF(CURDATE(), p.order_by_date), 0) AS days_past_order_by_date,
+       p.materials_to_reorder,
+       p.total_reorder_qty,
+       p.total_reorder_value_inr,
+       p.orders_already_late
+FROM plan p
+ORDER BY p.priority_rank, p.order_by_date, p.stock_cover_days, p.material_code
+LIMIT 20;
+```
+
+Why: the recommended order of each raw material is ml_reorder_plan.reorder_qty (> 0 only when the stock position is at or below the reorder point; it fills up to order_up_to_level) and its value reorder_value = reorder_qty x unit_cost (INR). Most urgent first: priority_rank, then the earliest order_by_date (the last day an order arrives before the run-out; before today = already late, days_past_order_by_date). The totals (materials_to_reorder, total_reorder_qty, total_reorder_value_inr, orders_already_late) are of ALL the materials to reorder, not only the 20 rows shown. These are model recommendations (estimates), not purchase orders - say the report_date of the stock used.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 98 materials to reorder, 21,549 units, INR 73,032,750.00, all 98 order_by_dates already past on 25-Nov-2026; first RM0021 Cast iron housing blank 21 (High, reorder 415 x 2,500.00 = 1,037,500.00, order by 12-Oct-2026 = 44 days late), then RM0452, RM0419, RM0278.
+
+## Q: What is the total reorder value and quantity by priority?
+
+Also asked as: how much do we need to spend on raw materials; total reorder value; how many units to reorder; reorder budget; reorder value of the high priority materials; how many materials are critical / high / medium / low / adequate.
+
+```sql
+WITH priorities AS (
+  SELECT 1 AS priority_rank, 'Critical' AS risk_priority
+  UNION ALL SELECT 2, 'High'
+  UNION ALL SELECT 3, 'Medium'
+  UNION ALL SELECT 4, 'Low'
+  UNION ALL SELECT 5, 'Adequate'
+)
+SELECT p.risk_priority,
+       COUNT(r.material_code) AS raw_materials,
+       COALESCE(SUM(r.reorder_qty > 0), 0) AS materials_to_reorder,
+       ROUND(COALESCE(SUM(r.reorder_qty), 0), 0) AS reorder_qty,
+       ROUND(COALESCE(SUM(r.reorder_value), 0), 2) AS reorder_value_inr,
+       ROUND(SUM(COALESCE(SUM(r.reorder_qty), 0)) OVER (), 0) AS total_reorder_qty,
+       ROUND(SUM(COALESCE(SUM(r.reorder_value), 0)) OVER (), 2) AS total_reorder_value_inr,
+       (SELECT MAX(x.report_date) FROM ml_reorder_plan x) AS report_date
+FROM priorities p
+LEFT JOIN ml_reorder_plan r ON r.risk_priority = p.risk_priority
+GROUP BY p.priority_rank, p.risk_priority
+ORDER BY p.priority_rank;
+```
+
+Why: one row per priority of ml_reorder_plan, ALL five priorities also when one has no material (Critical 0 is an answer, not missing data), with the totals of all priorities in their own columns. Adding reorder_qty and reorder_value up over materials is right (they are recommended order amounts); only Critical / High / Medium materials have a reorder_qty (Low and Adequate are above their reorder point). reorder_value is at the item master price (unit_cost) in INR. Say the report_date.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 5 rows: Critical 0; High 65 materials, 15,943 units, 56,938,290.00; Medium 33, 5,606 units, 16,094,460.00; Low 140 and Adequate 227 with nothing to reorder; total 21,549 units, INR 73,032,750.00; report 31-Oct-2026.
+
+## Q: When will RM0021 run out of stock?
+
+Also asked as: days of stock left for RM0021; how long will the stock of Cast iron housing blank 21 last; stock cover of a raw material; run-out date of a material; when must we order RM0021; reorder point and safety stock of RM0021.
+
+```sql
+SELECT r.material_code,
+       r.material_description,
+       r.risk_priority,
+       r.report_date,
+       r.current_stock,
+       r.incoming_qty,
+       r.stock_position,
+       r.forecast_months,
+       r.forecast_qty_3m,
+       r.avg_daily_demand,
+       r.stock_cover_days,
+       r.runout_date,
+       DATEDIFF(r.runout_date, CURDATE()) AS runout_days_from_today,
+       r.lead_time_days,
+       r.order_by_date,
+       r.safety_stock,
+       r.reorder_point,
+       r.reorder_qty,
+       r.reorder_value
+FROM ml_reorder_plan r
+WHERE r.material_code = 'RM0021';
+```
+
+Why: one raw material's row of ml_reorder_plan: stock_cover_days = days the stock position (stock of the report + incoming) lasts at the forecast daily use (avg_daily_demand); runout_date = report_date + those days, counted from report_date, not today (runout_days_from_today < 0 = already past: it would have run out by then unless new stock arrived); order_by_date = runout_date - lead_time_days. A material named by its description: WHERE r.material_description = 'Cast iron housing blank 21' (LIKE '%housing blank 21%' also matches 210-219: one row per match). A finished-goods code (FG...) has no row: there is no run-out estimate for finished goods - give its stock from the newest stock report (fact_stock_ledger) instead.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 1 row: RM0021 Cast iron housing blank 21, High; stock 94 on 31-Oct-2026, nothing incoming; forecast use Nov 2026 - Jan 2027 728.263 (7.97 a day); 11.8 days, runs out 11-Nov-2026 (-14 days on 25-Nov-2026: already past); lead time 30 days, order by 12-Oct-2026; reorder 415 units = 1,037,500.00.
+
+## Q: How much raw material will we use in the next 3 months?
+
+Also asked as: raw-material use forecast; raw-material demand next quarter; material consumption forecast per month; how much raw material will production need; forecast raw-material requirement in units and value.
+
+```sql
+SELECT f.forecast_month,
+       f.month_start,
+       f.month_end,
+       COUNT(*) AS raw_materials,
+       ROUND(SUM(f.forecast_qty), 0) AS forecast_use_qty,
+       ROUND(SUM(f.forecast_qty * p.unit_cost), 2) AS forecast_use_value_inr,
+       ROUND(SUM(SUM(f.forecast_qty)) OVER (), 0) AS forecast_use_qty_3_months,
+       ROUND(SUM(SUM(f.forecast_qty * p.unit_cost)) OVER (), 2) AS forecast_use_value_inr_3_months,
+       MIN(f.data_to) AS stock_report_date,
+       (SELECT m.model FROM ml_material_models m WHERE m.chosen = 'Y') AS model,
+       (SELECT m.wape_pct FROM ml_material_models m WHERE m.chosen = 'Y') AS model_wape_pct
+FROM ml_material_forecast f
+JOIN ml_reorder_plan p ON p.material_code = f.material_code
+GROUP BY f.forecast_month, f.month_start, f.month_end
+ORDER BY f.month_start;
+```
+
+Why: ml_material_forecast holds the ML forecast use (quantity issued to production) of every raw material for the next 3 CALENDAR months (months_ahead 1-3, after the newest stock report) - not sales months. Adding forecast_qty up over materials and months is right; low_qty / high_qty are NEVER added up over many materials (that is no range of the total) - give the total with the model's backtest error (model_wape_pct) instead. The value is at the item master price (unit_cost of ml_reorder_plan), INR. Months are ordered by month_start (never by the month name, which sorts alphabetically). Raw materials are never in ml_sales_forecast (that is finished-goods sales).
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 3 rows, 465 materials each: Nov 2026 76,622 units (213,550,784.83), Dec 2026 75,190 (210,101,666.11), Jan 2027 72,246 (201,972,820.48); 3 months 224,058 units, 625,625,271.42; Gradient Boosting, WAPE 10.49 %.
+
+## Q: What is the use forecast of RM0021 for the next 3 months?
+
+Also asked as: forecast of a raw material per month; how much RM0021 will we use in Nov 2026 / next month; expected consumption of Cast iron housing blank 21; raw-material forecast with its range.
+
+```sql
+SELECT f.material_code,
+       f.material_description,
+       f.forecast_month,
+       f.month_start,
+       f.month_end,
+       f.forecast_qty,
+       f.low_qty,
+       f.high_qty,
+       SUM(f.forecast_qty) OVER (PARTITION BY f.material_code) AS forecast_qty_3_months,
+       f.model,
+       f.data_to AS stock_report_date
+FROM ml_material_forecast f
+WHERE f.material_code = 'RM0021'
+ORDER BY f.month_start;
+```
+
+Why: one raw material's forecast use per calendar month (ml_material_forecast) with its 80 % range (low_qty to high_qty: for ONE material and ONE month the range is right; its 3-month total has no range). "Next month" = months_ahead = 1 (WHERE f.months_ahead = 1). A finished-goods product's forecast is ml_sales_forecast (level 'PRODUCT'), never this table.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 3 rows: RM0021 Nov 2026 242.994 (216.513 to 294.019), Dec 2026 244.164 (203.609 to 279.333), Jan 2027 241.104 (197.983 to 265.738); 728.262 in the 3 months; Gradient Boosting.
+
+## Q: What is the raw-material use forecast by material type?
+
+Also asked as: forecast use of cast iron housing blanks; raw-material demand per material type; which kind of raw material will we use most; forecast of shafts / rotors / casings / cover plates.
+
+```sql
+WITH by_type AS (
+  SELECT f.material_type,
+         f.forecast_month,
+         f.month_start,
+         COUNT(*) AS raw_materials,
+         SUM(f.forecast_qty) AS forecast_use_qty
+  FROM ml_material_forecast f
+  GROUP BY f.material_type, f.forecast_month, f.month_start
+)
+SELECT b.material_type,
+       b.forecast_month,
+       b.month_start,
+       b.raw_materials,
+       ROUND(b.forecast_use_qty, 0) AS forecast_use_qty,
+       ROUND(SUM(b.forecast_use_qty) OVER (PARTITION BY b.material_type), 0) AS type_forecast_use_qty_3_months
+FROM by_type b
+ORDER BY type_forecast_use_qty_3_months DESC, b.material_type, b.month_start;
+```
+
+Why: material_type is the description without its number ('Cast iron housing blank', 'Shaft FC200', 'Rotor ADC12' ...) - the way to group raw materials. One row per type and month (SUM of forecast_qty), with the type's 3-month total in its own column; months by month_start. One type only: WHERE f.material_type = 'Shaft FC200' (or LIKE '%Shaft%' for every shaft type). Never add low_qty / high_qty up for a type.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 30 rows (10 types x 3 months); Cast iron housing blank 450 materials: Nov 2026 73,931, Dec 2026 72,571, Jan 2027 69,730 (216,232 in 3 months); then Casing FC200 (2 materials, 1,237).
+
+## Q: Which model was chosen for the raw-material use forecast?
+
+Also asked as: how accurate is the raw-material forecast; raw-material model comparison; which algorithm forecasts raw-material use; WAPE of the reorder plan models; was machine learning better than a simple average.
+
+```sql
+SELECT m.model,
+       m.chosen,
+       m.wape_pct,
+       m.mae,
+       m.total_error_pct,
+       m.actual_units,
+       m.predicted_units,
+       m.test_months,
+       m.run_at
+FROM ml_material_models m
+ORDER BY m.wape_pct, m.mae;
+```
+
+Why: ml_material_models compares the models of the raw-material use forecast on the last 3 complete months held back (test_months): the lowest WAPE wins (chosen = 'Y') and makes ml_material_forecast and ml_reorder_plan. wape_pct and total_error_pct are ALREADY percentages (10.49 = 10.49 %); total_error_pct below 0 = the forecast was too low. 'Average of the last 6 months' is the simple rule the models must beat. The sales forecast's accuracy is ml_sales_forecast.mape_pct - a different model.
+Expected: (run of 25-Nov-2026, data to 31-Oct-2026) 4 rows, test months Aug 2026 - Oct 2026: Gradient Boosting WAPE 10.49 % (chosen 'Y'), Random Forest 10.80 %, Extra Trees 10.87 %, Average of the last 6 months 11.57 %; actual use 209,926 units.
 
 ## Q: Show two line charts: the last 6 months' sales and last month's sales day by day
 

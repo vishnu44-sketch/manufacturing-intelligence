@@ -46,8 +46,23 @@ def test_the_ml_set_has_the_questions_that_failed_on_18_nov():
         "What is the sales forecast for August 2027?", "can you give it for sep 2027"]
     assert by_id["N33"]["context"] == ["N32"] and by_id["N34"]["context"] == ["N24"]
     assert by_id["N37"]["context"] == ["N21"]
-    assert all(by_id[i].get("mode") == "ml" for i in ML_QUICK if i not in ("N21", "N24"))
+    # 23-Nov: N21 and N24 too - the Assistant sends an ML question to ML Insights (status 'to_ml')
+    assert all(by_id[i].get("mode") == "ml" for i in ML_QUICK)
     assert {item.get("mode", "") for item in ITEMS} == {"", "ml"}
+
+
+def test_ml_questions_in_the_assistant_expect_the_ml_insights_card():
+    """23-Nov: the ML questions of the Assistant (no mode) are asked in ML Insights now; N72 / N73 check that the
+    Assistant sends such a question there (status 'to_ml'), N74 that past actual data is still answered."""
+    by_id = {item["id"]: item for item in ITEMS}
+    for i in ("N21", "N22", "N23", "N24", "N25", "N27", "N28", "N29", *(f"N{n}" for n in range(64, 72))):
+        assert by_id[i].get("mode") == "ml", i
+    for i in ("N72", "N73"):
+        assert not by_id[i].get("mode") and by_id[i]["expect"] == "to_ml" and "ml insights" in by_id[i]["must_have"]
+    assert by_id["N72"]["question"] == by_id["N64"]["question"]
+    assert not by_id["N74"].get("mode") and by_id["N74"].get("expect", "ok") == "ok"
+    saved = {"status": "to_ml", "answer": agent.ML_REDIRECT_ANSWER.format(topic=agent.ML_TOPICS["forecast"])}
+    assert grading.grade(by_id["N72"], saved) == ("PASS", [])
 
 
 def test_phrases_are_written_in_lower_case():

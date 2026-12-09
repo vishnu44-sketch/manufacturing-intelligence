@@ -53,7 +53,8 @@ export interface Source {
 
 // 'general' = a question not about the company ("what is GST?"): the AI answers it itself - no SQL, rows or Excel
 // 'memory' = only old "Remember that ..." answers (the user memory was removed 19-Nov; nothing new gets it)
-export type Status = 'ok' | 'docs' | 'nodata' | 'refused' | 'error' | 'memory' | 'general'
+// 'to_ml' = an ML question asked in the Assistant (23-Nov): the card says to ask it in ML Insights - no SQL or rows
+export type Status = 'ok' | 'docs' | 'nodata' | 'refused' | 'error' | 'memory' | 'general' | 'to_ml'
 
 // one saved question as the answer card shows it
 export interface Card {
@@ -551,25 +552,43 @@ export interface HomeUsage {
   period_end: string // '' when no period is running
 }
 
+/** One of the 4 headline numbers in the Home welcome banner (23-Nov: what a manager sees first). */
+export interface HomeHeadline {
+  key: 'fy_so_far' | 'last_month' | 'open_orders' | 'next_forecast' | string
+  label: string // 'Net sales FY 2026-27 so far'
+  value: number | null
+  text: string // '336.0 Cr', or '-' when there is no number
+  change_pct: number | null // against the comparison period (null: no change chip)
+  change_note: string // 'vs same dates last year'
+  note: string // the dates or what it counts
+}
+
+// 23-Nov: the connections, the tables and the "How it works" model moved from Home to the System page (/api/system)
 export interface HomeData {
   first_name: string
   today: string
   calendar: HomeCalendar | null
+  headline?: HomeHeadline[] // exactly 4, in order: fy_so_far, last_month, open_orders, next_forecast (missing: none shown)
   kpis: HomeKpi[]
   kpi_error: string
-  tables: HomeTable[]
-  tables_error: string
-  connections: HomeConnection[]
-  connections_error: string
   usage: HomeUsage | null
   usage_error: string
-  model: string
   recent?: HomeRecent[] // the user's last 5 questions, newest first (missing on an older server)
   recent_error?: string
 }
 
+/** The System page (/api/system, staff only): what the app is connected to, the main tables and the AI model. */
+export interface SystemData {
+  connections: HomeConnection[]
+  connections_error?: string | null
+  tables: HomeTable[]
+  tables_error?: string | null
+  model: string // the AI model "How it works" names
+  checked_at: string // ISO time of the check
+}
+
 // ------------------------------------------------------------------------------------------------ Insights (/api/insights)
-// The results of the 6 machine-learning models (run_ml writes them after each data load; the page only reads them).
+// The results of the 5 machine-learning models (run_ml writes them after each data load; the page only reads them).
 
 export interface InsightsHistoryMonth {
   month: string // 'Nov 2025' (a sales month: the 21st to the 20th)
@@ -589,7 +608,17 @@ export interface InsightsProductForecast {
   product_code: string
   product_description: string
   month: string
-  forecast: number
+  units: number // forecast units (24-Nov: the multivariate forecast)
+  low_units: number
+  high_units: number
+  forecast: number // forecast INR
+}
+
+export interface InsightsCustomerForecast {
+  customer_code: string | null
+  customer_name: string
+  month: string
+  forecast: number // forecast INR
   low: number
   high: number
 }
@@ -598,8 +627,9 @@ export interface InsightsForecast {
   model: string
   mape_pct: number // the average error on the last 6 months, %
   history: InsightsHistoryMonth[] // the last 12 complete sales months
-  months: InsightsForecastMonth[] // the next 3
-  products: InsightsProductForecast[]
+  months: InsightsForecastMonth[] // the next 6
+  products: InsightsProductForecast[] // the top 10 products by forecast units, one row per month
+  customers?: InsightsCustomerForecast[] // the top 10 customers by forecast INR, one row per month
 }
 
 export interface InsightsRiskCustomer {
@@ -621,35 +651,98 @@ export interface InsightsSegment {
   avg_invoices: number
 }
 
-export interface InsightsAlert {
-  alert_type: string // 'Unusual price' | 'Unusual quantity' | 'Large credit note'
-  invoice_number: string
-  invoice_date: string | null
-  customer_name: string
-  product_code: string
-  value_inr: number
-  typical_inr: number | null
-  reason: string
+// 25-Nov: the cross-sell suggestions (ml_cross_sell, market-basket analysis of invoices) replace the product pairs
+export interface InsightsCrossSellRule {
+  product_code: string // the product bought, 'FG00006'
+  product_description: string | null
+  suggested_code: string // the product to suggest with it
+  suggested_description: string | null
+  pair_invoices: number // invoices that had both
+  product_invoices: number // invoices that had the product bought
+  confidence_pct: number // of those invoices, the % that also had the suggestion (already a %)
+  lift: number // how many times more often than by chance
+  rule_score: number
+  evidence: string // 'strong' (5+ invoices) | 'weak' (2-4)
 }
 
-export interface InsightsPair {
-  product_a_code: string
-  product_a_description: string
-  product_b_code: string
-  product_b_description: string
-  orders_together: number
+export interface InsightsCrossSellMethod {
+  method: string // 'Cross-sell rules (top 5)' | 'Best sellers (top 5)'
+  used: string // 'Y' = the rules used for the suggestions, 'N' = the comparison
+  cases: number
+  hit_rate_pct: number | null // Hit Rate@5 %
+  precision_pct: number | null
+  recall_pct: number | null
+}
+
+export interface InsightsCrossSell {
+  products: number // products that have suggestions
+  suggestions: number
+  strong: number // suggestions seen on 5+ invoices
+  strong_products: number
+  stock_report_date: string | null
+  data_to: string | null
+  rules: InsightsCrossSellRule[] // the 10 strongest, one per two products
+  backtest: { train_period: string; test_period: string; products_with_rules: number; methods: InsightsCrossSellMethod[] } | null
+}
+
+/** One suggestion of /api/insights?cross_sell=<product code> (rank 1 = the best). */
+export interface CrossSellSuggestion {
+  suggestion_rank: number
+  suggested_code: string
+  suggested_description: string | null
+  suggested_category: string | null
+  pair_invoices: number
+  product_invoices: number
+  support_pct: number
   confidence_pct: number
   lift: number
+  evidence: string
+  suggested_stock: number | null
+  suggested_incoming: number | null
+  stock_report_date: string | null
 }
 
-export interface InsightsStockItem {
+export interface CrossSellLookup {
   product_code: string
-  product_description: string
-  stock_qty: number
-  avg_daily_sales_qty: number
-  days_left: number | null // null: no recent sales
-  runout_date: string | null
-  status: string // 'Out of stock' | 'Under 30 days' | 'Under 90 days' | 'OK' | 'No recent sales'
+  product: { product_code: string; product_description: string | null; product_category: string | null } | null // null: no such product
+  suggestions: CrossSellSuggestion[]
+  error: string | null
+}
+
+// 25-Nov: the raw-material reorder plan (ml_reorder_plan) replaces the finished-goods stock run-out
+export interface InsightsReorderItem {
+  material_code: string // 'RM0033'
+  material_description: string
+  material_type: string | null
+  risk_priority: string // 'Critical' | 'High' | 'Medium' | 'Low' | 'Adequate'
+  current_stock: number // on the stock report date
+  incoming_qty: number // ordered from the supplier, not received yet
+  stock_position: number // current_stock + incoming_qty - reserved
+  lead_time_days: number
+  stock_cover_days: number | null // days the stock position lasts at the forecast use; null: no use forecast
+  runout_date: string | null // '2026-11-11'
+  order_by_date: string | null // runout_date - lead time
+  reorder_qty: number
+  reorder_value: number // INR
+}
+
+export interface InsightsReorderPriority {
+  priority: string
+  materials: number
+  reorder_materials: number // of them, how many to reorder
+  reorder_qty: number
+  reorder_value: number // INR
+}
+
+export interface InsightsReorder {
+  report_date: string | null // the stock report the plan is made from
+  materials: number // raw materials in the plan
+  counts: Record<string, number> // materials per priority
+  priorities: InsightsReorderPriority[] // Critical .. Adequate, most urgent first
+  total: { materials: number; reorder_qty: number; reorder_value: number }
+  items: InsightsReorderItem[] // the 10 most urgent
+  model: { name: string; wape_pct: number; test_months: string; models: number; compared?: { model: string; wape_pct: number }[] } | null
+  months: { month: string; month_start: string; forecast_qty: number }[] // use forecast of all raw materials
 }
 
 export interface InsightsData {
@@ -659,7 +752,6 @@ export interface InsightsData {
   forecast?: InsightsForecast | null
   risk?: { counts: Record<string, number>; customers: InsightsRiskCustomer[] } | null
   segments?: InsightsSegment[] | null
-  alerts?: { counts: Record<string, number>; items: InsightsAlert[] } | null
-  pairs?: InsightsPair[] | null
-  stockout?: { counts: Record<string, number>; items: InsightsStockItem[] } | null
+  cross_sell?: InsightsCrossSell | null
+  reorder?: InsightsReorder | null
 }

@@ -1139,19 +1139,31 @@ def audit_log(request):
 # ------------------------------------------------------------------ Home (every user, read-only)
 @api_view(["GET"])
 def home_page(request):
-    """The Home page in one reply (home.py): the KPI cards, the main tables, the connections and the user's own
-    usage today. Read-only, no AI call. A part that cannot be read (e.g. MySQL is down) has its own error
-    text and the rest still comes - never a 500. Only names and a status: no host, port, user name or key."""
+    """The Home page in one reply (home.py): the headline numbers, the KPI cards and the user's own usage today
+    and recent questions. Read-only, no AI call. A part that cannot be read (e.g. MySQL is down) has its own
+    error text and the rest still comes - never a 500."""
     return JsonResponse(home.home(request.user))
+
+
+@api_view(["GET"], staff_only=True)
+def system_page(request):
+    """The System page (home.system): the connections, the main tables and the main AI model's name - for
+    administrators only. Read-only, no AI call, never a 500 for a part that cannot be read. Only names and a
+    status: no host, port, user name or key."""
+    return JsonResponse(home.system())
 
 
 # ------------------------------------------------------------------ Insights (every user, read-only)
 @api_view(["GET"])
 def insights_page(request):
     """The Insights page in one reply (insights.py): the results of the ML step (ml/run_ml.py) - the sales
-    forecast, customers at risk, customer groups, unusual invoices, products bought together and stock running
-    out. Read-only from the ml_* tables of ss_gold, no AI call. Before the first ML run: ready false with
-    empty parts - never a 500."""
+    forecast, customers at risk, customer groups, cross-sell suggestions and the raw-material reorder plan. Read-only
+    from the ml_* tables of ss_gold, no AI call. Before the first ML run: ready false with empty parts - never
+    a 500. 25-Nov: ?cross_sell=FG00006 gives only that product's top 5 cross-sell suggestions
+    (insights.cross_sell_lookup; 400 for a value that cannot be a product code)."""
+    if "cross_sell" in request.GET:
+        status, reply = insights.cross_sell_lookup(request.GET.get("cross_sell", ""))
+        return JsonResponse(reply, status=status)
     return JsonResponse(insights.build())
 
 

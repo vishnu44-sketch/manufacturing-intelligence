@@ -7,46 +7,66 @@ ready      True when every ml_* table is there and ml_run_log has a run
 run_at     when the latest run wrote its results ('2026-11-17T16:00:00'); data_to = the newest invoice date
            the models used ('2026-10-31') - the results are 'as of' that date, not today
 forecast   the model, its backtest MAPE %, the last 12 complete sales months (actual net sales), the forecast of
-           the next 12 sales months with an 80 % range (12 'months' rows), and the next 3 months of the top 10
-           products (one 'products' row per product and month)
+           the next 6 sales months with an 80 % range (6 'months' rows), and (24-Nov, the multivariate forecast) the
+           10 products with the most forecast units over those months (one 'products' row per product and month:
+           units, their range and INR) and the 10 customers with the highest forecast INR ('customers' rows)
 risk       customers per risk level, and the 25 with the highest risk score
 segments   the customer groups: customers, sales, average recency and invoices
-alerts     alerts per type, and 30 of them: the strongest of each type in turn (scores compare only within one
-           type), shown by type and score
-pairs      the 20 product pairs with the highest lift
-stockout   items per status, and the 30 that run out soonest (items with no recent sales left out)
+cross_sell (25-Nov, replaces the product pairs) the cross-sell suggestions (market-basket analysis of invoices,
+           ml_cross_sell): the products with suggestions, the suggestions and how many are 'strong'; the 10
+           strongest rules (evidence 'strong', highest rule_score, one per two products); the backtest
+           (ml_cross_sell_backtest: the rules against the 5 best sellers - Hit Rate@5, Precision@5, Recall@5)
+reorder   (25-Nov, replaces the stock run-out) the raw-material reorder plan: per priority (Critical / High /
+           Medium / Low / Adequate) the materials, the materials to reorder, their units and INR; the total to
+           reorder; the 10 most urgent materials (priority, then the fewest days of stock left); the chosen model
+           with its WAPE % and test months (ml_material_models); the use forecast of all raw materials per month
+           (ml_material_forecast, the 3 months ahead)
 
 Before the first ML run (no ml_* tables) the reply is {"ready": false, "run_at": null, "data_to": null} with
 empty parts - never a 500. A part that cannot be read stays empty and "error" says so. It does not use
 warehouse.schema() (cached per process, so it would not see tables made after the site started).
+
+cross_sell_lookup(code) (/api/insights?cross_sell=FG00006): the top 5 suggestions of one product code.
 """
 import datetime
 import decimal
 import logging
+import re
 
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
 
-ML_TABLES = ("ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_invoice_alerts",
-             "ml_product_pairs", "ml_stock_runout")
+ML_TABLES = ("ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
+             "ml_reorder_plan")
 RISK_LEVELS = ("High", "Medium", "Low")
-ALERT_TYPES = ("Unusual price", "Unusual quantity", "Large credit note")
-STOCK_STATUSES = ("Out of stock", "Under 30 days", "Under 90 days", "OK", "No recent sales")
+PRIORITIES = ("Critical", "High", "Medium", "Low", "Adequate")   # ml_reorder_plan.risk_priority, most urgent first
 MYSQL_DOWN = "The company data (MySQL) can't be read right now - please try again in a minute."
 PART_FAILED = "Some insights can't be read right now."
+
+
+def _empty_reorder():
+    return {"report_date": None, "materials": 0, "counts": {priority: 0 for priority in PRIORITIES},
+            "priorities": [{"priority": priority, "materials": 0, "reorder_materials": 0, "reorder_qty": 0.0,
+                            "reorder_value": 0.0} for priority in PRIORITIES],
+            "total": {"materials": 0, "reorder_qty": 0.0, "reorder_value": 0.0},
+            "items": [], "model": None, "months": []}
+
+
+def _empty_cross_sell():
+    return {"products": 0, "suggestions": 0, "strong": 0, "strong_products": 0, "stock_report_date": None,
+            "data_to": None, "rules": [], "backtest": None}
 
 
 def empty():
     """The reply before the first ML run: ready false and every part empty."""
     return {
         "ready": False, "run_at": None, "data_to": None, "error": None,
-        "forecast": {"model": None, "mape_pct": None, "history": [], "months": [], "products": []},
+        "forecast": {"model": None, "mape_pct": None, "history": [], "months": [], "products": [], "customers": []},
         "risk": {"counts": {level: 0 for level in RISK_LEVELS}, "customers": []},
         "segments": [],
-        "alerts": {"counts": {kind: 0 for kind in ALERT_TYPES}, "items": []},
-        "pairs": [],
-        "stockout": {"counts": {status: 0 for status in STOCK_STATUSES}, "items": []},
+        "cross_sell": _empty_cross_sell(),
+        "reorder": _empty_reorder(),
     }
 
 
@@ -81,13 +101,24 @@ def _counts(sql, keys):
     return counts
 
 
+TOP_FORECAST = 10   # the products / customers of the forecast card
+
+
 def _forecast(data_to):
     months = _rows("SELECT sales_month AS month, period_start, period_end, forecast_inr AS forecast, "
                    "low_inr AS low, high_inr AS high, model_name, mape_pct FROM ml_sales_forecast "
                    "WHERE level = 'TOTAL' ORDER BY period_start")
-    products = _rows("SELECT product_code, product_description, sales_month AS month, forecast_inr AS forecast, "
-                     "low_inr AS low, high_inr AS high FROM ml_sales_forecast "
-                     "WHERE level = 'PRODUCT' ORDER BY forecast_inr DESC")
+    # 24-Nov: every product and customer has forecast rows now - only the top 10 of each are read
+    products = _rows("SELECT f.product_code, f.product_description, f.sales_month AS month, f.forecast_units AS units, "
+                     "f.low_units, f.high_units, f.forecast_inr AS forecast FROM ml_sales_forecast f JOIN "
+                     "(SELECT product_id FROM ml_sales_forecast WHERE level = 'PRODUCT' GROUP BY product_id "
+                     f"ORDER BY SUM(forecast_units) DESC LIMIT {TOP_FORECAST}) t ON t.product_id = f.product_id "
+                     "WHERE f.level = 'PRODUCT' ORDER BY f.period_start")
+    customers = _rows("SELECT f.customer_code, f.customer_name, f.sales_month AS month, f.forecast_inr AS forecast, "
+                      "f.low_inr AS low, f.high_inr AS high FROM ml_sales_forecast f JOIN "
+                      "(SELECT customer_id FROM ml_sales_forecast WHERE level = 'CUSTOMER' GROUP BY customer_id "
+                      f"ORDER BY SUM(forecast_inr) DESC LIMIT {TOP_FORECAST}) t ON t.customer_id = f.customer_id "
+                      "WHERE f.level = 'CUSTOMER' ORDER BY f.period_start")
     history = []
     if data_to:
         # the last 12 complete sales months up to data_to (only the last ~13 months of invoices are read)
@@ -103,7 +134,7 @@ def _forecast(data_to):
             "history": [{"month": h["month"], "actual": h["actual"]} for h in history],
             "months": [{k: m[k] for k in ("month", "period_start", "period_end", "forecast", "low", "high")}
                        for m in months],
-            "products": products}
+            "products": products, "customers": customers}
 
 
 def _risk():
@@ -126,31 +157,139 @@ def _segments():
     return rows
 
 
-def _alerts():
-    counts = _counts("SELECT alert_type AS k, COUNT(*) AS n FROM ml_invoice_alerts GROUP BY alert_type", ALERT_TYPES)
-    # the strongest of each type in turn (1st price, 1st quantity, 1st credit note, 2nd price, ...), 30 in all
-    items = _rows(
-        "SELECT alert_type, invoice_number, invoice_date, customer_name, product_code, value_inr, typical_inr, "
-        "reason FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY alert_type ORDER BY score DESC, alert_id) AS turn "
-        "FROM ml_invoice_alerts a) x ORDER BY turn, alert_id LIMIT 30")
-    order = {kind: i for i, kind in enumerate(ALERT_TYPES)}
-    items.sort(key=lambda item: order.get(item["alert_type"], len(order)))   # stable: score order stays
-    return {"counts": counts, "items": items}
+TOP_RULES = 10      # the strongest cross-sell rules of the card
+SUGGESTIONS = 5     # the suggestions of one product (ml_cross_sell keeps up to 5)
+
+CROSS_SELL_COUNTS_SQL = (
+    "SELECT COUNT(DISTINCT product_code) AS products, COUNT(*) AS suggestions, SUM(evidence = 'strong') AS strong, "
+    "COUNT(DISTINCT CASE WHEN evidence = 'strong' THEN product_code END) AS strong_products, "
+    "MAX(stock_report_date) AS stock_report_date, MAX(data_to) AS data_to FROM ml_cross_sell")
+# the strongest rules: a few more rows are read, so that A -> B and B -> A can be kept once
+CROSS_SELL_RULES_SQL = (
+    "SELECT product_code, product_description, suggested_code, suggested_description, pair_invoices, "
+    "product_invoices, confidence_pct, lift, rule_score, evidence FROM ml_cross_sell WHERE evidence = 'strong' "
+    f"ORDER BY rule_score DESC, pair_invoices DESC, product_code, suggested_code LIMIT {TOP_RULES * 4}")
+CROSS_SELL_BACKTEST_SQL = (
+    "SELECT method, used, cases, hit_rate_pct, precision_pct, recall_pct, products_with_rules, train_period, "
+    "test_period FROM ml_cross_sell_backtest ORDER BY used = 'Y' DESC, method")
+CROSS_SELL_LOOKUP_SQL = (
+    "SELECT product_code, product_description, product_category, suggestion_rank, suggested_code, "
+    "suggested_description, suggested_category, pair_invoices, product_invoices, support_pct, confidence_pct, lift, "
+    "evidence, suggested_stock, suggested_incoming, stock_report_date FROM ml_cross_sell "
+    f"WHERE product_code = %s ORDER BY suggestion_rank LIMIT {SUGGESTIONS}")
+PRODUCT_SQL = "SELECT product_code, product_description, product_category FROM dim_products WHERE product_code = %s LIMIT 1"
+PRODUCT_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,29}")
+LOOKUP_FAILED = "The cross-sell suggestions can't be read right now - please try again in a minute."
+BAD_CODE = "Type a product code, e.g. FG00006."
 
 
-def _pairs():
-    return _rows("SELECT product_a_code, product_a_description, product_b_code, product_b_description, "
-                 "orders_together, confidence_pct, lift FROM ml_product_pairs "
-                 "ORDER BY lift DESC, orders_together DESC LIMIT 20")
+def _cross_sell(tables):
+    """The cross-sell card: counts, the strongest rules (one per two products) and the backtest (when its table
+    is there)."""
+    reply = _empty_cross_sell()
+    counts = _rows(CROSS_SELL_COUNTS_SQL)
+    if counts:
+        row = counts[0]
+        for key in ("products", "suggestions", "strong", "strong_products"):
+            reply[key] = int(row.get(key) or 0)
+        reply["stock_report_date"], reply["data_to"] = row.get("stock_report_date"), row.get("data_to")
+    seen = set()
+    for rule in _rows(CROSS_SELL_RULES_SQL):
+        pair = frozenset((rule["product_code"], rule["suggested_code"]))
+        if pair in seen:
+            continue
+        seen.add(pair)
+        reply["rules"].append(rule)
+        if len(reply["rules"]) == TOP_RULES:
+            break
+    if "ml_cross_sell_backtest" in tables:
+        methods = _rows(CROSS_SELL_BACKTEST_SQL)
+        if methods:
+            first = methods[0]
+            reply["backtest"] = {
+                "train_period": first["train_period"], "test_period": first["test_period"],
+                "products_with_rules": first["products_with_rules"],
+                "methods": [{k: m[k] for k in ("method", "used", "cases", "hit_rate_pct", "precision_pct", "recall_pct")}
+                            for m in methods]}
+    return reply
 
 
-def _stockout():
-    counts = _counts("SELECT status AS k, COUNT(*) AS n FROM ml_stock_runout GROUP BY status", STOCK_STATUSES)
-    items = _rows(
-        "SELECT product_code, product_description, stock_qty, avg_daily_sales_qty, days_left, runout_date, status "
-        "FROM ml_stock_runout WHERE status <> 'No recent sales' "
-        "ORDER BY status = 'Out of stock' DESC, days_left IS NULL, days_left, product_code LIMIT 30")
-    return {"counts": counts, "items": items}
+def cross_sell_lookup(code):
+    """The top 5 suggestions of one product code (/api/insights?cross_sell=FG00006). Returns (status, reply):
+    400 for a code that cannot be one; otherwise 200 with product (None = no such product), its suggestions
+    ([] = none) and error (a text when MySQL cannot be read now - never a 500)."""
+    code = (code or "").strip().upper()
+    reply = {"product_code": code, "product": None, "suggestions": [], "error": None}
+    if not PRODUCT_CODE.fullmatch(code):
+        return 400, dict(reply, error=BAD_CODE, detail=BAD_CODE)
+    try:
+        rows = _rows(CROSS_SELL_LOOKUP_SQL, (code,), SUGGESTIONS)
+        if rows:
+            first = rows[0]
+            reply["product"] = {k: first[k] for k in ("product_code", "product_description", "product_category")}
+        else:
+            known = _rows(PRODUCT_SQL, (code,), 1)
+            reply["product"] = known[0] if known else None
+    except (warehouse.WarehouseUnavailable, warehouse.QueryError) as exc:
+        log.warning("Insights: the cross-sell suggestions of %s could not be read: %s", code, exc)
+        reply["error"] = LOOKUP_FAILED
+        return 200, reply
+    reply["suggestions"] = [{k: v for k, v in row.items()
+                             if k not in ("product_code", "product_description", "product_category")} for row in rows]
+    return 200, reply
+
+
+TOP_REORDER = 10    # the most urgent raw materials of the reorder card
+
+REORDER_PRIORITY_SQL = (
+    "SELECT risk_priority AS priority, priority_rank, COUNT(*) AS materials, SUM(reorder_qty > 0) AS reorder_materials, "
+    "SUM(reorder_qty) AS reorder_qty, SUM(reorder_value) AS reorder_value, MAX(report_date) AS report_date "
+    "FROM ml_reorder_plan GROUP BY risk_priority, priority_rank ORDER BY priority_rank")
+REORDER_ITEMS_SQL = (
+    "SELECT material_code, material_description, material_type, risk_priority, current_stock, incoming_qty, "
+    "stock_position, lead_time_days, stock_cover_days, runout_date, order_by_date, reorder_qty, reorder_value "
+    "FROM ml_reorder_plan ORDER BY priority_rank, stock_cover_days IS NULL, stock_cover_days, material_code "
+    f"LIMIT {TOP_REORDER}")
+REORDER_MODELS_SQL = ("SELECT model, wape_pct, test_months, chosen FROM ml_material_models "
+                      "ORDER BY chosen = 'Y' DESC, wape_pct, model")
+# the use forecast of ALL raw materials per month: only the forecast is added up (never low_qty / high_qty)
+REORDER_MONTHS_SQL = ("SELECT forecast_month AS month, MIN(month_start) AS month_start, SUM(forecast_qty) AS forecast_qty "
+                      "FROM ml_material_forecast GROUP BY forecast_month ORDER BY MIN(month_start)")
+
+
+def _reorder(tables):
+    """The raw-material reorder plan (ml_reorder_plan), its model (ml_material_models) and the monthly use forecast
+    (ml_material_forecast) - the last two only when their table is there."""
+    reply = _empty_reorder()
+    by_priority = {row["priority"]: row for row in _rows(REORDER_PRIORITY_SQL)}
+    names = list(PRIORITIES) + [name for name in by_priority if name not in PRIORITIES]
+    reply["priorities"] = []
+    for name in names:
+        row = by_priority.get(name, {})
+        reply["priorities"].append({"priority": name, "materials": int(row.get("materials") or 0),
+                                    "reorder_materials": int(row.get("reorder_materials") or 0),
+                                    "reorder_qty": float(row.get("reorder_qty") or 0),
+                                    "reorder_value": round(float(row.get("reorder_value") or 0), 2)})
+    reply["counts"] = {p["priority"]: p["materials"] for p in reply["priorities"]}
+    reply["materials"] = sum(reply["counts"].values())
+    reply["total"] = {"materials": sum(p["reorder_materials"] for p in reply["priorities"]),
+                      "reorder_qty": sum(p["reorder_qty"] for p in reply["priorities"]),
+                      "reorder_value": round(sum(p["reorder_value"] for p in reply["priorities"]), 2)}
+    dates = [row["report_date"] for row in by_priority.values() if row.get("report_date")]
+    reply["report_date"] = max(dates) if dates else None
+    reply["items"] = _rows(REORDER_ITEMS_SQL)
+    if "ml_material_models" in tables:
+        models = _rows(REORDER_MODELS_SQL)
+        if models:
+            best = models[0]
+            reply["model"] = {"name": best["model"], "wape_pct": best["wape_pct"], "test_months": best["test_months"],
+                              "models": len(models),
+                              "compared": [{"model": m["model"], "wape_pct": m["wape_pct"]} for m in models]}
+    if "ml_material_forecast" in tables:
+        reply["months"] = [{"month": m["month"], "month_start": m["month_start"],
+                            "forecast_qty": round(float(m["forecast_qty"] or 0), 3)}
+                           for m in _rows(REORDER_MONTHS_SQL)]
+    return reply
 
 
 def build():
@@ -172,8 +311,8 @@ def build():
     reply["ready"] = all(name in tables for name in ML_TABLES)
     parts = [("forecast", "ml_sales_forecast", lambda: _forecast(reply["data_to"])),
              ("risk", "ml_customer_risk", _risk), ("segments", "ml_customer_segments", _segments),
-             ("alerts", "ml_invoice_alerts", _alerts), ("pairs", "ml_product_pairs", _pairs),
-             ("stockout", "ml_stock_runout", _stockout)]
+             ("cross_sell", "ml_cross_sell", lambda: _cross_sell(tables)),
+             ("reorder", "ml_reorder_plan", lambda: _reorder(tables))]
     for key, table, make in parts:
         if table not in tables:
             continue

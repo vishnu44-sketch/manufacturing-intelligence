@@ -1,9 +1,10 @@
-// Home: the welcome banner (greeting, the clock, sales month / FY badges, the quick start), the KPI
-// cards (icon, counting number, small line of the last months, change badge, a click opens the Ask page), the
-// recent questions, the usage bar and its colours, the connections, the tables, how it works; skeletons while it
-// loads; MySQL down (only the data parts say so), the whole call failing, and an older server without
-// trend / ask / facts / name / recent. The card grids: their columns chosen from the number of cards (8 KPI
-// cards: 4 a row, 6: 3 a row), the facts chips where there is no small line, the top customer / product cards.
+// Home: the welcome banner (greeting, the clock, sales month / FY badges, the 4 headline numbers, the quick start),
+// the KPI cards (icon, counting number, small line of the last months, change badge, a click opens the Ask page),
+// the recent questions, the usage bar colours; skeletons while it loads; MySQL down (only the data parts say so),
+// the whole call failing, and an older server without headline / trend / ask / facts / name / recent. The
+// connections, the tables and "How it works" are on the System page now (SystemPage.test.tsx), not on Home. The
+// card grids: their columns chosen from the number of cards (8 KPI cards: 4 a row, 6: 3 a row), the facts chips
+// where there is no small line, the top customer / product cards.
 // Also the small Badge and Progress parts.
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
@@ -14,6 +15,7 @@ import { ASHA, renderAt } from '../test/render'
 import type { HomeData } from '../types'
 import pageSource from './HomePage.tsx?raw'
 import HomePage, { gridClass, greeting, shortTokens, usageColour, wideColumns } from './HomePage'
+import { changeText } from './HomeHero'
 
 const TREND = [
   { label: 'May 2026', value: 900000 }, { label: 'Jun 2026', value: 1100000 }, { label: 'Jul 2026', value: 950000 },
@@ -24,6 +26,16 @@ const HOME: HomeData = {
   first_name: 'Asha',
   today: '05-Nov-2026',
   calendar: { today: '05-Nov-2026', month: 'Nov 2026', month_from: '21-Oct-2026', month_to: '20-Nov-2026', fy: '2627', fy_label: 'FY 2026-27' },
+  headline: [
+    { key: 'fy_so_far', label: 'Net sales FY 2026-27 so far', value: 3360000000, text: '336.0 Cr', change_pct: 20.06,
+      change_note: 'vs same dates last year', note: '01-Apr-2026 to 05-Nov-2026' },
+    { key: 'last_month', label: 'Last sales month (Oct 2026)', value: 120000000, text: '12.0 Cr', change_pct: -5.04,
+      change_note: 'vs Sep 2026', note: '21-Sep-2026 to 20-Oct-2026' },
+    { key: 'open_orders', label: 'Open sales orders', value: 5335415, text: '53.4 L', change_pct: null,
+      change_note: '', note: '10 orders, before GST' },
+    { key: 'next_forecast', label: 'Forecast Nov 2026', value: 130000000, text: '13.0 Cr', change_pct: 8.3,
+      change_note: 'vs Oct 2026', note: 'Machine-learning estimate, not actual sales' },
+  ],
   kpis: [
     { key: 'month_sales', label: 'Net sales Oct 2026', money: true, value: 1200000, text: 'INR 1,200,000.00',
       note: '21-Sep-2026 to 20-Oct-2026 (last complete sales month)', change: { pct: 20, direction: 'up', text: '20.0% vs Sep 2026' },
@@ -48,22 +60,9 @@ const HOME: HomeData = {
       ask: 'Top products by net sales in Oct 2026?', facts: null },
   ],
   kpi_error: '',
-  tables: [
-    { table: 'fact_invoice_lines', name: 'Sales invoices', note: 'Invoice, credit and debit note lines', rows: 100720,
-      rows_text: '100,720', from: '21-Dec-2025', to: '20-Mar-2027', after_today: true },
-    { table: 'dim_customers', name: 'Customers', note: 'The customer master', rows: 5001, rows_text: '5,001', from: '', to: '', after_today: false },
-  ],
-  tables_error: '',
-  connections: [
-    { key: 'ss_gold', name: 'MySQL ss_gold', what: 'Company data (read-only)', ok: true, note: 'Reachable' },
-    { key: 'docs', name: 'Qdrant mi_docs', what: 'SQL notes for the AI (RAG)', ok: false, note: 'Not reachable right now' },
-    { key: 'groq', name: 'Groq AI', what: 'openai/gpt-oss-120b', ok: true, note: 'Key set' },
-  ],
-  connections_error: '',
   usage: { questions_today: 9, my_tokens_today: 90403, my_tokens_text: '90,403', model: 'openai/gpt-oss-120b',
            tokens_24h: '143,064', limit: '200,000', pct: 72, period_tokens: '0', period_pct: 0, questions_left: 19, period_end: '' },
   usage_error: '',
-  model: 'openai/gpt-oss-120b',
   recent: [
     { id: 41, text: 'Top 5 customers by invoice value in Oct 2026?', status: 'ok', when: '05-Nov 2:04 PM', url: '/q/41' },
     { id: 40, text: 'What does a credit note mean here?', status: 'docs', when: '05-Nov 1:50 PM', url: '/q/40' },
@@ -76,13 +75,9 @@ const HOME: HomeData = {
 
 /** What an older server sends: the first 6 KPI cards only, no trend, ask, facts or name, no recent. */
 function oldServer(): HomeData {
-  const { recent: _recent, recent_error: _error, ...rest } = HOME
+  const { recent: _recent, recent_error: _error, headline: _headline, ...rest } = HOME
   return { ...rest, kpis: HOME.kpis.slice(0, 6).map(({ trend: _trend, ask: _ask, facts: _facts, name: _name, ...kpi }) => kpi) }
 }
-
-/** 6 tables, as the server sends them. */
-const SIX_TABLES = ['fact_invoice_lines', 'fact_sales_orders', 'dim_customers', 'dim_products', 'fact_stock', 'dim_calendar']
-  .map((table, i) => ({ ...HOME.tables[1], table, name: `Table ${i + 1}` }))
 
 const grid = (name: string) => document.querySelector(`[data-grid="${name}"]`) as HTMLElement
 
@@ -133,6 +128,76 @@ describe('HomePage', () => {
     expect(screen.queryByRole('link', { name: 'A fourth one' })).not.toBeInTheDocument()   // only 3
     fireEvent.click(within(hero).getByRole('link', { name: 'Open orders?' }))
     expect(window.location.pathname + window.location.search).toBe('/new?q=Open%20orders%3F')   // nothing asked yet
+  })
+
+  it('shows the 4 headline numbers inside the banner: label, text, the +/- change chip, the note', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    const hero = screen.getByRole('region', { name: 'Welcome' })
+    await screen.findByText('336.0 Cr')
+    const tiles = within(hero).getByRole('list', { name: 'Headline numbers' })
+    expect(within(tiles).getAllByRole('listitem').map((li) => li.getAttribute('data-headline')))
+      .toEqual(['fy_so_far', 'last_month', 'open_orders', 'next_forecast'])          // in the server's order
+    const tile = (key: string) => tiles.querySelector(`[data-headline="${key}"]`) as HTMLElement
+    expect(within(tile('fy_so_far')).getByText('Net sales FY 2026-27 so far')).toBeInTheDocument()
+    expect(tile('fy_so_far').querySelector('[data-slot="headline-value"]')).toHaveTextContent('336.0 Cr')
+    expect(within(tile('fy_so_far')).getByText('01-Apr-2026 to 05-Nov-2026')).toBeInTheDocument()
+
+    const up = tile('fy_so_far').querySelector('[data-change]') as HTMLElement
+    expect(up).toHaveAttribute('data-change', 'up')
+    expect(up).toHaveTextContent('+20.1% vs same dates last year')
+    expect(up).toHaveClass('text-success')                                            // a rise is green
+    expect(up.querySelector('svg.lucide-trending-up')).toBeInTheDocument()
+    const down = tile('last_month').querySelector('[data-change]') as HTMLElement
+    expect(down).toHaveAttribute('data-change', 'down')
+    expect(down).toHaveTextContent('-5.0% vs Sep 2026')
+    expect(down.className).toMatch(/text-destructive/)                                // a fall is red
+    expect(tile('open_orders').querySelector('[data-change]')).toBeNull()             // change_pct null: no chip
+    expect(tile('open_orders').querySelector('[data-slot="headline-value"]')).toHaveTextContent('53.4 L')
+
+    // the forecast is marked as an ML estimate (dashed border and a tag); the others are not
+    const forecast = tile('next_forecast')
+    expect(forecast).toHaveAttribute('data-estimate')
+    expect(forecast).toHaveClass('border-dashed')
+    expect(within(forecast).getByText('ML estimate')).toHaveAttribute('data-slot', 'estimate-tag')
+    expect(forecast.querySelector('[data-slot="headline-value"]')).toHaveTextContent('13.0 Cr')
+    for (const key of ['fy_so_far', 'last_month', 'open_orders']) {
+      expect(tile(key)).not.toHaveAttribute('data-estimate')
+      expect(tile(key)).not.toHaveClass('border-dashed')
+      expect(within(tile(key)).queryByText('ML estimate')).toBeNull()
+    }
+
+    // 4 across on a wide banner, 2 x 2 from 460 px, 1 a row on a phone (the banner is the container)
+    expect(tiles).toHaveClass('grid', 'grid-cols-1', '@min-[460px]:grid-cols-2', '@min-[880px]:grid-cols-4')
+    expect(hero).toHaveClass('@container')
+    // the tiles sit between the greeting and the quick start
+    const greetingLine = within(hero).getByRole('heading', { name: /, Asha/ })
+    const quick = within(hero).getByText('Try a question')
+    expect(greetingLine.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(tiles.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('no longer shows Connected, Our data or How it works (they are on the System page)', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    await screen.findByText('2,063')
+    expect(screen.queryByRole('region', { name: 'Connected' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Our data' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'How it works' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Connections' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'How a question is answered' })).not.toBeInTheDocument()
+    expect(document.querySelector('[data-table], [data-connection]')).toBeNull()
+  })
+
+  it('writes the change with its sign and one decimal', () => {
+    expect(changeText(20.06)).toBe('+20.1%')
+    expect(changeText(-5.04)).toBe('-5.0%')
+    expect(changeText(0)).toBe('0.0%')
+    expect(changeText(-0.04)).toBe('0.0%')      // rounds to nothing: no sign
   })
 
   it('shows the KPI cards: short and full amounts, the change badges, the small line only with a trend', async () => {
@@ -224,8 +289,8 @@ describe('HomePage', () => {
     }
   })
 
-  it('8 KPI cards: 4 a row on a wide screen (2 on a tablet, 1 on a phone); 6 tables: 3 a row', async () => {
-    fakeFetch({ '/api/home': { body: { ...HOME, tables: SIX_TABLES } } })
+  it('8 KPI cards: 4 a row on a wide screen (2 on a tablet, 1 on a phone)', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -236,13 +301,6 @@ describe('HomePage', () => {
     expect(kpis.className).not.toContain('grid-cols-3')
     expect(kpis.className).not.toContain('auto-fill')
     expect(kpis.parentElement).toHaveClass('@container')        // the grid measures its own room, not the window
-    const tables = grid('tables')
-    expect(tables).toHaveAttribute('data-columns', '3')
-    expect(tables).toHaveClass('@min-[440px]:grid-cols-2', '@min-[720px]:grid-cols-3')
-    expect(document.querySelectorAll('[data-table]')).toHaveLength(6)
-    const connections = grid('connections')                    // 3 connections: 3 a row
-    expect(connections).toHaveAttribute('data-columns', '3')
-    expect(connections).toHaveAccessibleName('Connections')
   })
 
   it('6 KPI cards (an older server): 3 a row on a wide screen', async () => {
@@ -254,19 +312,6 @@ describe('HomePage', () => {
     expect(grid('kpis')).toHaveAttribute('data-columns', '3')
     expect(grid('kpis')).toHaveClass('@min-[720px]:grid-cols-3')
     expect(grid('kpis').className).not.toContain('grid-cols-4')
-  })
-
-  it('5 connections: all 5 in a row on a wide screen, 3 + 2 in between', async () => {
-    const five = ['ss_gold', 'app_db', 'docs', 'pdfs', 'groq'].map((key) => ({ ...HOME.connections[0], key, name: key }))
-    fakeFetch({ '/api/home': { body: { ...HOME, connections: five } } })
-
-    renderAt('/', <HomePage me={ME} />)
-
-    await screen.findByText('2,063')
-    const connections = grid('connections')
-    expect(within(connections).getAllByRole('listitem')).toHaveLength(5)
-    expect(connections).toHaveAttribute('data-columns', '5')
-    expect(connections).toHaveClass('@min-[1100px]:grid-cols-5', '@min-[720px]:grid-cols-6')
   })
 
   it('shows the Assistant and Knowledge graph feature cards above the key numbers', async () => {
@@ -435,71 +480,14 @@ describe('HomePage', () => {
     expect(screen.getByRole('region', { name: 'Your recent questions' })).toBeInTheDocument()
   })
 
-  it('shows the connections, each with a green (pulsing) or red dot', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
-
-    renderAt('/', <HomePage me={ME} />)
-
-    await screen.findByText('2,063')
-    expect(within(screen.getByRole('list', { name: 'Connections' })).getAllByRole('listitem')).toHaveLength(3)
-    const gold = document.querySelector('[data-connection="ss_gold"]') as HTMLElement
-    expect(gold).toHaveTextContent('Connected: Reachable')
-    expect(gold.querySelector('[data-dot]')).toHaveAttribute('data-dot', 'ok')
-    expect(gold.querySelector('.animate-ping')).toBeInTheDocument()
-    const docs = document.querySelector('[data-connection="docs"]') as HTMLElement
-    expect(within(docs).getByText('Not connected:')).toBeInTheDocument()
-    expect(within(docs).getByText('Not reachable right now')).toBeInTheDocument()
-    // down is real red (destructive), not the blue brand
-    expect(docs.querySelector('[data-dot="down"] .bg-destructive')).toBeInTheDocument()
-    expect(within(docs).getByText('Not reachable right now')).toHaveClass('text-destructive')
-    expect(docs.querySelector('[data-dot]')).toHaveAttribute('data-dot', 'down')
-    expect(docs.querySelector('.animate-ping')).toBeNull()
-  })
-
-  it('shows the tables with their records, dates, a bar against the biggest and the note on later dates', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
-
-    renderAt('/', <HomePage me={ME} />)
-
-    await screen.findByText('2,063')
-    const invoices = document.querySelector('[data-table="fact_invoice_lines"]') as HTMLElement
-    expect(within(invoices).getByText('100,720')).toBeInTheDocument()
-    expect(within(invoices).getByText('21-Dec-2025 to 20-Mar-2027')).toBeInTheDocument()
-    expect(within(invoices).getByText(/Has test rows dated after today/)).toBeInTheDocument()
-    expect((invoices.querySelector('[data-slot="progress-indicator"]') as HTMLElement).style.width).toBe('100%')
-    const customers = document.querySelector('[data-table="dim_customers"]') as HTMLElement
-    expect(customers).not.toHaveTextContent('after today')
-    expect(parseFloat((customers.querySelector('[data-slot="progress-indicator"]') as HTMLElement).style.width)).toBeCloseTo(4.97, 1)
-  })
-
-  it('shows how it works (6 steps with an explanation each) and what we use', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
-
-    renderAt('/', <HomePage me={ME} />)
-
-    await screen.findByText('2,063')
-    const flow = screen.getByRole('list', { name: 'How a question is answered' })
-    const steps = within(flow).getAllByRole('listitem')
-    expect(steps).toHaveLength(6)
-    expect(within(flow).getByText('SQL guard')).toBeInTheDocument()
-    for (const step of steps) {
-      expect(step.getAttribute('title')).toBeTruthy()                                       // on hover
-      expect(step.querySelector('.sr-only')?.textContent).toBe(step.getAttribute('title'))   // and for screen readers
-    }
-    const stack = screen.getByRole('list', { name: 'What we use' })
-    for (const name of ['Django', 'React', 'LangChain', 'LangGraph', 'Qdrant', 'FastEmbed', 'Groq (openai/gpt-oss-120b)',
-      'MCP server', 'ECharts', 'Tailwind + shadcn']) {
-      expect(within(stack).getByText(name)).toBeInTheDocument()
-    }
-  })
-
-  it('an older server (no trend, ask or recent): the cards are plain, no small lines, History is pointed to', async () => {
+  it('an older server (no headline, trend, ask or recent): the cards are plain, no small lines, History is pointed to', async () => {
     fakeFetch({ '/api/home': { body: oldServer() } })
 
     renderAt('/', <HomePage me={ME} />)
 
     await screen.findByText('2,063')
     expect(document.querySelectorAll('[data-kpi]')).toHaveLength(6)
+    expect(screen.queryByRole('list', { name: 'Headline numbers' })).not.toBeInTheDocument()   // no headline: no tiles
     expect(document.querySelectorAll('a[data-kpi]')).toHaveLength(0)
     expect(document.querySelectorAll('[data-slot="sparkline"]')).toHaveLength(0)
     expect(document.querySelectorAll('[data-slot="kpi-facts"], [data-slot="kpi-name"]')).toHaveLength(0)
@@ -516,37 +504,40 @@ describe('HomePage', () => {
     renderAt('/', <HomePage me={ME} />)
 
     expect(document.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(6)
-    expect(screen.getByText('How it works')).toBeInTheDocument()   // the parts without data are there at once
+    const tiles = screen.getByRole('list', { name: 'Headline numbers' })   // 4 headline skeletons in the banner
+    expect(tiles.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(4)
     expect(screen.getByRole('region', { name: 'Welcome' })).toBeInTheDocument()
   })
 
   it('MySQL down: only the data parts say so, the rest of the page works', async () => {
     const down = 'The company data (MySQL) can\'t be read right now - please try again in a minute.'
-    fakeFetch({ '/api/home': { body: { ...HOME, calendar: null, kpis: [], kpi_error: down, tables: [], tables_error: down,
-      connections: [{ ...HOME.connections[0], ok: false, note: 'Not reachable right now' }, HOME.connections[2]] } } })
+    const headline = HOME.headline!.map((item) => ({ ...item, value: null, text: '-', change_pct: null }))
+    fakeFetch({ '/api/home': { body: { ...HOME, calendar: null, kpis: [], kpi_error: down, headline } } })
 
     renderAt('/', <HomePage me={ME} />)
 
     expect(await screen.findByText(/The key numbers can't be read right now/)).toBeInTheDocument()
-    expect(screen.getByText(/The tables can't be read right now/)).toBeInTheDocument()
+    // the headline tiles stay, with a dash and no change chip
+    expect(document.querySelectorAll('[data-headline] [data-slot="headline-value"]')).toHaveLength(4)
+    for (const value of document.querySelectorAll('[data-slot="headline-value"]')) expect(value.textContent).toBe('-')
+    expect(document.querySelectorAll('[data-headline] [data-change]')).toHaveLength(0)
     expect(document.querySelectorAll('[data-kpi]')).toHaveLength(0)
     expect(screen.queryByText(/Sales month/)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /, Asha/ })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Your recent questions' })).toBeInTheDocument()  // the rest still shows
     expect(screen.getAllByRole('link', { name: /Top 5 customers by invoice value/ })).toHaveLength(1)   // and the recent questions
-    expect(document.querySelector('[data-connection="ss_gold"]')).toHaveTextContent('Not connected: Not reachable right now')
     expect(screen.getByRole('region', { name: 'Welcome' })).toBeInTheDocument()
   })
 
-  it('the whole call failing: a small message, the welcome and how it works still there', async () => {
+  it('the whole call failing: a small message, the welcome and the quick start still there', async () => {
     fakeFetch({ '/api/home': { status: 500, body: { detail: 'The server had a problem.' } } })
 
     renderAt('/', <HomePage me={ME} />)
 
     expect(await screen.findByText('The server had a problem.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /, Asha/ })).toBeInTheDocument()             // the name from /api/me
-    expect(screen.getByRole('list', { name: 'How a question is answered' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Welcome' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Headline numbers' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Top 5 customers?' })).toBeInTheDocument()       // the quick start
     expect(screen.queryByText('Key numbers')).not.toBeInTheDocument()
   })

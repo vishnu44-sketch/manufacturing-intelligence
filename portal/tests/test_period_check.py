@@ -342,3 +342,86 @@ def test_a_second_past_fy_query_is_not_sent_back_again(monkeypatch, tables, user
     result = agent.ask("What are our total sales to Sakura Pump this financial year?", user)
 
     assert steps.count("retry") == 1 and result.status == "ok" and len(fake.calls) == 3 and len(tables.calls) == 1
+
+
+# ---------- 23-Nov: a quarter named with its FY, filtered as another period ----------
+# the local model's query for "what were our sales in Q1 of FY 2025-26?": 01-Jan-2026 to 31-Mar-2026 (= Q4)
+
+Q1_QUESTION = "what were our sales in Q1 of FY 2025-26?"
+SALES = "SELECT ROUND(SUM(il.net_taxable_value), 2) AS net_sales_inr FROM fact_invoice_lines il "
+CAL = "JOIN dim_calendar c ON c.date_id = il.invoice_date_id "
+WRONG_QUARTERS = [
+    SALES + "WHERE il.invoice_date BETWEEN '2026-01-01' AND '2026-03-31'",                       # the 23-Nov query
+    SALES + CAL + "WHERE c.financial_year = '2526' AND c.fiscal_quarter = 4",
+    SALES + CAL + "WHERE c.financial_year = '2627' AND c.fiscal_quarter = 1",                    # another FY
+    SALES + CAL + "WHERE c.calendar_year = 2025 AND c.calendar_quarter = 1",
+    SALES + CAL + "WHERE c.financial_year = '2526' AND c.calendar_quarter = 1",
+]
+RIGHT_QUARTERS = [
+    SALES + CAL + "WHERE c.financial_year = '2526' AND c.fiscal_quarter = 1",
+    SALES + CAL + "WHERE c.fiscal_quarter = 1 AND c.financial_year_label = 'FY 2025-26'",
+    SALES + "WHERE il.invoice_date BETWEEN '2025-04-01' AND '2025-06-30'",
+    SALES + CAL + "WHERE c.financial_year = '2526' AND c.fiscal_quarter IN (1, 2)",
+    SALES + CAL + "WHERE c.financial_year = '2526' GROUP BY c.fiscal_quarter",                   # the FY's quarters
+    SALES + "WHERE il.invoice_date BETWEEN '2025-04-01' AND '2026-03-31'",                       # dates around it
+    SALES,                                                                                       # no period at all
+]
+
+
+@pytest.mark.parametrize("sql", WRONG_QUARTERS)
+def test_a_named_fy_quarter_filtered_as_another_period_is_sent_back(sql):
+    text = period_check.problem(Q1_QUESTION, cleaned(sql), TODAY)
+    assert text.startswith("the question asks for Q1 of FY 2025-26, but your query shows another period (")
+    assert ("Q1 of FY 2025-26 = 01-Apr-2025 to 30-Jun-2025: c.financial_year = '2526' AND c.fiscal_quarter = 1"
+            in text)
+    assert "1 = Apr-Jun, 2 = Jul-Sep, 3 = Oct-Dec, 4 = Jan-Mar" in text
+
+
+def test_the_quarter_text_names_what_the_query_used():
+    text = period_check.problem(Q1_QUESTION, cleaned(WRONG_QUARTERS[0]), TODAY)
+    assert "(dates 01-Jan-2026 to 31-Mar-2026)" in text
+
+
+@pytest.mark.parametrize("sql", RIGHT_QUARTERS)
+def test_a_query_that_shows_the_quarter_is_not_sent_back(sql):
+    assert period_check.problem(Q1_QUESTION, cleaned(sql), TODAY) == ""
+
+
+@pytest.mark.parametrize("question", [
+    "top customers in Q1 2026",                    # a calendar year: read as the FY quarter, but never sent back
+    "sales in calendar Q1 of FY 2025-26",          # "calendar"
+    "sales in Q1",                                 # no year
+    "sales in FY 2025-26",                         # no quarter
+])
+def test_no_quarter_send_back_without_a_quarter_named_with_its_fy(question):
+    assert period_check.quarter_problem(question, cleaned(WRONG_QUARTERS[0]), TODAY) == ""
+
+
+def test_the_quarter_check_leaves_the_ml_tables_alone():
+    sql = "SELECT * FROM ml_sales_forecast WHERE period_start BETWEEN '2026-01-01' AND '2026-03-31'"
+    assert period_check.quarter_problem(Q1_QUESTION, sql, TODAY) == ""
+
+
+@pytest.mark.parametrize("today, wrong, right", [
+    (date(2026, 11, 23), "'2526'", "'2627'"),      # Q2 of this year = Q2 of FY 2026-27
+    (date(2027, 4, 5), "'2627'", "'2728'"),        # on 05-Apr-2027 this year is FY 2027-28
+])
+def test_a_quarter_of_this_year_comes_from_today(today, wrong, right):
+    question = "sales in the second quarter of this year"
+    text = period_check.quarter_problem(question, cleaned(SALES + CAL + f"WHERE c.financial_year = {wrong} AND "
+                                                          "c.fiscal_quarter = 2"), today)
+    assert f"c.financial_year = {right} AND c.fiscal_quarter = 2" in text
+    assert period_check.problem(question, cleaned(SALES + CAL + f"WHERE c.financial_year = {right} AND "
+                                                  "c.fiscal_quarter = 2"), today) == ""
+
+
+def test_the_q1_query_is_sent_back_once_and_the_fy_quarter_query_is_answered(monkeypatch, tables, user, steps):
+    tables.results = [{"columns": ["net_sales_inr"], "rows": [[Decimal("1188876440.05")]], "truncated": False}]
+    fake = use_fake_ai(monkeypatch, [fenced(WRONG_QUARTERS[0]), fenced(RIGHT_QUARTERS[0]), ANSWER])
+
+    result = agent.ask(Q1_QUESTION, user)
+
+    assert steps == DATA_START + ["write_sql", "check_sql", "retry", "write_sql", "check_sql", "run_sql", "explain"]
+    assert fake.calls[1][-1]["content"].startswith("That did not work: the question asks for Q1 of FY 2025-26")
+    assert len(tables.calls) == 1 and "fiscal_quarter = 1" in tables.calls[0]     # the Jan-Mar SQL never ran
+    assert result.status == "ok" and result.tries == 2

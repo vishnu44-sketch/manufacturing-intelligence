@@ -71,7 +71,7 @@ def test_a_both_question_answers_the_data_and_the_documents_in_one_answer(monkey
     assert result.status == "ok" and result.answer == BOTH_ANSWER and result.rows == ROWS["rows"] and result.sql
     assert len(fake.calls) == 3                                     # router, SQL, ONE answer (no documents call)
     sql_request = fake.calls[1][1]["content"]
-    assert sql_request.endswith(f"Question: {BOTH_QUESTION}{agent.SQL_BOTH_NOTE}")
+    assert sql_request.endswith(f"Question: {BOTH_QUESTION}{agent.SQL_BOTH_NOTE}{agent.ML_QUESTION_NOTE}")
     answer_system, answer_request = (m["content"] for m in fake.calls[2])
     assert answer_system == agent.EXPLAIN_SYSTEM_PROMPT
     assert "Aurora Fluid Power Limited | 1,730,000.00" in answer_request                       # the rows ...
@@ -158,7 +158,8 @@ def test_a_data_question_gets_the_same_prompts_as_before(monkeypatch, mysql, use
         {"role": "system", "content": agent.SQL_SYSTEM_PROMPT},
         {"role": "user", "content": agent.SQL_REQUEST.format(
             schema=schema, count=2, documents="\n\n---\n\n".join(h["text"] for h in HITS),
-            today=timezone.localdate().strftime("%d-%b-%Y (%A)"), earlier="", question=question)}]
+            today=timezone.localdate().strftime("%d-%b-%Y (%A)"), earlier="",
+            question=question + agent.ML_QUESTION_NOTE)}]   # 23-Nov: the Assistant's ML_QUESTION rule
     values = agent.explain_values(result, agent.ROWS_FOR_ANSWER)
     assert values["documents"] == ""
     old_template = agent.EXPLAIN_REQUEST.replace("{documents}", "")      # the answer request before 'both'
@@ -176,7 +177,7 @@ def test_a_data_question_the_router_sends_to_the_data_gets_no_documents(monkeypa
     result = agent.ask("Top customers in Aug 2026?", user)
 
     assert result.status == "ok" and [s["kind"] for s in result.sources] == ["example", "rule"]
-    assert fake.calls[1][1]["content"].endswith("Question: Top customers in Aug 2026?")
+    assert fake.calls[1][1]["content"].endswith(f"Question: Top customers in Aug 2026?{agent.ML_QUESTION_NOTE}")
     assert "From the company documents" not in fake.calls[2][1]["content"]
 
 

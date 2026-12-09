@@ -69,7 +69,8 @@ describe('Shell: the menu (05-Nov)', () => {
     first.unmount()
 
     renderAt('/users', <Shell me={BOSS} title="Users" active="users" onSignOut={() => {}}><p>Page</p></Shell>)
-    expect(names('Administration')).toEqual(['Users', 'Documents', 'Data', 'SQL', 'Audit'])
+    expect(names('Administration')).toEqual(['Users', 'Documents', 'Data', 'SQL', 'Audit', 'System'])   // 23-Nov: System
+    expect(menu().getByRole('link', { name: 'System' })).toHaveAttribute('href', '/system')
     expect(menu().getByRole('link', { name: 'Users' })).toHaveAttribute('aria-current', 'page')
   })
 })

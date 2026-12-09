@@ -1,7 +1,9 @@
 """The Home page API (/api/home - home.py): sign-in, GET only, the shape of the reply, the KPI numbers only up to
 today, a part that cannot be read (MySQL down) gives a partial reply and never a 500, no secret in the JSON, the
-user's own usage numbers, the kept values, Qdrant only on our own collections, the KPI trends (whole sales months
-up to today) with their Ask-page questions, and the user's own recent questions.
+user's own usage numbers, the kept values, the KPI trends (whole sales months up to today) with their Ask-page
+questions, the user's own recent questions, and the 4 headline numbers (as of the data end).
+And the System page API (/api/system - home.system, staff only): the connections (Qdrant only on our own
+collections), the main tables and the model name.
 MySQL and Qdrant are faked here (no server is needed); there is no AI call anywhere.
 Run with:  python -m pytest -q portal/tests/test_home.py
 """
@@ -21,6 +23,7 @@ from portal.tests.test_views_ask import api_get, api_post
 pytestmark = pytest.mark.django_db
 
 TODAY = datetime.date(2026, 11, 5)
+DATA_END = datetime.date(2026, 10, 31)   # the newest invoice date up to today
 COUNTS = {"dim_calendar": 1096, "dim_customers": 5001, "dim_products": 5001, "dim_sales_people": 31,
           "fact_invoice_lines": 100720, "fact_sales_order_lines": 101260, "fact_stock_ledger": 108246, "load_log": 18}
 SECRETS = {  # every value here must never show in the reply
@@ -52,6 +55,14 @@ class FakeMySQL:
             ["Sep 2026", datetime.date(2026, 9, 20), Decimal("1955500.00"), 8, 9, Decimal("33561265.00")],
             ["Oct 2026", datetime.date(2026, 10, 20), Decimal("2367096647.50"), 1434, 3263, Decimal("2400657912.50")],
         ]
+        # the headline: the data end (the newest invoice up to today), the net sales of FY so far / the same dates
+        # a year before / the last complete month / the month before, and the next ML forecast month
+        self.data_end = DATA_END
+        self.headline_sales = [Decimal("3360017609.08"), Decimal("2797350000.00"), Decimal("517494492.75"),
+                               Decimal("472600000.00")]
+        self.forecast = [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20),
+                          Decimal("534887655.19"), Decimal("498487638.37"), Decimal("571287672.01")]]
+        self.no_forecast_table = False
 
     def _check(self):
         if self.down:
@@ -76,6 +87,17 @@ class FakeMySQL:
         return set(COUNTS)
 
     def rows(self, sql):
+        if "FROM ml_sales_forecast f" in sql:
+            if self.no_forecast_table:
+                raise warehouse.QueryError("Table 'ss_gold.ml_sales_forecast' doesn't exist")
+            return self.forecast
+        if "AS data_end" in sql:
+            return [[self.data_from, self.data_end, "FY 2026-27", datetime.date(2026, 4, 1)]]
+        if "ORDER BY m.sales_period_end DESC" in sql:   # the last two complete months up to the data end
+            return [["Oct 2026", datetime.date(2026, 9, 21), datetime.date(2026, 10, 20)],
+                    ["Sep 2026", datetime.date(2026, 8, 21), datetime.date(2026, 9, 20)]]
+        if "FROM fact_invoice_lines f" in sql and "COUNT(DISTINCT" not in sql:   # the headline's sales
+            return [self.headline_sales]
         if "UNION ALL" in sql and "JOIN dim_customers cu" in sql:
             return self.top
         if "ORDER BY sales_period_end DESC" in sql:
@@ -152,6 +174,12 @@ def get_home(client):
     return r.json()
 
 
+def get_system(client):
+    r = api_get(client, "api_system")
+    assert r.status_code == 200
+    return r.json()
+
+
 def test_a_stranger_must_sign_in(client, mysql, qdrant):
     r = api_get(client, "api_home")
     assert r.status_code == 401
@@ -187,7 +215,19 @@ def test_every_user_gets_the_whole_page(client, user, mysql, qdrant):
     assert cards["open_orders"]["text"] == "INR 5,335,415.00"
     assert "10 orders (14 lines)" in cards["open_orders"]["note"] and "05-Nov-2026" in cards["open_orders"]["note"]
     assert cards["stock"]["text"] == "INR 23,856,971.91" and "20-Sep-2026" in cards["stock"]["note"]
-    assert body["kpi_error"] == "" and body["tables_error"] == "" and body["connections_error"] == ""
+    assert body["kpi_error"] == ""
+    assert [item["key"] for item in body["headline"]] == ["fy_so_far", "last_month", "open_orders", "next_forecast"]
+    # the tables, the connections and the model name are on the System page now - for nobody on Home
+    for key in ("tables", "tables_error", "connections", "connections_error", "model"):
+        assert key not in body
+
+
+def test_staff_gets_the_system_page(client, staff, mysql, qdrant):
+    client.force_login(staff)
+    body = get_system(client)
+    assert set(body) == {"connections", "connections_error", "tables", "tables_error", "model", "checked_at"}
+    assert body["tables_error"] == "" and body["connections_error"] == ""
+    assert datetime.datetime.fromisoformat(body["checked_at"]).tzinfo is not None
     tables = {t["table"]: t for t in body["tables"]}
     assert list(tables) == ["fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger",
                             "dim_customers", "dim_products", "dim_calendar"]       # the main tables only
@@ -205,11 +245,30 @@ def test_every_user_gets_the_whole_page(client, user, mysql, qdrant):
     assert body["model"] == agent.model_name()
 
 
+def test_the_system_page_is_for_staff_only(client, user, mysql, qdrant):
+    r = api_get(client, "api_system")
+    assert r.status_code == 401 and r.json()["detail"] == "Please sign in."
+    client.force_login(user)
+    r = api_get(client, "api_system")
+    assert r.status_code == 403 and "Only administrators" in r.json()["detail"]
+    assert mysql.calls == [] and qdrant.asked == []   # nothing is read for them
+    assert api_post(client, "api_system", {}).status_code == 405
+
+
+def test_the_connection_checks_are_kept_a_minute(client, staff, mysql, qdrant):
+    client.force_login(staff)
+    first = get_system(client)
+    asked = len(qdrant.asked)
+    second = get_system(client)
+    assert len(qdrant.asked) == asked and second["checked_at"] == first["checked_at"]
+
+
 def test_a_staff_user_gets_the_same_page(client, staff, mysql, qdrant):
     client.force_login(staff)
     body = get_home(client)
     assert body["first_name"] == "boss"   # no first name: the user name
     assert len(body["kpis"]) == 8
+    assert "connections" not in body and "tables" not in body and len(body["headline"]) == 4
 
 
 def test_the_numbers_count_only_up_to_today(client, user, mysql, qdrant):
@@ -254,12 +313,25 @@ def test_mysql_down_gives_a_partial_reply_not_a_500(client, user, mysql, qdrant)
     assert r.status_code == 200
     body = r.json()
     assert body["kpis"] == [] and body["calendar"] is None and body["kpi_error"] == home.MYSQL_DOWN
+    assert [item["key"] for item in body["headline"]] == ["fy_so_far", "last_month", "open_orders", "next_forecast"]
+    for item in body["headline"]:
+        assert (item["value"], item["text"], item["change_pct"], item["change_note"]) == (None, "-", None, "")
+        assert item["note"] == "MySQL can't be read right now" and item["label"]
+    assert body["usage"]["questions_today"] == 0 and body["usage_error"] == ""
+    assert body["today"]                                    # the welcome still has today's date
+    assert "2003" not in r.content.decode() and "secret_reader_user" not in r.content.decode()
+
+
+def test_mysql_down_on_the_system_page(client, staff, mysql, qdrant):
+    mysql.down = True
+    client.force_login(staff)
+    r = api_get(client, "api_system")
+    assert r.status_code == 200
+    body = r.json()
     assert body["tables"] == [] and body["tables_error"] == home.MYSQL_DOWN
     lines = {line["key"]: line for line in body["connections"]}
     assert lines["ss_gold"]["ok"] is False and lines["ss_gold"]["note"] == "Not reachable right now"
     assert lines["docs"]["ok"] and lines["app_db"]["ok"]   # the rest still works
-    assert body["usage"]["questions_today"] == 0 and body["usage_error"] == ""
-    assert body["today"]                                    # the welcome still has today's date
     assert "2003" not in r.content.decode() and "secret_reader_user" not in r.content.decode()
 
 
@@ -280,54 +352,55 @@ def test_the_numbers_are_kept_a_while(client, user, mysql, qdrant):
     assert home.CACHE_SECONDS == 600 and home.CHECK_SECONDS == 60
 
 
-def test_qdrant_down_is_a_red_dot(client, user, mysql, qdrant):
+def test_qdrant_down_is_a_red_dot(client, staff, mysql, qdrant):
     qdrant.down = True
-    client.force_login(user)
-    lines = {line["key"]: line for line in get_home(client)["connections"]}
+    client.force_login(staff)
+    lines = {line["key"]: line for line in get_system(client)["connections"]}
     assert (lines["docs"]["ok"], lines["docs"]["note"]) == (False, "Not reachable right now")
     assert lines["ss_gold"]["ok"] is True
 
 
-def test_a_collection_never_built(client, user, mysql, qdrant):
+def test_a_collection_never_built(client, staff, mysql, qdrant):
     del qdrant.points["mi_pdfs"]
-    client.force_login(user)
-    lines = {line["key"]: line for line in get_home(client)["connections"]}
+    client.force_login(staff)
+    lines = {line["key"]: line for line in get_system(client)["connections"]}
     assert (lines["pdfs"]["ok"], lines["pdfs"]["note"]) == (False, "Not built yet")
 
 
-def test_never_the_main_projects_collection(client, user, mysql, qdrant, monkeypatch):
+def test_never_the_main_projects_collection(client, staff, mysql, qdrant, monkeypatch):
     monkeypatch.setattr(store, "COLLECTION", "nop_docs")
-    client.force_login(user)
-    lines = {line["key"]: line for line in get_home(client)["connections"]}
+    client.force_login(staff)
+    lines = {line["key"]: line for line in get_system(client)["connections"]}
     assert (lines["docs"]["ok"], lines["docs"]["note"]) == (False, "Wrong collection setting")
     assert "nop_docs" not in qdrant.asked
 
 
-def test_groq_only_says_whether_the_key_is_set(client, user, mysql, qdrant, monkeypatch):
-    client.force_login(user)
-    groq = {line["key"]: line for line in get_home(client)["connections"]}["groq"]
+def test_groq_only_says_whether_the_key_is_set(client, staff, mysql, qdrant, monkeypatch):
+    client.force_login(staff)
+    groq = {line["key"]: line for line in get_system(client)["connections"]}["groq"]
     assert (groq["ok"], groq["note"]) == (False, "Key not set")       # the tests have no key
     home.clear_cache()
     monkeypatch.setenv("GROQ_API_KEY", SECRETS["GROQ_API_KEY"])
-    r = api_get(client, "api_home")
+    r = api_get(client, "api_system")
     groq = {line["key"]: line for line in r.json()["connections"]}["groq"]
     assert (groq["ok"], groq["note"]) == (True, "Key set")
     assert SECRETS["GROQ_API_KEY"] not in r.content.decode()
 
 
-def test_no_secret_in_the_reply(client, user, mysql, qdrant, monkeypatch):
+def test_no_secret_in_the_reply(client, staff, mysql, qdrant, monkeypatch):
     for name, value in SECRETS.items():
         monkeypatch.setenv(name, value)
-    _asked(user, 100)   # so "recent" is not empty
-    client.force_login(user)
+    _asked(staff, 100)   # so "recent" is not empty
+    client.force_login(staff)
     for down in (False, True):
-        home.clear_cache()
-        mysql.down = down
-        text = api_get(client, "api_home").content.decode()
-        for value in SECRETS.values():
-            assert value not in text
-        for word in ("password", "secret", "api_key", "host"):
-            assert word not in text.lower()
+        for page in ("api_home", "api_system"):
+            home.clear_cache()
+            mysql.down = down
+            text = api_get(client, page).content.decode()
+            for value in SECRETS.values():
+                assert value not in text
+            for word in ("password", "secret", "api_key", "host"):
+                assert word not in text.lower()
 
 
 def _asked(user, tokens, when=None):
@@ -593,3 +666,86 @@ def test_only_a_top_customer(client, user, mysql, qdrant):
 ])
 def test_short_money(amount, text):
     assert home._short_money(amount) == text
+
+
+# ------------------------------------------------------------------ the headline (the welcome banner)
+def headline(client):
+    return {item["key"]: item for item in get_home(client)["headline"]}
+
+
+def test_the_headline_numbers(client, user, mysql, qdrant):
+    client.force_login(user)
+    items = get_home(client)["headline"]
+    assert [item["key"] for item in items] == ["fy_so_far", "last_month", "open_orders", "next_forecast"]
+    assert all(set(item) == {"key", "label", "value", "text", "change_pct", "change_note", "note"} for item in items)
+    fy, month, orders, forecast = items
+    # the invoices start on 21-Dec-2025: no comparison with the same dates of last year
+    assert fy == {"key": "fy_so_far", "label": "Sales FY 2026-27 so far", "value": 3360017609.08,
+                  "text": "336.0 Cr", "change_pct": None, "change_note": "", "note": "up to 31-Oct-2026"}
+    assert month == {"key": "last_month", "label": "Sales Oct 2026", "value": 517494492.75, "text": "51.7 Cr",
+                     "change_pct": 9.5, "change_note": "vs Sep 2026", "note": "21-Sep-2026 to 20-Oct-2026"}
+    assert orders == {"key": "open_orders", "label": "Open sales orders", "value": 5335415.0, "text": "0.5 Cr",
+                      "change_pct": None, "change_note": "", "note": "10 orders"}   # the open orders card's value
+    assert forecast == {"key": "next_forecast", "label": "Forecast Nov 2026", "value": 534887655.19,
+                        "text": "about 53.5 Cr", "change_pct": None, "change_note": "",
+                        "note": "ML estimate, range 49.8 - 57.1 Cr"}
+
+
+def test_the_headline_against_last_year_when_the_data_reaches_back(client, user, mysql, qdrant):
+    mysql.data_from = datetime.date(2024, 4, 2)
+    client.force_login(user)
+    fy = headline(client)["fy_so_far"]
+    assert (fy["change_pct"], fy["change_note"]) == (20.1, "vs same dates last year")   # 336.0 Cr against 279.7 Cr
+
+
+def test_the_headline_counts_up_to_the_data_end(client, user, mysql, qdrant):
+    client.force_login(user)
+    get_home(client)
+    dates_sql = next(s for s, _ in mysql.calls if "AS data_end" in s)
+    assert "MAX(CASE WHEN invoice_date <= CURDATE() THEN invoice_date END)" in dates_sql   # never a future test row
+    months_sql, months_params = next((s, p) for s, p in mysql.calls if "ORDER BY m.sales_period_end DESC" in s)
+    assert months_params == (DATA_END,) and "m.sales_period_end <= %s" in months_sql   # complete months only
+    sales_sql, params = next((s, p) for s, p in mysql.calls
+                             if "FROM fact_invoice_lines f" in s and "COUNT(DISTINCT" not in s)
+    assert "net_taxable_value" in sales_sql and "f.invoice_date <= CURDATE()" in sales_sql
+    day = datetime.date
+    assert params == (day(2026, 4, 1), DATA_END, day(2025, 4, 1), day(2025, 10, 31),   # FY so far, a year before
+                      day(2026, 9, 21), day(2026, 10, 20), day(2026, 8, 21), day(2026, 9, 20),   # Oct, Sep 2026
+                      day(2025, 4, 1), DATA_END)
+    forecast_sql = next(s for s, _ in mysql.calls if "FROM ml_sales_forecast f" in s)
+    assert "f.level = 'TOTAL'" in forecast_sql and "ORDER BY f.period_start" in forecast_sql
+    assert "f.period_end > (SELECT MAX(invoice_date) FROM fact_invoice_lines WHERE invoice_date <= CURDATE())" \
+        in forecast_sql                                       # the first month the data does not complete
+    # the open orders: the same query as the open orders card
+    assert sum(s == home.OPEN_ORDERS_SQL for s, _ in mysql.calls) == 2
+
+
+def test_no_forecast_table_leaves_the_rest_and_is_not_kept(client, user, mysql, qdrant):
+    mysql.no_forecast_table = True
+    client.force_login(user)
+    items = headline(client)
+    assert items["next_forecast"] == {"key": "next_forecast", "label": "Forecast next month", "value": None,
+                                      "text": "-", "change_pct": None, "change_note": "",
+                                      "note": "The ML forecast can't be read"}
+    assert items["fy_so_far"]["text"] == "336.0 Cr" and items["open_orders"]["text"] == "0.5 Cr"
+    mysql.no_forecast_table = False
+    assert headline(client)["next_forecast"]["text"] == "about 53.5 Cr"   # tried again at once
+    asked = len(mysql.calls)
+    get_home(client)
+    assert len(mysql.calls) == asked                                       # now complete: kept
+
+
+def test_no_forecast_month_after_the_data_end(client, user, mysql, qdrant):
+    mysql.forecast = []
+    client.force_login(user)
+    forecast = headline(client)["next_forecast"]
+    assert (forecast["value"], forecast["text"], forecast["note"]) == (None, "-", "No ML forecast after 31-Oct-2026 yet")
+
+
+def test_no_invoices_up_to_today(client, user, mysql, qdrant):
+    mysql.data_end = None
+    client.force_login(user)
+    items = headline(client)
+    for key in ("fy_so_far", "last_month"):
+        assert (items[key]["value"], items[key]["text"], items[key]["note"]) == (None, "-", "No invoices up to today")
+    assert items["open_orders"]["value"] == 5335415.0

@@ -1,10 +1,13 @@
-"""A forecast is never added up into a longer period's total.
+"""The forecast levels are never added together; the answer step is told the forecast months.
 
-18-Nov: "what is my 2027 total sales" got SELECT SUM(forecast_inr) ... FROM ml_sales_forecast (one row, no month) and
-the answer "the forecast for total sales in 2027 is about INR 54.6 Cr" - only sales month Jan 2027 is forecast in 2027.
-The rules (agent.ML_RESULTS_NOTE, the SQL prompt, docs/) were not followed every time, so two safety nets in our code:
-- agent.summed_forecast_months: a SUM / AVG of forecast_inr / low_inr / high_inr not grouped by the forecast month is
-  sent back once (lc/graph.check_sql) with agent.FORECAST_SUM_PROBLEM; the MCP server's run_sql flags it too;
+18-Nov: "what is my 2027 total sales" got SUM(forecast_inr) of the 2027 rows (only Jan 2027 was forecast then) as the
+year. 24-Nov: the multivariate forecast has three levels with the same 6 months - 'TOTAL' (the company), 'PRODUCT'
+(every product: units and INR) and 'CUSTOMER' (every customer: INR). Adding the MONTHS up is right now ("the next 6
+months", the forecast months of 2027 - the answer names them, the note below and the rules say the rest is not
+forecast); adding the LEVELS together is not (the company counted three times). Two safety nets in our code:
+- agent.summed_forecast_months: a SUM / AVG of a forecast column (forecast_inr, low_inr, high_inr, forecast_units ...)
+  with no level filter, no product / customer key and not grouped by level is sent back once (lc/graph.check_sql)
+  with agent.FORECAST_SUM_PROBLEM; the MCP server's run_sql flags it too;
 - agent.forecast_months_note: the answer step of a query on ml_sales_forecast is told which months are forecast at
   all and which past months the model was trained on (read from MySQL by the app, ~70 tokens); other answers are
   unchanged.
@@ -32,13 +35,19 @@ REAL_FORECAST_MONTHS_NOTE = agent.forecast_months_note  # the mysql fixture repl
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 QUESTION = "what is my 2027 total sales"
 
-# the query of 18-Nov, as the AI wrote it: the 2027 forecast months added into one row
+# the 2027 forecast months added up at ONE level: fine since 24-Nov (the answer names the months)
 SUMMED_SQL = """SELECT SUM(forecast_inr) AS forecast_total_inr, SUM(low_inr) AS low_total_inr,
   SUM(high_inr) AS high_total_inr, AVG(mape_pct) AS avg_mape_pct, data_to
 FROM ml_sales_forecast
 WHERE level = 'TOTAL' AND period_end >= '2027-01-01' AND period_start <= '2027-12-31'
 GROUP BY data_to"""
-# the right one (docs/sql_examples.md "What will our total sales be in 2027?"): one row per forecast month
+# the same with no level: the TOTAL, PRODUCT and CUSTOMER rows of 2027 added together - sent back
+MIXED_SQL = """SELECT SUM(forecast_inr) AS forecast_total_inr, SUM(low_inr) AS low_total_inr,
+  SUM(high_inr) AS high_total_inr, data_to
+FROM ml_sales_forecast
+WHERE period_end >= '2027-01-01' AND period_start <= '2027-12-31'
+GROUP BY data_to"""
+# the docs' query (docs/sql_examples.md "What will our total sales be in 2027?"): one row per forecast month
 PER_MONTH_SQL = """SELECT f.sales_month, f.period_start, f.period_end, ROUND(f.forecast_inr, 2) AS forecast_inr,
   ROUND(f.low_inr, 2) AS low_inr, ROUND(f.high_inr, 2) AS high_inr, f.mape_pct, f.data_to,
   COUNT(*) OVER () AS forecast_months_in_period
@@ -55,27 +64,20 @@ def sales_month(year, month):
     return end.strftime("%b %Y"), start, end
 
 
-# the 2027 rows of the run of 18-Nov-2026 (the forecast goes 12 sales months ahead: Nov 2026 to Oct 2027):
-# Jan 2027 to Oct 2027 are in 2027, one row per month
+# the 2027 rows of the run of 24-Nov-2026 (6 sales months ahead: Nov 2026 to Apr 2027): Jan to Apr 2027 are in 2027
 YEAR_ROWS = {"columns": ["sales_month", "period_start", "period_end", "forecast_inr", "low_inr", "high_inr",
                          "mape_pct", "data_to", "forecast_months_in_period"],
-             "rows": [[*sales_month(2027, m), Decimal(f), Decimal(lo), Decimal(hi), Decimal("4.16"), DATA_TO, 10]
+             "rows": [[*sales_month(2027, m), Decimal(f), Decimal(lo), Decimal(hi), Decimal("3.90"), DATA_TO, 4]
                       for m, f, lo, hi in [
-                          (1, "546371110.54", "501753327.90", "590988893.18"),
-                          (2, "539681152.25", "491937063.04", "587425241.46"),
-                          (3, "628187472.03", "568338552.25", "688036391.81"),
-                          (4, "575648914.60", "516888079.58", "634409749.63"),
-                          (5, "546336541.32", "486849928.45", "605823154.19"),
-                          (6, "563422243.17", "498241108.06", "628603378.27"),
-                          (7, "499992489.90", "438746875.50", "561238104.30"),
-                          (8, "537112731.17", "467665000.80", "606560461.54"),
-                          (9, "562931379.32", "486314499.20", "639548259.44"),
-                          (10, "583165655.29", "499826279.52", "666505031.06")]],
+                          (1, "534592070.00", "494993758.00", "574190382.00"),
+                          (2, "533837372.00", "490999762.00", "576674983.00"),
+                          (3, "585758436.00", "535138744.00", "636378128.00"),
+                          (4, "546298184.00", "495716425.00", "596879943.00")]],
              "truncated": False}
-YEAR_ANSWER = ("Sales months Jan 2027 to Oct 2027 (21-Dec-2026 to 20-Oct-2027) of 2027 are forecast, month by month: "
-               "Jan 2027 about INR 54.6 Cr (range 50.2 - 59.1 Cr) ... Oct 2027 about INR 58.3 Cr (range 50.0 - 66.7 Cr), "
-               "average error 4.16 %; Nov and Dec 2027 are not forecast and have no actual sales yet.")
-# what MySQL has (18-Nov, laptop): TOTAL Nov 2026 - Oct 2027 (12 months), PRODUCT Nov 2026 - Jan 2027 (3 months)
+YEAR_ANSWER = ("Sales months Jan 2027 to Apr 2027 (21-Dec-2026 to 20-Apr-2027) of 2027 are forecast, month by month: "
+               "Jan 2027 about INR 53.5 Cr (range 49.5 - 57.4 Cr) ... Apr 2027 about INR 54.6 Cr (range 49.6 - 59.7 "
+               "Cr), average error 3.90 %; May to Dec 2027 are not forecast and have no actual sales yet.")
+# what MySQL had (18-Nov, laptop): TOTAL Nov 2026 - Oct 2027 (12 months), PRODUCT Nov 2026 - Jan 2027 (3 months)
 # + the training months of every row (18-Nov, "is that trained for 12 months?": trained on 30, forecasts 12)
 TRAINED = ["May 2024", "Oct 2026", 30]
 NOTE_ROWS = {"columns": ["level", "sales_month", "period_start", "period_end", "data_to", "train_from_month",
@@ -98,35 +100,35 @@ def forecast_examples():
 # ---------- the check ----------
 
 @pytest.mark.parametrize("sql", [
-    SUMMED_SQL,                                                                          # 18-Nov
-    SUMMED_SQL.replace("GROUP BY data_to", "").replace(", data_to\n", "\n"),            # no GROUP BY at all
-    "SELECT AVG(forecast_inr) AS avg_month FROM ml_sales_forecast WHERE level = 'TOTAL'",
-    "SELECT ROUND(SUM(f.forecast_inr) / 1e7, 1) AS cr FROM ml_sales_forecast f WHERE f.level = 'TOTAL' "
-    "AND YEAR(f.period_end) = 2027",                                                    # inside ROUND, a year filter
-    "SELECT (SELECT SUM(high_inr) FROM ml_sales_forecast WHERE level = 'TOTAL') AS q4_high",   # in a subquery
-    "WITH m AS (SELECT sales_month, forecast_inr FROM ml_sales_forecast WHERE level = 'TOTAL') "
-    "SELECT SUM(m.forecast_inr) AS total FROM m",                                      # added up after a CTE
-    "SELECT level, SUM(forecast_inr) FROM ml_sales_forecast GROUP BY level",          # grouped, but not by month
+    MIXED_SQL,
+    MIXED_SQL.replace("GROUP BY data_to", "").replace(", data_to\n", "\n"),             # no GROUP BY at all
+    "SELECT AVG(forecast_inr) AS avg_month FROM ml_sales_forecast",
+    "SELECT ROUND(SUM(f.forecast_units), 0) AS units FROM ml_sales_forecast f WHERE f.horizon_months <= 6",
+    "SELECT (SELECT SUM(high_inr) FROM ml_sales_forecast WHERE sales_month = 'Nov 2026') AS nov_high",   # in a subquery
+    "WITH m AS (SELECT sales_month, forecast_inr FROM ml_sales_forecast) SELECT SUM(m.forecast_inr) AS total FROM m",
+    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE level <> 'TOTAL'",          # PRODUCT + CUSTOMER rows
+    "SELECT sales_month, SUM(forecast_inr) FROM ml_sales_forecast GROUP BY sales_month",   # grouped, not by level
 ])
-def test_forecast_months_added_into_one_number_are_found(sql):
+def test_forecast_levels_added_together_are_found(sql):
     assert agent.summed_forecast_months(sql) is True
 
 
 @pytest.mark.parametrize("sql", [
     FORECAST_SQL, PER_MONTH_SQL,
-    # a product forecast, one row per product and month
-    "SELECT f.product_code, f.sales_month, f.forecast_inr, f.low_inr, f.high_inr FROM ml_sales_forecast f "
-    "WHERE f.level = 'PRODUCT' ORDER BY f.forecast_inr DESC",
-    "SELECT f.product_code, f.sales_month, SUM(f.forecast_inr) FROM ml_sales_forecast f WHERE f.level = 'PRODUCT' "
-    "GROUP BY f.product_code, f.sales_month",
-    # the top 10 products of ONE month added up, grouped by the month / filtered to one month
-    "SELECT sales_month, SUM(forecast_inr) AS top10_inr, SUM(low_inr), SUM(high_inr) FROM ml_sales_forecast "
-    "WHERE level = 'PRODUCT' GROUP BY sales_month",
-    "SELECT sales_month, SUM(forecast_inr) FROM ml_sales_forecast WHERE level = 'PRODUCT' GROUP BY 1",
-    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE level = 'PRODUCT' AND sales_month = 'Nov 2026'",
-    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE level = 'PRODUCT' AND sales_month IN ('Nov 2026')",
-    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE level = 'PRODUCT' "
-    "AND period_start = (SELECT MIN(period_start) FROM ml_sales_forecast)",
+    SUMMED_SQL,                                       # the months of one level added up: fine since 24-Nov
+    "SELECT ROUND(SUM(f.forecast_inr) / 1e7, 1) AS cr FROM ml_sales_forecast f WHERE f.level = 'TOTAL' "
+    "AND YEAR(f.period_end) = 2027",
+    # a product's / a customer's months, the products of a group, a state's customers
+    "SELECT f.product_code, SUM(f.forecast_units) FROM ml_sales_forecast f WHERE f.level = 'PRODUCT' "
+    "GROUP BY f.product_code",
+    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE customer_name LIKE '%Sakura%'",
+    "SELECT SUM(forecast_units) FROM ml_sales_forecast WHERE product_code = 'FG01484'",
+    "SELECT SUM(f.forecast_units) FROM ml_sales_forecast f JOIN dim_products p ON p.product_id = f.product_id "
+    "WHERE p.product_category LIKE '%coolant pump%'",
+    "SELECT cu.state, SUM(f.forecast_inr) FROM ml_sales_forecast f JOIN dim_customers cu "
+    "ON cu.customer_id = f.customer_id GROUP BY cu.state",
+    "SELECT level, SUM(forecast_inr) FROM ml_sales_forecast GROUP BY level",          # each level on its own row
+    "SELECT SUM(forecast_inr) FROM ml_sales_forecast WHERE level IN ('PRODUCT')",
     # the actual sales per forecast month - a SUM of the invoices, not of the forecast
     "SELECT f.sales_month, f.forecast_inr, ROUND(SUM(il.net_taxable_value), 2) AS actual_inr FROM ml_sales_forecast f "
     "JOIN fact_invoice_lines il ON il.invoice_date BETWEEN f.period_start AND f.period_end "
@@ -134,13 +136,12 @@ def test_forecast_months_added_into_one_number_are_found(sql):
     # a window total next to each month's row; the highest month by MAX
     "SELECT sales_month, forecast_inr, SUM(forecast_inr) OVER () AS all_months FROM ml_sales_forecast "
     "WHERE level = 'TOTAL'",
-    "SELECT sales_month, forecast_inr FROM ml_sales_forecast WHERE level = 'TOTAL' "
-    "AND forecast_inr = (SELECT MAX(forecast_inr) FROM ml_sales_forecast WHERE level = 'TOTAL')",
+    "SELECT MAX(forecast_inr) FROM ml_sales_forecast",
     # no forecast table, unreadable SQL, nothing
     "SELECT SUM(il.net_taxable_value) FROM fact_invoice_lines il",
     "SELECT SUM(forecast_inr FROM ml_sales_forecast (", "", None,
 ])
-def test_per_month_and_other_queries_are_fine(sql):
+def test_one_level_and_other_queries_are_fine(sql):
     assert agent.summed_forecast_months(sql) is False
 
 
@@ -152,18 +153,19 @@ def test_every_forecast_example_of_the_docs_passes(chunk):
 
 
 def test_there_are_forecast_examples():
-    assert len(forecast_examples()) >= 4
+    assert len(forecast_examples()) >= 8
 
 
-def test_the_problem_says_one_row_per_month():
-    assert agent.FORECAST_SUM_PROBLEM.startswith("ml_sales_forecast.forecast_inr is per sales month - never add months")
-    assert "one row per forecast month" in agent.FORECAST_SUM_PROBLEM
-    assert "a period longer than the forecast months is not forecast" in agent.FORECAST_SUM_PROBLEM
+def test_the_problem_says_one_level():
+    assert agent.FORECAST_SUM_PROBLEM.startswith("ml_sales_forecast has three levels that must never be added together")
+    assert "level = 'TOTAL'" in agent.FORECAST_SUM_PROBLEM and "level = 'CUSTOMER'" in agent.FORECAST_SUM_PROBLEM
+    assert "Adding the forecast months up is fine" in agent.FORECAST_SUM_PROBLEM
 
 
 def test_the_mcp_server_flags_it_too():
-    assert agent.FORECAST_SUM_PROBLEM in mcp_server.looks_wrong(check_sql(SUMMED_SQL, allowed_tables=ALLOWED))
+    assert agent.FORECAST_SUM_PROBLEM in mcp_server.looks_wrong(check_sql(MIXED_SQL, allowed_tables=ALLOWED))
     assert agent.FORECAST_SUM_PROBLEM not in mcp_server.looks_wrong(check_sql(PER_MONTH_SQL, allowed_tables=ALLOWED))
+    assert agent.FORECAST_SUM_PROBLEM not in mcp_server.looks_wrong(check_sql(SUMMED_SQL, allowed_tables=ALLOWED))
 
 
 # ---------- in the graph: sent back once before it runs ----------
@@ -176,9 +178,10 @@ def forecast_db(monkeypatch, mysql):
     return mysql
 
 
-def test_the_18_nov_query_is_sent_back_once_and_the_per_month_one_is_answered(monkeypatch, forecast_db, user, steps):
+def test_levels_added_together_are_sent_back_once_and_the_per_month_query_is_answered(monkeypatch, forecast_db,
+                                                                                      user, steps):
     forecast_db.results = [YEAR_ROWS]
-    fake = use_fake_ai(monkeypatch, [(f"```sql\n{SUMMED_SQL}\n```", 3000), (f"```sql\n{PER_MONTH_SQL}\n```", 3100),
+    fake = use_fake_ai(monkeypatch, [(f"```sql\n{MIXED_SQL}\n```", 3000), (f"```sql\n{PER_MONTH_SQL}\n```", 3100),
                                      (YEAR_ANSWER, 800)])
 
     result = agent.ask(QUESTION, user)
@@ -191,13 +194,12 @@ def test_the_18_nov_query_is_sent_back_once_and_the_per_month_one_is_answered(mo
 
 
 def test_it_is_sent_back_only_once(monkeypatch, forecast_db, user):
-    one_row = {"columns": ["forecast_total_inr", "low_total_inr", "high_total_inr", "avg_mape_pct", "data_to"],
-               "rows": [[Decimal("546371110.54"), Decimal("501753327.90"), Decimal("590988893.18"), Decimal("4.16"),
+    one_row = {"columns": ["forecast_total_inr", "low_total_inr", "high_total_inr", "data_to"],
+               "rows": [[Decimal("2200485062.00"), Decimal("2016848689.00"), Decimal("2384123437.00"),
                          datetime.date(2026, 10, 31)]], "truncated": False}
     forecast_db.results = [one_row]
-    # an answer of this one row (the 10-month YEAR_ANSWER's amounts are not in it: answer_verify would send it back)
-    one_row_answer = "The forecast is about INR 54.6 Cr (range 50.2 - 59.1 Cr), average error 4.16 %."
-    fake = use_fake_ai(monkeypatch, [(f"```sql\n{SUMMED_SQL}\n```", 3000)] * 2 + [(one_row_answer, 800)])
+    one_row_answer = "The forecast is about INR 220.0 Cr (range 201.7 - 238.4 Cr)."
+    fake = use_fake_ai(monkeypatch, [(f"```sql\n{MIXED_SQL}\n```", 3000)] * 2 + [(one_row_answer, 800)])
 
     result = agent.ask(QUESTION, user)
 

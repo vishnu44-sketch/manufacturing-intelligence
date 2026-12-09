@@ -4,7 +4,8 @@
     route -> answer_from_documents -> END                     a question about the company PDFs
           -> general_answer -> END                            not about the data or the documents ('general')
           -> search_notes -> pick_schema -> write_sql          a question about the data (or 'both')
-    write_sql -> END (nodata: NO_DATA)
+    write_sql -> END (nodata: NO_DATA; 23-Nov, the Assistant only: ML_QUESTION - "ask it in ML Insights", status
+                     'to_ml', nothing runs)
               -> general_answer -> END (GENERAL: the router did not run, the SQL writer saw it is off-topic;
                                         NO_SQL: a request to change data / bend the rules, the AI says the app is
                                         read-only - status 'refused', nothing ran)
@@ -54,7 +55,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
-from .. import ai_hints, period_check, union_check
+from .. import ai_hints, period_check, question_notes, union_check
 from ..rag import agent, store, warehouse
 from ..rag.sql_guard import GuardError
 from .calls import LcRequest
@@ -142,6 +143,7 @@ class AskState(TypedDict, total=False):
                                      # (before running, or after 0 rows for a TOTAL forecast month)
     forecast_levels: dict     # agent.forecast_levels(), read once per question when one of those checks needs it
     fy_check_used: bool       # "this year" / "last year" filtered by a calendar year is sent back once (period_check)
+    stock_out_check_used: bool  # 23-Nov: a past / present stock-out read from the ML reorder plan is sent back once
     one_row_retry_used: bool  # a line chart / trend question with only 1 row is sent back once
     chart_asked: bool         # the CHART line names a chart the user asked for (not one the AI suggests, not none)
     entity_check_used: bool   # a ranking of customers / products ... whose rows name none of them is sent back once
@@ -241,7 +243,8 @@ def search_notes(state):
 
 def pick_schema(state):
     """The tables and columns the SQL call shows, and the values of its prompt template. An ML Insights chat
-    always shows the ml_ tables and its question gets agent.ML_MODE_NOTE (the Assistant's: neither). A question about
+    always shows the ml_ tables and its question gets agent.ML_MODE_NOTE; 23-Nov: an Assistant question gets
+    agent.ML_QUESTION_NOTE instead (an ML question is sent to ML Insights: ML_QUESTION). A question about
     an earlier answer's own result gets agent.PREVIOUS_QUERY_SQL: a column that query made is explained (GENERAL),
     never NO_DATA. Its SQL is written there only when 'Earlier in this chat' does not list it (the rewrite said NEW)."""
     result, hits = state["result"], state["hits"]
@@ -262,7 +265,8 @@ def pick_schema(state):
         earlier=sql_earlier(state["memory"]),
         question=result.text + (f"\n(Written out in full: {result.understood_as})" if result.understood_as else "")
         + (agent.SQL_BOTH_NOTE if state["route"] == "both" else "")
-        + (agent.ML_MODE_NOTE if ml_mode else "") + previous,
+        + (agent.ML_MODE_NOTE if ml_mode else agent.ML_QUESTION_NOTE if agent.sends_ml_away(result) else "")
+        + previous,
     )
     backup_values = {}
     if ml_mode:  # 18-Nov (question 124): the backup model gets one ML note and only the ml_ tables the question picks
@@ -317,6 +321,12 @@ def write_sql(state):
         update["asks_for"] = hint_asks_for
     if hint_periods:
         update["periods"] = hint_periods
+    if kind == "ml_question":
+        if not agent.sends_ml_away(result):  # ML Insights / the MCP never ask for this reply: no SQL, another try
+            update["problem"] = "your reply had no SQL."
+        elif not _first_kept(state):  # 23-Nov: an ML question in the Assistant - "ask it in ML Insights" (nothing
+            agent.ml_redirect(result, agent.ml_question_topic(reply))  # runs); a kept first answer stays as it was
+        return update
     if kind in ("no_sql", "general"):  # a request to change data / to bend the rules (NO_SQL), or off-topic (GENERAL)
         if (not state["chart_retry_used"] and attempt < agent.MAX_TRIES
                 and agent.chart_request(f"{result.text} {result.understood_as}")):
@@ -370,8 +380,10 @@ def check_sql(state):
     one number, forecast months added into one number ("2027 total" = Jan 2027 only), a period not over yet
     (FY 2026-27 on 03-Nov-2026) without "up to today", a 'Y' / 'N' column compared with 1 / TRUE, a financial
     year's date limits taken from the sales periods (20-Nov), a UNION whose last part's LIMIT cuts the whole union
-    (20-Nov, union_check.py), the 2nd / Nth newest period taken from rows that repeat it (23-Nov). The last try
-    runs as it is."""
+    (20-Nov, union_check.py), the 2nd / Nth newest period taken from rows that repeat it (23-Nov), items out of stock
+    in the past / now read from the ML run-out estimate (23-Nov, question_notes.stock_out_problem), the raw-material
+    forecast's low / high range added up over many materials (25-Nov, agent.material_range_sums). The last try runs
+    as it is."""
     result = state["result"]
     with agent._timed(result, "check"):
         try:
@@ -396,6 +408,10 @@ def check_sql(state):
             return {"problem": agent.YES_NO_PROBLEM.format(column=wrong[0], wrong=wrong[1]), "schema_not_needed": True}
         if agent.fy_from_sales_periods(cleaned):
             return {"problem": agent.FY_SALES_PERIODS_PROBLEM, "schema_not_needed": True}
+        # 25-Nov: the raw-material use forecast's low_qty / high_qty added up over many materials (no range of the total)
+        summed = agent.material_range_sums(cleaned)
+        if summed:
+            return {"problem": agent.MATERIAL_RANGE_PROBLEM.format(column=summed), "schema_not_needed": True}
         # 20-Nov: (SELECT ... LIMIT 1) UNION ALL SELECT ... ORDER BY ... LIMIT 1 - the last LIMIT cut the whole union
         rows = union_check.last_part_cuts_the_union(cleaned)
         if rows:
@@ -406,6 +422,15 @@ def check_sql(state):
         if repeated:
             return {"problem": agent.REPEATED_PERIOD_PROBLEM.format(column=repeated[0], part=repeated[1]),
                     "schema_not_needed": True}
+        if not state.get("stock_out_check_used"):
+            # 23-Nov (local model): "which items ran out of stock in October 2026?" read the ML run-out estimate
+            # (25-Nov: now ml_reorder_plan / ml_material_forecast) - a past / present stock-out is the stock report's
+            # (question_notes)
+            problem = question_notes.stock_out_problem(state.get("asked") or result.text, cleaned, agent.today(),
+                                                       ml_to_insights=agent.sends_ml_away(result))
+            if problem:
+                return {"stock_out_check_used": True, "problem": problem,
+                        "schema_not_needed": "fact_stock_ledger" in state["sql_values"].get("schema", "")}
         if not state["year_check_used"]:
             column = agent.parts_without_year(cleaned)
             if column:
@@ -415,16 +440,20 @@ def check_sql(state):
             column = agent.summed_name_matches(cleaned)
             if column:
                 return {"name_check_used": True, "problem": agent.NAME_MATCHES_PROBLEM.format(column=column)}
-        if not state["forecast_check_used"] and agent.summed_forecast_months(cleaned):
-            # 18-Nov: "what is my 2027 total sales" got SUM(forecast_inr) of the 2027 rows (only Jan 2027) as the year
+        if not state["forecast_check_used"] and agent.forecast_sum_problem(f"{result.text} {result.understood_as or ''}",
+                                                                           cleaned):
+            # 24-Nov: forecast columns added over more than one level (TOTAL + PRODUCT + CUSTOMER rows); adding the
+            # months up is fine since the multivariate forecast
             return {"forecast_check_used": True, "schema_not_needed": True, "problem": agent.FORECAST_SUM_PROBLEM}
         if not state.get("forecast_level_check_used"):
-            # 18-Nov 17:07: "sales forecast for August 2027?" read the level 'PRODUCT' rows (only Nov 2026 - Jan 2027)
+            # a question about the whole company that reads only PRODUCT / CUSTOMER forecast rows (24-Nov)
             problem, levels = agent.forecast_level_problem(f"{result.text} {result.understood_as or ''}", cleaned,
                                                            state.get("forecast_levels"))
             if problem:
-                return {"forecast_level_check_used": True, "schema_not_needed": True, "problem": problem,
-                        "forecast_levels": levels}
+                # 23-Nov: a forecast that does not exist ("how many coolant pumps will be sold" read the TOTAL rows)
+                # is answered from the invoices instead - that retry may need tables the first try did not
+                return {"forecast_level_check_used": True, "problem": problem, "forecast_levels": levels,
+                        "schema_not_needed": not agent.is_forecast_scope_problem(problem)}
         if not state.get("fy_check_used"):
             # 19-Nov: "total sales to Sakura Pump Japan this year" was filtered by YEAR(invoice_date) = 2026 - "this
             # year" / "last year" = the financial year (docs/business_rules.md); period_check.py says when
@@ -489,14 +518,8 @@ def run_sql(state):
             return {**update, "entity_check_used": True,
                     "problem": agent.entity_problem(missing[0], missing[1], data["columns"]),
                     "first_answer": {**first, "entity": missing[0]}}
-    if (not state.get("forecast_level_check_used") and not state["first_answer"]
-            and state["attempt"] < agent.MAX_TRIES and agent.found_nothing(data["rows"])):
-        # 18-Nov 17:07: 0 forecast rows for Aug 2027, while its TOTAL row is there - sent back once; the 0-row
-        # answer is kept in case that try finds no rows either (keep_first_answer)
-        problem, levels = agent.forecast_level_problem(question, cleaned, state.get("forecast_levels"), data["rows"])
-        if problem:
-            return {**update, "forecast_level_check_used": True, "schema_not_needed": True, "problem": problem,
-                    "forecast_levels": levels, "first_answer": {**first, "forecast": True}}
+    # (18-Nov - 23-Nov: 0 PRODUCT forecast rows of a month only the TOTAL had were sent back here; since 24-Nov every
+    # forecast level has the same months, so that check is gone)
     _keep_rows(result, cleaned, data, state["missing"])
     return update
 
@@ -703,10 +726,12 @@ def _no_better_rows(state):
 
 
 def after_write_sql(state):
-    if _first_kept(state) and (state["problem"] or state["kind"] in ("no_sql", "no_data", "general")):
+    if _first_kept(state) and (state["problem"] or state["kind"] in ("no_sql", "no_data", "general", "ml_question")):
         return "keep the first answer"
     if state["problem"]:  # no SQL in the reply, or the profit-growth switch
         return retry_or_fail(state)
+    if state["kind"] == "ml_question":
+        return "refused / nodata"  # 23-Nov: the Assistant's ML question - its fixed answer is set, nothing runs
     if state["kind"] in ("general", "no_sql") and state["route"] != "both":
         return "general"  # 19-Nov: NO_SQL too - the AI writes that the app is read-only (status 'refused')
     return _both("refused / nodata", state) if state["kind"] in ("no_sql", "no_data", "general") else "check"

@@ -73,12 +73,15 @@ class MlTable:
                 f"DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT={sql_text(self.comment)}")
 
 
+# tables of models that were removed: write_results drops them, so no old results stay for the AI to read
+RETIRED_TABLES = ["ml_stock_runout", "ml_invoice_alerts", "ml_product_pairs"]   # 25-Nov: stock run-out -> ml_reorder_plan, product pairs -> ml_cross_sell
+
 RUN_LOG = MlTable("ml_run_log", (
     "ML run history: one row per scenario per run of ml/run_ml.py (the models are trained again on every run). "
     "The latest run = MAX(run_id). data_to = the newest invoice date the models saw (they work 'as of the "
     "newest data', not as of today). The ml_* result tables always hold the LATEST run only."), [
     ("run_id", "INT NOT NULL", "Run number: 1 = the first run of ml/run_ml.py, +1 on every run. The latest run = MAX(run_id)."),
-    ("scenario", "VARCHAR(30) NOT NULL", "Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'invoice_alerts', 'product_pairs' or 'stock_runout'."),
+    ("scenario", "VARCHAR(30) NOT NULL", "Scenario: 'sales_forecast', 'customer_risk', 'customer_segments', 'cross_sell' or 'reorder_plan' (before 25-Nov: 'product_pairs', 'stock_runout')."),
     ("result_table", "VARCHAR(64)", "The ml_* table this scenario wrote, e.g. 'ml_sales_forecast'."),
     ("rows_written", "INT", "Rows the scenario wrote into its result table in this run."),
     ("metric_name", "VARCHAR(60)", "Name of the scenario's key number, e.g. 'backtest MAPE % (last 6 months)' for the forecast."),
@@ -86,7 +89,7 @@ RUN_LOG = MlTable("ml_run_log", (
     ("seconds", "DECIMAL(9,2)", "Seconds the scenario took (reading, training and preparing; not the writing)."),
     ("data_to", "DATE", "Newest invoice date in ss_gold the models used (e.g. 2026-10-31). Results are 'as of' this date."),
     ("run_at", "DATETIME NOT NULL", "When this run wrote its results."),
-    ("trained_on", "VARCHAR(255)", "The data this scenario was trained on / built from, in plain English, e.g. '30 complete sales months May 2024 - Oct 2026 (net sales per sales month)' for the forecast, 'invoices 02-Apr-2024 - 31-Oct-2026' for the customer groups, 'stock report 31-Oct-2026 + invoices 03-Aug-2026 - 31-Oct-2026 (the last 90 days)' for the stock run-out. NULL for runs before 18-Nov-2026."),
+    ("trained_on", "VARCHAR(255)", "The data this scenario was trained on / built from, in plain English, e.g. '30 complete sales months May 2024 - Oct 2026 (net sales per sales month)' for the forecast, 'invoices 02-Apr-2024 - 31-Oct-2026' for the customer groups, '31 complete months Apr 2024 - Oct 2026 of raw-material use (Production issues in the stock ledger) per material, finished goods produced and sold, open orders; stock report 31-Oct-2026' for the reorder plan. NULL for runs before 18-Nov-2026."),
 ], primary_key=["run_id", "scenario"])
 
 
@@ -181,6 +184,9 @@ def write_results(results, log_rows, engine=None):
     with engine.begin() as conn:
         current = conn.execute(text("SELECT DATABASE()")).scalar()
         check_target(current, RUN_LOG.name)     # safety: never drop or create a table anywhere else
+        for name in RETIRED_TABLES:
+            check_target(GOLD_DB, name)
+            run_ddl(conn, f"DROP TABLE IF EXISTS `{GOLD_DB}`.`{name}`")
         for table, rows in results:
             run_ddl(conn, f"DROP TABLE IF EXISTS `{GOLD_DB}`.`{table.name}`")
             run_ddl(conn, table.create_sql())

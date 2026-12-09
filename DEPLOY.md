@@ -217,13 +217,21 @@ MySQL server is never touched. A sales month runs from the 21st of the previous 
    `load_log` shows each run. Then build the search indexes again: `python manage.py ingest_docs` and
    `python manage.py ingest_pdfs`.
 
-## 7. ML: forecast, customers at risk, groups, unusual invoices, pairs, stock run-out
+## 7. ML: forecast, customers at risk, groups, cross-sell, raw-material reorder plan
 
-`ml/run_ml.py` reads ss_gold, trains six small models (scikit-learn, statsmodels) and writes their results back
-into ss_gold as `ml_*` tables (only ml_* tables, only inside ss_gold - it refuses anything else). The Insights
+`ml/run_ml.py` reads ss_gold, trains five small models (scikit-learn, statsmodels) and writes their results back
+into ss_gold as `ml_*` tables (only ml_* tables, only inside ss_gold - it refuses anything else). The raw-material
+reorder plan (25-Nov) writes three tables: `ml_reorder_plan`, `ml_material_forecast` and `ml_material_models`; it
+replaces the old stock run-out estimate. The cross-sell suggestions (25-Nov, market-basket analysis of the invoices)
+write two tables: `ml_cross_sell` and `ml_cross_sell_backtest`; they replace the old products-bought-together
+table `ml_product_pairs`. All the ml_* result tables: `ml_sales_forecast`, `ml_customer_risk`, `ml_customer_segments`,
+`ml_cross_sell`, `ml_cross_sell_backtest`, `ml_reorder_plan`, `ml_material_forecast`, `ml_material_models`, plus
+`ml_run_log`. run_ml drops the tables of retired models itself (`RETIRED_TABLES` in
+`ml/db.py`: `ml_stock_runout`, `ml_invoice_alerts`, `ml_product_pairs`), so no manual DROP is needed after pulling this change. The Insights
 page (`/api/insights`) and the AI read them as the read-only user. It also writes each model's training data
 as CSV into `ml_inputdata/` (the ML's input files, next to `inputdata/`; not in git; `ml_inputdata/README.md` says what each file is). The models work "as of" the
-newest invoice date (ml_run_log.data_to), not today. One run takes about 15-30 seconds. Run it again after
+newest invoice date (ml_run_log.data_to), not today. One run takes about 3-4 minutes (run 7, 25-Nov: sales forecast 134 s,
+reorder plan 72 s, the rest about 1 s each; ml_run_log.seconds). Run it again after
 every data load (full or batch).
 
 On the laptop (the MySQL admin login of `.env`, like the loader):
@@ -240,8 +248,8 @@ In the office Docker (branch docker-mysql), after the data load, with the loader
 - `docker compose build` once after pulling this change: the image must hold `ml/` and the two new libraries.
 - `--entrypoint python` because the loader service's own entrypoint is `loader/load_gold.py`.
 - The CSV files land in `ml_inputdata/` on this PC (the loader service mounts it), next to `inputdata/`.
-- The restart only after the FIRST run (when the ml_* tables are new): the AI's list of allowed tables is
-  read once per process. The Insights page reads the tables fresh and needs no restart.
+- The restart only after the FIRST run (when the ml_* tables are new - also the first run that writes the
+  three reorder plan tables and the two cross-sell tables): the AI's list of allowed tables is read once per process. The Insights page reads the tables fresh and needs no restart.
 
 ## 8. Before a demo: test each model
 

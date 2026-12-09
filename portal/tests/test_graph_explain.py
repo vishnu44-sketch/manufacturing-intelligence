@@ -3,8 +3,10 @@ call writes 3-5 sentences about one node, from facts the server reads itself.
 
 The AI is a FAKE (test_agent.FakeAI, installed as portal.lc.llm.make_llm) and MySQL is a fake (test_knowledge_graph's
 FakeMySQL, with the FY and ml_* queries added here) - no Groq call, no database outside the tests.
-Checks: sign-in, POST only, CSRF, bad input 400 and unknown node 404 before any AI call, the facts of a customer and a
-product (with their ML results) built from the database - never from the browser - and only those facts + the rules go
+Checks: sign-in, POST only, CSRF, bad input 400 and unknown node 404 before any AI call, the facts of a customer, a
+finished good and (25-Nov) a raw material (with their ML results: risk / group / sales forecast, sales forecast,
+reorder plan + use forecast; 25-Nov: a finished good's top 3 cross-sell suggestions) built from the database -
+never from the browser - and only those facts + the rules go
 to the AI, the kept reply (no second AI call), the model chain (the backup, the second key at once on a per-minute
 limit) and the friendly errors.
 Run with:  python -m pytest -q portal/tests/test_graph_explain.py
@@ -29,6 +31,7 @@ pytestmark = pytest.mark.django_db
 
 TODAY = datetime.date(2026, 11, 4)
 DATA_TO = datetime.date(2026, 10, 31)
+RAW_MATERIAL = 521      # product_id of the raw material RM0021 (25-Nov: the reorder plan)
 EXPLAINED = ("Aurora Hydraulics Private Limited bought INR 2.91 Crore from 21-Dec-2025 to 04-Nov-2026. "
              "Most of it is hydraulic motors. Its risk is High as of 31-Oct-2026.")
 
@@ -39,7 +42,9 @@ class ExplainMySQL(FakeMySQL):
     def __init__(self):
         super().__init__()
         self.ml_missing = False   # True: the ml_ tables do not exist (no ML run yet)
-        self.forecast = True      # False: the product is not a top-10 product (no forecast rows)
+        self.forecast = True      # False: no forecast rows (no sale in the last 12 complete sales months)
+        self.plan = True          # False: the raw material has no ml_reorder_plan row
+        self.cross_sell = "rows"  # 25-Nov: "rows" | "none" (no suggestions) | "missing" (no ml_cross_sell table)
 
     def rows(self, sql, params):
         if "GROUP BY c.financial_year" in sql:
@@ -53,16 +58,37 @@ class ExplainMySQL(FakeMySQL):
         if "FROM ml_customer_segments" in sql:
             return [["Big regular buyers", 3, 61, Decimal("29088275.00"), datetime.date(2025, 12, 21),
                      datetime.date(2026, 10, 28), DATA_TO]]
-        if "FROM ml_stock_runout" in sql:
-            return [["Under 30 days", DATA_TO, Decimal("40.000"), Decimal("180.000"), Decimal("2.000"),
-                     Decimal("20.0"), datetime.date(2026, 11, 20), DATA_TO]]
+        if "FROM dim_products p WHERE p.product_id = %s" in sql and params[0] == RAW_MATERIAL:
+            return [["Cast iron housing blank 21", "RM0021", "Raw material"]]
+        if "FROM ml_cross_sell" in sql:
+            if self.cross_sell == "missing":
+                raise warehouse.QueryError("Table 'ss_gold.ml_cross_sell' doesn't exist")
+            if self.cross_sell == "none":
+                return []
+            return [["FG00020", "Seal kit SK-20", 33, 777, Decimal("4.25"), Decimal("9.71"), "strong", DATA_TO],
+                    ["FG02434", "Shaft coupling", 12, 777, Decimal("1.54"), Decimal("6.20"), "strong", DATA_TO],
+                    ["FG01040", None, 3, 777, Decimal("2.10"), Decimal("1.30"), "weak", DATA_TO]]
+        if "FROM ml_reorder_plan" in sql:
+            if not self.plan:
+                return []
+            return [["High", DATA_TO, Decimal("94.000"), Decimal("20.000"), Decimal("114.000"), 30, Decimal("11.8"),
+                     datetime.date(2026, 11, 11), datetime.date(2026, 10, 12), Decimal("300.000"), Decimal("415.000"),
+                     Decimal("1037500.00"), "Gradient Boosting"]]
+        if "FROM ml_material_forecast" in sql:
+            return [["Nov 2026", Decimal("250.400"), Decimal("200.000"), Decimal("301.000"), DATA_TO],
+                    ["Dec 2026", Decimal("240.000"), Decimal("190.000"), Decimal("290.000"), DATA_TO],
+                    ["Jan 2027", Decimal("237.900"), Decimal("185.000"), Decimal("280.000"), DATA_TO]]
         if "FROM ml_sales_forecast" in sql:
             if not self.forecast:
                 return []
-            return [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20), Decimal("1250000.00"),
+            rows = [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20), Decimal("1250000.00"),
                      Decimal("1000000.00"), Decimal("1500000.00"), DATA_TO],
                     ["Dec 2026", datetime.date(2026, 11, 21), datetime.date(2026, 12, 20), Decimal("1300000.00"),
                      Decimal("950000.00"), Decimal("1650000.00"), DATA_TO]]
+            if "level = 'PRODUCT'" in sql:        # 24-Nov: a product's forecast has units too
+                rows[0] += [Decimal("120.0"), Decimal("100.0"), Decimal("145.0")]
+                rows[1] += [Decimal("126.0"), Decimal("95.0"), Decimal("160.0")]
+            return rows
         return super().rows(sql, params)
 
 
@@ -207,17 +233,23 @@ def test_a_customer_is_explained_from_its_own_facts_and_ml_results(signed_in, mo
         "- Customer group (made from the data up to 31-Oct-2026): Big regular buyers (61 invoices; net sales INR "
         "2.91 Crore (2,90,88,275.00) in all the data; invoices from 21-Dec-2025 to 28-Oct-2026; 3 days since the "
         "last invoice)",
+        # 24-Nov: the multivariate forecast has every customer (INR)
+        "- Sales forecast (made from the data up to 31-Oct-2026), net sales per sales month with an 80% range: "
+        "Nov 2026 (21-Oct-2026 to 20-Nov-2026) INR 12.50 lakh (12,50,000.00), range INR 10.00 lakh (10,00,000.00) "
+        "to INR 15.00 lakh (15,00,000.00); Dec 2026",
     ]:
         assert fact in facts, fact
     assert "999" not in facts and "INR 1 Crore" not in facts                         # nothing from the browser
-    assert "stock" not in facts.lower() and "forecast" not in facts.lower()          # no product ML for a customer
+    assert "stock" not in facts.lower() and "units" not in facts.lower()             # no product ML for a customer
     tables = " ".join(ml_sql(mysql))
-    assert "ml_customer_risk" in tables and "ml_customer_segments" in tables and "ml_stock_runout" not in tables
+    assert "ml_customer_risk" in tables and "ml_customer_segments" in tables and "ml_reorder_plan" not in tables
+    assert "level = 'CUSTOMER'" in tables
     assert all(AURORA in params for sql, params in mysql.calls if "FROM ml_" in sql)   # the id is a parameter only
 
 
-def test_a_product_is_explained_with_its_stock_run_out_and_forecast(signed_in, monkeypatch, mysql, main_model):
-    fake = use_fake_ai(monkeypatch, ["The motor sold INR 2.91 Crore. Its stock runs out around 20-Nov-2026."])
+def test_a_finished_good_is_explained_with_its_sales_forecast_and_no_stock_ml(signed_in, monkeypatch, mysql,
+                                                                               main_model):
+    fake = use_fake_ai(monkeypatch, ["The motor sold INR 2.91 Crore. Its forecast is 120 units in Nov 2026."])
 
     r = explain(signed_in, {"type": "product", "id": "45", "fy": "2627"})
 
@@ -231,16 +263,74 @@ def test_a_product_is_explained_with_its_stock_run_out_and_forecast(signed_in, m
         "- Its category: 1 in all; all: Hydraulic motors INR 12.50 lakh",
         "- Company PDF pages that cover it: 2 in all; all: Product Catalogue, page 2 (5 mentions of its category "
         "Hydraulic motors); Warranty and Returns Policy, page 1 (2 mentions of its category Hydraulic motors)",
-        "- Stock run-out (stock report of 31-Oct-2026, sales of the 90 days up to 31-Oct-2026): Under 30 days; stock "
-        "40; sold 180 in the 90 days (about 2 a day); about 20 days of stock left, runs out around 20-Nov-2026 at "
-        "this speed",
-        "- Sales forecast (made from the data up to 31-Oct-2026), net sales per sales month with an 80% range: "
-        "Nov 2026 (21-Oct-2026 to 20-Nov-2026) INR 12.50 lakh (12,50,000.00), range INR 10.00 lakh (10,00,000.00) "
-        "to INR 15.00 lakh (15,00,000.00); Dec 2026",
+        "- Sales forecast (made from the data up to 31-Oct-2026), units and net sales per sales month with an 80% "
+        "range: Nov 2026 (21-Oct-2026 to 20-Nov-2026) 120 units (range 100 to 145), INR 12.50 lakh (12,50,000.00), "
+        "range INR 10.00 lakh (10,00,000.00) to INR 15.00 lakh (15,00,000.00); Dec 2026",
     ]:
         assert fact in facts, fact
     assert "Customer risk" not in facts and "Customer group" not in facts
-    assert [p for sql, p in mysql.calls if "FROM ml_" in sql] == [(45,), (45,)]
+    # 25-Nov: finished goods have no ML stock line any more (the stock run-out is removed; no reorder plan)
+    assert "run-out" not in facts and "Reorder plan" not in facts and "Use forecast" not in facts
+    # 25-Nov: the top 3 cross-sell suggestions (ml_cross_sell replaces the product pairs)
+    assert ("- Cross-sell (market-basket analysis of the invoices up to 31-Oct-2026; products customers bought on the "
+            "same invoice - a purchase association, not proven compatibility; 'weak' = only 2-4 invoices): "
+            "1. FG00020 Seal kit SK-20: on 33 invoices together (of its 777 invoices), confidence 4.25%, lift 9.71, "
+            "strong evidence; 2. FG02434 Shaft coupling: on 12 invoices together (of its 777 invoices), confidence "
+            "1.54%, lift 6.2, strong evidence; 3. FG01040: on 3 invoices together (of its 777 invoices), confidence "
+            "2.1%, lift 1.3, weak evidence") in facts
+    assert "Product pair" not in facts and "orders together" not in facts  # no product-pairs line any more
+    assert [(sql.split(" FROM ")[1].split()[0], p) for sql, p in mysql.calls if "FROM ml_" in sql] == [
+        ("ml_sales_forecast", (45,)), ("ml_cross_sell", (45,))]
+    cross_sell = [sql for sql, _ in mysql.calls if "FROM ml_cross_sell" in sql][0]
+    assert "ORDER BY c.suggestion_rank LIMIT 3" in cross_sell and "c.product_id = %s" in cross_sell
+
+
+def test_a_raw_material_is_explained_with_its_reorder_plan_and_use_forecast(signed_in, monkeypatch, mysql, main_model):
+    fake = use_fake_ai(monkeypatch, ["RM0021 is High priority. Order 415 units by 12-Oct-2026."])
+
+    r = explain(signed_in, {"type": "product", "id": str(RAW_MATERIAL)})
+
+    assert r.status_code == 200, r.content
+    facts = fake.calls[0][1]["content"]
+    for fact in [
+        'Node: Product "Cast iron housing blank 21" (RM0021 · Raw material)',
+        "ML results of the app (estimates, not recorded sales):",
+        "- Reorder plan (stock report of 31-Oct-2026, use forecast by Gradient Boosting): High priority (runs out "
+        "within the supplier lead time, before a new order can arrive); stock 94 + 20 ordered from the supplier; "
+        "about 11.8 days of stock left at the forecast use, runs out around 11-Nov-2026; supplier lead time 30 days; "
+        "order by 12-Oct-2026 (already past on the stock report date); reorder point 300; recommended reorder 415 "
+        "units, INR 10.38 lakh (10,37,500.00)",
+        "- Use forecast (made from the stock report of 31-Oct-2026), quantity used in production per month with an "
+        "80% range: Nov 2026 250 (range 200 to 301); Dec 2026 240 (range 190 to 290); Jan 2027 238 (range 185 to "
+        "280); 3 months together 728",
+    ]:
+        assert fact in facts, fact
+    assert "Sales forecast" not in facts                                  # never sold: no sales forecast
+    tables = [(sql.split(" FROM ")[1].split()[0], p) for sql, p in mysql.calls if "FROM ml_" in sql]
+    assert tables == [("ml_reorder_plan", (RAW_MATERIAL,)), ("ml_material_forecast", (RAW_MATERIAL,))]
+
+
+def test_a_raw_material_without_a_plan_says_so(signed_in, monkeypatch, mysql):
+    mysql.plan = False
+    fake = use_fake_ai(monkeypatch, [EXPLAINED])
+
+    assert explain(signed_in, {"type": "product", "id": str(RAW_MATERIAL)}).status_code == 200
+
+    facts = fake.calls[0][1]["content"]
+    assert "- Reorder plan: none for this raw material" in facts and "- Use forecast" in facts
+
+
+def test_the_reorder_line_of_a_material_with_enough_stock():
+    row = ["Adequate", DATA_TO, Decimal("900.000"), Decimal("0.000"), Decimal("900.000"), 22, Decimal("120.5"),
+           datetime.date(2027, 2, 28), datetime.date(2027, 2, 6), Decimal("150.000"), Decimal("0.000"),
+           Decimal("0.00"), "Gradient Boosting"]
+    line = graph_explain._reorder_line(row)
+    assert line.startswith("- Reorder plan (stock report of 31-Oct-2026, use forecast by Gradient Boosting): "
+                           "Adequate priority (enough stock); stock 900; about 120.5 days")
+    assert "order by 06-Feb-2027; reorder point 150; no reorder needed now" in line and "already past" not in line
+    assert graph_explain.is_raw_material({"sub": "RM0021 · Raw material"})
+    assert not graph_explain.is_raw_material({"sub": "FG00045 · Hydraulic motors"})
+    assert not graph_explain.is_raw_material({"sub": ""})
 
 
 def test_a_product_without_a_forecast_says_so(signed_in, monkeypatch, mysql):
@@ -249,7 +339,33 @@ def test_a_product_without_a_forecast_says_so(signed_in, monkeypatch, mysql):
 
     assert explain(signed_in, {"type": "product", "id": "45"}).status_code == 200
 
-    assert "- Sales forecast: none for this product (only the top 10 products have one)" in fake.calls[0][1]["content"]
+    assert ("- Sales forecast: none for this product (not sold in the last 12 complete sales months)"
+            in fake.calls[0][1]["content"])
+
+
+def test_a_product_without_cross_sell_suggestions_says_so(signed_in, monkeypatch, mysql):
+    mysql.cross_sell = "none"
+    fake = use_fake_ai(monkeypatch, [EXPLAINED])
+
+    assert explain(signed_in, {"type": "product", "id": "45"}).status_code == 200
+
+    assert "- Cross-sell: no suggestions for this product" in fake.calls[0][1]["content"]
+
+
+def test_without_ml_cross_sell_only_its_line_is_left_out(signed_in, monkeypatch, mysql):
+    """No ml_cross_sell table (an ML run before 25-Nov): the sales forecast line stays."""
+    mysql.cross_sell = "missing"
+    fake = use_fake_ai(monkeypatch, [EXPLAINED])
+
+    assert explain(signed_in, {"type": "product", "id": "45"}).status_code == 200
+
+    facts = fake.calls[0][1]["content"]
+    assert "- Sales forecast (made from the data up to 31-Oct-2026)" in facts and "Cross-sell" not in facts
+
+
+def test_the_explain_rules_say_cross_sell_is_no_proof_of_compatibility():
+    assert "cross-sell" in graph_explain.EXPLAIN_SYSTEM_PROMPT
+    assert "never call them compatible" in graph_explain.EXPLAIN_SYSTEM_PROMPT
 
 
 def test_without_the_ml_tables_the_ml_facts_are_left_out(signed_in, monkeypatch, mysql):

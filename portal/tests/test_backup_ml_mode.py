@@ -153,7 +153,9 @@ def test_the_backup_ml_schema_picks_the_ml_tables_of_the_question(monkeypatch):
 
     assert ml_shown(QUESTION) == {"ml_sales_forecast"}
     assert ml_shown("which customers might stop buying from us") == {"ml_customer_risk"}
-    assert ml_shown("any unusual invoices last month?") == {"ml_invoice_alerts"}
+    # 25-Nov: the cross-sell suggestions; their backtest only when the question asks how good they are
+    assert ml_shown("which products are bought together?") == CROSS_SELL
+    assert ml_shown("how accurate are the cross-sell suggestions?") == CROSS_SELL | {"ml_cross_sell_backtest"}
     assert ml_shown("Top customers in Aug 2026?") == {"ml_sales_forecast"}          # none picked: the forecast
     assert ml_shown("anything interesting?") == {"ml_sales_forecast"}               # unsure: never every table
     # the main model's ML-mode schema is unchanged: every ml_ table
@@ -169,8 +171,11 @@ def test_the_backup_gets_the_closest_note_that_names_an_ml_table():
 
 # ---------- 18-Nov: "which products customers buy together?" ----------
 # On ML Insights the backup answered it with the top customers by orders (fact_sales_order_lines), not the product
-# pairs. Its one note must be the bought-together example (else a note naming ml_product_pairs), never another ML
-# example such as 'might stop buying' that the search ranked higher, and its schema must show ml_product_pairs.
+# pairs. Its one note must be the bought-together example (else a note naming the bought-together table), never another
+# ML example such as 'might stop buying' that the search ranked higher, and its schema must show that table.
+# 25-Nov: the product pairs are replaced by the cross-sell suggestions (ml_cross_sell; the backup sees their backtest
+# ml_cross_sell_backtest only when the question asks how good they are - its request is tight).
+CROSS_SELL = {"ml_cross_sell"}
 
 PAIRS_QUESTION = "which products customers buy together?"
 PAIRS_EXAMPLE = "Q: Which products are bought together?"
@@ -185,15 +190,16 @@ def notes_of(*headings):
 
 def test_the_pairs_question_gives_the_backup_the_bought_together_example():
     # the 5 notes the real search sent for the 18-Nov question
-    logged = notes_of(PAIRS_EXAMPLE, "ml_product_pairs - ", "Names in a question", "ml_customer_segments - ",
+    logged = notes_of(PAIRS_EXAMPLE, "ml_cross_sell - ", "Names in a question", "ml_customer_segments - ",
                       "Q: Which customers bought from us between Jan 2026")
     assert [n["heading"] for n in agent.backup_ml_hits(logged, PAIRS_QUESTION)] == [PAIRS_EXAMPLE]
     # other ML notes ranked higher: still the bought-together example
     harder = notes_of("Q: Which customers might stop buying from us?", "ml_customer_segments - ",
                       "Q: Which customers bought from us between Jan 2026", "ML results (", PAIRS_EXAMPLE)
     assert [n["heading"] for n in agent.backup_ml_hits(harder, PAIRS_QUESTION)] == [PAIRS_EXAMPLE]
-    # no pairs example among the notes: the closest note that names ml_product_pairs (its table piece, the ML rules)
-    no_example = notes_of("Q: Which customers might stop buying from us?", "ML results (", "ml_product_pairs - ")
+    # no bought-together example among the notes: the closest note that names ml_cross_sell (its table piece, the
+    # ML rules)
+    no_example = notes_of("Q: Which customers might stop buying from us?", "ML results (", "ml_cross_sell - ")
     assert agent.backup_ml_hits(no_example, PAIRS_QUESTION) == [no_example[1]]
     # without the question (or a question that picks no ml_ table): the closest ML note, as before
     assert agent.backup_ml_hits(harder) == [harder[0]]
@@ -207,25 +213,27 @@ def test_the_rule_mining_question_gives_the_backup_the_pairs_example_and_table(m
     """18-Nov: answered with 102 raw basket rows instead of the bought-together results."""
     monkeypatch.setattr(warehouse, "schema_text", lambda: SCHEMA)
     harder = notes_of("Q: Which customers might stop buying from us?", "Q: How many sales orders are open",
-                      "ML results (", PAIRS_EXAMPLE, "ml_product_pairs - ")
+                      "ML results (", PAIRS_EXAMPLE, "ml_cross_sell - ")
     note = agent.backup_ml_hits(harder, RULE_MINING_QUESTION)
     assert [n["heading"] for n in note] == [PAIRS_EXAMPLE]
-    assert ml_columns_shown(agent.backup_ml_schema(RULE_MINING_QUESTION, note)) == {"ml_product_pairs"}
+    assert ml_columns_shown(agent.backup_ml_schema(RULE_MINING_QUESTION, note)) == CROSS_SELL
 
 
 def test_the_pairs_question_shows_the_backup_the_pairs_table(monkeypatch):
     monkeypatch.setattr(warehouse, "schema_text", lambda: SCHEMA)
     note = notes_of(PAIRS_EXAMPLE)
-    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, note)) == {"ml_product_pairs"}
-    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, note, smallest=True)) == {"ml_product_pairs"}
-    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, [])) == {"ml_product_pairs"}  # its words alone
+    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, note)) == CROSS_SELL
+    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, note, smallest=True)) == CROSS_SELL
+    assert ml_columns_shown(agent.backup_ml_schema(PAIRS_QUESTION, [])) == CROSS_SELL  # its words alone
 
 
-PAIRS_SQL = ("SELECT pp.product_a_code, pp.product_b_code, pp.orders_together, pp.lift FROM ml_product_pairs pp "
-             "ORDER BY pp.orders_together DESC, pp.lift DESC LIMIT 10")
-PAIRS_ROWS = {"columns": ["product_a_code", "product_b_code", "orders_together", "lift"],
-              "rows": [["FG00580", "FG01116", 146, 11.77]], "truncated": False}
-PAIRS_ANSWER = "FG00580 and FG01116 are bought together most often: on 146 sales orders."
+# 25-Nov (run 8): the strongest cross-sell rule by rule_score
+PAIRS_SQL = ("SELECT cs.product_code, cs.suggested_code, cs.pair_invoices, cs.confidence_pct, cs.lift, cs.evidence "
+             "FROM ml_cross_sell cs ORDER BY cs.rule_score DESC LIMIT 10")
+PAIRS_ROWS = {"columns": ["product_code", "suggested_code", "pair_invoices", "confidence_pct", "lift", "evidence"],
+              "rows": [["FG01289", "FG02171", 25, 59.52, 202.65, "strong"]], "truncated": False}
+PAIRS_ANSWER = ("FG02171 is the strongest suggestion with FG01289: on 25 invoices together, 59.52 % of the invoices "
+                "with FG01289 (lift 202.65, strong evidence).")
 
 
 def test_the_backup_request_of_the_pairs_question(monkeypatch, ml_gold, user, with_backup):
@@ -242,7 +250,7 @@ def test_the_backup_request_of_the_pairs_question(monkeypatch, ml_gold, user, wi
 
     assert result.model == BACKUP and fake.models[:2] == [MAIN, BACKUP]
     request = fake.calls[1][-1]["content"]
-    assert ml_columns_shown(request) == {"ml_product_pairs"}
+    assert ml_columns_shown(request) == CROSS_SELL
     assert "the 1 pieces" in request and PAIRS_EXAMPLE in request
     assert "might stop buying" not in request.split("Question:")[0]
     assert tokens(fake.calls[1]) + agent.FALLBACK_MAX_TOKENS <= BACKUP_BUDGET

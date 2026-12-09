@@ -32,7 +32,7 @@ import { ASK_PATH, Link, chatPath, insightsPath, openChatPath, useRouter } from 
 import type { AskResponse, Card, ChatDetail, ChatSummary, Me, SavedAnswer } from '../types'
 import AnswerCard from './AnswerCard'
 import AskStart from './AskStart'
-import { Bubble, PendingQuestion, QuestionBox, QuestionBubble, QuestionTime, chatsOf, scrollTo, useAsk } from './AskThread'
+import { Bubble, JumpButton, PendingQuestion, QuestionBox, QuestionBubble, QuestionTime, chatsOf, scrollTo, useAsk, useFollow } from './AskThread'
 import { type ChatActions, ChatMenu, deleteQuestion } from './ChatMenu'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './ui/alert-dialog'
 import { Button } from './ui/button'
@@ -71,7 +71,6 @@ export default function AskPage({ me }: { me: Me }) {
   const [askingDelete, setAskingDelete] = useState(false) // that dialog is open
   const box = useRef<HTMLTextAreaElement>(null)
   const newest = useRef<HTMLDivElement>(null)
-  const sending = useRef<HTMLDivElement>(null)
   const againDone = useRef<unknown>(null) // the "Ask again" already sent (React's dev mode runs effects twice)
   const chatId = route.kind === 'chat' ? route.id : null
   const questionId = route.kind === 'question' ? route.id : null
@@ -149,9 +148,12 @@ export default function AskPage({ me }: { me: Me }) {
     return () => { gone = true }
   }, [questionId])
 
-  // show the newest answer (or the question being asked)
-  useEffect(() => { scrollTo(newest.current, 'start') }, [detail?.chat.id, detail?.cards.length])
-  useEffect(() => { if (pending) scrollTo(sending.current, 'end') }, [pending])
+  // 23-Nov: while an answer is written the thread follows it (AskThread.tsx, useFollow): the question sent comes
+  // into view, the steps / text / finished card are followed until the user scrolls up ("Jump to latest" then)
+  const follow = useFollow(pending !== null, `${live?.steps.length}|${live?.text.length}|${detail?.cards.length}`, chatId)
+
+  // show the newest answer of a chat opened (an answer just asked is followed instead - never against the user)
+  useEffect(() => { if (!follow.inSession()) scrollTo(newest.current, 'start') }, [detail?.chat.id, detail?.cards.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Shows a just-asked answer: in the chat already on screen, or opens its chat. */
   function showAnswer(reply: AskResponse, startedIn: number | null) {
@@ -302,7 +304,7 @@ export default function AskPage({ me }: { me: Me }) {
   // (16-Nov) one row that grows with the text, the send button inside at the right.
   const composer = (
     <QuestionBox boxRef={box} value={question} onChange={setQuestion} onSend={send} pending={pending !== null} big={start}
-                 maxLength={me.max_question_chars} error={askError} choice={choice}
+                 maxLength={me.max_question_chars} error={askError} choice={choice} follow={follow}
                  placeholder="Ask about sales, customers, orders, stock or documents…" />
   )
 
@@ -350,7 +352,7 @@ export default function AskPage({ me }: { me: Me }) {
             )}
             {loadError && <div className="errbox">{loadError}</div>}
 
-            <div className="thread" id="thread">
+            <div className="thread" id="thread" ref={follow.threadRef}>
               {single && (
                 <div className="chat-item" id={`q-${single.card.id}`}>
                   <div className="flex flex-col items-end">
@@ -375,7 +377,7 @@ export default function AskPage({ me }: { me: Me }) {
                   </div>
                 )
               })}
-              {pending && <PendingQuestion text={pending} live={live} itemRef={sending} />}
+              {pending && <PendingQuestion text={pending} live={live} />}
               {start && <AskStart examples={me.examples} onPick={fillExample}>{composer}</AskStart>}
             </div>
           </div>
@@ -383,6 +385,11 @@ export default function AskPage({ me }: { me: Me }) {
 
         {!start && (
           <div className={cn('composer', column)}>
+            {/* "Jump to latest" floats just above the question box, over the thread's bottom (on a phone the box
+                is pinned to the window's bottom: the button goes with it) */}
+            <div className="relative h-0">
+              <JumpButton follow={follow} className="absolute bottom-3 left-1/2 -translate-x-1/2" />
+            </div>
             {composer}
             {/* one short line, small and light; the longer tips sit behind the (i) - on hover, and read out by a screen reader */}
             <div className="mt-1.5 flex items-center justify-center gap-1.5 text-[10.5px] leading-normal text-faint">

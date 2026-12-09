@@ -10,8 +10,9 @@
 Now:
 - agent.ml_totals_note: the totals of each ml_ result table the SQL reads, in ONE read-only query (~30-50 tokens),
   for the answer step and the MCP server's answer_notes; nothing for other SQL;
-- agent.highest_lowest: never for ml_customer_risk / _segments / ml_invoice_alerts / ml_product_pairs /
-  ml_stock_runout (ranked lists already); forecasts and every other answer keep it;
+- agent.highest_lowest: never for ml_customer_risk / _segments / ml_cross_sell /
+  ml_reorder_plan (ranked lists already; 25-Nov: in place of ml_stock_runout and ml_product_pairs); forecasts and every
+  other answer keep it;
 - agent.ML_RESULTS_NOTE: the words of each table and "118 High-risk customers; the top 20 are shown".
 
 The AI is the fake one of test_agent.py (FakeAI behind LangChain); MySQL and the notes search are faked.
@@ -34,19 +35,22 @@ DATA_TO = datetime.date(2026, 10, 31)
 
 RISK_SQL = """SELECT customer_name, risk_score, risk_level, reason, sales_last_3m_inr, sales_prev_3m_inr
 FROM ml_customer_risk ORDER BY risk_score DESC LIMIT 20"""
-PAIRS_SQL = """SELECT product_a_description, product_b_description, orders_together, confidence_pct, lift
-FROM ml_product_pairs ORDER BY lift DESC LIMIT 10"""
+# 25-Nov (run 8): the cross-sell suggestions of ml/cross_sell.py in place of the product pairs
+CROSS_SELL_SQL = """SELECT suggestion_rank, suggested_code, suggested_description, pair_invoices, confidence_pct, lift,
+  evidence FROM ml_cross_sell WHERE product_code = 'FG00006' ORDER BY suggestion_rank"""
 SALES_SQL = "SELECT month_year, SUM(net_taxable_value) AS net_sales_inr FROM fact_invoice_lines GROUP BY month_year"
 
 # what the note's query gives on the laptop's ss_gold (18-Nov), as (table, group, count, date) rows
 RISK_TOTALS = [["ml_customer_risk", "Low", 633, None], ["ml_customer_risk", "High", 118, None],
                ["ml_customer_risk", "Medium", 107, None], ["ml_customer_risk", "data_to", None, DATA_TO]]
-PAIRS_TOTALS = [["ml_product_pairs", "pairs", 242, None], ["ml_product_pairs", "min_orders", 20, None],
-                ["ml_product_pairs", "data_to", None, DATA_TO]]
+CROSS_SELL_TOTALS = [["ml_cross_sell", "suggestions", 8363, None], ["ml_cross_sell", "products", 2514, None],
+                     ["ml_cross_sell", "strong", Decimal("1896"), None],
+                     ["ml_cross_sell", "report_date", None, DATA_TO], ["ml_cross_sell", "data_to", None, DATA_TO]]
 RISK_NOTE = ("Customer risk totals (worked out by the app): 118 High, 107 Medium, 633 Low - 858 customers scored; "
              "data up to 31-Oct-2026.")
-PAIRS_NOTE = ("Product pair totals (worked out by the app): 242 pairs bought together on at least 20 sales orders "
-              "(counted from real sales orders); data up to 31-Oct-2026.")
+CROSS_SELL_NOTE = ("Cross-sell totals (worked out by the app): 8,363 suggestions for 2,514 products (1,896 strong = on 5 "
+                   "or more invoices together, 6,467 weak = on only 2 - 4) - counted from real invoices; stock report and "
+                   "data up to 31-Oct-2026.")
 
 # 20 customers at risk (amounts not in order), the last one with a credit note in its previous 3 months (negative)
 RISK_ROWS = {"columns": ["customer_name", "risk_score", "risk_level", "reason", "sales_last_3m_inr",
@@ -57,10 +61,20 @@ RISK_ROWS = {"columns": ["customer_name", "risk_score", "risk_level", "reason", 
              "truncated": False}
 RISK_ROWS["rows"][-1][5] = Decimal("-10044.00")
 RISK_ANSWER = "118 customers are at high risk; the top 20 are shown, based on data up to 31-Oct-2026."
-PAIRS_ROWS = {"columns": ["product_a_description", "product_b_description", "orders_together", "confidence_pct", "lift"],
-              "rows": [[f"Product A{i}", f"Product B{i}", 40 - i, Decimal(60 + i * 3 % 7), Decimal(9 - i / 2)]
-                       for i in range(10)],
-              "truncated": False}
+# the 5 suggestions for FG00006 (Coolant pump PR-543-2C 2.2kW) of run 8
+CROSS_SELL_ROWS = {"columns": ["suggestion_rank", "suggested_code", "suggested_description", "pair_invoices",
+                               "confidence_pct", "lift", "evidence"],
+                   "rows": [[1, "FG00020", "Trochoid pump VT-924-3A 2.2kW (415V 50Hz)", 33, Decimal("4.25"),
+                             Decimal("9.71"), "strong"],
+                            [2, "FG02434", "Coolant pump PR-688-2C 0.4kW (415V 50Hz)", 31, Decimal("3.99"),
+                             Decimal("9.98"), "strong"],
+                            [3, "FG02595", "Trochoid pump TX-312-1B 7.5kW (415V 50Hz)", 28, Decimal("3.60"),
+                             Decimal("9.77"), "strong"],
+                            [4, "FG01040", "YTH-PARTS CP-941-2C 0.75kW (415V 50Hz)", 31, Decimal("3.99"),
+                             Decimal("6.08"), "strong"],
+                            [5, "FG00603", "YTH-PARTS PR-647-3A 1.5kW (415V 50Hz)", 26, Decimal("3.35"),
+                             Decimal("8.50"), "strong"]],
+                   "truncated": False}
 
 
 def rows(data):
@@ -87,43 +101,56 @@ def test_the_risk_note_gives_the_totals_per_level(monkeypatch):
     calls = ask_note(monkeypatch, RISK_TOTALS)
     assert agent.ml_totals_note(RISK_SQL) == RISK_NOTE
     assert len(calls) == 1 and "risk_level" in calls[0] and "ml_run_log" in calls[0]
-    assert "ml_product_pairs" not in calls[0]                                 # only the tables the SQL names
+    assert "ml_cross_sell" not in calls[0]                                    # only the tables the SQL names
     assert len(RISK_NOTE) < 200                                               # about 30-50 tokens
 
 
-def test_the_pairs_note_gives_the_number_of_pairs_and_the_threshold(monkeypatch):
-    calls = ask_note(monkeypatch, PAIRS_TOTALS)
-    assert agent.ml_totals_note(PAIRS_SQL) == PAIRS_NOTE
-    assert len(calls) == 1 and "COUNT(*)" in calls[0] and "MIN(min_orders)" in calls[0]
+def test_the_cross_sell_note_gives_the_suggestions_products_and_strong_ones(monkeypatch):
+    """25-Nov (run 8): 8,363 suggestions for 2,514 products, 1,896 strong - the weak ones are counted too."""
+    calls = ask_note(monkeypatch, CROSS_SELL_TOTALS)
+    assert agent.ml_totals_note(CROSS_SELL_SQL) == CROSS_SELL_NOTE
+    assert len(calls) == 1 and "COUNT(*)" in calls[0] and "COUNT(DISTINCT product_id)" in calls[0]
+    assert "evidence = 'strong'" in calls[0] and "MAX(stock_report_date)" in calls[0]
+    assert "ml_cross_sell_backtest" not in calls[0]          # the backtest (2 rows) has no totals
 
 
-def test_the_groups_alerts_and_stock_notes(monkeypatch):
+def test_the_cross_sell_note_without_the_strong_count(monkeypatch):
+    ask_note(monkeypatch, [["ml_cross_sell", "suggestions", 8363, None], ["ml_cross_sell", "products", 2514, None],
+                           ["ml_cross_sell", "data_to", None, DATA_TO]])
+    assert agent.ml_totals_note(CROSS_SELL_SQL) == (
+        "Cross-sell totals (worked out by the app): 8,363 suggestions for 2,514 products - counted from real invoices; "
+        "data up to 31-Oct-2026.")
+
+
+def test_the_groups_and_stock_notes(monkeypatch):
     ask_note(monkeypatch, [["ml_customer_segments", "Lapsed", 678, None],
                            ["ml_customer_segments", "Big regular buyers", 387, None],
                            ["ml_customer_segments", "data_to", None, DATA_TO]])
     assert agent.ml_totals_note("SELECT * FROM ml_customer_segments") == (
         "Customer group totals (worked out by the app): 387 Big regular buyers, 678 Lapsed - 1,065 customers in "
         "groups; data up to 31-Oct-2026.")
-    ask_note(monkeypatch, [["ml_invoice_alerts", "Large credit note", 12, None],
-                           ["ml_invoice_alerts", "Unusual price", 100, None]])          # no run in the log: no date
-    assert agent.ml_totals_note("SELECT * FROM ml_invoice_alerts") == (
-        "Invoice alert totals (worked out by the app): 100 Unusual price, 12 Large credit note - 112 alerts to check.")
-    stock = [["ml_stock_runout", "OK", 85, None], ["ml_stock_runout", "Under 30 days", 349, None],
-             ["ml_stock_runout", "report_date", None, datetime.date(2026, 10, 30)],
-             ["ml_stock_runout", "data_to", None, DATA_TO]]
-    calls = ask_note(monkeypatch, stock)
-    assert agent.ml_totals_note("SELECT * FROM ml_stock_runout") == (
-        "Stock run-out totals (worked out by the app): 349 Under 30 days, 85 OK - 434 items; stock report of "
-        "30-Oct-2026, data up to 31-Oct-2026.")
-    assert "MAX(report_date)" in calls[0]
-    stock[2][3] = DATA_TO                                                               # the same day: said once
-    assert agent.ml_totals_note("SELECT * FROM ml_stock_runout").endswith("434 items; stock report and data up to "
-                                                                        "31-Oct-2026.")
+    # 25-Nov (run 7): the raw-material reorder plan - every priority (0 Critical too), what to reorder, the stock report
+    plan = [["ml_reorder_plan", "Adequate", 227, None], ["ml_reorder_plan", "Low", 140, None],
+            ["ml_reorder_plan", "High", 65, None], ["ml_reorder_plan", "Medium", 33, None],
+            ["ml_reorder_plan", "to_reorder", Decimal("98"), None],
+            ["ml_reorder_plan", "reorder_units", Decimal("21549.000"), None],
+            ["ml_reorder_plan", "reorder_value", Decimal("73032750.00"), None],
+            ["ml_reorder_plan", "report_date", None, datetime.date(2026, 10, 30)],
+            ["ml_reorder_plan", "data_to", None, DATA_TO]]
+    calls = ask_note(monkeypatch, plan)
+    assert agent.ml_totals_note("SELECT * FROM ml_reorder_plan") == (
+        "Raw-material reorder plan totals (worked out by the app): 0 Critical, 65 High, 33 Medium, 140 Low, "
+        "227 Adequate - 465 raw materials; to reorder: 98 materials, 21,549 units, INR 73,032,750.00; stock report "
+        "of 30-Oct-2026, data up to 31-Oct-2026.")
+    assert "MAX(report_date)" in calls[0] and "SUM(reorder_value)" in calls[0] and "risk_priority" in calls[0]
+    plan[7][3] = DATA_TO                                                                # the same day: said once
+    assert agent.ml_totals_note("SELECT * FROM ml_reorder_plan").endswith(
+        "INR 73,032,750.00; stock report and data up to 31-Oct-2026.")
 
 
 def test_two_tables_in_one_sql_give_one_query(monkeypatch):
-    calls = ask_note(monkeypatch, RISK_TOTALS + PAIRS_TOTALS)
-    assert agent.ml_totals_note(RISK_SQL + " UNION ALL " + PAIRS_SQL) == RISK_NOTE + " " + PAIRS_NOTE
+    calls = ask_note(monkeypatch, RISK_TOTALS + CROSS_SELL_TOTALS)
+    assert agent.ml_totals_note(RISK_SQL + " UNION ALL " + CROSS_SELL_SQL) == CROSS_SELL_NOTE + " " + RISK_NOTE
     assert len(calls) == 1
 
 
@@ -140,8 +167,8 @@ def test_a_failing_note_query_leaves_the_note_out(monkeypatch, failure):
     assert agent.ml_totals_note(RISK_SQL) == ""
     ask_note(monkeypatch, [])
     assert agent.ml_totals_note(RISK_SQL) == ""                                      # empty tables: no note
-    ask_note(monkeypatch, [["ml_product_pairs", "pairs", 0, None], ["ml_product_pairs", "min_orders", None, None]])
-    assert agent.ml_totals_note(PAIRS_SQL) == ""
+    ask_note(monkeypatch, [["ml_cross_sell", "suggestions", 0, None], ["ml_cross_sell", "products", 0, None]])
+    assert agent.ml_totals_note(CROSS_SELL_SQL) == ""
 
 
 # ---------- in the answer request ----------
@@ -224,16 +251,16 @@ def ml_result(sql, data):
     return agent.AskResult(text="x", status="ok", columns=data["columns"], rows=data["rows"], sql=sql)
 
 
-@pytest.mark.parametrize("sql, data", [(RISK_SQL, RISK_ROWS), (PAIRS_SQL, PAIRS_ROWS)])
+@pytest.mark.parametrize("sql, data", [(RISK_SQL, RISK_ROWS), (CROSS_SELL_SQL, CROSS_SELL_ROWS)])
 def test_no_highest_and_lowest_for_ranked_ml_lists(sql, data):
     assert agent.highest_lowest(ml_result(sql, data)) == ""
     # the same rows from another query would get it: the skip is for the ml_ tables only
     assert agent.highest_lowest(ml_result("SELECT * FROM fact_invoice_lines", data)) != ""
 
 
-@pytest.mark.parametrize("table", ["ml_customer_segments", "ml_invoice_alerts", "ml_stock_runout"])
+@pytest.mark.parametrize("table", ["ml_customer_segments", "ml_reorder_plan"])
 def test_no_highest_and_lowest_for_the_other_ranked_tables(table):
-    assert agent.highest_lowest(ml_result(f"SELECT * FROM {table}", PAIRS_ROWS)) == ""
+    assert agent.highest_lowest(ml_result(f"SELECT * FROM {table}", CROSS_SELL_ROWS)) == ""
 
 
 def test_a_normal_sales_query_and_a_forecast_keep_highest_and_lowest():
@@ -261,12 +288,15 @@ def test_the_mcp_answer_notes_get_the_totals_and_no_lows(monkeypatch):
 def test_the_ml_note_has_the_word_rules():
     note = agent.ML_RESULTS_NOTE
     for words in ("risk_score = risk score (never a forecast)", "segments = customer groups",
-                  "product pairs = counted from real sales orders (not an estimate)",
-                  "alerts = to check, not proven errors", "ml_sales_forecast = forecast",
+                  "cross-sell = real invoice counts (not an estimate; bought together, not proven fit; say when "
+                  "evidence is 'weak')",
+                  "ml_sales_forecast = forecast",
                   "\"118 High-risk customers; the top 20 are shown\"", "never \"a larger set\"",
                   "as the date itself", "never \"the latest report date\""):
         assert words in note, words
-    assert "call them a forecast / estimate" not in note                             # risk / pairs are not estimates
+    assert "call them a forecast / estimate" not in note                        # risk / cross-sell are not estimates
+    assert "product pairs" not in note and "sales orders (not" not in note      # 25-Nov: the product pairs are removed
+    assert "alert" not in note                                    # 23-Nov: the unusual invoices are removed
     assert len(note) < 1750   # about 410 tokens (18-Nov: + "no forecast per customer", about 26 tokens)
 
 

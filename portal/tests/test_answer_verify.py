@@ -5,7 +5,7 @@ only the PRODUCT level (0 rows), while ml_sales_forecast has the TOTAL forecast 
 Now the answer is checked once by our code (no AI call): a "no data / no forecast" claim that the rows or the
 forecast table disprove, or a big amount that is in neither the rows nor the facts, sends the answer back to the
 AI ONCE with the exact correction; the rewritten answer is kept even when it is still wrong (never a loop).
-The answers that are right (the 18-Nov chat: forecasts in Cr, risk lists, alerts, run-out, groups) are never sent
+The answers that are right (the 18-Nov chat: forecasts in Cr, risk lists, run-out, groups) are never sent
 back. General, documents, memory and answer-check replies are never checked.
 
 The AI is the fake one of test_agent.py (FakeAI behind LangChain); MySQL and the notes search are faked.
@@ -20,7 +20,7 @@ from portal import answer_verify
 from portal.rag import agent, warehouse
 from portal.tests.test_agent import (DOC_ANSWER, DOC_QUESTION, PDF_HITS, mysql, use_fake_ai,  # noqa: F401
                                      use_pdf_hits)
-from portal.tests.test_forecast_checks import PER_MONTH_SQL, YEAR_ROWS, sales_month
+from portal.tests.test_forecast_checks import PER_MONTH_SQL, sales_month
 from portal.tests.test_ml_questions import ALLOWED
 from portal.tests.test_stream import fake_ai, kinds, signed_in, stream  # noqa: F401
 
@@ -28,6 +28,23 @@ pytestmark = pytest.mark.django_db  # agent.ask() saves a Question
 
 DATA_TO = datetime.date(2026, 10, 31)
 QUESTION = "What is the sales forecast for August 2027?"
+# the 2027 forecast rows of the run of 18-Nov-2026 (the forecast went 12 sales months ahead then: Jan to Oct 2027 are in
+# 2027) - these checks work on any rows; since 24-Nov the forecast goes 6 months ahead (test_forecast_checks.py)
+YEAR_ROWS = {"columns": ["sales_month", "period_start", "period_end", "forecast_inr", "low_inr", "high_inr",
+                         "mape_pct", "data_to", "forecast_months_in_period"],
+             "rows": [[*sales_month(2027, m), Decimal(f), Decimal(lo), Decimal(hi), Decimal("4.16"), DATA_TO, 10]
+                      for m, f, lo, hi in [
+                          (1, "546371110.54", "501753327.90", "590988893.18"),
+                          (2, "539681152.25", "491937063.04", "587425241.46"),
+                          (3, "628187472.03", "568338552.25", "688036391.81"),
+                          (4, "575648914.60", "516888079.58", "634409749.63"),
+                          (5, "546336541.32", "486849928.45", "605823154.19"),
+                          (6, "563422243.17", "498241108.06", "628603378.27"),
+                          (7, "499992489.90", "438746875.50", "561238104.30"),
+                          (8, "537112731.17", "467665000.80", "606560461.54"),
+                          (9, "562931379.32", "486314499.20", "639548259.44"),
+                          (10, "583165655.29", "499826279.52", "666505031.06")]],
+             "truncated": False}
 # the SQL of 18-Nov (question 167): only the PRODUCT level - no row for Aug 2027
 PRODUCT_SQL = """```sql
 SELECT f.product_code, f.product_description, f.sales_month, f.period_start, f.period_end, f.forecast_inr,
@@ -234,32 +251,27 @@ RISK_ANSWER = ("Based on data up to 31-Oct-2026, there are 118 high-risk custome
                "sales in the previous three months were INR 4,876,303.50 for Aurora Fluid Power Limited and the "
                "lowest a negative INR 10,044.00 for Crescent Fluid Power LLP; Aurora's lifetime sales are about "
                "INR 11.96 Cr.")
-ALERTS = {"columns": ["alert_type", "invoice_number", "invoice_date", "customer_name", "value_inr", "typical_inr",
-                      "score", "reason", "alerts"],
-          "rows": [["Unusual price", "SSMI/D/2425/3672", datetime.date(2024, 9, 21), "Nilgiri Tech Industries Pvt. Ltd.",
-                    Decimal("26827.50"), Decimal("38880.00"), Decimal("7.42"),
-                    "Unit price 26,828 is 31% below this product's usual 38,880 (seen on 6 invoice lines)", 172],
-                   ["Unusual price", "SSMI/D/2425/4379", datetime.date(2024, 10, 21),
-                    "Crescent Tech Industries Limited", Decimal("1725.00"), Decimal("2449.49"), Decimal("7.01"),
-                    "Unit price 1,725 is 30% below this product's usual 2,449 (seen on 8 invoice lines)", 172]]}
-ALERTS_SQL = "SELECT a.alert_type, a.invoice_number FROM ml_invoice_alerts a ORDER BY a.score DESC LIMIT 20"
-ALERTS_ANSWER = ("Based on data up to 31-Oct-2026, there are 172 invoice alerts to check, including 100 for unusual "
-                 "prices, 60 for unusual quantities, and 12 for large credit notes. The top alert is invoice "
-                 "SSMI/D/2425/3672 from 21-Sep-2024 for Nilgiri Tech Industries Pvt. Ltd., where the unit price of "
-                 "INR 26,827.50 was 31% below the typical INR 38,880.00 - about INR 12,052.50 less.")
-RUNOUT = {"columns": ["product_code", "product_description", "report_date", "stock_qty", "avg_daily_sales_qty",
-                      "days_left", "runout_date", "status", "items_under_30_days"],
-          "rows": [["FG00966", "Coolant pump GX-597-1B 3.7kW (415V 50Hz)", DATA_TO, Decimal("4.000"),
-                    Decimal("0.600"), Decimal("6.7"), datetime.date(2026, 11, 6), "Under 30 days", Decimal("349")],
-                   ["FG03877", "Hydraulic motor TX-549-1B 7.5kW (415V 50Hz)", DATA_TO, Decimal("6.000"),
-                    Decimal("0.844"), Decimal("7.1"), datetime.date(2026, 11, 7), "Under 30 days", Decimal("349")]]}
-RUNOUT_SQL = "SELECT r.product_code FROM ml_stock_runout r WHERE r.status IN ('Under 30 days') ORDER BY r.days_left"
-RUNOUT_ANSWER = ("Based on the stock report of 31-Oct-2026, 349 items are under 30 days from running out of stock and "
-                 "1,613 items are in the report. The earliest run-out date is 06-Nov-2026 for the Coolant pump "
-                 "GX-597-1B 3.7kW (415V 50Hz) (FG00966), 6.7 days left - it would have run out already unless new "
-                 "stock arrived. There are currently 0 items marked as out of stock.")
-RUNOUT_TOTALS = ("Stock run-out totals (worked out by the app): 349 Under 30 days, 357 Under 90 days, 85 OK, "
-                 "822 No recent sales - 1,613 items; stock report and data up to 31-Oct-2026.")
+# 25-Nov (run 7): the raw-material reorder plan (ml_reorder_plan) in place of the removed stock run-out
+RUNOUT = {"columns": ["material_code", "material_description", "risk_priority", "report_date", "stock_position",
+                      "avg_daily_demand", "stock_cover_days", "runout_date", "order_by_date", "reorder_qty",
+                      "reorder_value", "materials_to_reorder"],
+          "rows": [["RM0021", "Cast iron housing blank 21", "High", DATA_TO, Decimal("94.000"), Decimal("7.9700"),
+                    Decimal("11.8"), datetime.date(2026, 11, 11), datetime.date(2026, 10, 12), Decimal("415.000"),
+                    Decimal("1037500.00"), Decimal("98")],
+                   ["RM0388", "Cast iron housing blank 388", "High", DATA_TO, Decimal("120.000"), Decimal("8.1200"),
+                    Decimal("14.8"), datetime.date(2026, 11, 14), datetime.date(2026, 10, 15), Decimal("380.000"),
+                    Decimal("950000.00"), Decimal("98")]]}
+RUNOUT_SQL = ("SELECT r.material_code FROM ml_reorder_plan r WHERE r.reorder_qty > 0 "
+              "ORDER BY r.priority_rank, r.stock_cover_days")
+RUNOUT_ANSWER = ("Based on the stock report of 31-Oct-2026, 98 raw materials need reordering (21,549 units in all) out of the "
+                 "465 in the plan. "
+                 "The most urgent is Cast iron housing blank 21 (RM0021), High priority: 11.8 days of stock, run-out "
+                 "date 11-Nov-2026 - it would have run out already unless new stock arrived, and its order-by date "
+                 "12-Oct-2026 is past, so the order is late. Reorder 415 units, about INR 1,037,500.00. No raw "
+                 "material is Critical (0).")
+RUNOUT_TOTALS = ("Raw-material reorder plan totals (worked out by the app): 0 Critical, 65 High, 33 Medium, 140 Low, "
+                 "227 Adequate - 465 raw materials; to reorder: 98 materials, 21,549 units, INR 73,032,750.00; stock "
+                 "report and data up to 31-Oct-2026.")
 CUSTOMERS = {"columns": ["customer_name", "net_sales_inr"],
              "rows": [["Sakura Pump Japan Co., Ltd.", Decimal("521288475.00")],
                       ["Crescent Tech Industries Limited", Decimal("381505212.00")],
@@ -271,55 +283,67 @@ CUSTOMERS_ANSWER = ("The top customer is Sakura Pump Japan Co., Ltd. with INR 52
 
 @pytest.mark.parametrize("sql, data, facts, answer", [
     (RISK_SQL, RISK, RISK_TOTALS, RISK_ANSWER),
-    (ALERTS_SQL, ALERTS, "Invoice alert totals (worked out by the app): 100 Unusual price, 60 Unusual quantity, "
-                         "12 Large credit note - 172 alerts to check; data up to 31-Oct-2026.", ALERTS_ANSWER),
     (RUNOUT_SQL, RUNOUT, RUNOUT_TOTALS, RUNOUT_ANSWER),
     ("SELECT cu.customer_name FROM fact_invoice_lines il", CUSTOMERS, "", CUSTOMERS_ANSWER),
-], ids=["risk", "alerts", "run-out", "top-customers"])
+], ids=["risk", "run-out", "top-customers"])
 def test_real_answers_of_the_18_nov_chat_are_not_flagged(sql, data, facts, answer):
-    assert answer_verify.problems(result_of(sql, data), answer, facts) == ("", "")
+    # questions of the past: actual figures of a FUTURE question must name their period (check 12)
+    assert answer_verify.problems(result_of(sql, data, text="Who are our top customers?"), answer, facts) == ("", "")
 
 
 def test_a_count_of_the_whole_table_needs_the_totals_fact():
-    """1,613 items is the run-out table's total (the app's fact): without that fact it is an unknown amount."""
+    """21,549 units to reorder is the reorder plan's total (the app's fact): without that fact it is an unknown
+    amount."""
     correction, _facts = answer_verify.problems(result_of(RUNOUT_SQL, RUNOUT), RUNOUT_ANSWER)
 
-    assert "not in the rows or the facts: 1,613." in correction
+    assert "not in the rows or the facts: 21,549." in correction
 
 
 # ---------- check 3: a *_pct column taken x 100 again (19-Nov) ----------
 # 19-Nov: "Which products are bought together? Can we sell them as a bundle?" got "... appearing in 146 orders
 # (support 48.16 %)" - support_pct 0.4816 is ALREADY a percent (146 of 30,317 orders = 0.48 %).
-PAIRS_SQL = ("SELECT pp.product_a_code, pp.product_a_description, pp.product_b_code, pp.product_b_description, "
-             "pp.orders_together, pp.support_pct, pp.confidence_pct, pp.lift FROM ml_product_pairs pp "
-             "ORDER BY pp.orders_together DESC, pp.lift DESC LIMIT 10")
-PAIRS = {"columns": ["product_a_code", "product_a_description", "product_b_code", "product_b_description",
-                     "orders_together", "support_pct", "confidence_pct", "lift"],
-         "rows": [["FG00580", "Coolant Unit HM-132-3A", "FG01116", "Procon Pump PR-317-3A", 146, Decimal("0.4816"),
-                   Decimal("27.92"), Decimal("11.77")],
-                  ["FG00542", "Gear Pump GX-210-2B", "FG01484", "Hydraulic motor TX-549-1B", 144, Decimal("0.4750"),
-                   Decimal("60.98"), Decimal("1.98")]]}
-PAIRS_ANSWER = ("The pair bought together most often is Coolant Unit (FG00580) with Procon Pump (FG01116), appearing "
-                "in 146 orders (support {support}); of the orders with the Coolant Unit, {confidence} also had the "
-                "Procon Pump (lift 11.77). Gear Pump (FG00542) with Hydraulic motor (FG01484) follows with 144 orders "
-                "(confidence 60.98 %).")
+# 25-Nov (run 8): the same for the cross-sell suggestions of the invoices (ml_cross_sell): FG00580 -> FG01116 on 147
+# invoices, support_pct 0.4593 (= 0.46 %), confidence_pct 27.32 (= 27.32 %)
+PAIRS_SQL = ("SELECT cs.product_code, cs.product_description, cs.suggested_code, cs.suggested_description, "
+             "cs.pair_invoices, cs.support_pct, cs.confidence_pct, cs.lift FROM ml_cross_sell cs "
+             "WHERE cs.evidence = 'strong' ORDER BY cs.pair_invoices DESC, cs.lift DESC LIMIT 10")
+PAIRS = {"columns": ["product_code", "product_description", "suggested_code", "suggested_description",
+                     "pair_invoices", "support_pct", "confidence_pct", "lift"],
+         "rows": [["FG00542", "YTH-PARTS TX-325-3A 2.2kW (415V 50Hz)", "FG01484", "GCI TX-675-3A 0.4kW (415V 50Hz)",
+                   150, Decimal("0.4687"), Decimal("9.83"), Decimal("2.00")],
+                  ["FG00580", "Coolant Unit HM-132-3A 0.75kW (415V 50Hz)", "FG01116",
+                   "Procon Pump PR-317-3A 7.5kW (415V 50Hz)", 147, Decimal("0.4593"), Decimal("27.32"),
+                   Decimal("11.90")]]}
+PAIRS_ANSWER = ("The products bought together most often are YTH-PARTS TX-325-3A (FG00542) with GCI TX-675-3A (FG01484), "
+                "on 150 invoices (support {support}); of the invoices with FG00542, {confidence} also had FG01484 "
+                "(lift 2.00). Coolant Unit HM-132-3A (FG00580) with Procon Pump PR-317-3A (FG01116) follows with 147 "
+                "invoices (confidence 27.32 %, lift 11.90).")
 
 
 def test_the_19_nov_support_taken_x_100_is_flagged():
-    answer = PAIRS_ANSWER.format(support="48.16 %", confidence="27.92%")
+    answer = PAIRS_ANSWER.format(support="46.87 %", confidence="9.83%")
 
     correction, facts = answer_verify.problems(result_of(PAIRS_SQL, PAIRS), answer)
 
-    assert correction.startswith("support_pct 0.4816 is already a percent: write 0.48 %, not 48.16 %. Never "
+    assert correction.startswith("support_pct 0.4687 is already a percent: write 0.47 %, not 46.87 %. Never "
                                  "multiply support_pct by 100.")
-    assert "confidence_pct" not in correction and facts == ""   # 27.92 % and 60.98 % are right as they are
+    assert "confidence_pct" not in correction and facts == ""   # 9.83 % and 27.32 % are right as they are
     assert "Rewrite the whole answer using only the rows and the facts - in the same plain style." in correction
 
 
+def test_a_confidence_taken_x_100_is_flagged_too():
+    """confidence_pct 9.83 is already 9.83 % - never 983 %."""
+    correction, _facts = answer_verify.problems(result_of(PAIRS_SQL, PAIRS),
+                                                PAIRS_ANSWER.format(support="0.47 %", confidence="983 %"))
+
+    assert correction.startswith("confidence_pct 9.83 is already a percent: write 9.83 %, not 983 %. Never multiply "
+                                 "confidence_pct by 100.")
+
+
 @pytest.mark.parametrize("support, confidence", [
-    ("0.48 %", "27.92 %"),           # the right answer
-    ("0.4816%", "27.92%"),
-    ("0.48 percent", "27.9 %"),
+    ("0.47 %", "9.83 %"),            # the right answer
+    ("0.4687%", "9.83%"),
+    ("0.47 percent", "9.8 %"),
 ])
 def test_percent_columns_written_as_they_are_are_not_flagged(support, confidence):
     answer = PAIRS_ANSWER.format(support=support, confidence=confidence)
@@ -327,23 +351,24 @@ def test_percent_columns_written_as_they_are_are_not_flagged(support, confidence
 
 
 def test_a_percent_x_100_is_not_flagged_when_it_is_a_real_value_of_the_rows_or_the_request():
-    """48.16 is a real value of another *_pct cell (or of the request): then "48.16 %" can be right."""
+    """46.87 is a real value of another *_pct cell (or of the request): then "46.87 %" can be right."""
     rows = {"columns": PAIRS["columns"], "rows": PAIRS["rows"] + [["FG00001", "Valve", "FG00002", "Seal", 20,
-                                                                    Decimal("0.0660"), Decimal("48.16"), Decimal("3.10")]]}
-    answer = PAIRS_ANSWER.format(support="48.16 %", confidence="27.92 %")
+                                                                    Decimal("0.0625"), Decimal("46.87"), Decimal("3.10")]]}
+    answer = PAIRS_ANSWER.format(support="46.87 %", confidence="9.83 %")
 
     assert answer_verify.problems(result_of(PAIRS_SQL, rows), answer) == ("", "")
-    assert answer_verify.problems(result_of(PAIRS_SQL, PAIRS), answer, "pairs with a share above 48.16 %") == ("", "")
+    assert answer_verify.problems(result_of(PAIRS_SQL, PAIRS), answer, "rules with a confidence above 46.87 %") == \
+        ("", "")
 
 
 def test_every_wrong_value_of_a_column_is_named_in_one_sentence():
-    answer = ("Coolant Unit with Procon Pump: support 48.16 %. Gear Pump with Hydraulic motor: support 47.5 %. "
-              "Confidence 27.92 % and 60.98 %.")
+    answer = ("FG00542 with FG01484: support 46.87 %. FG00580 with FG01116: support 45.93 %. "
+              "Confidence 9.83 % and 27.32 %.")
 
     correction, _facts = answer_verify.problems(result_of(PAIRS_SQL, PAIRS), answer)
 
-    assert correction.startswith("support_pct 0.4816 is already a percent: write 0.48 %, not 48.16 %; support_pct "
-                                 "0.475 is already a percent: write 0.48 %, not 47.5 %. Never multiply support_pct "
+    assert correction.startswith("support_pct 0.4687 is already a percent: write 0.47 %, not 46.87 %; support_pct "
+                                 "0.4593 is already a percent: write 0.46 %, not 45.93 %. Never multiply support_pct "
                                  "by 100.")
 
 
@@ -366,25 +391,25 @@ def test_the_corrections_own_wrong_percent_never_makes_a_still_wrong_rewrite_pas
     """19-Nov gap: the rewrite was checked with the correction as known text, and the correction quotes the wrong
     "48.16 %" - so a rewrite that still wrote 48.16 % passed. The correction now counts only for the amounts."""
     result = result_of(PAIRS_SQL, PAIRS)
-    correction, facts = answer_verify.problems(result, PAIRS_ANSWER.format(support="48.16 %", confidence="27.92 %"))
-    still_wrong = "Coolant Unit (FG00580) with Procon Pump (FG01116) is the top pair: 146 orders, support 48.16 %."
-    fixed = "Coolant Unit (FG00580) with Procon Pump (FG01116) is the top pair: 146 orders, support 0.48 %."
+    correction, facts = answer_verify.problems(result, PAIRS_ANSWER.format(support="46.87 %", confidence="9.83 %"))
+    still_wrong = "FG00542 with FG01484 is the top pair: 150 invoices, support 46.87 %."
+    fixed = "FG00542 with FG01484 is the top pair: 150 invoices, support 0.47 %."
 
-    assert "not 48.16 %" in correction
+    assert "not 46.87 %" in correction
     assert answer_verify.problems(result, still_wrong, "", facts, correction)[0].startswith(
-        "support_pct 0.4816 is already a percent: write 0.48 %, not 48.16 %.")
+        "support_pct 0.4687 is already a percent: write 0.47 %, not 46.87 %.")
     assert answer_verify.problems(result, fixed, "", facts, correction) == ("", "")
 
 
 def test_the_rewrite_that_still_multiplies_the_percent_is_logged_and_kept_once(monkeypatch, ml, caplog):
-    first = PAIRS_ANSWER.format(support="48.16 %", confidence="27.92 %")
-    still_wrong = "Coolant Unit (FG00580) with Procon Pump (FG01116) is the top pair: 146 orders, support 48.16 %."
+    first = PAIRS_ANSWER.format(support="46.87 %", confidence="9.83 %")
+    still_wrong = "FG00542 with FG01484 is the top pair: 150 invoices, support 46.87 %."
     fake = use_fake_ai(monkeypatch, [first, still_wrong])
 
     answer = agent.explain(result_of(PAIRS_SQL, PAIRS, "Which products are bought together?"))
 
     assert answer == still_wrong and len(fake.calls) == 2              # one rewrite, never a loop
-    assert "the rewritten answer still has a problem (kept) - support_pct 0.4816" in caplog.text
+    assert "the rewritten answer still has a problem (kept) - support_pct 0.4687" in caplog.text
 
 
 # ---------- check 4: the stock report date (19-Nov) ----------
@@ -516,3 +541,50 @@ def test_streaming_clears_the_first_answer_and_streams_only_the_rewrite(monkeypa
     assert first == NO_FORECAST_ANSWER and second == FIXED_ANSWER
     assert events[-1]["card"]["answer"] == FIXED_ANSWER
     assert fake.streamed == [2, 3]
+
+
+# ---------- check 13: a weak cross-sell suggestion told as sure (25-Nov) ----------
+# ml_cross_sell keeps suggestions seen on only 2 - 4 invoices together as evidence 'weak' - the answer must say so.
+# Run 8: the 5 suggestions for FG00023 (Trochoid pump TX-766-1B 2.2kW), 2 strong and 3 weak.
+WEAK_SQL = ("SELECT suggestion_rank, suggested_code, suggested_description, pair_invoices, confidence_pct, lift, "
+            "evidence FROM ml_cross_sell WHERE product_code = 'FG00023' ORDER BY suggestion_rank")
+WEAK = {"columns": ["suggestion_rank", "suggested_code", "suggested_description", "pair_invoices", "confidence_pct",
+                    "lift", "evidence"],
+        "rows": [[1, "FG02256", "Coolant pump PR-550-2C 1.5kW (415V 50Hz)", 7, Decimal("5.11"), Decimal("1.61"),
+                  "strong"],
+                 [2, "FG02528", "Hydraulic motor VT-487-2C 3.7kW (415V 50Hz)", 4, Decimal("2.92"), Decimal("6.67"),
+                  "weak"],
+                 [3, "FG01793", "GCI PR-190-2C 1.5kW (415V 50Hz)", 3, Decimal("2.19"), Decimal("21.90"), "weak"],
+                 [4, "FG01324", "Trochoid pump VT-827-3A 7.5kW (415V 50Hz)", 5, Decimal("3.65"), Decimal("2.99"),
+                  "strong"],
+                 [5, "FG02369", "Coolant Unit TX-100-3A 3.7kW (415V 50Hz)", 4, Decimal("2.92"), Decimal("5.80"),
+                  "weak"]]}
+WEAK_TOLD_AS_SURE = ("For FG00023 the best suggestions are Coolant pump PR-550-2C (FG02256, 7 invoices together, "
+                     "confidence 5.11 %), Hydraulic motor VT-487-2C (FG02528, 4 invoices) and GCI PR-190-2C (FG01793, "
+                     "3 invoices, lift 21.90).")
+
+
+def test_weak_suggestions_told_as_sure_are_flagged():
+    correction, _facts = answer_verify.problems(result_of(WEAK_SQL, WEAK), WEAK_TOLD_AS_SURE)
+
+    assert ("Your answer gives cross-sell suggestions whose evidence is 'weak' (seen on only 2 - 4 invoices together) "
+            "without saying so: FG02528 (4 invoices together), FG01793 (3 invoices together). Say for each that the "
+            "evidence is weak") in correction
+
+
+@pytest.mark.parametrize("answer", [
+    WEAK_TOLD_AS_SURE.replace("(FG02528, 4 invoices)", "(FG02528, weak: only 4 invoices)"),
+    WEAK_TOLD_AS_SURE + " The last two are based on only a few invoices.",
+    WEAK_TOLD_AS_SURE + " FG02528 and FG01793 rest on limited evidence.",
+    # only the strong suggestions are named
+    "For FG00023 suggest Coolant pump PR-550-2C (FG02256, 7 invoices) and Trochoid pump VT-827-3A (FG01324, 5 invoices).",
+], ids=["weak", "few-invoices", "limited", "strong-only"])
+def test_weak_suggestions_said_or_not_named_are_not_flagged(answer):
+    assert answer_verify.weak_evidence_problems(result_of(WEAK_SQL, WEAK), answer) == []
+
+
+def test_the_weak_check_is_only_for_the_cross_sell_table():
+    other = result_of("SELECT * FROM fact_invoice_lines", WEAK)
+    assert answer_verify.weak_evidence_problems(other, WEAK_TOLD_AS_SURE) == []
+    no_evidence = {"columns": WEAK["columns"][:-1], "rows": [row[:-1] for row in WEAK["rows"]]}
+    assert answer_verify.weak_evidence_problems(result_of(WEAK_SQL, no_evidence), WEAK_TOLD_AS_SURE) == []

@@ -5,10 +5,10 @@
     docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py   (office Docker, DEPLOY.md)
 
 1. Reads the company data from ss_gold with the ADMIN login of .env (the same settings as loader/load_gold.py):
-   invoice lines, sales order lines, customers, products, the calendar and the newest stock report. Only data
+   invoice lines, sales order lines, customers, products, the calendar and the stock ledger (raw materials). Only data
    dated up to data_to = the newest invoice date (never after today) is used: the models work 'as of the newest
    data', not as of today.
-2. Each scenario (forecast, customer_risk, segments, invoice_alerts, product_pairs, stock_runout) writes its
+2. Each scenario (forecast, customer_risk, segments, cross_sell, reorder_plan) writes its
    training data as CSV into ml_inputdata/ and trains its model.
 3. Only when EVERY scenario worked, the result tables are written: DROP + CREATE + INSERT of the ml_* tables,
    only inside ss_gold (db.check_target refuses anything else), plus one line per scenario in ml_run_log.
@@ -25,9 +25,9 @@ from pathlib import Path
 if __package__ in (None, ""):            # run as a file (python ml/run_ml.py): make "import ml" work
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ml import customer_risk, db, forecast, invoice_alerts, product_pairs, segments, stock_runout  # noqa: E402
+from ml import cross_sell, customer_risk, db, forecast, reorder_plan, segments  # noqa: E402
 
-SCENARIOS = [forecast, customer_risk, segments, invoice_alerts, product_pairs, stock_runout]
+SCENARIOS = [forecast, customer_risk, segments, cross_sell, reorder_plan]
 
 
 def read_inputs(engine):
@@ -50,20 +50,68 @@ def read_inputs(engine):
                    net_taxable_value, original_invoice_number, issue_reason
             FROM fact_invoice_lines WHERE invoice_date <= :data_to""", params),
         "orders": db.read_frame(engine, """
-            SELECT so_number, order_date, customer_id, product_id, status
+            SELECT so_number, order_date, customer_id, product_id, status, quantity, total_amount
             FROM fact_sales_order_lines WHERE order_date <= :data_to""", params),
         "customers": db.read_frame(engine, """
             SELECT customer_id, customer_code, customer_name FROM dim_customers"""),
         "products": db.read_frame(engine, """
-            SELECT product_id, product_code, product_description, item_group FROM dim_products"""),
-        "stock": db.read_frame(engine, """
-            SELECT sl.report_date, sl.product_id, sl.src_product_code, sl.item_description,
-                   sl.cumulative_qty AS stock_qty
+            SELECT product_id, product_code, product_description, item_group, product_category
+            FROM dim_products"""),
+        # 25-Nov: the raw materials (reorder_plan.py): their movements in every stock report (DISTINCT - one
+        # movement is kept once), the closing stock of the newest report and the planning fields of the item master
+        "material_moves": db.read_frame(engine, """
+            SELECT DISTINCT sl.product_id, sl.posting_date, sl.document_no, sl.doc_row, sl.warehouse_code,
+                   sl.quantity
             FROM fact_stock_ledger sl
+            JOIN dim_products p ON p.product_id = sl.product_id
             JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
-            WHERE m.movement_type = 'Closing balance'
-              AND sl.report_date = (SELECT MAX(report_date) FROM fact_stock_ledger WHERE report_date <= CURDATE())"""),
+            WHERE m.row_kind = 'MOVEMENT' AND p.item_group = 'Raw material' AND sl.quantity <> 0
+              AND sl.posting_date IS NOT NULL AND sl.report_date <= CURDATE()"""),
+        "materials": db.read_frame(engine, """
+            SELECT p.product_id AS material_id, p.product_code AS material_code,
+                   p.product_description AS material_description,
+                   COALESCE(cb.stock_qty, 0) AS current_stock,
+                   COALESCE(p.ordered_from_supplier_qty, 0) AS incoming_qty,
+                   COALESCE(p.ordered_by_customers_qty, 0) AS reserved_qty,
+                   p.lead_time_days, COALESCE(p.minimum_inventory_qty, 0) AS minimum_inventory,
+                   COALESCE(NULLIF(p.amount, 0), cb.unit_cost, 0) AS unit_cost
+            FROM dim_products p
+            LEFT JOIN (SELECT sl.product_id, SUM(sl.cumulative_qty) AS stock_qty, MAX(sl.unit_cost) AS unit_cost
+                       FROM fact_stock_ledger sl
+                       JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
+                       WHERE m.movement_type = 'Closing balance'
+                         AND sl.report_date = (SELECT MAX(report_date) FROM fact_stock_ledger
+                                               WHERE report_date <= CURDATE())
+                       GROUP BY sl.product_id) cb ON cb.product_id = p.product_id
+            WHERE p.item_group = 'Raw material'"""),
+        # 25-Nov: stock of every item in the newest stock report + ordered from supplier (cross_sell.py suggests
+        # only products that have stock or are on order)
+        "item_stock": db.read_frame(engine, """
+            SELECT p.product_id, cb.stock_qty, COALESCE(p.ordered_from_supplier_qty, 0) AS incoming_qty, cb.report_date
+            FROM dim_products p
+            LEFT JOIN (SELECT sl.product_id, SUM(sl.cumulative_qty) AS stock_qty, MAX(sl.report_date) AS report_date
+                       FROM fact_stock_ledger sl
+                       JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
+                       WHERE m.movement_type = 'Closing balance'
+                         AND sl.report_date = (SELECT MAX(report_date) FROM fact_stock_ledger
+                                               WHERE report_date <= CURDATE())
+                       GROUP BY sl.product_id) cb ON cb.product_id = p.product_id
+            WHERE p.product_id <> -1"""),
+        "material_stock_date": db.as_date(db.read_frame(engine, """
+            SELECT MAX(report_date) AS d FROM fact_stock_ledger WHERE report_date <= CURDATE()""")["d"].iloc[0]),
+        # finished goods produced (Production receipts of finished goods), DISTINCT like the movements above
+        "fg_production": db.read_frame(engine, """
+            SELECT DISTINCT sl.product_id, sl.posting_date, sl.document_no, sl.doc_row, sl.warehouse_code,
+                   sl.quantity
+            FROM fact_stock_ledger sl
+            JOIN dim_products p ON p.product_id = sl.product_id
+            JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
+            WHERE m.movement_type = 'Production' AND p.item_group = 'Finished goods' AND sl.quantity > 0
+              AND sl.report_date <= CURDATE()"""),
     }
+    if not inputs["materials"].empty:
+        from ml.reorder_plan import material_type
+        inputs["materials"]["material_type"] = inputs["materials"]["material_description"].map(material_type)
     return inputs
 
 
@@ -82,10 +130,13 @@ def run(dry_run=False, out=print):
         for scenario in SCENARIOS:
             began = time.time()
             rows, (metric_name, metric_value), lines = scenario.run(inputs, data_to, run_at, db.save_csv)
+            # a scenario with several tables (reorder_plan) gives {MlTable: rows}; its TABLE is the main one
+            tables = rows if isinstance(rows, dict) else {scenario.TABLE: rows}
+            rows = tables[scenario.TABLE]
             seconds = round(time.time() - began, 2)
             # the data the scenario was trained on / built from, in plain English (ml_run_log.trained_on)
             trained_on = scenario.trained_on(inputs, data_to, rows) if hasattr(scenario, "trained_on") else None
-            results.append((scenario.TABLE, rows))
+            results.extend(tables.items())
             log_rows.append({"scenario": scenario.SCENARIO, "result_table": scenario.TABLE.name,
                              "rows_written": len(rows), "metric_name": metric_name,
                              "metric_value": metric_value, "seconds": seconds, "data_to": data_to,

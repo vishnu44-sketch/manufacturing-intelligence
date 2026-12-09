@@ -77,9 +77,10 @@ def test_a_normal_question_pays_nothing_for_ml_mode(monkeypatch, gold, user):
     agent.ask(QUESTION, user)
     normal_request = sql_request(normal)
 
-    assert agent.ML_MODE_NOTE not in normal_request and "ML Insights" not in normal_request
+    assert agent.ML_MODE_NOTE not in normal_request and "This chat is ML Insights" not in normal_request
     assert ml_columns_shown(normal_request) == set()
-    assert normal_request.endswith(f"Question: {QUESTION}")
+    # 23-Nov: only the Assistant's ML_QUESTION rule (an ML question is sent to ML Insights, test_ml_redirect.py)
+    assert normal_request.endswith(f"Question: {QUESTION}{agent.ML_QUESTION_NOTE}")
     assert normal.calls[0][0]["content"] == agent.SQL_SYSTEM_PROMPT                 # the same system prompt
 
     ml = use_fake_ai(monkeypatch, [GOOD_SQL, ANSWER])
@@ -124,7 +125,7 @@ def note(n, kind="rule", heading=None, text="plain rule"):
 
 ML_EXAMPLE = note(9, "example", "Q: Which customers might stop buying from us?",
                   "Example: ...\n```sql\nSELECT customer_name FROM ml_customer_risk\n```")
-ML_RULES = note(12, "rule", "ML results (forecast, risk, groups, alerts, pairs, run-out) - estimates from the ml_ tables",
+ML_RULES = note(12, "rule", "ML results (forecast, risk, groups, cross-sell, raw-material reorder plan) - estimates from the ml_ tables",
                 "Rule: ML results ... ml_sales_forecast ...")
 PLAIN = [note(n) for n in range(8)]
 

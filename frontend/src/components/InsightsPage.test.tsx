@@ -1,7 +1,7 @@
 // ML Insights (/insights, every user): the page's own question box (an ML chat, mode "ml", 17-Nov) - the ready
 // questions, the streamed answer, follow-ups, an ML chat opened from its address (/insights?chat=<id>). 18-Nov:
 // /insights alone reopens the latest ML chat, the top bar's "New chat" starts a new ML chat on this page
-// (/insights?new=1; no "New ML chat" button); the 6 result cards moved to the ML Dashboard (MlDashboard.test.tsx) -
+// (/insights?new=1; no "New ML chat" button); the result cards moved to the ML Dashboard (MlDashboard.test.tsx) -
 // a link at the top opens it, and its "Ask about this" comes back as /insights?new=1&ask=<question>, asked once.
 // ECharts and fetch are fakes.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -101,8 +101,8 @@ describe('ML Insights: its own question box', () => {
     const box = await screen.findByLabelText(BOX)
     expect(box).toHaveAttribute('placeholder', 'Ask about forecasts and insights…')
     expect(within(screen.getByRole('list', { name: 'Ready questions' })).getAllByRole('button').map((b) => b.textContent))
-      .toEqual([ASK.forecast, ASK.risk, ASK.segments, ASK.alerts, ASK.pairs, ASK.stock])
-    // the link at the top to the ML Dashboard (the 6 result cards are there now)
+      .toEqual([ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock])
+    // the link at the top to the ML Dashboard (the result cards are there now)
     const link = screen.getByRole('link', { name: 'Open ML Dashboard' })
     expect(link).toHaveAttribute('href', '/ml-dashboard')
     const chat = screen.getByRole('region', { name: 'Ask about forecasts and insights' })

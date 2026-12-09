@@ -22,6 +22,7 @@ const CHIPS: Record<Status, [string, string]> = {
   error: ['fail', 'FAILED'],
   memory: ['ok', 'MEMORY UPDATED'],
   general: ['info', 'GENERAL ANSWER'], // not about the company: the AI's own answer
+  to_ml: ['info', 'ASK IN ML INSIGHTS'], // an ML question asked in the Assistant (23-Nov)
 }
 
 /** The AI usage of this app: the daily period, Groq's rolling 24 h count and this week. */

@@ -1,5 +1,14 @@
 """The Home page (/api/home, every signed-in user): everything the first page shows, in one read-only reply.
+And the System page (/api/system, administrators only - system()): the tables, the connections and the main AI
+model's name (for How it works), with checked_at (when the connections were checked).
 
+/api/home:
+headline     4 big numbers for the welcome banner, all as of the DATA END (the newest invoice date up to today):
+             net sales of this FY up to the data end (against the same dates a year before), net sales of the
+             last complete sales month up to the data end (against the month before), the open sales orders
+             (as the open orders card counts them) and the ML forecast (ml_sales_forecast, TOTAL) of the first
+             sales month the data does not complete. Each is {key, label, value, text (in Cr), change_pct,
+             change_note, note}; one that cannot be read has value null, text "-" and a short reason in note
 calendar     today, the sales month we are in (21st of the previous month to the 20th, named after the
              month it ends in) and the financial year
 kpis         net sales of the last complete sales month (against the month before), net sales, active
@@ -9,20 +18,23 @@ kpis         net sales of the last complete sales month (against the month befor
              oldest first; null for open orders, stock and the top cards), "ask" (the question a click on it asks
              on the Ask page) and "facts" (1-3 short chips such as '14 lines' or '2.7% of Oct 2026 sales';
              null for the cards without them)
+usage        the user's own questions today, and the AI tokens of today's period against the daily limit
+             (usage.ai_usage, the same counting as the box on History)
+recent       the user's own last 5 questions (as History shows them), each with a link to its answer
+
+/api/system:
 tables       the main ss_gold tables with their records and the dates they hold
 connections  MySQL ss_gold, the app's own database, the Qdrant collections mi_docs / mi_pdfs and Groq - only
              names and a green / red status, never a host, a port, a user name, a password or a key. Groq is
              never called: only "key set" / "not set" and the model name.
-usage        the user's own questions today, and the AI tokens of today's period against the daily limit
-             (usage.ai_usage, the same counting as the box on History)
-recent       the user's own last 5 questions (as History shows them), each with a link to its answer
 
 The rules of the data (docs/business_rules.md): sales = SUM(net_taxable_value) (credit notes are negative
 already); nothing dated after today counts - the data also has test rows dated in the future; open orders =
 status 'Open' and dated up to today; stock = the 'Closing balance' rows of the latest report up to today; the
 top customer / product never counts the Unknown row (-1).
 Fixed SQL written here, run read-only through warehouse.run_select_params. No AI call (0 tokens) and
-nothing is written. The numbers are kept 10 minutes, the connection checks 1 minute. A part that cannot be
+nothing is written. The numbers are kept 10 minutes (a headline with an item that could not be read is not kept),
+the connection checks 1 minute. A part that cannot be
 read says so in its own error field, and the rest of the reply still comes.
 """
 import datetime
@@ -131,6 +143,34 @@ FROM fact_sales_order_lines s
 JOIN dim_calendar c ON c.date_id = s.order_date_id
 WHERE s.status = 'Open' AND s.order_date <= CURDATE()"""
 
+# the headline's dates: the first invoice date, the DATA END (the newest invoice date up to today - the data also has
+# test rows dated in the future), and the FY of today with its first day
+HEADLINE_DATES_SQL = """
+SELECT d.data_from, d.data_end, t.financial_year_label,
+       (SELECT MIN(y.full_date) FROM dim_calendar y WHERE y.financial_year = t.financial_year AND y.date_id <> -1)
+FROM (SELECT MIN(invoice_date) AS data_from,
+             MAX(CASE WHEN invoice_date <= CURDATE() THEN invoice_date END) AS data_end
+      FROM fact_invoice_lines) d
+LEFT JOIN dim_calendar t ON t.full_date = CURDATE()"""
+
+# the last two complete sales months up to the data end (%s) - DISTINCT months (dim_calendar has one row per day)
+DATA_MONTHS_SQL = """
+SELECT DISTINCT m.sales_month, m.sales_period_start, m.sales_period_end
+FROM dim_calendar m
+WHERE m.date_id <> -1 AND m.sales_period_end <= %s
+ORDER BY m.sales_period_end DESC
+LIMIT 2"""
+
+# the ML forecast of the next sales month: the first TOTAL month the data does not complete (docs/business_rules.md:
+# the forecast months are the sales months after the newest complete one in the data, "next month" = the first)
+NEXT_FORECAST_SQL = """
+SELECT f.sales_month, f.period_start, f.period_end, f.forecast_inr, f.low_inr, f.high_inr
+FROM ml_sales_forecast f
+WHERE f.level = 'TOTAL'
+  AND f.period_end > (SELECT MAX(invoice_date) FROM fact_invoice_lines WHERE invoice_date <= CURDATE())
+ORDER BY f.period_start
+LIMIT 1"""
+
 # the latest stock report up to today (the data also has a test report dated in the future)
 STOCK_SQL = """
 SELECT sl.report_date, ROUND(SUM(sl.cumulative_value), 2), COUNT(*)
@@ -169,16 +209,18 @@ _cache = {}
 _cache_lock = threading.Lock()
 
 
-def _cached(key, seconds, make):
-    """make() once per key for `seconds`. Only a value is kept: a failure is tried again next time."""
+def _cached(key, seconds, make, keep=None):
+    """make() once per key for `seconds`. Only a value is kept: a failure is tried again next time - and so is a
+    value that keep(value) says is not complete."""
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(key)
     if hit and now - hit[0] < seconds:
         return hit[1]
     value = make()
-    with _cache_lock:
-        _cache[key] = (now, value)
+    if keep is None or keep(value):
+        with _cache_lock:
+            _cache[key] = (now, value)
     return value
 
 
@@ -218,6 +260,11 @@ def _short_money(value):
     return text + unit
 
 
+def _crore(value):
+    """An amount in Cr with 1 decimal, as the answers write forecast amounts: 3,360,000,000 -> '336.0 Cr'."""
+    return f"{_number(value) / 10 ** 7:,.1f} Cr"
+
+
 def _plural(count, word):
     """'1 order', '10 orders'."""
     return f"{count:,} {word}{'' if count == 1 else 's'}"
@@ -248,6 +295,12 @@ def _rows(sql, params=(), max_rows=10):
 
 
 # ------------------------------------------------------------------ the numbers (KPI cards)
+def _open_orders():
+    """(orders, lines, value before GST, value with GST) of the open sales orders up to today - for the open orders
+    card and the headline."""
+    return _rows(OPEN_ORDERS_SQL)[0]
+
+
 def _calendar():
     """Today in the data's calendar: the sales month we are in, the last two complete ones and the FY."""
     rows = _rows(CALENDAR_SQL)
@@ -333,7 +386,7 @@ def _kpis():
     sales = _sales(cal)
     trends = _trends(cal)
     top = _top(cal)
-    orders = _rows(OPEN_ORDERS_SQL)[0]
+    orders = _open_orders()
     stock = _rows(STOCK_SQL)
     today, data_from = cal["today"], sales["data_from"]
 
@@ -395,7 +448,120 @@ def _kpis():
     return {"calendar": calendar, "kpis": kpis}
 
 
-# ------------------------------------------------------------------ the tables ("Our data")
+# ------------------------------------------------------------------ the headline (the welcome banner)
+HEADLINE_LABELS = {"fy_so_far": "Sales this FY so far", "last_month": "Sales last month",
+                   "open_orders": "Open sales orders", "next_forecast": "Forecast next month"}
+CANT_READ = "Can't be read right now"
+
+
+def _attempt(make, query_failed=CANT_READ):
+    """(value, '') or (None, a short safe reason) - one headline part failing never stops the others."""
+    try:
+        return make(), ""
+    except warehouse.WarehouseUnavailable as exc:
+        log.warning("Home: the headline could not read MySQL: %s", exc)
+        return None, "MySQL can't be read right now"
+    except warehouse.QueryError as exc:
+        log.warning("Home: a headline query failed: %s", exc)
+        return None, query_failed
+    except Missing as exc:
+        return None, str(exc)
+    except Exception:  # a bug or a surprise: logged, the other items still come
+        log.exception("Home: a headline part failed")
+        return None, CANT_READ
+
+
+def _headline_item(key, label="", value=None, text="-", change=None, change_note="", note=""):
+    """One headline item; without a change (nothing to compare with) there is no change_note either."""
+    return {"key": key, "label": label or HEADLINE_LABELS[key], "value": value, "text": text,
+            "change_pct": change["pct"] if change else None, "change_note": change_note if change else "",
+            "note": note}
+
+
+def _data_sales():
+    """The dates of the data, this FY, the last two complete sales months up to the data end, and net sales of this
+    FY up to the data end, of the same dates a year before and of those two months - three small queries."""
+    data_from, data_end, fy_label, fy_start = _rows(HEADLINE_DATES_SQL)[0]
+    if not data_end:
+        raise Missing("No invoices up to today")
+    if not fy_label or not fy_start:
+        raise Missing("Today is not in the calendar")
+    months = [tuple(row) for row in _rows(DATA_MONTHS_SQL, [data_end])]
+    periods = {"fy": (fy_start, data_end), "fy_before": (_a_year_before(fy_start), _a_year_before(data_end))}
+    if months:
+        periods["last"] = months[0][1:]
+    if len(months) > 1:
+        periods["before"] = months[1][1:]
+    params = [day for period in periods.values() for day in period]
+    sql = "SELECT " + ",\n       ".join([SALES_PART] * len(periods)) + SALES_FROM
+    values = _rows(sql, params + [min(params), max(params)])[0]
+    return {"data_from": data_from, "data_end": data_end, "fy_label": fy_label, "fy_start": fy_start,
+            "months": months, "sales": dict(zip(periods, values))}
+
+
+def _next_forecast():
+    """(sales month, first day, last day, forecast, low, high) of the next forecast month; None when there is none."""
+    rows = _rows(NEXT_FORECAST_SQL)
+    return rows[0] if rows else None
+
+
+def _headline_items(data, data_note, orders, orders_note, forecast, forecast_note):
+    """The 4 headline items from what could be read (None + a note for a part that could not)."""
+    def covered(start):
+        """True when the data reaches back to this day (else a change against it would mislead)."""
+        return bool(start and data["data_from"] and data["data_from"] <= start)
+
+    items = []
+    if data:   # this FY up to the data end, against the same dates a year before
+        sales = data["sales"]
+        same_start = _a_year_before(data["fy_start"])
+        change = _change(sales["fy"], sales["fy_before"], "") if covered(same_start) else None
+        items.append(_headline_item("fy_so_far", f"Sales {data['fy_label']} so far", _number(sales["fy"]),
+                                    _crore(sales["fy"]), change, "vs same dates last year",
+                                    f"up to {_day(data['data_end'])}"))
+    else:
+        items.append(_headline_item("fy_so_far", note=data_note))
+
+    months = data["months"] if data else []
+    if months:   # the last complete sales month up to the data end, against the month before
+        sales, (month, start, end) = data["sales"], months[0]
+        before = months[1] if len(months) > 1 else None
+        change = _change(sales["last"], sales["before"], "") if before and covered(before[1]) else None
+        items.append(_headline_item("last_month", f"Sales {month}", _number(sales["last"]), _crore(sales["last"]),
+                                    change, f"vs {before[0]}" if before else "", f"{_day(start)} to {_day(end)}"))
+    else:
+        items.append(_headline_item("last_month", note=data_note or "No complete sales month yet"))
+
+    if orders:   # counted as the open orders card counts them
+        items.append(_headline_item("open_orders", value=_number(orders[2]), text=_crore(orders[2]),
+                                    note=_plural(orders[0], "order")))
+    else:
+        items.append(_headline_item("open_orders", note=orders_note))
+
+    if forecast:
+        month, _first, _last, value, low, high = forecast
+        items.append(_headline_item("next_forecast", f"Forecast {month}", _number(value), f"about {_crore(value)}",
+                                    note=f"ML estimate, range {_number(low) / 10 ** 7:,.1f} - {_crore(high)}"))
+    else:
+        after = f" after {_day(data['data_end'])}" if data else ""
+        items.append(_headline_item("next_forecast", note=forecast_note or f"No ML forecast{after} yet"))
+    return items
+
+
+def _headline():
+    """{items: the 4 headline items, ok: every part could be read} - an incomplete one is not kept."""
+    data, data_note = _attempt(_data_sales)
+    orders, orders_note = _attempt(_open_orders)
+    forecast, forecast_note = _attempt(_next_forecast, "The ML forecast can't be read")
+    try:
+        items = _headline_items(data, data_note, orders, orders_note, forecast, forecast_note)
+    except Exception:  # a bug here never stops the Home page
+        log.exception("Home: the headline failed")
+        return {"items": [_headline_item(key, note=CANT_READ) for key in HEADLINE_LABELS], "ok": False}
+    return {"items": items, "ok": not (data_note or orders_note or forecast_note)}
+
+
+# ------------------------------------------------------------------ the tables ("Our data", System page)
 def _tables():
     """The main ss_gold tables that exist: records (services.table_counts, the Data page's count) and dates."""
     counts = {t["name"]: t["rows"] for t in services.table_counts()}
@@ -424,7 +590,7 @@ def _tables():
     return tables
 
 
-# ------------------------------------------------------------------ the connections
+# ------------------------------------------------------------------ the connections (System page)
 def _app_database():
     """The app's own database by name only: 'MySQL mi_app' (SQLite when there is no MySQL)."""
     db = settings.DATABASES["default"]
@@ -505,6 +671,11 @@ def _connections():
     return lines
 
 
+def _checked_connections():
+    """The connection lines and when they were checked (India time) - kept together for CHECK_SECONDS."""
+    return {"lines": _connections(), "checked_at": timezone.localtime().isoformat(timespec="seconds")}
+
+
 # ------------------------------------------------------------------ the user's usage
 def usage(user, now=None):
     """The user's own questions and tokens today (India time), and the app's AI tokens against the daily limit of
@@ -555,21 +726,32 @@ def _part(make, failed=PART_FAILED):
 
 
 def home(user):
-    """Everything the Home page shows (see the top of this file)."""
+    """Everything the Home page shows (see the top of this file). The tables, the connections and the model name
+    are on the System page (system()), for administrators only."""
     today = datetime.date.today()
     numbers, kpi_error = _part(lambda: _cached(("kpis", today), CACHE_SECONDS, _kpis))
-    tables, tables_error = _part(lambda: _cached(("tables", today), CACHE_SECONDS, _tables))
-    connections, connections_error = _part(lambda: _cached(("connections",), CHECK_SECONDS, _connections))
+    headline = _cached(("headline", today), CACHE_SECONDS, _headline, keep=lambda made: made["ok"])
     mine, usage_error = _part(lambda: usage(user))
     asked, recent_error = _part(lambda: recent(user))
     return {
         "first_name": user.first_name.strip() or user.get_username(),
         "today": _day(timezone.localdate()),
+        "headline": headline["items"],
         "calendar": numbers["calendar"] if numbers else None,
         "kpis": numbers["kpis"] if numbers else [], "kpi_error": kpi_error,
-        "tables": tables or [], "tables_error": tables_error,
-        "connections": connections or [], "connections_error": connections_error,
         "usage": mine, "usage_error": usage_error,
         "recent": asked or [], "recent_error": recent_error,
+    }
+
+
+def system():
+    """The System page (administrators only - the view checks it): the connections, the main tables and the main AI
+    model's name (How it works). Each part has its own error field, as on Home."""
+    tables, tables_error = _part(lambda: _cached(("tables", datetime.date.today()), CACHE_SECONDS, _tables))
+    checked, connections_error = _part(lambda: _cached(("connections",), CHECK_SECONDS, _checked_connections))
+    return {
+        "connections": checked["lines"] if checked else [], "connections_error": connections_error,
+        "tables": tables or [], "tables_error": tables_error,
         "model": agent.model_name(),
+        "checked_at": checked["checked_at"] if checked else timezone.localtime().isoformat(timespec="seconds"),
     }

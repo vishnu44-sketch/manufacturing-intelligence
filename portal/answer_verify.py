@@ -27,14 +27,25 @@ What it flags:
    while the answer neither calls it incomplete nor names that last date;
 7. (20-Nov) a forecast amount (a forecast column of an ml_sales_forecast query) written in full rupees and never in
    Cr ("INR 534,887,655.19") - the answer rule says forecast amounts are written rounded in Cr;
-8. (20-Nov) a list of two or more products with a code column (product_code ...) whose answer names products of the
-   rows but gives none of their codes;
+8. (20-Nov) a list of two or more products with a code column (product_code, suggested_code ...) whose answer names
+   products of the rows but gives none of their codes;
 9. (20-Nov) an amount called a total / "in all" that is one row's value of a money / quantity column whose values
    differ between the rows ("a total stock value of INR 466,320.00" = the first of 29 items) - the correction gives
    the real total, worked out by our code;
 10. (23-Nov) a range ("ranging from X to Y", "between X and Y", "lowest X ... highest Y") whose ends are values of one
    column of the rows but not its lowest and highest (worked out per series: 'monthly' and 'daily' rows in one column)
    - the correction gives the real lowest and highest with their rows.
+11. (23-Nov) rows of ml_sales_forecast (another level's or item's rows) given as the forecast of what the
+   question asks but has no forecast (agent.forecast_scope, 24-Nov: units per customer / place, a product for a
+   customer / place, sales persons, an item code without forecast rows - on 23-Nov "how many coolant pumps will be
+   sold in next 6 months" got the company total called "the forecast for coolant pump sales"), while the answer never
+   says no such forecast exists. Not for a question that also asks
+   actual sales. Check 1's month claims are then not checked ("no forecast of coolant pumps for Nov 2026" is right).
+12. (23-Nov) a future / forecast question (agent.future_asked) answered with ACTUAL sales (fact_invoice_lines, no ml_
+   table) whose answer never names the period of the figures ("the highest sales volumes among all products in the
+   dataset" for the last 6 sales months) - the correction gives the period worked out from the rows or the SQL.
+13. (25-Nov) a cross-sell suggestion of ml_cross_sell whose evidence is 'weak' (only 2 - 4 invoices together), named
+   in the answer (its code or description) while the answer never says the evidence is weak.
 What it never flags: other percentages, counts and amounts under 1,000, dates, years, FY labels, "no actual sales yet"
 (actual sales of a forecast month), claims with "beyond / after / only / other ..." ("no forecast beyond Oct 2027"),
 a month with no row ("no export sales in Sep 2026" - the missing-months note asks for that), a claim about a name
@@ -217,8 +228,9 @@ def _forecast_span(months):
     return names[0] if len(names) == 1 else f"{names[0]} to {names[-1]}"
 
 
-def no_data_problems(result, answer):
-    """The correction sentences of check 1 ([] when nothing is wrong) and the numbers they give the AI."""
+def no_data_problems(result, answer, months=True):
+    """The correction sentences of check 1 ([] when nothing is wrong) and the numbers they give the AI. months=False
+    (check 11's question - a forecast that does not exist): the month claims are not checked."""
     problems, facts = [], []
     real_rows = not agent.found_nothing(result.rows)
     if real_rows:
@@ -231,7 +243,7 @@ def no_data_problems(result, answer):
     levels = None
     asked = f"{result.text} {result.understood_as or ''}"
     about_products = bool(_PRODUCT_FILTER.search(result.sql or "") or _ABOUT_PRODUCTS.search(asked))
-    for clause, months in _month_claims(answer):
+    for clause, months in (_month_claims(answer) if months else []):
         month_rows = {month: _rows_of_month(result.rows, month) for month in months} if real_rows else {}
         if real_rows and all(month_rows[m] for m in months):
             if any(_qualified(clause, result.rows, month_rows[m]) for m in months):
@@ -338,8 +350,9 @@ def unknown_amounts(result, answer, sent_text=""):
 
 # ------------------------------------------------------------------ check 3: a percent column taken x 100 again
 # 19-Nov: "Which products are bought together? Can we sell them as a bundle?" got "Coolant Unit (FG00580) with Procon
-# Pump (FG01116), appearing in 146 orders (support 48.16 %)" - ml_product_pairs.support_pct 0.4816 is ALREADY a
-# percent (146 of 30,317 orders x 100 = 0.48 %); the AI multiplied it by 100 again. A *_pct column holds a percent
+# Pump (FG01116), appearing in 146 orders (support 48.16 %)" - the product pairs' support_pct 0.4816 is ALREADY a
+# percent (146 of 30,317 orders x 100 = 0.48 %); the AI multiplied it by 100 again (25-Nov: the same for ml_cross_sell's
+# support_pct 0.1031 = 0.10 % and confidence_pct 4.25 = 4.25 %). A *_pct column holds a percent
 # (the x 100 is done by the SQL or by the ML run: growth_pct, mape_pct, confidence_pct ...), so a percent in the answer
 # that is 100 x such a value is flagged - unless that percent is itself a value of the rows or of the request
 # (confidence 60.98 % for confidence_pct 60.98, a real 48.16 in another column).
@@ -610,9 +623,9 @@ def forecast_rupee_problems(result, answer):
 # 20-Nov (local model): "What were our top 5 products by sales value?" got "the top product was GCI TX-675-3A 0.4kW
 # (415V 50Hz) with INR 106,617,050.00 ..." - the rows have product_code FG01484, but no code was given (descriptions
 # repeat across products; the code is how the business finds an item). When the rows list two or more products with
-# a code column (product_code, product_a_code, item_code ...) and its description / name column, and the answer names
-# products of the rows but gives none of their codes, it is flagged.
-_CODE_COLUMN = re.compile(r"^(\w*(?:product|item|sku|material|part)\w*?)_code$", re.I)
+# a code column (product_code, item_code ...) and its description / name column, and the answer names products of the
+# rows but gives none of their codes, it is flagged. 25-Nov: ml_cross_sell's suggested_code with suggested_description too.
+_CODE_COLUMN = re.compile(r"^(\w*(?:product|item|sku|material|part|suggested)\w*?)_code$", re.I)
 _CODE_VALUE = re.compile(r"^(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9._/-]{2,19}$")
 _NAME_ENDINGS = ("_description", "_name", "_desc")
 MIN_NAME_CHARS = 4
@@ -624,7 +637,8 @@ def _name_core(text):
 
 
 def _code_columns(columns):
-    """[(code column index, name column index)] - product_a_code with product_a_description ..."""
+    """[(code column index, name column index)] - product_code with product_description, suggested_code with
+    suggested_description ..."""
     names = {str(name).lower(): i for i, name in enumerate(columns or [])}
     pairs = []
     for i, name in enumerate(columns or []):
@@ -948,6 +962,269 @@ def _wrong_range(rows, columns, numbers, groups, sentence, rest, x, y):
     return wrong
 
 
+# ------------------------------------------------------------------ check 11: a forecast that does not exist
+# "no forecast of coolant pumps", "is not forecast", "forecasts exist only for ...", "we do not have a unit forecast"
+_NO_SUCH_FORECAST = re.compile(r"\bno\s+(?:[\w/-]+\s+){0,6}?(?:forecasts?|predictions?|projections?)\b|"
+                               r"\bnot\s+(?:been\s+)?(?:forecast(?:ed)?|predicted)\b|"
+                               r"\b(?:is|are|does|do|has|have|did)\s*(?:not|n't)\s+(?:[\w/-]+\s+){0,5}?"
+                               r"(?:forecasts?|forecasted|predictions?)\b|\bwithout\s+(?:a\s+|any\s+)?forecast|"
+                               r"\bforecasts?\s+(?:[\w/-]+\s+){0,4}?only\b|\bonly\s+(?:[\w/-]+\s+){0,4}?forecasts?\b",
+                               re.I)
+_ROW_PRODUCT = re.compile(r"(?:^|_)(?:product_code|product_description|product_name)$", re.I)
+_ROW_CUSTOMER = re.compile(r"(?:^|_)customer_name$", re.I)
+
+
+def _forecast_scope(result):
+    """agent.forecast_scope of the question when its SQL reads ml_sales_forecast, has rows and the question does not
+    also ask actual sales ({} otherwise - no read for other answers)."""
+    if not _FORECAST_TABLE.search(result.sql or "") or agent.found_nothing(result.rows):
+        return {}, {}
+    asked = f"{result.text} {result.understood_as or ''}"
+    if agent.actuals_asked(asked) or not agent.may_ask_beyond_forecast(asked):
+        return {}, {}
+    levels = agent.kept_forecast_levels()
+    return agent.forecast_scope(asked, levels), levels
+
+
+def _forecast_rows_are(result):
+    """What the forecast rows are: 'the forecast of FG02005 Coolant Unit VT-253-2C (INR)', of customers (24-Nov: the
+    CUSTOMER rows) or of the total sales."""
+    columns = [i for i, name in enumerate(result.columns or []) if _ROW_PRODUCT.search(str(name))]
+    columns = columns or [i for i, name in enumerate(result.columns or []) if _ROW_CUSTOMER.search(str(name))]
+    names = []
+    for row in result.rows or []:
+        name = " ".join(str(row[i]) for i in columns if i < len(row) and row[i] not in (None, ""))
+        if name and name not in names:
+            names.append(name)
+    if names:
+        return f"the forecast of {', '.join(names[:MOST_ROWS_SHOWN])} (INR)"
+    return "the forecast of total sales (all products together, INR)"
+
+
+def forecast_scope_problems(result, answer, scope, levels):
+    """The correction sentence of check 11 ([] when nothing is wrong)."""
+    if not scope or _NO_SUCH_FORECAST.search(answer or ""):
+        return []
+    asked = agent.scope_text(scope)
+    return [f"Your answer gives these rows as {asked}, but they are {_forecast_rows_are(result)}, not of {asked}. "
+            f"Say plainly that no forecast of {asked} exists (forecasts: {agent.forecasts_text(levels)}) - never "
+            f"call these numbers the forecast of {asked}."]
+
+
+# ------------------------------------------------------------------ check 12: actual figures of a future question
+# 23-Nov (local model): "what is our next 6 month top 2 products can be sold" - no unit forecast exists, so the app gave
+# the ACTUAL units of the last 6 complete sales months (May-Oct 2026), but the answer said "the top two products by
+# actual units sold are ... 925 units and ... 706 units ... the highest sales volumes among all products in the
+# dataset" - no period, so it reads like all time. For a future / forecast question (agent.future_asked, not one that
+# also asks actual sales) answered from fact_invoice_lines (no ml_ table), the answer must name the period of the
+# figures: a month of it, its first / last date, or "the last N months" with its N. The period is worked out from the
+# rows (month cells, period_start / period_end ...), else the SQL (sales_month / month_year values, FY / sales year,
+# date literals, "INTERVAL N MONTH" back from the data end / today); not found: the correction asks for it in general.
+_PERIOD_MONTHS = re.compile(r"\b(sales_month|month_year)\s*(?:=\s*'[^']*'|in\s*\([^)]*\))", re.I)
+_DATE_LITERAL = re.compile(r"(>=|<=|>|<|=|\bbetween)\s*'(\d{4}-\d{2}-\d{2})'(?:\s+and\s+'(\d{4}-\d{2}-\d{2})')?", re.I)
+_INTERVAL = re.compile(r"\binterval\s+'?(\d{1,2})'?\s+month", re.I)
+_TODAY_SQL = re.compile(r"\b(?:curdate|current_date|now|sysdate|current_timestamp)\b", re.I)
+_PERIOD_DATE_COLUMN = re.compile(r"(?:^|_)(?:period|start|end|from|to)(?:_|$)", re.I)
+_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "eleven": 11, "twelve": 12}
+_LAST_N_MONTHS = re.compile(r"\b(?:last|past|previous|prior|recent|latest|preceding)\s+(\d{1,2}|"
+                            + "|".join(_COUNT_WORDS) + r")\s+(?:complete\s+|full\s+)?(?:sales\s+)?months?\b|"
+                            r"\b(?:last|past|previous|prior|recent|latest|preceding)\s+half[\s-]+year\b", re.I)
+_FY_SAID = re.compile(r"\bFY\s*'?\d{2}|\b(?:financial|fiscal|sales)\s+year\s+20\d\d", re.I)
+
+
+def _day_of(value):
+    return value.date() if isinstance(value, datetime.datetime) else value
+
+
+def _months_back(day, months):
+    """The same day `months` months earlier (the last day of a shorter month)."""
+    index = day.year * 12 + day.month - 1 - months
+    year, month = index // 12, index % 12 + 1
+    after = datetime.date(year + month // 12, month % 12 + 1, 1)
+    return datetime.date(year, month, min(day.day, (after - datetime.timedelta(days=1)).day))
+
+
+def _data_end():
+    try:
+        dates = agent.invoice_data_dates()
+    except Exception:  # noqa: BLE001 - this check is extra: without the data end it uses what it has
+        log.warning("Answer check: the invoice data dates were not read", exc_info=True)
+        return None
+    return dates[1] if dates else None
+
+
+def _month_span(months):
+    """(label, first day, last day, number of months) of {month label: (first day, last day)}."""
+    ordered = sorted(months.items(), key=lambda item: item[1][0])
+    first, last = ordered[0], ordered[-1]
+    names = first[0] if len(ordered) == 1 else f"{first[0]} to {last[0]}"
+    return (f"{names} ({first[1][0]:%d-%b-%Y} to {last[1][1]:%d-%b-%Y})", first[1][0], last[1][1], len(ordered))
+
+
+def _sql_months(sql):
+    """{month label: (first day, last day)} of the sales_month / month_year values of the SQL's filters."""
+    months = {}
+    for found in _PERIOD_MONTHS.finditer(sql or ""):
+        calendar = found.group(1).lower() == "month_year"
+        for word, year in MONTH_YEAR.findall(found.group(0)):
+            months[month_label(word, year)] = _month_dates(word, year, calendar)
+    return months
+
+
+def _sql_dates(sql):
+    """(first day, last day or None) of the date literals of the SQL's filters; None when it has none."""
+    starts, ends = [], []
+    for operator, first, second in _DATE_LITERAL.findall(sql or ""):
+        try:
+            day = datetime.date.fromisoformat(first)
+            other = datetime.date.fromisoformat(second) if second else None
+        except ValueError:
+            continue
+        operator = operator.lower()
+        if operator == "between" and other:
+            starts.append(day)
+            ends.append(other)
+        elif operator in (">=", ">"):
+            starts.append(day + datetime.timedelta(days=operator == ">"))
+        elif operator in ("<=", "<"):
+            ends.append(day - datetime.timedelta(days=operator == "<"))
+        else:
+            starts.append(day)
+            ends.append(day)
+    if not starts:
+        return None
+    return min(starts), (max(ends) if ends else None)
+
+
+def actuals_period(result):
+    """(label, first day, last day, number of months or None) of the period the rows of actual sales cover - from the
+    rows' month cells, the SQL's months, FY / sales-year filters or dates, "INTERVAL N MONTH" back from the data end
+    (MAX(invoice_date)) or today, or the rows' period dates; None when it cannot be found."""
+    sql = result.sql or ""
+    months = _row_months(result) or _sql_months(sql)
+    if months:
+        return _month_span(months)
+    years = [r for r in agent.period_ranges(sql)  # FY / sales year / quarter filters (months and dates: below)
+             if not r[1].lower().startswith(("sales month", "calendar month", "the dates"))]
+    if years:
+        start, end = min(r[2] for r in years), max(r[3] for r in years)
+        return f"{' and '.join(r[1] for r in years)} ({start:%d-%b-%Y} to {end:%d-%b-%Y})", start, end, None
+    dates = _sql_dates(sql)
+    if dates:
+        end = dates[1] or _data_end()
+        if end:
+            return f"{dates[0]:%d-%b-%Y} to {end:%d-%b-%Y}", dates[0], end, None
+    interval = _INTERVAL.search(sql)
+    if interval:
+        count, last = int(interval.group(1)), _data_end()
+        anchor = min(agent.today(), last) if _TODAY_SQL.search(sql) and last else (last or agent.today())
+        if anchor:
+            start = _months_back(anchor, count)
+            return (f"the last {count} months up to {anchor:%d-%b-%Y} ({start:%d-%b-%Y} to {anchor:%d-%b-%Y})", start,
+                    anchor, count)
+    days = sorted({_day_of(row[i]) for i, name in enumerate(result.columns or []) if _PERIOD_DATE_COLUMN.search(str(name))
+                   for row in result.rows or [] if i < len(row) and isinstance(row[i], datetime.date)})
+    if days:
+        return f"{days[0]:%d-%b-%Y} to {days[-1]:%d-%b-%Y}", days[0], days[-1], None
+    return None
+
+
+def _month_in(word, year, start, end):
+    """True when at least half of this month (as a calendar or a sales month) is in start .. end."""
+    for calendar in (True, False):
+        first, last = _month_dates(word, year, calendar)
+        inside = (min(last, end) - max(first, start)).days + 1
+        if inside * 2 >= (last - first).days + 1:
+            return True
+    return False
+
+
+def _names_period(answer, period):
+    """True when the answer names the period: a month of it, its first or last date, "the last N months" with its N
+    (any month, date, "last N months" or FY when the period is not known)."""
+    text = answer or ""
+    counts = {int(n) if n.isdigit() else _COUNT_WORDS.get(n.lower(), 6) for n in
+              (m.group(1) or "six" for m in _LAST_N_MONTHS.finditer(text))}
+    if period is None:
+        return bool(months_in(text) or _DATE.search(text) or counts or _FY_SAID.search(text))
+    _label, start, end, count = period
+    if any(_month_in(word, year, start, end) for word, year in MONTH_YEAR.findall(_DATE.sub(" ", text))):
+        return True
+    if _says_date(text, start) or _says_date(text, end):
+        return True
+    return bool(counts and (count is None or count in counts))
+
+
+def actuals_period_problems(result, answer):
+    """The correction sentence of check 12 ([] when nothing is wrong)."""
+    sql = result.sql or ""
+    if not _INVOICE_TABLE.search(sql) or _ML_TABLE.search(sql) or agent.found_nothing(result.rows):
+        return []
+    if not agent.future_asked(result.text) or agent.actuals_asked(result.text):
+        return []
+    period = actuals_period(result)
+    if _names_period(answer, period):
+        return []
+    start = ("Your answer gives actual sales (from the invoices) for a question about the future, but never says which "
+             "period these actual figures cover")
+    end = ' - never "in the dataset" / "overall" / "all products" without the period.'
+    if period is None:
+        return [f"{start}. Name the period your figures cover (the months or dates of the query){end}"]
+    return [f"{start}: {period[0]}. Say it, e.g. \"In {period[0]} (actual sales), ...\"{end}"]
+
+
+# ------------------------------------------------------------------ check 13: a weak cross-sell suggestion told as sure
+# 25-Nov: ml_cross_sell (ml/cross_sell.py) keeps suggestions seen on only 2 - 4 invoices together as evidence 'weak' -
+# the answer rule says to tell it. When the answer names a row whose evidence is 'weak' (its code or description, of
+# the columns that differ between the rows) and never says weak / few invoices, it is flagged.
+_CROSS_SELL_TABLE = re.compile(r"\bml_cross_sell\b", re.I)
+_WEAK_SAID = re.compile(r"\bweak\w*|\blimited\b|\bfew\s+(?:\w+\s+)?invoices\b|\bonly\s+(?:on\s+|in\s+)?(?:[2-4]|two|three|"
+                        r"four)\s+(?:\w+\s+)?invoices\b|\bless\s+(?:sure|certain|reliable)\b|\btentative\b", re.I)
+_CROSS_SELL_NAMES = ("suggested_code", "suggested_description", "product_code", "product_description")
+
+
+def weak_evidence_problems(result, answer):
+    """The correction sentence of check 13 ([] when nothing is wrong)."""
+    rows = result.rows or []
+    if not _CROSS_SELL_TABLE.search(result.sql or "") or agent.found_nothing(rows):
+        return []
+    columns = [str(name).lower() for name in result.columns or []]
+    if "evidence" not in columns or _WEAK_SAID.search(answer or ""):
+        return []
+    at = columns.index("evidence")
+    together = columns.index("pair_invoices") if "pair_invoices" in columns else None
+    # a column that is the same on every row (the product asked about) names no row of its own
+    names = [columns.index(c) for c in _CROSS_SELL_NAMES if c in columns
+             and len({str(row[columns.index(c)]) for row in rows}) > 1]
+    text = re.sub(r"\s+", " ", (answer or "").lower())
+    named = []
+    for row in rows:
+        if str(row[at] or "").strip().lower() != "weak":
+            continue
+        for i in names:
+            value = row[i]
+            if not isinstance(value, str):
+                continue
+            if columns[i].endswith("_code"):
+                found = _CODE_VALUE.match(value.strip()) and re.search(
+                    rf"(?<![\w-]){re.escape(value.strip().lower())}(?![\w-])", text)
+            else:
+                core = _name_core(value)
+                found = len(core) >= MIN_NAME_CHARS and core in text
+            if found:
+                invoices = row[together] if together is not None else None
+                named.append(f"{value.split('(')[0].strip()}"
+                             + (f" ({_shown(invoices)} invoices together)" if invoices is not None else ""))
+                break
+    if not named:
+        return []
+    shown = ", ".join(dict.fromkeys(named[:MOST_ROWS_SHOWN]))
+    return [f"Your answer gives cross-sell suggestions whose evidence is 'weak' (seen on only 2 - 4 invoices together) "
+            f"without saying so: {shown}. Say for each that the evidence is weak (e.g. \"weak: only 3 invoices "
+            "together\")."]
+
+
 # ------------------------------------------------------------------ the check and the correction
 def problems(result, answer, sent_text="", extra_facts="", correction=""):
     """(the correction message for the AI, the numbers it adds) - ('', '') when the answer is fine.
@@ -962,7 +1239,10 @@ def problems(result, answer, sent_text="", extra_facts="", correction=""):
 
 
 def _problems(result, answer, sent_text, extra_facts, correction=""):
-    found, facts = no_data_problems(result, answer)
+    scope, levels = _forecast_scope(result)
+    found = forecast_scope_problems(result, answer, scope, levels)
+    more, facts = no_data_problems(result, answer, months=not scope)
+    found += more
     found += percent_problems(result, answer, f"{sent_text} {extra_facts}")
     found += report_date_problems(result, answer)
     found += row_limit_problems(result, answer)
@@ -971,7 +1251,9 @@ def _problems(result, answer, sent_text, extra_facts, correction=""):
     found += product_code_problems(result, answer)
     found += one_row_total_problems(result, answer)
     found += range_problems(result, answer)
-    missing = unknown_amounts(result, answer, f"{sent_text} {facts} {extra_facts} {correction}")
+    found += actuals_period_problems(result, answer)
+    found += weak_evidence_problems(result, answer)
+    missing =unknown_amounts(result, answer, f"{sent_text} {facts} {extra_facts} {correction}")
     if missing:
         one = len(missing) == 1
         found.append(f"{'This amount' if one else 'These amounts'} in your answer {'is' if one else 'are'} not in the "

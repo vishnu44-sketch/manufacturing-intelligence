@@ -1,6 +1,8 @@
-// ML Dashboard (/ml-dashboard, every user): the 6 machine-learning results from /api/insights - the sales forecast (a
+// ML Dashboard (/ml-dashboard, every user): the 5 machine-learning results from /api/insights - the sales forecast (a
 // chart of 12 actual months, then 3 forecast months over a low-high band), customers at risk, customer groups,
-// unusual invoices, products bought together and stock running out; the calm note before the models have run, the
+// (25-Nov, replaces "Bought together") the cross-sell suggestions with their product-code lookup and (25-Nov, replaces
+// "Stock running out") the raw-material reorder plan; the calm note
+// before the models have run, the
 // red box when the call fails, the menu item, the tab title and the top bar's "New chat". 18-Nov: the cards moved here
 // from ML Insights; a card's "Ask about this" opens ML Insights and asks its question there in a new ML chat
 // (/insights?new=1&ask=<question>). ECharts and fetch are fakes.
@@ -14,7 +16,9 @@ import { charts } from '../test/fakeEcharts'
 import { fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import type { InsightsData } from '../types'
-import MlDashboard, { ASK, crore, dayText, inr, runText, soonest } from './MlDashboard'
+import MlDashboard, {
+  ASK, crore, crossSellBacktestText, dayText, daySpan, inr, monthSpan, mostUrgent, reorderModelText, runText,
+} from './MlDashboard'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -41,9 +45,13 @@ const FULL: InsightsData = {
       { month: 'Jan 2027', period_start: '2026-12-21', period_end: '2027-01-20', forecast: 61_000_000, low: 51_200_000, high: 70_800_000 },
     ],
     products: [
-      { product_code: 'HM-346', product_description: 'Hydraulic motor HM-346-1B', month: 'Nov 2026', forecast: 9_000_000, low: 7_000_000, high: 11_000_000 },
-      { product_code: 'HM-346', product_description: 'Hydraulic motor HM-346-1B', month: 'Dec 2026', forecast: 9_500_000, low: 7_500_000, high: 11_500_000 },
-      { product_code: 'GP-120', product_description: 'Gear pump GP-120', month: 'Nov 2026', forecast: 2_462_000, low: 2_000_000, high: 2_900_000 },
+      { product_code: 'HM-346', product_description: 'Hydraulic motor HM-346-1B', month: 'Nov 2026', units: 420, low_units: 380, high_units: 470, forecast: 9_000_000 },
+      { product_code: 'HM-346', product_description: 'Hydraulic motor HM-346-1B', month: 'Dec 2026', units: 410, low_units: 360, high_units: 455, forecast: 9_500_000 },
+      { product_code: 'GP-120', product_description: 'Gear pump GP-120', month: 'Nov 2026', units: 1250, low_units: 1100, high_units: 1400, forecast: 2_462_000 },
+    ],
+    customers: [
+      { customer_code: 'C0001', customer_name: 'Aurora Hydraulics Private Limited', month: 'Nov 2026', forecast: 12_000_000, low: 9_000_000, high: 15_000_000 },
+      { customer_code: 'C0002', customer_name: 'Northern Tech Works', month: 'Nov 2026', forecast: 3_000_000, low: 2_000_000, high: 4_000_000 },
     ],
   },
   risk: {
@@ -60,32 +68,75 @@ const FULL: InsightsData = {
     { segment_name: 'Regular', customers: 160, sales_inr: 150_000_000, avg_recency_days: 34, avg_invoices: 9.4 },
     { segment_name: 'Sleeping', customers: 92, sales_inr: 8_000_000, avg_recency_days: 210, avg_invoices: 2.1 },
   ],
-  alerts: {
-    counts: { 'Unusual price': 7, 'Unusual quantity': 4, 'Large credit note': 2 },
-    items: [
-      { alert_type: 'Unusual price', invoice_number: 'INV/26/0412', invoice_date: '2026-10-05', customer_name: 'Northern Tech Works',
-        product_code: 'GP-120', value_inr: 420_000, typical_inr: 110_000, reason: 'Price 3.8x the usual for this product' },
-      { alert_type: 'Large credit note', invoice_number: 'CN/26/0033', invoice_date: '2026-09-18', customer_name: 'Aurora Hydraulics Private Limited',
-        product_code: '', value_inr: -1_850_000, typical_inr: null, reason: 'The largest credit note this year' },
+  cross_sell: {
+    products: 2514, suggestions: 8363, strong: 1896, strong_products: 900, stock_report_date: '2026-10-31', data_to: '2026-10-31',
+    rules: [
+      { product_code: 'FG00006', product_description: 'Hydraulic motor HM-346-1B', suggested_code: 'FG00020',
+        suggested_description: 'Seal kit SK-12', pair_invoices: 1264, product_invoices: 2777, confidence_pct: 45.52,
+        lift: 9.714, rule_score: 2.5, evidence: 'strong' },
     ],
+    backtest: {
+      train_period: '02-Apr-2024 - 30-Apr-2026', test_period: '01-May-2026 - 31-Oct-2026', products_with_rules: 2300,
+      methods: [
+        { method: 'Cross-sell rules (top 5)', used: 'Y', cases: 16367, hit_rate_pct: 19.38, precision_pct: 5.86, recall_pct: 9.04 },
+        { method: 'Best sellers (top 5)', used: 'N', cases: 16367, hit_rate_pct: 16.23, precision_pct: 3.47, recall_pct: 5.47 },
+      ],
+    },
   },
-  pairs: [
-    { product_a_code: 'HM-346', product_a_description: 'Hydraulic motor HM-346-1B', product_b_code: 'SK-12', product_b_description: 'Seal kit SK-12',
-      orders_together: 64, confidence_pct: 71, lift: 4.26 },
-  ],
-  stockout: {
-    counts: { 'Out of stock': 3, 'Under 30 days': 9, 'Under 90 days': 21, OK: 300, 'No recent sales': 55 },
+  reorder: {
+    report_date: '2026-10-31',
+    materials: 465,
+    counts: { Critical: 0, High: 65, Medium: 33, Low: 140, Adequate: 227 },
+    priorities: [
+      { priority: 'Critical', materials: 0, reorder_materials: 0, reorder_qty: 0, reorder_value: 0 },
+      { priority: 'High', materials: 65, reorder_materials: 65, reorder_qty: 15_943, reorder_value: 56_938_290 },
+      { priority: 'Medium', materials: 33, reorder_materials: 33, reorder_qty: 5_606, reorder_value: 16_094_460 },
+      { priority: 'Low', materials: 140, reorder_materials: 0, reorder_qty: 0, reorder_value: 0 },
+      { priority: 'Adequate', materials: 227, reorder_materials: 0, reorder_qty: 0, reorder_value: 0 },
+    ],
+    total: { materials: 98, reorder_qty: 21_549, reorder_value: 73_032_750 },
     items: [
-      { product_code: 'GP-120', product_description: 'Gear pump GP-120', stock_qty: 140, avg_daily_sales_qty: 6.25, days_left: 22,
-        runout_date: '2026-11-22', status: 'Under 30 days' },
-      { product_code: 'VL-9', product_description: 'Valve VL-9', stock_qty: 0, avg_daily_sales_qty: 3, days_left: 0,
-        runout_date: '2026-10-31', status: 'Out of stock' },
+      { material_code: 'RM0100', material_description: 'Shaft FC200 100', material_type: 'Shaft FC200', risk_priority: 'Medium',
+        current_stock: 300, incoming_qty: 50, stock_position: 350, lead_time_days: 15, stock_cover_days: 40.2,
+        runout_date: '2026-12-10', order_by_date: '2026-11-25', reorder_qty: 120, reorder_value: 54_000 },
+      { material_code: 'RM0026', material_description: 'Cast iron housing blank 26', material_type: 'Cast iron housing blank',
+        risk_priority: 'High', current_stock: 70, incoming_qty: 0, stock_position: 70, lead_time_days: 15, stock_cover_days: 11.3,
+        runout_date: '2026-11-11', order_by_date: '2026-10-27', reorder_qty: 232, reorder_value: 580_000 },
+      { material_code: 'RM0033', material_description: 'Cast iron housing blank 33', material_type: 'Cast iron housing blank',
+        risk_priority: 'High', current_stock: 58, incoming_qty: 0, stock_position: 58, lead_time_days: 22, stock_cover_days: 11.1,
+        runout_date: '2026-11-11', order_by_date: '2026-10-20', reorder_qty: 236, reorder_value: 2_076_800 },
+    ],
+    model: {
+      name: 'Gradient Boosting', wape_pct: 10.49, test_months: 'Aug 2026 - Oct 2026', models: 4,
+      compared: [{ model: 'Gradient Boosting', wape_pct: 10.49 }, { model: 'Random Forest', wape_pct: 10.8 },
+        { model: 'Extra Trees', wape_pct: 10.87 }, { model: 'Average of the last 6 months', wape_pct: 11.57 }],
+    },
+    months: [
+      { month: 'Nov 2026', month_start: '2026-11-01', forecast_qty: 76_622.111 },
+      { month: 'Dec 2026', month_start: '2026-12-01', forecast_qty: 75_190.288 },
+      { month: 'Jan 2027', month_start: '2027-01-01', forecast_qty: 72_245.65 },
     ],
   },
 }
 
+const REORDER = 'Raw-material reorder plan'
+const CROSS_SELL = 'Cross-sell suggestions'
+const LOOKUP = {
+  product_code: 'FG00006',
+  product: { product_code: 'FG00006', product_description: 'Gear pump GP-6', product_category: 'Gear pumps' },
+  suggestions: [
+    { suggestion_rank: 1, suggested_code: 'FG00020', suggested_description: 'Seal kit SK-20', suggested_category: 'Spares',
+      pair_invoices: 33, product_invoices: 777, support_pct: 0.0104, confidence_pct: 4.25, lift: 9.71, evidence: 'strong',
+      suggested_stock: 1250, suggested_incoming: 0, stock_report_date: '2026-10-31' },
+    { suggestion_rank: 2, suggested_code: 'FG02434', suggested_description: null, suggested_category: 'Spares',
+      pair_invoices: 4, product_invoices: 777, support_pct: 0.001, confidence_pct: 0.51, lift: 3.1, evidence: 'weak',
+      suggested_stock: 0, suggested_incoming: 40, stock_report_date: '2026-10-31' },
+  ],
+  error: null,
+}
+
 const card = (name: string) => within(screen.getByRole('region', { name }))
-/** The page's results (the 6 cards). */
+/** The page's results (the 5 cards). */
 const results = () => within(screen.getByRole('region', { name: 'ML results' }))
 const where = () => window.location.pathname + window.location.search
 
@@ -106,19 +157,38 @@ describe('ML Dashboard: the formats', () => {
     expect(crore(63_648_019)).toBe('6.36')
   })
 
-  it('lists the stock that runs out first at the top', () => {
-    expect(soonest(FULL.stockout!.items).map((s) => s.product_code)).toEqual(['VL-9', 'GP-120'])
+  it('lists the most urgent raw materials first: by priority, then the fewest days left', () => {
+    expect(mostUrgent(FULL.reorder!.items).map((r) => r.material_code)).toEqual(['RM0033', 'RM0026', 'RM0100'])
+  })
+
+  it('writes the reorder model line', () => {
+    expect(monthSpan('Aug 2026 - Oct 2026')).toBe('Aug–Oct 2026')
+    expect(monthSpan('Nov 2026 - Jan 2027')).toBe('Nov 2026–Jan 2027')
+    expect(monthSpan('last 3 months')).toBe('last 3 months')
+    expect(reorderModelText(FULL.reorder!.model)).toBe('Gradient Boosting, WAPE 10.49 % on Aug–Oct 2026, best of 4')
+    expect(reorderModelText({ name: 'Random Forest', wape_pct: 10.8, test_months: '', models: 1 })).toBe('Random Forest, WAPE 10.80 %')
+    expect(reorderModelText(null)).toBe('')
+  })
+
+  it('writes the cross-sell backtest line', () => {
+    expect(daySpan('01-May-2026 - 31-Oct-2026')).toBe('May–Oct 2026')
+    expect(daySpan('01-Nov-2025 - 30-Apr-2026')).toBe('Nov 2025–Apr 2026')
+    expect(daySpan('last 6 months')).toBe('last 6 months')
+    expect(crossSellBacktestText(FULL.cross_sell!.backtest)).toBe('Hit Rate@5 19.38 % vs 16.23 % for best sellers, May–Oct 2026')
+    const rulesOnly = { ...FULL.cross_sell!.backtest!, methods: [FULL.cross_sell!.backtest!.methods[0]] }
+    expect(crossSellBacktestText(rulesOnly)).toBe('Hit Rate@5 19.38 %, May–Oct 2026')
+    expect(crossSellBacktestText(null)).toBe('')
   })
 })
 
 describe('MlDashboard', () => {
-  it('shows all 6 cards with their numbers and counts', async () => {
+  it('shows all 5 cards with their numbers and counts', async () => {
     const fetch = await openPage()
     expect(await screen.findByText(/Estimates by machine-learning models on the data up to 31-Oct-2026 · last run 17-Nov-2026, 4:00 PM/))
       .toBeInTheDocument()
     expect(fetch).toHaveBeenCalledWith('/api/insights', expect.objectContaining({ method: 'GET' }))
     expect(results().getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual([
-      'Sales forecast', 'Customers at risk', 'Customer groups', 'Bought together', 'Unusual invoices', 'Stock running out',
+      'Sales forecast', 'Customers at risk', 'Customer groups', CROSS_SELL, REORDER,
     ])
 
     // 1. the forecast: the 3 months in Cr with their range and dates, the accuracy, the products on a click
@@ -128,16 +198,22 @@ describe('MlDashboard', () => {
     expect(nov).toHaveTextContent('21-Oct-2026 to 20-Nov-2026')
     expect(nov).toHaveTextContent('INR 6.36 Cr')
     expect(nov).toHaveTextContent('Likely 5.50 – 7.20 Cr')
-    expect(forecast.getByText('Model accuracy: about 8.4% error (MAPE) on the last 6 months')).toBeInTheDocument()
+    expect(forecast.getByText('Model accuracy: about 8.4% error (MAPE) on the last 6 months, company total')).toBeInTheDocument()
     expect(forecast.queryByRole('table')).not.toBeInTheDocument()
     fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 product forecasts' }))
     const products = forecast.getByRole('table', { name: 'Top product forecasts' })
     const rows = within(products).getAllByRole('row')
-    expect(rows[0]).toHaveTextContent('ProductNov 2026Dec 2026')
-    expect(rows[1]).toHaveTextContent('Hydraulic motor HM-346-1B')            // the biggest total first
-    expect(rows[1]).toHaveTextContent('INR 90 L')
-    expect(rows[2]).toHaveTextContent('INR 24.6 L')
-    expect(rows[2]).toHaveTextContent('-')                                     // no Dec forecast for this one
+    expect(rows[0]).toHaveTextContent('ProductNov 2026Dec 2026Jan 2027All 3 months')
+    expect(rows[1]).toHaveTextContent('Gear pump GP-120')                      // the most units first (24-Nov)
+    expect(rows[1]).toHaveTextContent('1,250 units')
+    expect(rows[1]).toHaveTextContent('1,100 – 1,400 · INR 24.6 L')
+    expect(rows[2]).toHaveTextContent('Hydraulic motor HM-346-1B')
+    expect(rows[2]).toHaveTextContent('830 units')                             // its 2 months together
+    fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 customer forecasts' }))
+    const customers = within(forecast.getByRole('table', { name: 'Top customer forecasts' })).getAllByRole('row')
+    expect(customers[0]).toHaveTextContent('Customer')
+    expect(customers[1]).toHaveTextContent('Aurora Hydraulics Private Limited')
+    expect(customers[1]).toHaveTextContent('INR 1.2 Cr')
 
     // 2. customers at risk
     const risk = card('Customers at risk')
@@ -157,30 +233,48 @@ describe('MlDashboard', () => {
     expect(groups.getByText('Loyal big buyers').closest('li'))
       .toHaveTextContent('48 customers (16%) · last bought about 12 days ago · 41.2 invoices each on average')
 
-    // 4. unusual invoices
-    const alerts = card('Unusual invoices')
-    expect(within(alerts.getByRole('list', { name: 'Unusual invoices by type' })).getAllByRole('listitem').map((li) => li.textContent))
-      .toEqual(['Unusual price7', 'Unusual quantity4', 'Large credit note2'])
-    const price = alerts.getByRole('row', { name: /INV\/26\/0412/ })
-    expect(price).toHaveTextContent('Unusual price')
-    expect(price).toHaveTextContent('05-Oct-2026')
-    expect(price).toHaveTextContent('INR 4.2 L')
-    expect(price).toHaveTextContent('typical INR 1.1 L')
-    expect(alerts.getByRole('row', { name: /CN\/26\/0033/ })).toHaveTextContent('INR -18.5 L')
+    // 4. cross-sell suggestions (25-Nov): the counts, the backtest, the strongest rules, the note
+    const cross = card(CROSS_SELL)
+    expect(within(cross.getByRole('list', { name: 'Cross-sell in numbers' })).getAllByRole('listitem').map((li) => li.textContent))
+      .toEqual(['Products with suggestions2,514up to 5 suggestions each', 'Strong suggestions1,896of 8,363 · seen on 5+ invoices'])
+    expect(cross.getByText('Backtest: Hit Rate@5 19.38 % vs 16.23 % for best sellers, May–Oct 2026')).toBeInTheDocument()
+    expect(cross.getByText(/in 19.38 % of 16,367 cases · Precision@5 5.86 % \(best sellers 3.47 %\) · Recall@5 9.04 % \(best sellers 5.47 %\)/))
+      .toBeInTheDocument()
+    const rule = within(cross.getByRole('table', { name: 'Strongest cross-sell suggestions' })).getByRole('row', { name: /Seal kit/ })
+    expect(rule).toHaveTextContent('Hydraulic motor HM-346-1B→ suggest Seal kit SK-121,26445.52%9.71×strong')
+    expect(cross.getByText(/a purchase association, not proven\s+compatibility/)).toHaveTextContent(
+      'Only products in stock or on order are suggested (stock report of 31-Oct-2026).')
+    expect(cross.getByRole('textbox', { name: 'Product code' })).toHaveValue('')
 
-    // 5. bought together
-    const pair = card('Bought together').getByRole('row', { name: /Seal kit/ })
-    expect(pair).toHaveTextContent('Hydraulic motor HM-346-1B')
-    expect(pair).toHaveTextContent('6471%4.3×')
-
-    // 6. stock running out: the counts, the soonest first
-    const stock = card('Stock running out')
-    expect(within(stock.getByRole('list', { name: 'Items by stock status' })).getAllByRole('listitem').map((li) => li.textContent))
-      .toEqual(['Out of stock3', 'Under 30 days9', 'Under 90 days21', 'OK300', 'No recent sales55'])
-    const stockRows = within(stock.getByRole('table')).getAllByRole('row')
-    expect(stockRows[1]).toHaveTextContent('Valve VL-9')
-    expect(stockRows[2]).toHaveTextContent('Gear pump GP-120')
-    expect(stockRows[2]).toHaveTextContent('1406.32222-Nov-2026Under 30 days')
+    // 5. the raw-material reorder plan: the total and the use forecast, the priorities, the most urgent first, the model
+    const reorder = card(REORDER)
+    expect(reorder.getByText(/the stock report of 31-Oct-2026/)).toBeInTheDocument()
+    const tiles = within(reorder.getByRole('list', { name: 'To reorder and the use forecast' })).getAllByRole('listitem')
+    expect(tiles.map((li) => li.textContent)).toEqual([
+      'To reorder98 materials21,549 units · INR 7.3 Cr',
+      'Nov 202676,622 unitsForecast use, all raw materials',
+      'Dec 202675,190 unitsForecast use, all raw materials',
+      'Jan 202772,246 unitsForecast use, all raw materials',
+    ])
+    const summary = within(reorder.getByRole('table', { name: 'Reorder by priority' })).getAllByRole('row')
+    expect(summary.map((row) => row.textContent)).toEqual([
+      'PriorityRaw materialsTo reorderUnitsValue',
+      'Critical000-',
+      'High656515,943INR 5.69 Cr',
+      'Medium33335,606INR 1.61 Cr',
+      'Low14000-',
+      'Adequate22700-',
+      'All4659821,549INR 7.3 Cr',
+    ])
+    expect(summary[2]).toHaveAttribute('title', 'Runs out within the supplier lead time, before a new order can arrive')
+    const urgent = within(reorder.getByRole('table', { name: 'Most urgent raw materials' })).getAllByRole('row')
+    expect(urgent[0]).toHaveTextContent('Raw materialPriorityIn stockDays leftRuns outOrder byReorder qtyReorder value')
+    expect(urgent[1]).toHaveTextContent('Cast iron housing blank 33RM0033High581111-Nov-202620-Oct-2026 (already past)236INR 20.8 L')
+    expect(within(urgent[1]).getByText('20-Oct-2026').closest('td')).toHaveAttribute('title', 'Before the stock report of 31-Oct-2026 - order now')
+    expect(urgent[2]).toHaveTextContent('RM0026')
+    expect(urgent[3]).toHaveTextContent('Shaft FC200 100RM0100Medium300+50 on order4010-Dec-202625-Nov-2026120INR 54 K')
+    expect(urgent[3]).not.toHaveTextContent('already past')
+    expect(reorder.getByText('Use forecast model: Gradient Boosting, WAPE 10.49 % on Aug–Oct 2026, best of 4')).toBeInTheDocument()
   })
 
   it('draws the forecast: 12 actual months, then 3 forecast months over the low-high band', async () => {
@@ -229,12 +323,12 @@ describe('MlDashboard', () => {
     await screen.findByRole('region', { name: 'Sales forecast' })
     const buttons = results().getAllByRole('button', { name: /^Ask about this/ })
     expect(buttons.map((b) => b.getAttribute('title'))).toEqual([
-      ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.alerts, ASK.stock,
+      ASK.forecast, ASK.risk, ASK.segments, ASK.pairs, ASK.stock,
     ].map((q) => `Ask: ${q}`))
     expect(ASK).toEqual({
-      forecast: 'What will our sales be in the next 3 months?', risk: 'Which customers might stop buying?',
-      segments: 'What customer groups do we have?', alerts: 'Show the unusual invoices',
-      pairs: 'Which products are bought together?', stock: 'Which items will run out of stock soon?',
+      forecast: 'What will our sales be in the next 6 months?', risk: 'Which customers might stop buying?',
+      segments: 'What customer groups do we have?',
+      pairs: 'What should we suggest to customers who buy FG00006?', stock: 'Which raw materials should we reorder first?',
     })
     expect(askInMlPath(ASK.risk)).toBe('/insights?new=1&ask=Which%20customers%20might%20stop%20buying%3F')
 
@@ -248,20 +342,90 @@ describe('MlDashboard', () => {
 
 
   it('shows "Show all" when a table has more rows than it shows first', async () => {
-    const many = Array.from({ length: 11 }, (_, i) => ({ ...FULL.pairs![0], product_b_code: `SK-${i}`, product_b_description: `Seal kit ${i}` }))
-    await openPage({ ...FULL, pairs: many })
-    const pairs = within(await screen.findByRole('region', { name: 'Bought together' }))
-    expect(within(pairs.getByRole('table')).getAllByRole('row')).toHaveLength(1 + 8)
-    fireEvent.click(pairs.getByRole('button', { name: 'Show all 11' }))
-    expect(within(pairs.getByRole('table')).getAllByRole('row')).toHaveLength(1 + 11)
-    expect(pairs.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true')
+    const many = Array.from({ length: 10 }, (_, i) => ({ ...FULL.cross_sell!.rules[0], suggested_code: `SK-${i}`, suggested_description: `Seal kit ${i}` }))
+    await openPage({ ...FULL, cross_sell: { ...FULL.cross_sell!, rules: many } })
+    const cross = within(await screen.findByRole('region', { name: CROSS_SELL }))
+    const table = () => within(cross.getByRole('table', { name: 'Strongest cross-sell suggestions' }))
+    expect(table().getAllByRole('row')).toHaveLength(1 + 8)
+    fireEvent.click(cross.getByRole('button', { name: 'Show all 10' }))
+    expect(table().getAllByRole('row')).toHaveLength(1 + 10)
+    expect(cross.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('a card without results says so, the others still show', async () => {
-    await openPage({ ...FULL, pairs: [], forecast: null })
-    expect(within(await screen.findByRole('region', { name: 'Bought together' })).getByText('No results from this model yet.')).toBeInTheDocument()
+    await openPage({ ...FULL, cross_sell: null, forecast: null, reorder: null })
+    expect(within(await screen.findByRole('region', { name: CROSS_SELL })).getByText('No results from this model yet.')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: CROSS_SELL })).queryByRole('textbox')).not.toBeInTheDocument()
     expect(card('Sales forecast').getByText('No results from this model yet.')).toBeInTheDocument()
+    expect(card(REORDER).getByText('No results from this model yet.')).toBeInTheDocument()
     expect(card('Customers at risk').getByRole('table')).toBeInTheDocument()
+  })
+
+  it('cross-sell without its backtest table: the numbers and rules, no backtest line', async () => {
+    await openPage({ ...FULL, cross_sell: { ...FULL.cross_sell!, backtest: null } })
+    const cross = within(await screen.findByRole('region', { name: CROSS_SELL }))
+    expect(cross.getByRole('table', { name: 'Strongest cross-sell suggestions' })).toBeInTheDocument()
+    expect(cross.queryByText(/Hit Rate@5/)).not.toBeInTheDocument()
+  })
+
+  it('the product-code lookup shows that product\'s top 5 from /api/insights?cross_sell=<code>', async () => {
+    const fetch = fakeFetch({
+      '/api/insights': { body: FULL },
+      '/api/insights?cross_sell=FG00006': { body: LOOKUP },
+      '/api/insights?cross_sell=FG09999': { body: { product_code: 'FG09999', product: { product_code: 'FG09999', product_description: 'Old item', product_category: null }, suggestions: [], error: null } },
+      '/api/insights?cross_sell=FG12345': { body: { product_code: 'FG12345', product: null, suggestions: [], error: null } },
+      '/api/insights?cross_sell=FG55555': { body: { product_code: 'FG55555', product: null, suggestions: [], error: 'The cross-sell suggestions can\'t be read right now.' } },
+    })
+    renderAt('/ml-dashboard', <MlDashboard />)
+    const cross = within(await screen.findByRole('region', { name: CROSS_SELL }))
+    const box = cross.getByRole('textbox', { name: 'Product code' })
+    const show = cross.getByRole('button', { name: 'Show suggestions' })
+    expect(show).toBeDisabled()                                    // nothing typed yet
+
+    fireEvent.change(box, { target: { value: ' fg00006 ' } })
+    fireEvent.click(show)
+    const top = await cross.findByRole('table', { name: 'Top 2 suggestions for FG00006' })
+    expect(fetch).toHaveBeenCalledWith('/api/insights?cross_sell=FG00006', expect.objectContaining({ method: 'GET' }))
+    const rows = within(top).getAllByRole('row')
+    expect(rows[0]).toHaveTextContent('#Suggested productInvoicesConfidenceLiftStock')
+    expect(rows[1]).toHaveTextContent('1Seal kit SK-20FG00020strong334.25%9.71×1,250')
+    expect(rows[2]).toHaveTextContent('2FG02434weak40.51%3.1×0+40 on order')
+    expect(within(rows[1]).getByText('33').closest('td')).toHaveAttribute('title', 'On 33 of the 777 invoices with this product')
+    expect(within(top).getByText(/customers also bought/)).toHaveTextContent('With Gear pump GP-6 (FG00006), customers also bought:')
+
+    fireEvent.change(box, { target: { value: 'FG09999' } })
+    fireEvent.click(show)
+    expect(await cross.findByText('No cross-sell suggestions for FG09999 (Old item).')).toBeInTheDocument()
+    expect(cross.queryByRole('table', { name: /suggestions for FG00006/ })).not.toBeInTheDocument()
+
+    fireEvent.change(box, { target: { value: 'FG12345' } })
+    fireEvent.submit(box.closest('form')!)                          // Enter in the box
+    expect(await cross.findByText('No product FG12345 found.')).toBeInTheDocument()
+
+    fireEvent.change(box, { target: { value: 'FG55555' } })
+    fireEvent.click(show)
+    expect(await cross.findByRole('alert')).toHaveTextContent("The cross-sell suggestions can't be read right now.")
+    // no AI call: only the page and the 4 lookups were read
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/insights', '/api/insights?cross_sell=FG00006',
+      '/api/insights?cross_sell=FG09999', '/api/insights?cross_sell=FG12345', '/api/insights?cross_sell=FG55555'])
+  })
+
+  it('a failed lookup shows the error box and the card stays', async () => {
+    fakeFetch({ '/api/insights': { body: FULL }, '/api/insights?cross_sell=FG00006': { status: 503, body: { detail: 'MySQL is down.' } } })
+    renderAt('/ml-dashboard', <MlDashboard />)
+    const cross = within(await screen.findByRole('region', { name: CROSS_SELL }))
+    fireEvent.change(cross.getByRole('textbox', { name: 'Product code' }), { target: { value: 'FG00006' } })
+    fireEvent.click(cross.getByRole('button', { name: 'Show suggestions' }))
+    expect(await cross.findByRole('alert')).toHaveTextContent('MySQL is down.')
+    expect(cross.getByRole('table', { name: 'Strongest cross-sell suggestions' })).toBeInTheDocument()
+  })
+
+  it('the reorder plan without its model and use forecast: the plan, no model line, no month tiles', async () => {
+    await openPage({ ...FULL, reorder: { ...FULL.reorder!, model: null, months: [] } })
+    const reorder = within(await screen.findByRole('region', { name: REORDER }))
+    expect(within(reorder.getByRole('list', { name: 'To reorder and the use forecast' })).getAllByRole('listitem')).toHaveLength(1)
+    expect(reorder.getByRole('table', { name: 'Most urgent raw materials' })).toBeInTheDocument()
+    expect(reorder.queryByText(/Use forecast model/)).not.toBeInTheDocument()
   })
 
   it('before the models have run: a calm note, no error, no cards', async () => {
@@ -294,7 +458,7 @@ describe('ML Dashboard in the app', () => {
     expect(within(group).getByRole('link', { name: 'ML Insights' })).not.toHaveAttribute('aria-current')
     await waitFor(() => expect(document.title).toBe('ML Dashboard · SS Manufacturing'))
     expect(screen.getByRole('heading', { level: 1, name: 'ML Dashboard' })).toBeInTheDocument()
-    expect(await screen.findByRole('region', { name: 'Stock running out' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: REORDER })).toBeInTheDocument()
     // no ML chat on this page
     expect(screen.queryByLabelText('Your question about forecasts and insights')).not.toBeInTheDocument()
   })
@@ -303,7 +467,7 @@ describe('ML Dashboard in the app', () => {
     fakeFetch({ '/api/me': { body: ASHA }, '/api/insights': { body: FULL } })
     window.history.pushState(null, '', '/ml-dashboard')
     render(<App />)
-    await screen.findByRole('region', { name: 'Stock running out' }, { timeout: 4000 })
+    await screen.findByRole('region', { name: REORDER }, { timeout: 4000 })
     const newChat = within(screen.getByRole('banner')).getByRole('link', { name: 'New chat' })
     expect(newChat).toHaveAttribute('href', '/insights?new=1')
     fireEvent.click(newChat)

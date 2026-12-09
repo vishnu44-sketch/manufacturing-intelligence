@@ -10,8 +10,9 @@
 //   /insights[?chat=<id>]  ML Insights: the ML question box and its chat (every user); ?chat= opens an ML chat,
 //                          /insights alone the latest ML chat (none yet: the empty box), ?new=1 a new, empty ML chat,
 //                          ?new=1&ask=<question> a new ML chat that asks that question once (a card of the ML Dashboard)
-//   /ml-dashboard          the ML Dashboard: the 6 ML result cards (every user)
+//   /ml-dashboard          the ML Dashboard: the 5 ML result cards (every user)
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
+//   /system                the System page: the connections, the main tables and how it works (staff)
 // The old Django addresses (/ask/, /ask/new/, /ask/c/<id>/, /ask/<id>/, /app/...) still open the same screens.
 import {
   type AnchorHTMLAttributes, type MouseEvent, type ReactNode, createContext, useCallback, useContext, useEffect,
@@ -34,6 +35,7 @@ export type Route =
   | { kind: 'insights'; chat: number | null; fresh: boolean; ask: string }
   | { kind: 'mldashboard' }
   | { kind: 'audit'; page: number; user: string; action: string; from: string; to: string; q: string }
+  | { kind: 'system' }
   | { kind: 'login' }
   | { kind: 'notfound' }
 
@@ -68,6 +70,7 @@ export function parseRoute(pathname: string, search = ''): Route {
       action: params.get('action') ?? '', from: params.get('from') ?? '', to: params.get('to') ?? '', q: params.get('q') ?? '',
     }
   }
+  if (rest === '/system') return { kind: 'system' }
   if (rest === '/login') return { kind: 'login' }
   return { kind: 'notfound' }
 }
@@ -81,7 +84,7 @@ export const insightsPath = (chatId: number | null = null) => (chatId ? `/insigh
 export const NEW_ML_CHAT_PATH = '/insights?new=1'
 /** A card's "Ask about this" on the ML Dashboard: ML Insights asks the question once, in a new ML chat. */
 export const askInMlPath = (question: string) => `${NEW_ML_CHAT_PATH}&ask=${encodeURIComponent(question)}`
-/** The ML Dashboard: the 6 ML result cards. */
+/** The ML Dashboard: the 5 ML result cards. */
 export const ML_DASHBOARD_PATH = '/ml-dashboard'
 /** Where a chat opens: an ML chat on ML Insights, any other on the Assistant. */
 export const openChatPath = (chat: { id: number; mode?: string }) => (chat.mode === 'ml' ? insightsPath(chat.id) : chatPath(chat.id))

@@ -100,8 +100,8 @@ def test_ask_answers_through_mcp(our_llm_client, monkeypatch):
     client = our_llm_client
     asked = []
 
-    def fake_ask(question, user, context=None):
-        asked.append((question, user.username))
+    def fake_ask(question, user, context=None, to_ml_insights=True):
+        asked.append((question, user.username, to_ml_insights))
         return agent.AskResult(text=question, status="ok", answer="Telangana bought the most.", sql="SELECT 1",
                                columns=["state", "net_sales_inr", "invoice_date"],
                                rows=[["Telangana", Decimal("4038014938.00"), None]] * 60)
@@ -116,7 +116,8 @@ def test_ask_answers_through_mcp(our_llm_client, monkeypatch):
     assert answer["status"] == "ok" and answer["answer"] == "Telangana bought the most."
     assert answer["rows"][0] == ["Telangana", "4,038,014,938.00", "-"]          # formatted like the Ask page
     assert answer["row_count"] == 60 and answer["rows_shown"] == mcp_server.ROWS_FOR_CALLER
-    assert asked == [("Which state bought the most in FY 2026-27?", mcp_server.MCP_USERNAME)]
+    # 23-Nov: an ML question is answered here too (an MCP caller has no ML Insights page to be sent to)
+    assert asked == [("Which state bought the most in FY 2026-27?", mcp_server.MCP_USERNAME, False)]
 
 
 @pytest.mark.django_db
@@ -129,7 +130,15 @@ def test_the_mcp_user_cannot_log_in():
 def test_example_questions_come_from_the_docs():
     questions = mcp_server.example_questions()
     # 20-Nov: 64 examples (+ 7 from the local model eval, see test_retrieval); 23-Nov: 65 (+ two charts in one question)
-    assert len(questions) == 65 and "Which items are below their minimum inventory level right now?" in questions
+    # 23-Nov: 66 (+ units of a product group in the next months, a product group's sales in INR - no such forecast;
+    # - "Are there any unusual invoices?", removed with the invoice alerts)
+    # 25-Nov: 75 (the stock run-out example rewritten for the raw-material reorder plan, + 7 reorder plan / raw-material
+    # use forecast / model comparison examples); 25-Nov: 80 (the products-bought-together example rewritten for the
+    # cross-sell suggestions, + 5 cross-sell examples: one product, a category, the direction, the counts, the accuracy)
+    assert len(questions) == 80 and "Which items are below their minimum inventory level right now?" in questions
+    assert "Which raw materials should we reorder first?" in questions
+    assert "What should we suggest to a customer who buys FG00006?" in questions
+    assert "How accurate are the cross-sell suggestions?" in questions
 
 
 @pytest.mark.parametrize("key", ["", "short"])

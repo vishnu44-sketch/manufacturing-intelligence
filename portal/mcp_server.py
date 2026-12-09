@@ -48,7 +48,7 @@ MIN_KEY_LENGTH = 32
 
 INSTRUCTIONS_OUR_LLM = ("The SS Manufacturing Intelligence Platform answers questions about the business data of SS Manufacturing, a pump manufacturer: sales, "
                         "invoices, credit / debit notes, customers, products, sales orders and stock, plus ML estimates (sales forecasts, "
-                        "customers at risk, customer groups, unusual invoices, products bought together, stock run-out), from the SS Manufacturing data "
+                        "customers at risk, customer groups, cross-sell suggestions (products bought together), the raw-material reorder plan), from the SS Manufacturing data "
                         "warehouse (read-only). Call ask with ONE complete question in plain English, with its "
                         "period, e.g. 'Top 5 customers by net sales in FY 2026-27'. A follow-up must be written out in "
                         "full. Show the answer as it comes back; the numbers in it are checked against the data.")
@@ -70,7 +70,7 @@ SS Manufacturing data does not have (and what they could ask instead). The quest
 
 INSTRUCTIONS = ("The SS Manufacturing Intelligence Platform gives you the business data of SS Manufacturing, a pump manufacturer: sales, invoices, credit / debit "
                 "notes, customers, products, sales orders and stock, plus ML estimates (sales forecasts, customers at risk, customer "
-                "groups, unusual invoices, products bought together, stock run-out), from the SS Manufacturing data warehouse (read-only). You "
+                "groups, cross-sell suggestions (products bought together), the raw-material reorder plan), from the SS Manufacturing data warehouse (read-only). You "
                 "write the SQL and the answer yourself: first call search_notes with the user's question - it returns "
                 "the rules, the business notes and the tables to use - then run ONE MySQL SELECT with run_sql, fix it "
                 "when run_sql replies with an error, and answer from the rows and notes it returns. Never invent "
@@ -152,7 +152,7 @@ def ask(question: str) -> Answer:
     """Answer one question about SS Manufacturing's business data (sales, invoices, credit / debit notes, customers,
     products, sales orders, stock). Write ONE complete question with its period, e.g. "Which state bought
     the most from us in FY 2026-27?". Returns the answer in plain English and the rows it is based on."""
-    result = agent.ask(question, service_user())
+    result = agent.ask(question, service_user(), to_ml_insights=False)  # 23-Nov: no ML Insights page here
     rows = caller_rows(result.columns, result.rows)
     return {
         "status": result.status,
@@ -358,17 +358,13 @@ def looks_wrong(sql):
     problems = []
     for check, problem in ((agent.month_text_ranges, agent.MONTH_RANGE_PROBLEM),
                            (agent.parts_without_year, agent.PART_WITHOUT_YEAR_PROBLEM),
-                           (agent.summed_name_matches, agent.NAME_MATCHES_PROBLEM)):
+                           (agent.summed_name_matches, agent.NAME_MATCHES_PROBLEM),
+                           (agent.material_range_sums, agent.MATERIAL_RANGE_PROBLEM)):  # 25-Nov
         column = check(sql)
         if column:
             problems.append(problem.format(column=column))
-    if agent.summed_forecast_months(sql):  # 18-Nov: forecast months added into one "2027 total"
+    if agent.summed_forecast_months(sql):  # 24-Nov: forecast levels (TOTAL / PRODUCT / CUSTOMER) added together
         problems.append(agent.FORECAST_SUM_PROBLEM)
-    # 18-Nov 17:07: level 'PRODUCT' rows (no product named) of a month only the TOTAL forecast has (Aug 2027). There is
-    # no question here, so the SQL-only form of the app's check; the forecast months are read only for such a query
-    product_months = agent.product_forecast_months(sql)
-    if product_months:
-        problems.append(product_months)
     if flips_credit_notes(sql):
         problems.append(CREDIT_SIGN_PROBLEM)
     if counts_invoice_lines(sql):

@@ -31,6 +31,12 @@ send-back for either mix-up). It fires only when ALL of these hold:
 - a question that also says last year / previous year (a comparison) is sent back only when the SQL shows no sign of
   the current year either (no date from its 01-Apr on, no CURDATE() / NOW()).
 The FY of today comes from today (agent.today()), never a fixed year.
+
+23-Nov-2026 (the local model): "what were our sales in Q1 of FY 2025-26?" was filtered 01-Jan-2026 to 31-Mar-2026 (the
+calendar Q1 = Q4 of FY 2025-26). quarter_problem() sends such a query back once too (the same fy_check_used) when ALL
+of these hold: the question names a quarter with its FY (Q1 of FY 2025-26, FY26 Q3, Q2 of this year - not "Q3 2026" or
+"calendar"); the SQL reads no ml_ table; it shows another period (another fiscal_quarter or FY code, calendar_quarter,
+two or more dates) and not that quarter (a date inside it, dates around it, fiscal_quarter = N of its FY).
 """
 import datetime
 import re
@@ -158,9 +164,10 @@ def _fy(first):
 def problem(question, sql, today):
     """The text that sends the query back ('' = nothing wrong): the question says "this year" / "last year", and
     the SQL filters by a calendar year instead of the financial year - or (20-Nov) the question says this year /
-    this financial year / so far, and the SQL filters only past financial years. today = the app's date
-    (agent.today())."""
-    return calendar_year_problem(question, sql, today) or past_fy_problem(question, sql, today)
+    this financial year / so far, and the SQL filters only past financial years - or (23-Nov) the question names a
+    quarter with its FY and the SQL shows another period (quarter_problem). today = the app's date (agent.today())."""
+    return (calendar_year_problem(question, sql, today) or past_fy_problem(question, sql, today)
+            or quarter_problem(question, sql, today))
 
 
 def calendar_year_problem(question, sql, today):
@@ -297,3 +304,150 @@ def past_fy_problem(question, sql, today):
             f"'{last_code}' ({last_label}) is last year. Filter c.financial_year = '{code}' (split by sales month: "
             f"c.sales_year = '{code}'), counted only up to today (CURDATE()); keep last year only where the question "
             f"also asks for it.")
+
+
+# ------------------------------------------------------------------ 23-Nov: a quarter named with its year
+# "what were our sales in Q1 of FY 2025-26?" was filtered 01-Jan-2026 to 31-Mar-2026 by the local model (calendar Q1
+# of 2026 = Q4 of FY 2025-26: 1,493,625,468.30 instead of 1,188,876,440.05). SS Manufacturing's quarters are FY
+# quarters: dim_calendar.fiscal_quarter 1 = Apr-Jun ... 4 = Jan-Mar (docs/business_rules.md). named_quarters() reads
+# the quarters a question names with their year - question_notes.quarter_lines gives their dates and filter BEFORE the
+# AI call; quarter_problem() sends a query back once when it shows none of a quarter named with its FY.
+_QUARTER_NO = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+_QUARTER = re.compile(r"\bq([1-4])(?:\b|(?=fy))|\b(first|1st|second|2nd|third|3rd|fourth|4th)\s+(?:fiscal\s+|financial\s+)?"
+                      r"quarter\b|\bquarter\s+([1-4])\b", re.I)
+_FY_WORD = r"(?:fy|financial\s+year|fiscal\s+year|fiscal)"
+_QUARTER_YEAR = (rf"(?:{_FY_WORD}\s*'?)?(?P<a>(?:19|20)?\d\d)\s*[-/]\s*'?(?P<b>(?:19|20)?\d\d)\b"   # FY 2025-26, 25-26
+                 rf"|{_FY_WORD}\s*'?(?P<fy>(?:19|20)?\d\d)\b"                                    # FY26, FY 2026
+                 r"|(?P<this>this|current|present)\s+(?:financial\s+|fiscal\s+)?(?:year|yr|fy)\b"
+                 r"|(?P<last>last|previous|prior)\s+(?:financial\s+|fiscal\s+)?(?:year|yr|fy)\b"
+                 r"|(?P<cal>(?:19|20)\d\d)\b(?!\s*[-/]\s*\d)")                                   # 2026
+_YEAR_AFTER = re.compile(r"\s*(?:'s\s*)?(?:,|-|of|in|for|during)?\s*(?:the\s+)?(?:" + _QUARTER_YEAR + ")", re.I)
+_YEAR_BEFORE = re.compile(r"(?:" + _QUARTER_YEAR + r")\s*(?:'s)?\s*(?:,|-)?\s*(?:the\s+)?$", re.I)
+# what may stand between two quarters that share one year ("Q1 and Q2 of FY 2025-26", "Q1 FY 2025-26 vs Q2")
+_JOINED = re.compile(r"[\s,&/-]*(?:(?:and|or|vs\.?|versus|to|through|till|until)[\s,&/-]*)?", re.I)
+_QUARTER_ENDS = {1: (4, 6, 30), 2: (7, 9, 30), 3: (10, 12, 31), 4: (1, 3, 31)}
+MOST_QUARTERS = 4
+
+
+def _quarter_fy(year, number, today):
+    """(first year of the FY, named as a FY) of a quarter's year match; None when it is no FY (FY 2025-27).
+    FY26 / FY 2026 = the FY that ends in 2026 (FY 2025-26); a calendar year (Q3 2026) = the FY quarter that lies in it
+    (Q1-Q3 2026: FY 2026-27, Q4 2026 = Jan-Mar 2026: FY 2025-26)."""
+    found = year.groupdict()
+    if found["a"]:
+        first = int(found["a"]) + (2000 if len(found["a"]) == 2 else 0)
+        return (first, True) if int(found["b"]) % 100 == (first + 1) % 100 else None
+    if found["fy"]:
+        return int(found["fy"]) + (2000 if len(found["fy"]) == 2 else 0) - 1, True
+    if found["this"] or found["last"]:
+        return financial_year(today) - (1 if found["last"] else 0), True
+    return int(found["cal"]) - (number == 4), False
+
+
+def quarter_dates(first, number):
+    """(first day, last day) of quarter `number` (1-4) of the FY that starts in `first` (calendar dates)."""
+    start_month, end_month, end_day = _QUARTER_ENDS[number]
+    year = first + (number == 4)
+    return datetime.date(year, start_month, 1), datetime.date(year, end_month, end_day)
+
+
+def named_quarters(question, today):
+    """[(first year of the FY, quarter 1-4, first day, last day, named as a FY)] of the quarters the question names
+    with their year ("Q1 of FY 2025-26", "FY26 Q3", "second quarter of this year", "Q3 2026"; "Q1 and Q2 of FY
+    2025-26" share the year), each once, at most MOST_QUARTERS. A quarter without a year is not one of them ("this /
+    last quarter" have their own note); "calendar" in the question leaves out the calendar-year ones."""
+    text = question or ""
+    found = []   # [quarter match, number, year match or None, where its year ends]
+    for match in _QUARTER.finditer(text):
+        number = int(match.group(1) or match.group(3) or _QUARTER_NO[match.group(2).lower()])
+        year = _YEAR_AFTER.match(text, match.end())
+        if year and _quarter_fy(year, number, today):
+            found.append([match, number, year, year.end()])
+            continue
+        year = _YEAR_BEFORE.search(text[max(0, match.start() - 40):match.start()])
+        found.append([match, number, year if year and _quarter_fy(year, number, today) else None, match.end()])
+    for i in reversed(range(len(found) - 1)):          # "Q1 and Q2 of FY 2025-26": Q1 takes Q2's year
+        if found[i][2] is None and found[i + 1][2] is not None and _JOINED.fullmatch(
+                text[found[i][0].end():found[i + 1][0].start()]):
+            found[i][2] = found[i + 1][2]
+    for i in range(1, len(found)):                     # "Q1 of FY 2025-26 and Q2": Q2 takes Q1's year
+        if found[i][2] is None and found[i - 1][2] is not None and _JOINED.fullmatch(
+                text[found[i - 1][3]:found[i][0].start()]):
+            found[i][2] = found[i - 1][2]
+    calendar = re.search(r"\bcalendar\b", text, re.I)
+    quarters = []
+    for _, number, year, _ in found:
+        fy = _quarter_fy(year, number, today) if year else None
+        if not fy or (calendar and not fy[1]) or any(q[:2] == (fy[0], number) for q in quarters):
+            continue
+        quarters.append((fy[0], number, *quarter_dates(fy[0], number), fy[1]))
+    return quarters[:MOST_QUARTERS]
+
+
+_FISCAL_QUARTER = re.compile(r"\bfiscal_quarter\s*(?:=\s*'?([1-4])'?|IN\s*\(([^)]*)\)|BETWEEN\s+'?([1-4])'?\s+AND\s+"
+                             r"'?([1-4])'?)", re.I)
+_FISCAL_QUARTER_BEFORE = re.compile(r"'?\b([1-4])'?\s*=\s*(?:\w+\.)?fiscal_quarter\b", re.I)
+_CALENDAR_QUARTER = re.compile(r"\bcalendar_quarter\b", re.I)
+
+
+def _fiscal_quarters(sql):
+    """The fiscal_quarter numbers the SQL filters by (= 1, IN (1, 2), BETWEEN 1 AND 2, 1 = fiscal_quarter)."""
+    numbers = set()
+    for match in _FISCAL_QUARTER.finditer(sql):
+        if match.group(1):
+            numbers.add(int(match.group(1)))
+        elif match.group(3):
+            numbers.update(range(int(match.group(3)), int(match.group(4)) + 1))
+        else:
+            numbers.update(int(n) for n in re.findall(r"\b([1-4])\b", match.group(2)))
+    return numbers | {int(n) for n in _FISCAL_QUARTER_BEFORE.findall(sql)}
+
+
+def _sql_dates(sql):
+    days = []
+    for year, month, day in _DATE_VALUE.findall(sql):
+        try:
+            days.append(datetime.date(int(year), int(month), int(day)))
+        except ValueError:
+            continue
+    return days
+
+
+def quarter_problem(question, sql, today):
+    """The send-back text when a question names a quarter with its FY ("Q1 of FY 2025-26", "Q2 of this year") and the
+    SQL shows another period and not that quarter ('' = none). Shown = a date inside the quarter, dates around it,
+    fiscal_quarter = N (with no other FY code), or only the FY's code (its quarters may be grouped). Another period =
+    another fiscal_quarter / FY code, calendar_quarter, or two or more dates. Quiet for a calendar-year quarter (Q3
+    2026), "calendar" in the question and the ml_ tables."""
+    sql = sql or ""
+    if not sql.strip() or _ML_TABLE.search(sql) or re.search(r"\bcalendar\b", question or "", re.I):
+        return ""
+    named = [quarter for quarter in named_quarters(question, today) if quarter[4]]
+    if not named:
+        return ""
+    numbers, days = _fiscal_quarters(sql), _sql_dates(sql)
+    codes = {code for _, code, _ in fy_filters(sql)}
+    calendar = bool(_CALENDAR_QUARTER.search(sql))
+    if not (numbers or codes or calendar or len(days) >= 2):
+        return ""
+    missed = []
+    for first, number, start, end, _ in named:
+        code = _fy(first)[1]
+        shown = (any(start <= day <= end for day in days)
+                 or (len(days) >= 2 and min(days) <= start and max(days) >= end)
+                 or (number in numbers and (not codes or code in codes))
+                 or (not numbers and not calendar and code in codes))
+        if not shown:
+            missed.append((first, number, start, end, code))
+    if not missed:
+        return ""
+    used = ([f"fiscal_quarter {', '.join(str(n) for n in sorted(numbers))}"] if numbers else []) + (
+        [f"financial_year {', '.join(sorted(codes))}"] if codes else []) + (["calendar_quarter"] if calendar else []) + (
+        [f"dates {min(days):%d-%b-%Y} to {max(days):%d-%b-%Y}"] if len(days) >= 2 else [])
+    asked = " and ".join(f"Q{number} of {_fy(first)[0]}" for first, number, _, _, _ in missed)
+    exact = "; ".join(f"Q{number} of {_fy(first)[0]} = {start:%d-%b-%Y} to {end:%d-%b-%Y}: c.financial_year = '{code}' "
+                      f"AND c.fiscal_quarter = {number}" for first, number, start, end, code in missed)
+    return (f"the question asks for {asked}, but your query shows another period ({'; '.join(used)}). SS "
+            f"Manufacturing's quarters are financial-year quarters (dim_calendar.fiscal_quarter: 1 = Apr-Jun, 2 = Jul-Sep, "
+            f"3 = Oct-Dec, 4 = Jan-Mar; calendar_quarter only when the user says \"calendar\"): {exact}. JOIN "
+            f"dim_calendar c ON c.date_id = <fact>.<x>_date_id with that filter, and select the quarter's dates.")
