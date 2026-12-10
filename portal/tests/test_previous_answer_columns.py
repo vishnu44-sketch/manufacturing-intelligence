@@ -235,11 +235,12 @@ LOW_SQL = ("SELECT\n  sales_month,\n  forecast_inr,\n  low_inr,\n  high_inr\nFRO
            "WHERE\n  level = 'TOTAL'\nORDER BY\n  horizon_months\nLIMIT 500")
 LOW_ONE_LINE_SQL = ("SELECT sales_month, forecast_inr, low_inr, high_inr FROM ml_sales_forecast WHERE level = 'TOTAL' "
                     "ORDER BY horizon_months LIMIT 500")
-LOW_FACT = ("low_inr (ml_sales_forecast): Low end of the 80 % range in INR: the actual is expected to be above this "
-            "9 times in 10.")
+# 10-Dec: the range's 80 % is its target, not a guarantee (ml/forecast.py, docs/data_dictionary.md)
+LOW_FACT = ("low_inr (ml_sales_forecast): Low end of the 80 % range in INR. 80 % is the target the range low_inr .. "
+            "high_inr is built for, not a guarantee: how often it held past actuals is in ml_forecast_coverage.")
 LOW_QUESTION = "what does low_inr mean?"
-LOW_MEANING = ("low_inr is the low end of the forecast's likely (80 %) range for that month: actual sales are "
-               "expected to be above it 9 times in 10.")
+LOW_MEANING = ("low_inr is the low end of the forecast's 80 % range for that month: 80 % is the target the range "
+               "is built for, not a guarantee.")
 
 
 def long_chat(user):
@@ -337,7 +338,8 @@ def test_an_unrelated_question_in_the_long_chat_is_unchanged(monkeypatch, mysql,
 def test_the_data_dictionary_is_read_from_the_real_docs():
     dictionary = memory.data_dictionary()
     assert dictionary["ml_sales_forecast"]["low_inr"] == (
-        "Low end of the 80 % range in INR: the actual is expected to be above this 9 times in 10.")
+        "Low end of the 80 % range in INR. 80 % is the target the range low_inr .. high_inr is built for, not a "
+        "guarantee: how often it held past actuals is in ml_forecast_coverage.")
     assert dictionary["ml_sales_forecast"]["horizon_months"].startswith("How far ahead")
     assert "forecast_id" in dictionary["ml_sales_forecast"] and "full_date" in dictionary["dim_calendar"]
     assert "load_log" not in dictionary.get("ss_gold", {})                    # the overview's table list is no column

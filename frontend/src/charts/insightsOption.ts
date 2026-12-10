@@ -1,7 +1,9 @@
 // The ECharts options of the Insights page (pure: no React, no ECharts import, so the tests can check them):
 // - the sales forecast: the last 12 actual sales months as a solid line, then the 3 forecast months as a dashed
 //   line that starts at the last actual month, over a soft band from the low to the high estimate (two stacked
-//   lines: an invisible one up to "low", and a filled one of "high - low" on top of it);
+//   lines: an invisible one up to "low", and a filled one of "high - low" on top of it); 10-Dec: the band is named
+//   by its target level ("80% range", never "likely"), and the wider 95 % range - when the ML run has one - is a
+//   second, lighter band behind it;
 // - the customer groups: a donut of the customers in each group (the tooltip adds the group's sales).
 // Colours come from readColours (the app's light / dark theme), never written here.
 import type { InsightsForecast, InsightsSegment } from '../types'
@@ -30,7 +32,22 @@ const tipRow = (colour: string, name: string, value: string) =>
   `<div style="display:flex;align-items:center;gap:6px;margin-top:3px"><span style="width:8px;height:8px;border-radius:2px;background:${colour}"></span>`
   + `<span>${escapeHtml(name)}</span><b style="margin-left:auto;padding-left:12px">${escapeHtml(value)}</b></div>`
 
-/** The four series of the forecast chart and its month names (the tests check these). */
+/** 10-Dec: what the ranges of the forecast are called, in the chart and on the card. The range is named by the
+ *  level it is made for ('80% range'); 'Estimated range' when the ML run has no backtest of its ranges (interval
+ *  null). wide = the name of the wider range, or null when this forecast has none (every month needs both ends). */
+export function rangeNames(forecast: InsightsForecast): { main: string; wide: string | null } {
+  const interval = forecast.interval ?? null
+  const months = forecast.months ?? []
+  const hasWide = !!interval?.wide_pct && months.length > 0
+    && months.every((m) => Number.isFinite(m.low_wide) && Number.isFinite(m.high_wide))
+  return {
+    main: interval ? `${interval.target_pct}% range` : 'Estimated range',
+    wide: hasWide ? `${interval!.wide_pct}% range (wider)` : null,
+  }
+}
+
+/** The series of the forecast chart and its month names (the tests check these); lowWide / bandWide are null when
+ *  the forecast has no wider range. */
 export function forecastSeries(forecast: InsightsForecast) {
   const history = forecast.history ?? []
   const months = forecast.months ?? []
@@ -40,7 +57,10 @@ export function forecastSeries(forecast: InsightsForecast) {
   const lastActual = n ? history[n - 1].actual : null
   // the forecast line and the band start at the last actual month, so the dashed line joins the solid one
   const join = (value: number | null) => (n ? [...gap(n - 1), value] : [])
+  const wide = rangeNames(forecast).wide !== null
   return {
+    lowWide: wide ? [...join(lastActual), ...months.map((m) => m.low_wide as number)] : null,
+    bandWide: wide ? [...join(0), ...months.map((m) => Math.max(0, (m.high_wide as number) - (m.low_wide as number)))] : null,
     labels,
     actual: [...history.map((h) => h.actual), ...gap(months.length)],
     forecast: [...join(lastActual), ...months.map((m) => m.forecast)],
@@ -50,7 +70,8 @@ export function forecastSeries(forecast: InsightsForecast) {
 }
 
 export function forecastOption(forecast: InsightsForecast, colours: Colours, narrow: boolean, animate: boolean): EChartsCoreOption {
-  const { labels, actual, forecast: ahead, low, band } = forecastSeries(forecast)
+  const { labels, actual, forecast: ahead, low, band, lowWide, bandWide } = forecastSeries(forecast)
+  const names = rangeNames(forecast)
   const n = (forecast.history ?? []).length
   const months = forecast.months ?? []
   const actualColour = colours.series[0]
@@ -64,7 +85,8 @@ export function forecastOption(forecast: InsightsForecast, colours: Colours, nar
       data: [
         { name: 'Actual', icon: 'roundRect' },
         { name: 'Forecast', icon: 'roundRect' },
-        { name: 'Likely range', icon: 'rect' },
+        { name: names.main, icon: 'rect' },
+        ...(names.wide ? [{ name: names.wide, icon: 'rect' }] : []),
       ],
     },
     tooltip: {
@@ -80,7 +102,8 @@ export function forecastOption(forecast: InsightsForecast, colours: Colours, nar
         else {
           const m = months[i - n]
           html += tipRow(aheadColour, 'Forecast', inrShort(m.forecast))
-          html += tipRow(fade(aheadColour, 0.35), 'Likely range', `${shortValue(m.low)} – ${shortValue(m.high)}`)
+          html += tipRow(fade(aheadColour, 0.35), names.main, `${shortValue(m.low)} – ${shortValue(m.high)}`)
+          if (names.wide) html += tipRow(fade(aheadColour, 0.16), names.wide, `${shortValue(m.low_wide as number)} – ${shortValue(m.high_wide as number)}`)
         }
         return html
       },
@@ -96,13 +119,25 @@ export function forecastOption(forecast: InsightsForecast, colours: Colours, nar
       splitLine: { lineStyle: { color: colours.line } }, axisLine: { show: false }, axisTick: { show: false },
     },
     series: [
+      // 10-Dec: the wider range first (so it lies behind): its own stack, a lighter fill
+      ...(names.wide && lowWide && bandWide ? [
+        {
+          name: 'Low (wider)', type: 'line', data: lowWide, stack: 'wide', symbol: 'none', silent: true, connectNulls: false,
+          lineStyle: { opacity: 0 }, tooltip: { show: false }, emphasis: { disabled: true },
+        },
+        {
+          name: names.wide, type: 'line', data: bandWide, stack: 'wide', symbol: 'none', silent: true,
+          lineStyle: { opacity: 0 }, itemStyle: { color: fade(aheadColour, 0.16) },
+          areaStyle: { color: fade(aheadColour, colours.dark ? 0.11 : 0.08) }, tooltip: { show: false }, emphasis: { disabled: true },
+        },
+      ] : []),
       {
         // the bottom of the band: an invisible line up to the low estimate
         name: 'Low', type: 'line', data: low, stack: 'band', symbol: 'none', silent: true, connectNulls: false,
         lineStyle: { opacity: 0 }, tooltip: { show: false }, emphasis: { disabled: true },
       },
       {
-        name: 'Likely range', type: 'line', data: band, stack: 'band', symbol: 'none', silent: true,
+        name: names.main, type: 'line', data: band, stack: 'band', symbol: 'none', silent: true,
         lineStyle: { opacity: 0 }, itemStyle: { color: fade(aheadColour, 0.35) },
         areaStyle: { color: fade(aheadColour, colours.dark ? 0.22 : 0.16) }, tooltip: { show: false }, emphasis: { disabled: true },
       },

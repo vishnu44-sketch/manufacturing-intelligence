@@ -165,12 +165,15 @@ HISTORY_START_NOTE = ("invoice_history_starts is where the invoice data starts: 
 # 18-Nov: the words of each table (a risk score was called "the forecast model", counted pairs "the estimate")
 # 25-Nov: the product pairs of the sales orders are replaced by the cross-sell suggestions of the invoices (ml/cross_sell.py)
 # 24-Nov: the forecast is one multivariate model per product (units + INR) and per customer (INR), 6 months ahead
+# 10-Dec: the range is built for a target (80 %; the _95 columns 95 %) - never a guarantee or a "confidence score";
+# how often it held past actuals is in ml_forecast_coverage (docs/business_rules.md 'Forecast ranges')
 ML_RESULTS_NOTE = ("these rows are ML results on the data up to data_to. Words: ml_sales_forecast = "
                    "forecast; risk_score = risk score (never a forecast); segments = customer groups; cross-sell = "
                    "real invoice counts (not an estimate; bought together, not proven fit; say when evidence is "
                    "'weak'). A "
                    "forecast: give forecast_inr (or forecast_units for units) with its range (low to high), the "
-                   "months it covers, and an actual so far separately - never added to the forecast. Units are "
+                   "months it covers, and an actual so far separately - never added to the forecast. A range is "
+                   "a target (80 %), no guarantee or confidence score. Units are "
                    "forecast per product only (customer forecasts are INR). Give the reason of a "
                    "risk score and the report_date of the reorder plan (raw materials only). The forecast covers only the months in its rows: for a longer period (a year, a quarter) name those "
                    "months and say plainly the rest is not forecast (e.g. \"Jan 2027 to Apr 2027 of 2027 are forecast; May "
@@ -247,6 +250,13 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
                          r"next (?:\d+ |two |three |six |few |twelve )?(?:sales )?"
                          r"(?:months?|quarters?|years?|fy\b|financial year)|"
                          r"will (?:we|our|the) |(?:going to|gonna) (?:sell|be|make)))",
+    # 10-Dec: how often the forecast's ranges held the actual in the rolling backtest (ml/forecast.py). Needs a
+    # forecast / range word AND a how-sure word, so "how often did Allied Castings order" picks nothing; not for the
+    # raw materials' use forecast or the machine model (they have their own model tables)
+    "ml_forecast_coverage": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d))"
+                            r"(?=.*(?:fore?ca?st|predic(?!tive[\s-]*mainten)|\branges?\b|\bintervals?\b))"
+                            r"(?=.*(?:coverage|\bintervals?\b|confiden|trust|reliab|how often|calibrat|"
+                            r"(?:80|95) ?%|\b(?:held|holds?|inside|within) (?:the |its )?(?:actual|range)))",
     "ml_customer_risk": r"churn|chrun|attrition|risk|"
                         r"(?:might|may|will|could|likely to|about to|going to|plan(?:ning)? to) (?:stop|leave|quit|lose)|"
                         r"stops? (?:buying|ordering|purchasing)|losing|leaving us|"
@@ -311,6 +321,7 @@ MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_mac
                       "sim_machine_readings", "sim_machine_events")
 ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES)
 MAIN_TABLES = {"fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger", "load_log", "ml_sales_forecast",
+               "ml_forecast_coverage",
                "ml_customer_risk", "ml_customer_segments", "ml_cross_sell", "ml_cross_sell_backtest", "ml_reorder_plan",
                "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES}
 # a retry after a first try that showed only some tables gets the columns of the OTHER tables: the tables shown
@@ -1105,7 +1116,8 @@ ML_FACT_LINES = {
                        "months, the same month last year, open orders, how many customers / products, the category's "
                        "and the company's sales and the season; per product units (INR = units x its recent price), "
                        "per customer INR (half the model, half its own 6-month average), the company total = the sum "
-                       "of the products + new products; 80 % range from 10 % / 90 % quantile models; checked on the "
+                       "of the products + new products; ranges with an 80 % / 95 % target (no guarantee; how often they held "
+                       "in a rolling backtest: ml_forecast_coverage); checked on the "
                        "last 6 complete months held back against the rule 'average of the last 6 months'; "
                        "forecast_product_monthly_units.csv"),
     # 18-Nov: "20 % overdue" was read as "overdue amounts" - it is DAYS since the last invoice (ml/customer_risk.py)

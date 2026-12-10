@@ -32,7 +32,8 @@ TODAY = datetime.date(2026, 11, 17)  # sales month Nov 2026 (21-Oct-2026 to 20-N
 # 25-Nov: ml_stock_runout is replaced by the raw-material reorder plan's 3 tables (ml/reorder_plan.py), ml_product_pairs by
 # the cross-sell suggestions and their backtest (ml/cross_sell.py)
 # 09-Dec: + the Predictive Maintenance model's 2 tables (ml/maintenance.py) and the SIMULATED machine data (sim_*)
-ML_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
+# 10-Dec: + ml_forecast_coverage (how often the forecast's ranges held the actual, ml/forecast.py)
+ML_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_forecast_coverage", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
              "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models",
              "ml_maintenance_scores", "ml_maintenance_models"}
 SIM_TABLES = {"sim_machines", "sim_production_runs", "sim_machine_readings", "sim_machine_events"}
@@ -107,6 +108,8 @@ def test_the_docs_describe_every_ml_table():
     ("What will our sales be next month?", "ml_sales_forecast"),
     ("sales forecast for the next 3 months", "ml_sales_forecast"),
     ("What is the forecast for Coolant pump?", "ml_sales_forecast"),
+    ("How often did the 80 % range hold the actual sales?", "ml_forecast_coverage"),
+    ("How reliable is the sales forecast range?", "ml_forecast_coverage"),
     ("Which customers might stop buying?", "ml_customer_risk"),
     ("customers at risk of churn", "ml_customer_risk"),
     ("What customer groups do we have?", "ml_customer_segments"),

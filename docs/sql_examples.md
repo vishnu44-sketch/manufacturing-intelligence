@@ -1474,8 +1474,8 @@ SELECT f.sales_month,
 FROM f;
 ```
 
-Why: a forecast is in the ML results (ml_sales_forecast, an estimate made by run_ml from the invoices up to data_to) - never NO_DATA. level = 'TOTAL' = the whole company; "next month" = the first forecast sales month (the sales month after the newest complete one in the data). The answer calls it a forecast and gives forecast_inr with its range (low_inr to high_inr, an 80 % range), the model's average error (mape_pct %), the sales month's dates and data_to. When that month has already started, its actual sales so far (actual_so_far_inr, invoices up to actual_to) are given next to the forecast - never added to it.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) sales month Nov 2026 (21-Oct-2026 to 20-Nov-2026): forecast 547,715,300 = about 54.8 Cr (range 51.4 - 58.2 Cr), 12,286 units, mape_pct 3.9; actual so far 189,269,525.00 (invoices up to 31-Oct-2026).
+Why: a forecast is in the ML results (ml_sales_forecast, an estimate made by run_ml from the invoices up to data_to) - never NO_DATA. level = 'TOTAL' = the whole company; "next month" = the first forecast sales month (the sales month after the newest complete one in the data). The answer calls it a forecast and gives forecast_inr with its range (low_inr to high_inr: built for an 80 % target, not a guarantee - how often it held past actuals is in ml_forecast_coverage), the model's average error (mape_pct %), the sales month's dates and data_to. When that month has already started, its actual sales so far (actual_so_far_inr, invoices up to actual_to) are given next to the forecast - never added to it.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026) sales month Nov 2026 (21-Oct-2026 to 20-Nov-2026): forecast 547,715,300 = about 54.8 Cr (range 50.8 - 58.7 Cr), 12,286 units, mape_pct 3.9; actual so far 189,269,525.00 (invoices up to 31-Oct-2026).
 
 ## Q: What are the sales forecasts for the next 3 months?
 
@@ -1510,7 +1510,7 @@ ORDER BY f.period_start;
 ```
 
 Why: the level 'TOTAL' rows are the 6 sales months after the data (Nov 2026 to Apr 2027). Months ahead count from TODAY's sales month (period_end >= CURDATE(); months already over left out): "next 3 months" = this month and the 2 after it. Another number: change the LIMIT; fewer rows than asked = not forecast - say so. One row per month with its range and the months added up (forecast_inr_all_months) - adding the forecast months is right when the answer names them. A forecast month that already has invoices (sales month Nov 2026: invoices of 21-31 Oct only) also gets its actual so far, in its own column - never added to forecast_inr.
-Expected: (today 09-Dec-2026 = sales month Dec 2026, data to 31-Oct-2026) 3 rows, mape_pct 3.9 - Dec 2026 about 52.3 Cr (48.8 - 55.9); Jan 2027 about 53.5 Cr (49.5 - 57.4); Feb 2027 about 53.4 Cr; the 3 months about 159.2 Cr. This month to the next 4 (LIMIT 5) add Mar 2027 58.6 Cr, Apr 2027 54.6 Cr = about 272.4 Cr; the next 6 months give these 5 only (Apr 2027 is the last forecast month).
+Expected: (today 09-Dec-2026 = sales month Dec 2026, data to 31-Oct-2026) 3 rows, mape_pct 3.9 - Dec 2026 about 52.3 Cr (47.0 - 57.7); Jan 2027 about 53.5 Cr (46.8 - 60.1); Feb 2027 about 53.4 Cr; the 3 months about 159.2 Cr. This month to the next 4 (LIMIT 5) add Mar 2027 58.6 Cr, Apr 2027 54.6 Cr = about 272.4 Cr; the next 6 months give these 5 only (Apr 2027 is the last forecast month).
 
 ## Q: What will our total sales be in 2027?
 
@@ -1529,7 +1529,7 @@ ORDER BY f.period_start;
 ```
 
 Why: there are no actual sales after data_to (31-Oct-2026), and the forecast covers only the next 6 sales months (Nov 2026 to Apr 2027) - so a year question gets the forecast months INSIDE the year, one row per month, with range, accuracy and data_to, and forecast_months_in_period says how many. The answer names those months with their amounts and says the rest of the year is not forecast; never call those months the year's total, and the data date is data_to, never a period end.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 4 rows, mape_pct 3.9 - sales months Jan 2027 to Apr 2027 are forecast in 2027: Jan 2027 about 53.5 Cr (49.5 - 57.4 Cr), Feb 2027 53.4 Cr (49.1 - 57.7), Mar 2027 58.6 Cr (53.5 - 63.6), Apr 2027 54.6 Cr (49.6 - 59.7); May to Dec 2027 are not forecast and have no actual sales yet.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026) 4 rows, mape_pct 3.9 - sales months Jan 2027 to Apr 2027 are forecast in 2027: Jan 2027 about 53.5 Cr (46.8 - 60.1 Cr), Feb 2027 53.4 Cr (45.5 - 61.3), Mar 2027 58.6 Cr (48.7 - 68.5), Apr 2027 54.6 Cr (44.1 - 65.1); May to Dec 2027 are not forecast and have no actual sales yet.
 
 ## Q: What is the sales forecast for March 2027?
 
@@ -1552,7 +1552,35 @@ ORDER BY f.period_start;
 ```
 
 Why: a month after data_to (31-Oct-2026) has no actual sales - it is in the future, so it is answered from the forecast, never "no data". A month name is its sales month, written like 'Mar 2027' ('March 2027' = sales_month 'Mar 2027', 21-Feb-2027 to 20-Mar-2027). Company sales = level 'TOTAL'. One row per month asked (several months: sales_month IN (...)), with the range, mape_pct and data_to. No row = that month is not forecast (only Nov 2026 to Apr 2027 are; e.g. Aug 2027) - say so plainly.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 1 row: Mar 2027 (21-Feb-2027 to 20-Mar-2027) forecast 585,758,436 = about 58.6 Cr (range 53.5 - 63.6 Cr), 13,330 units, mape_pct 3.9, horizon 5 months. Aug 2027 gives no row: not forecast.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026) 1 row: Mar 2027 (21-Feb-2027 to 20-Mar-2027) forecast 585,758,436 = about 58.6 Cr (range 48.7 - 68.5 Cr), 13,330 units, mape_pct 3.9, horizon 5 months. Aug 2027 gives no row: not forecast.
+
+## Q: How often did the 80 % range hold the actual sales?
+
+Also asked as: how reliable is the sales forecast range; can we trust the forecast; how confident can we be in the forecast; coverage of the forecast range; how often was the actual inside the range; is the 95 % range calibrated; confidence interval of the forecast (WHERE c.interval_pct = 95 for the 95 % range only); the same for products (c.level = 'PRODUCT', measure 'UNITS' or 'INR') or customers (c.level = 'CUSTOMER', measure 'INR').
+
+```sql
+SELECT c.level,
+       c.measure,
+       c.interval_pct,
+       c.horizon_months,
+       c.hits,
+       c.tested,
+       c.tested_months,
+       c.coverage_pct,
+       c.enough_data,
+       c.coverage_before_pct,
+       c.band_pct,
+       c.width_factor,
+       c.tested_from_month,
+       c.tested_to_month,
+       c.data_to
+FROM ml_forecast_coverage c
+WHERE c.level = 'TOTAL' AND c.measure = 'INR'
+ORDER BY c.interval_pct, c.horizon_months;
+```
+
+Why: ml_forecast_coverage is the track record of the forecast's ranges in a rolling backtest (the model trained again for each past origin month on the months before it only; each tested forecast got its width from errors known before it was made). interval_pct is the TARGET of the range (80 = low_inr to high_inr, 95 = low_inr_95 to high_inr_95); hits of tested and coverage_pct are what was OBSERVED on past months. horizon_months 0 = all months ahead together, 1 to 6 = that many months ahead. coverage_pct NULL (enough_data 'N') = too few values tested: the answer gives hits of tested and says it is too few to give a percentage - it never works one out. The answer says "in the backtest the range held the actual in <hits> of <tested>", calls 80 % / 95 % the target, and never calls any of it a guarantee or an exact confidence of a future month. band_pct = the +/- % of the current TOTAL forecast per month ahead (width_factor is for PRODUCT / CUSTOMER rows). Company total in INR by default; one level and one measure at a time.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026) 14 rows, forecast months tested Jan 2026 to Oct 2026 (10 months). 80 % range, all months ahead: held 32 of 39 = 82 % (the old range before calibration: 92 %); per month ahead too few to give a percentage: 8 of 10, 7 of 9, 6 of 8, 5 of 6, 4 of 4, 2 of 2; current width +/- 7.19 % (1 month ahead) to +/- 19.21 % (6 months ahead). 95 % range, all months ahead: held 35 of 36 = 97 % (forecast months Feb 2026 to Oct 2026); current width +/- 8.61 % to +/- 23.00 %.
 
 ## Q: Which customers will buy the most in the next quarter?
 

@@ -95,7 +95,8 @@ ML_BLOCK = (
     "and one on all customers together; it learns from each item's own last months, the same month last year, open "
     "orders, how many customers / products, the category's and the company's sales and the season; per product units "
     "(INR = units x its recent price), per customer INR (half the model, half its own 6-month average), the company "
-    "total = the sum of the products + new products; 80 % range from 10 % / 90 % quantile models; checked on the "
+    "total = the sum of the products + new products; ranges with an 80 % / 95 % target (no guarantee; how often they "
+    "held in a rolling backtest: ml_forecast_coverage); checked on the "
     "last 6 complete months held back against the rule 'average of the last 6 months'; "
     "forecast_product_monthly_units.csv; trained on 30 complete sales months (May 2024 - Oct 2026); forecasts 6 sales "
     "months ahead (Nov 2026 - Apr 2027): the company total, 3,779 products (units and INR), 3,328 customers (INR); "
@@ -139,7 +140,7 @@ ML_BLOCK = (
 
 # the ml_ tables of ss_gold (23-Nov: ml_invoice_alerts is dropped; ml_churn_v2 = a new scenario's table; 25-Nov:
 # ml_stock_runout is dropped, the reorder plan's 3 tables are new; ml_product_pairs is dropped, the cross-sell's 2 are new)
-ML_RESULT_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
+ML_RESULT_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_forecast_coverage", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
                     "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models",
                     "ml_churn_v2"}
 

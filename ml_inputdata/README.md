@@ -9,6 +9,10 @@ into the ml_* tables in ss_gold.
   period_end, net_sales_inr, complete / used_for_training (only complete months train the forecast).
 - `forecast_product_monthly_units.csv` - units sold (net_quantity) per product and complete sales month (the
   multivariate forecast's main input; it also uses net sales, customers, open orders and the category per month).
+- `forecast_rolling_backtest.csv` - (10-Dec) the company total's rolling backtest: for each past origin month (the
+  model trained on the months up to it only) and month ahead 1..6 the forecast, the actual and the error in % of the
+  forecast, in INR and units. The total's 80 % / 95 % ranges are calibrated from these errors and tested on the
+  origins marked test_origin 'Y' (the result: the table ml_forecast_coverage).
 - `customer_features.csv` - one row per customer: invoices, last / first invoice, sales of the last 3 months,
   the 3 before, the 12 before, the same 3 months a year ago, orders, typical gap (the risk score's inputs).
 - `customer_rfm.csv` - one row per customer: recency_days, invoices, sales_inr, tenure_days (the KMeans groups).

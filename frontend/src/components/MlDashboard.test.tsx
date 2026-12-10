@@ -7,18 +7,19 @@
 // from ML Insights. 09-Dec: a card's "Ask about this" opens the Assistant and asks its question there once, in a new
 // chat (/new?ask=<question>) - the ML Insights chat page is gone. ECharts and fetch are fakes.
 import { DAY, SUGGESTIONS } from '../test/suggestions'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { forecastOption, forecastSeries, segmentsOption } from '../charts/insightsOption'
+import { forecastOption, forecastSeries, rangeNames, segmentsOption } from '../charts/insightsOption'
 import { readColours } from '../charts/chartOption'
 import { askPath, parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
 import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
-import type { Card as AnswerData, ChatSummary, InsightsData } from '../types'
+import type { Card as AnswerData, ChatSummary, InsightsCoverage, InsightsData, InsightsForecast } from '../types'
 import MlDashboard, {
-  crore, crossSellBacktestText, dayText, daySpan, inr, monthSpan, mostUrgent, reorderModelText, runText,
+  coverageCounts, coverageRow, coverageText, crore, crossSellBacktestText, dayText, daySpan, inr, monthSpan, mostUrgent,
+  reorderModelText, runText,
 } from './MlDashboard'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -200,8 +201,8 @@ describe('MlDashboard', () => {
     expect(nov).toHaveTextContent('Nov 2026')
     expect(nov).toHaveTextContent('21-Oct-2026 to 20-Nov-2026')
     expect(nov).toHaveTextContent('INR 6.36 Cr')
-    expect(nov).toHaveTextContent('Likely 5.50 – 7.20 Cr')
-    expect(forecast.getByText('Model accuracy: about 8.4% error (MAPE) on the last 6 months, company total')).toBeInTheDocument()
+    expect(nov).toHaveTextContent('Estimated range: 5.50 – 7.20 Cr')      // 10-Dec: no "likely"; this run has no backtest of its ranges
+    expect(forecast.getByText('Point forecast backtest error: about 8.4% (MAPE) on the last 6 months, company total')).toBeInTheDocument()
     expect(forecast.queryByRole('table')).not.toBeInTheDocument()
     fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 product forecasts' }))
     const products = forecast.getByRole('table', { name: 'Top product forecasts' })
@@ -209,14 +210,14 @@ describe('MlDashboard', () => {
     expect(rows[0]).toHaveTextContent('ProductNov 2026Dec 2026Jan 2027All 3 months')
     expect(rows[1]).toHaveTextContent('Gear pump GP-120')                      // the most units first (24-Nov)
     expect(rows[1]).toHaveTextContent('1,250 units')
-    expect(rows[1]).toHaveTextContent('1,100 – 1,400 · INR 24.6 L')
+    expect(rows[1]).toHaveTextContent('Range: 1,100 – 1,400INR 24.6 L')
     expect(rows[2]).toHaveTextContent('Hydraulic motor HM-346-1B')
     expect(rows[2]).toHaveTextContent('830 units')                             // its 2 months together
     fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 customer forecasts' }))
     const customers = within(forecast.getByRole('table', { name: 'Top customer forecasts' })).getAllByRole('row')
     expect(customers[0]).toHaveTextContent('Customer')
     expect(customers[1]).toHaveTextContent('Aurora Hydraulics Private Limited')
-    expect(customers[1]).toHaveTextContent('INR 1.2 Cr')
+    expect(customers[1]).toHaveTextContent('INR 1.2 CrRange: 90 L – 1.5 Cr')
 
     // 2. customers at risk
     const risk = card('Customers at risk')
@@ -298,12 +299,13 @@ describe('MlDashboard', () => {
     // the band: an invisible line up to "low", and "high - low" stacked on it, filled
     expect(byName('Low').stack).toBe('band')
     expect(byName('Low').data.slice(12)).toEqual([55_000_000, 56_000_000, 51_200_000])
-    expect(byName('Likely range').stack).toBe('band')
-    expect(byName('Likely range').data.slice(12)).toEqual([17_000_000, 18_500_000, 19_600_000])
-    expect(byName('Likely range').areaStyle).toBeTruthy()
+    expect(byName('Estimated range').stack).toBe('band')
+    expect(byName('Estimated range').data.slice(12)).toEqual([17_000_000, 18_500_000, 19_600_000])
+    expect(byName('Estimated range').areaStyle).toBeTruthy()
+    expect(option.series.map((s: Option) => s.name)).toEqual(['Low', 'Estimated range', 'Actual', 'Forecast'])   // no wider band
     expect(option.tooltip.formatter([{ dataIndex: 12 }])).toContain('INR 6.36 Cr')
     expect(option.tooltip.formatter([{ dataIndex: 12 }])).toContain('5.5 Cr – 7.2 Cr')
-    expect(screen.getByRole('img', { name: /Nov 2026 INR 6.36 Cr \(between 5.50 and 7.20 Cr\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /Nov 2026 INR 6.36 Cr \(Estimated range 5.50 to 7.20 Cr\)/ })).toBeInTheDocument()
 
     // the donut of the customer groups
     const donut = charts.find((c) => c.types().includes('pie'))!
@@ -525,6 +527,214 @@ describe('ML Dashboard in the app', () => {
     render(<App />)
     expect(await screen.findByRole('heading', { name: 'What would you like to know?' }, { timeout: 4000 })).toBeInTheDocument()
     expect(callsTo(fetch, '/api/ask/stream')).toHaveLength(1)
+  })
+})
+
+// 10-Dec: the ranges of the forecast - the target level and the observed coverage of the backtests as two separate
+// values with their counts, per months ahead, the bounds beside each forecast, the wider 95 % range, the note that
+// nothing is guaranteed; a sample that is too small shows counts and no percentage; an older run (interval null)
+// makes no coverage claim; nothing is ever called a confidence
+const cover = (level: string, measure: string, interval_pct: number, horizon: number, hits: number, tested: number,
+  coverage_pct: number | null, tested_months = 12): InsightsCoverage =>
+  ({ level, measure, interval_pct, horizon, hits, tested, tested_months, coverage_pct, enough: coverage_pct !== null })
+
+const RANGES: InsightsForecast = {
+  ...FULL.forecast!,
+  months: [
+    { ...FULL.forecast!.months[0], low_wide: 50_000_000, high_wide: 78_000_000 },
+    { ...FULL.forecast!.months[1], low_wide: 50_500_000, high_wide: 81_000_000 },
+    { ...FULL.forecast!.months[2], low_wide: 45_000_000, high_wide: 77_700_000 },
+  ],
+  products: [
+    { ...FULL.forecast!.products[0], low_units_wide: 350, high_units_wide: 500, low: 8_000_000, high: 10_000_000 },
+    { ...FULL.forecast!.products[1], low_units_wide: 330, high_units_wide: 490, low: 8_300_000, high: 10_400_000 },
+    { ...FULL.forecast!.products[2], low_units_wide: 1000, high_units_wide: 1500, low: 2_200_000, high: 2_700_000 },
+  ],
+  customers: [
+    { ...FULL.forecast!.customers![0], low_wide: 7_000_000, high_wide: 17_000_000 },
+    { ...FULL.forecast!.customers![1], low_wide: 1_500_000, high_wide: 4_600_000 },
+  ],
+  interval: {
+    target_pct: 80, wide_pct: 95, calibrated: true, tested_from: 'Nov 2025', tested_to: 'Oct 2026',
+    coverage: [
+      cover('TOTAL', 'INR', 80, 0, 41, 54, 75.9),
+      cover('TOTAL', 'INR', 80, 1, 10, 12, 83.3),
+      cover('TOTAL', 'INR', 80, 2, 9, 11, 81.8),
+      cover('TOTAL', 'INR', 80, 6, 3, 4, null, 4),               // too few months tested
+      cover('TOTAL', 'INR', 95, 0, 50, 54, 92.6),
+      cover('TOTAL', 'INR', 95, 1, 12, 12, 100),
+      cover('TOTAL', 'INR', 95, 6, 4, 4, null, 4),
+      cover('PRODUCT', 'UNITS', 80, 0, 4100, 5000, 82),
+      cover('PRODUCT', 'UNITS', 95, 0, 4700, 5000, 94),
+      cover('CUSTOMER', 'INR', 80, 0, 7, 9, null),               // too few customer-months
+    ],
+  },
+}
+const WITH_RANGES: InsightsData = { ...FULL, forecast: RANGES }
+const BACKTESTS = 'How the ranges did in past backtests'
+
+describe('ML Dashboard: the ranges of the forecast and how they did in backtests', () => {
+  it('writes the observed coverage with its counts, and no percentage for a small sample', () => {
+    const total = coverageRow(RANGES.interval, 'TOTAL', 'INR', 80)!
+    expect(coverageCounts(total)).toBe('covered 41 of 54 tested forecasts')
+    expect(coverageText(total)).toBe('about 76% - covered 41 of 54 tested forecasts')
+    const small = coverageRow(RANGES.interval, 'TOTAL', 'INR', 80, 6)!
+    expect(coverageText(small)).toBe('covered 3 of 4 tested forecasts - too few to give a percentage')
+    expect(coverageText(small)).not.toContain('%')
+    // enough false wins, even if a percentage came along
+    expect(coverageText({ ...small, coverage_pct: 75 })).not.toContain('%')
+    expect(coverageText(cover('TOTAL', 'INR', 80, 3, 1, 1, null))).toBe('covered 1 of 1 tested forecast - too few to give a percentage')
+    expect(coverageText(coverageRow(RANGES.interval, 'PRODUCT', 'UNITS', 80))).toBe('about 82% - covered 4,100 of 5,000 tested product-months')
+    expect(coverageText(undefined)).toBe('not tested in this run')
+    expect(rangeNames(RANGES)).toEqual({ main: '80% range', wide: '95% range (wider)' })
+    expect(rangeNames(FULL.forecast!)).toEqual({ main: 'Estimated range', wide: null })
+  })
+
+  it('shows the target level and the observed coverage as two separate values, with the counts', async () => {
+    await openPage(WITH_RANGES)
+    const forecast = within(await screen.findByRole('region', { name: 'Sales forecast' }))
+    const block = forecast.getByRole('group', { name: BACKTESTS })
+    const target = block.querySelector('[data-range-value="target"]')!
+    const observed = block.querySelector('[data-range-value="observed"]')!
+    expect(target).toHaveTextContent('Target level of the range80%')
+    expect(target).toHaveTextContent('A design target, not a measured result.')
+    expect(observed).toHaveTextContent('Observed in backtestsabout 76%')
+    expect(observed).toHaveTextContent('The 80% range covered 41 of 54 tested forecasts, Nov 2025 to Oct 2026.')
+    expect(target).not.toHaveTextContent('76%')
+    expect(observed).not.toHaveTextContent('about 80%')
+    // the wider range: labelled as wider, with its own target and observed values
+    expect(block.querySelector('[data-range-wide]')).toHaveTextContent(
+      'Wider range - target level 95%, observed in backtests: about 93% - covered 50 of 54 tested forecasts.')
+    // the product and customer ranges; too few customer-months: counts, no percentage
+    const levels = within(block).getByRole('list', { name: 'Observed coverage of the product and customer ranges' })
+    const [product, customer] = within(levels).getAllByRole('listitem')
+    expect(product).toHaveTextContent('Product forecasts (units), 80% range: about 82% - covered 4,100 of 5,000 tested product-months; '
+      + '95% range (wider): about 94% - covered 4,700 of 5,000 tested product-months')
+    expect(customer).toHaveTextContent('Customer forecasts (INR), 80% range: covered 7 of 9 tested customer-months - too few to give a percentage')
+    // never guaranteed
+    expect(block.querySelector('[data-range-note]')).toHaveTextContent(
+      'These figures come from past backtests. Future coverage is only estimated from them - it is never guaranteed, '
+      + 'and the target level (80%) is not the chance that any one month lands inside its range. '
+      + 'The ranges were calibrated on past backtest errors.')
+    // the MAPE stays, as the point forecast's error - apart from the coverage
+    expect(forecast.getByText('Point forecast backtest error: about 8.4% (MAPE) on the last 6 months, company total')).toBeInTheDocument()
+    expect(forecast.getByText(/It is a different measure from how often the range held them\./)).toBeInTheDocument()
+    expect(within(block).queryByText(/MAPE/)).toBeNull()
+  })
+
+  it('shows the coverage per months ahead; too few tested months give counts and no percentage', async () => {
+    await openPage(WITH_RANGES)
+    const table = within(await screen.findByRole('table', { name: 'Observed coverage by months ahead' }))
+    const rows = table.getAllByRole('row')
+    expect(rows.map((r) => r.textContent)).toEqual([
+      'Months ahead80% range: observed95% range (wider): observed',
+      '1 month aheadabout 83% (10 of 12 forecasts)about 100% (12 of 12 forecasts)',
+      '2 months aheadabout 82% (9 of 11 forecasts)not tested',
+      '6 months ahead3 of 4 forecasts - too few for a percentage4 of 4 forecasts - too few for a percentage',
+    ])
+    expect(rows[3].textContent).not.toContain('%')
+  })
+
+  it('shows the lower and upper bound beside each forecast, and the 95% range as the wider one', async () => {
+    const months = [...RANGES.months, { month: 'Feb 2027', period_start: '2027-01-21', period_end: '2027-02-20',
+      forecast: 60_000_000, low: 50_000_000, high: 70_000_000, low_wide: 44_000_000, high_wide: 76_000_000 }]
+    await openPage({ ...FULL, forecast: { ...RANGES, months } })
+    const forecast = within(await screen.findByRole('region', { name: 'Sales forecast' }))
+    const nov = within(forecast.getByRole('list', { name: 'The next 3 sales months' })).getAllByRole('listitem')[0]
+    expect(nov).toHaveTextContent('INR 6.36 Cr80% range: 5.50 – 7.20 Cr95% range (wider): 5.00 – 7.80 Cr')
+    // all the months
+    fireEvent.click(forecast.getByRole('button', { name: 'Show all 4 forecast months' }))
+    const all = within(forecast.getByRole('table', { name: 'All forecast months' })).getAllByRole('row')
+    expect(all[0]).toHaveTextContent('Sales monthDatesForecast80% range (low – high)95% range (wider) (low – high)')
+    expect(all[1]).toHaveTextContent('INR 6.36 Cr5.50 – 7.20 Cr5.00 – 7.80 Cr')
+    // the products: units, their two ranges, the INR and its range
+    fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 product forecasts' }))
+    const products = within(forecast.getByRole('table', { name: 'Top product forecasts' })).getAllByRole('row')
+    expect(products[1]).toHaveTextContent('1,250 units80%: 1,100 – 1,40095% (wider): 1,000 – 1,500INR 24.6 L (80%: 22 L – 27 L)')
+    expect(forecast.getAllByText('Under each forecast: the lower and upper bound of its 80% range, then of the wider 95% range.')).toHaveLength(1)
+    // the customers
+    fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 customer forecasts' }))
+    const customers = within(forecast.getByRole('table', { name: 'Top customer forecasts' })).getAllByRole('row')
+    expect(customers[1]).toHaveTextContent('INR 1.2 Cr80%: 90 L – 1.5 Cr95% (wider): 70 L – 1.7 Cr')
+    expect(screen.getByRole('img', { name: /Nov 2026 INR 6.36 Cr \(80% range 5.50 to 7.20 Cr, 95% range \(wider\) 5.00 to 7.80 Cr\)/ })).toBeInTheDocument()
+  })
+
+  it('draws the wider range as a second, lighter band behind the 80% one', () => {
+    const option = forecastOption(RANGES, readColours('light'), false, false) as Option
+    const byName = (name: string) => option.series.find((s: Option) => s.name === name)
+    expect(option.series.map((s: Option) => s.name)).toEqual(['Low (wider)', '95% range (wider)', 'Low', '80% range', 'Actual', 'Forecast'])
+    expect(option.legend.data.map((d: Option) => d.name)).toEqual(['Actual', 'Forecast', '80% range', '95% range (wider)'])
+    expect(byName('Low (wider)').stack).toBe('wide')
+    expect(byName('Low (wider)').data.slice(12)).toEqual([50_000_000, 50_500_000, 45_000_000])
+    expect(byName('95% range (wider)').stack).toBe('wide')
+    expect(byName('95% range (wider)').data.slice(11)).toEqual([0, 28_000_000, 30_500_000, 32_700_000])
+    expect(byName('80% range').stack).toBe('band')
+    expect(byName('80% range').data.slice(12)).toEqual([17_000_000, 18_500_000, 19_600_000])
+    expect(byName('95% range (wider)').areaStyle.color).not.toBe(byName('80% range').areaStyle.color)
+    const tip = option.tooltip.formatter([{ dataIndex: 12 }])
+    expect(tip).toContain('80% range')
+    expect(tip).toContain('5.5 Cr – 7.2 Cr')
+    expect(tip).toContain('95% range (wider)')
+    expect(tip).toContain('5 Cr – 7.8 Cr')
+    // a month without its wider ends, or a run without the wider level: one band only
+    const oneMissing = { ...RANGES, months: [{ ...RANGES.months[0], low_wide: null }, ...RANGES.months.slice(1)] }
+    expect(forecastSeries(oneMissing).bandWide).toBeNull()
+    expect(rangeNames({ ...RANGES, interval: { ...RANGES.interval!, wide_pct: null } })).toEqual({ main: '80% range', wide: null })
+  })
+
+  it('a run without the wider range shows the 80% range and its coverage only', async () => {
+    const interval = { ...RANGES.interval!, wide_pct: null, calibrated: false }
+    await openPage({ ...FULL, forecast: { ...FULL.forecast!, interval } })
+    const forecast = within(await screen.findByRole('region', { name: 'Sales forecast' }))
+    const block = forecast.getByRole('group', { name: BACKTESTS })
+    expect(block.querySelector('[data-range-value="observed"]')).toHaveTextContent('about 76%')
+    expect(block.querySelector('[data-range-wide]')).toBeNull()
+    expect(block).not.toHaveTextContent('95%')
+    expect(block).not.toHaveTextContent('calibrated')
+    expect(within(block).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Months ahead', '80% range: observed'])
+    expect(forecast.getByRole('list', { name: 'The next 3 sales months' })).not.toHaveTextContent('wider')
+  })
+
+  it('too few tested months in all: the counts, and no percentage as the observed value', async () => {
+    const interval = { ...RANGES.interval!, wide_pct: null, coverage: [cover('TOTAL', 'INR', 80, 0, 3, 4, null, 4)] }
+    await openPage({ ...FULL, forecast: { ...FULL.forecast!, interval } })
+    const block = within(await screen.findByRole('region', { name: 'Sales forecast' })).getByRole('group', { name: BACKTESTS })
+    const observed = block.querySelector('[data-range-value="observed"]')!
+    expect(observed).toHaveTextContent('Observed in backtestsToo few to say')
+    expect(observed).toHaveTextContent('The 80% range covered 3 of 4 tested forecasts, Nov 2025 to Oct 2026 - too few to give a percentage.')
+    expect(observed).not.toHaveTextContent('75%')
+    expect(within(block).queryByRole('table')).toBeNull()                    // no months-ahead rows in this run
+    expect(block.querySelector('[data-range-value="target"]')).toHaveTextContent('80%')
+  })
+
+  it('an older ML run (interval null) makes no coverage claim', async () => {
+    await openPage({ ...FULL, forecast: { ...RANGES, interval: null } })
+    const forecast = within(await screen.findByRole('region', { name: 'Sales forecast' }))
+    expect(forecast.queryByRole('group', { name: BACKTESTS })).toBeNull()
+    const card = screen.getByRole('region', { name: 'Sales forecast' })
+    expect(card).not.toHaveTextContent(/covered|Observed|Target level|80%|95%|wider/)
+    expect(card.querySelector('[data-range-note]')).toHaveTextContent(
+      "The low – high range of each forecast is the model's estimate, not a guarantee. This run has not yet measured how often such ranges held the actual sales.")
+    const nov = within(forecast.getByRole('list', { name: 'The next 3 sales months' })).getAllByRole('listitem')[0]
+    expect(nov).toHaveTextContent('INR 6.36 CrEstimated range: 5.50 – 7.20 Cr')
+    expect(forecast.getByText('Point forecast backtest error: about 8.4% (MAPE) on the last 6 months, company total')).toBeInTheDocument()
+  })
+
+  it('never calls anything a confidence, and promises no range', async () => {
+    for (const body of [WITH_RANGES, FULL]) {
+      await openPage(body)
+      const card = await screen.findByRole('region', { name: 'Sales forecast' })
+      const forecast = within(card)
+      for (const name of [/Show the top 2 product forecasts/, /Show the top 2 customer forecasts/]) fireEvent.click(forecast.getByRole('button', { name }))
+      expect(card.textContent).not.toMatch(/confidence score|exact confidence|confidence/i)
+      expect(card.textContent).not.toMatch(/likely|model accuracy/i)
+      expect(card.querySelector('[role="img"]')?.getAttribute('aria-label') ?? '').not.toMatch(/confidence|likely/i)
+      cleanup()
+    }
+    for (const fc of [RANGES, FULL.forecast!]) {
+      const option = forecastOption(fc, readColours('light'), false, false) as Option
+      expect(JSON.stringify(option) + option.tooltip.formatter([{ dataIndex: 12 }])).not.toMatch(/confidence|likely/i)
+    }
   })
 })
 

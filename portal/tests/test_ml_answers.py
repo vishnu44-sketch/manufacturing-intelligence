@@ -297,7 +297,8 @@ def test_the_ml_note_has_the_word_rules():
     assert "call them a forecast / estimate" not in note                        # risk / cross-sell are not estimates
     assert "product pairs" not in note and "sales orders (not" not in note      # 25-Nov: the product pairs are removed
     assert "alert" not in note                                    # 23-Nov: the unusual invoices are removed
-    assert len(note) < 1750   # about 410 tokens (18-Nov: + "no forecast per customer", about 26 tokens)
+    assert "A range is a target (80 %), no guarantee or confidence score." in note      # 10-Dec, about 15 tokens
+    assert len(note) < 1815   # about 425 tokens (18-Nov: + "no forecast per customer", about 26 tokens)
 
 
 def test_the_word_rules_reach_the_answer_of_a_forecast(monkeypatch):

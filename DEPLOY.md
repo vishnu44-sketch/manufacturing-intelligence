@@ -226,15 +226,22 @@ into ss_gold as `ml_*` tables (only ml_* tables, only inside ss_gold - it refuse
 reorder plan (25-Nov) writes three tables: `ml_reorder_plan`, `ml_material_forecast` and `ml_material_models`; it
 replaces the old stock run-out estimate. The cross-sell suggestions (25-Nov, market-basket analysis of the invoices)
 write two tables: `ml_cross_sell` and `ml_cross_sell_backtest`; they replace the old products-bought-together
-table `ml_product_pairs`. All the ml_* result tables: `ml_sales_forecast`, `ml_customer_risk`, `ml_customer_segments`,
+table `ml_product_pairs`. The sales forecast (10-Dec) writes two tables: `ml_sales_forecast` (now also with the wider
+95 % range: `low_inr_95`, `high_inr_95`, `low_units_95`, `high_units_95`) and `ml_forecast_coverage` (how often the
+80 % / 95 % ranges held the actual sales in a rolling backtest: hits, tested, observed coverage % - the range's
+80 % / 95 % is its target, never a guarantee). All the ml_* result tables: `ml_sales_forecast`, `ml_forecast_coverage`,
+`ml_customer_risk`, `ml_customer_segments`,
 `ml_cross_sell`, `ml_cross_sell_backtest`, `ml_reorder_plan`, `ml_material_forecast`, `ml_material_models`, plus
 `ml_run_log`. run_ml drops the tables of retired models itself (`RETIRED_TABLES` in
 `ml/db.py`: `ml_stock_runout`, `ml_invoice_alerts`, `ml_product_pairs`), so no manual DROP is needed after pulling this change. The ML Dashboard
 page (`/api/insights`) and the AI read them as the read-only user. It also writes each model's training data
 as CSV into `ml_inputdata/` (the ML's input files, next to `inputdata/`; not in git; `ml_inputdata/README.md` says what each file is). The models work "as of" the
-newest invoice date (ml_run_log.data_to), not today. One run takes about 3-4 minutes (run 7, 25-Nov: sales forecast 134 s,
-reorder plan 72 s, the rest about 1 s each; ml_run_log.seconds). Run it again after
-every data load (full or batch).
+newest invoice date (ml_run_log.data_to), not today. One run takes about 13 minutes on the laptop (run 10, 10-Dec: sales
+forecast 687 s, reorder plan 76 s, the rest about 1-6 s each; ml_run_log.seconds). Before 10-Dec it took 3-4 minutes
+(sales forecast 120-150 s): the forecast now trains the same model again for 16 past origin months (the rolling
+backtest that checks and sets its ranges; `ROLL_START` in `ml/forecast.py` - a later start is quicker but tests
+fewer months). Run it again after every data load (full or batch). After pulling this change run it once: the
+ML Dashboard shows the forecast without the range check until `ml_forecast_coverage` is there.
 
 On the laptop (the MySQL admin login of `.env`, like the loader):
 

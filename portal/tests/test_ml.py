@@ -1,5 +1,8 @@
 """The ML step (ml/) and the Insights API - on tiny fake frames, never a real MySQL write.
 
+- 10-Dec: the forecast's ranges - the rolling backtest reads no later month, the widths of a forecast come only from
+  errors known before it, hits / tested / observed coverage (no percentage for a small sample), the 95 % range is
+  never narrower than the 80 % one, the point forecast is the model's own (calibration does not touch it)
 - each scenario's core function: the forecast, the risk score, the customer groups, (25-Nov, replaces the product
   pairs) the cross-sell market-basket analysis: invoice_baskets(), build_rules() support / confidence / lift / score
   and its thresholds, top_n() with the stock filter, split_date(), score(), backtest() and run() (two tables) - and
@@ -90,12 +93,27 @@ def test_the_helpers_of_the_multivariate_forecast():
     assert X.shape == (2, 19) and X[0, 0] == 10.0 and X[1, 10] == 0                  # last month; months selling
 
 
-def test_the_run_gives_6_months_of_the_total_every_product_and_every_customer():
+SAVED = {}           # the CSV frames the shared run saved: {file name: frame}
+FEW_ROUNDS = 40      # boosting rounds in these tests (300 in the real run): the made-up data is tiny
+
+
+@pytest.fixture(scope="module")
+def forecast_run():
+    """ONE run of the forecast on the made-up data (10-Dec: the rolling backtest trains the model for 16 origin
+    months, so the tests share it, with fewer boosting rounds): (inputs, {table: rows}, metric, summary)."""
+    inputs = _sales_data()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(forecast, "MAX_ITER", FEW_ROUNDS)
+        return (inputs, *forecast.run(inputs, datetime.date(2026, 10, 31), datetime.datetime(2026, 11, 24),
+                                      lambda frame, name: SAVED.update({name: frame})))
+
+
+def test_the_run_gives_6_months_of_the_total_every_product_and_every_customer(forecast_run):
     """30 complete sales months of 12 products and 5 customers: 6 TOTAL rows, then 6 months of every product (units
     and INR), then 6 months of every customer (INR) - each row inside its range; the backtest is in the summary."""
-    inputs = _sales_data()
-    rows, metric, summary = forecast.run(inputs, datetime.date(2026, 10, 31), datetime.datetime(2026, 11, 24),
-                                         lambda frame, name: None)
+    inputs, tables, metric, summary = forecast_run
+    assert list(tables) == [forecast.TABLE, forecast.COVERAGE_TABLE] == forecast.TABLES
+    rows = tables[forecast.TABLE]
     total = [r for r in rows if r["level"] == "TOTAL"]
     product = [r for r in rows if r["level"] == "PRODUCT"]
     customer = [r for r in rows if r["level"] == "CUSTOMER"]
@@ -122,6 +140,249 @@ def test_the_run_gives_6_months_of_the_total_every_product_and_every_customer():
     assert summary[0].startswith("trained on 30 complete sales months (May 2024 .. Oct 2026); forecast 6 months")
     assert forecast.trained_on(inputs, DATA_TO, rows).startswith("30 complete sales months May 2024 - Oct 2026 (units")
     assert all(set(r) <= set(forecast.TABLE.column_names) for r in rows)          # every value has its column
+
+
+# ------------------------------------------------------------------ the forecast's ranges (10-Dec)
+def test_the_95_range_is_never_narrower_than_the_80_range(forecast_run):
+    """Every row: low_95 <= low <= forecast <= high <= high_95, in INR and (TOTAL, PRODUCT) in units; the customers
+    have no unit range. The summary names both ranges as targets, never as a promise."""
+    _, tables, _, summary = forecast_run
+    rows = tables[forecast.TABLE]
+    assert all(r["low_inr_95"] <= r["low_inr"] <= r["forecast_inr"] <= r["high_inr"] <= r["high_inr_95"] for r in rows)
+    with_units = [r for r in rows if r["level"] != "CUSTOMER"]
+    assert all(r["low_units_95"] <= r["low_units"] <= r["forecast_units"] <= r["high_units"] <= r["high_units_95"]
+               for r in with_units)
+    assert any(r["high_inr_95"] > r["high_inr"] for r in rows)                   # ... and really wider somewhere
+    assert all(r.get("low_units_95") is None and r.get("high_units_95") is None
+               for r in rows if r["level"] == "CUSTOMER")
+    text = " ".join(summary).lower()
+    assert "95 %:" in summary[-1] and "target" in text and "no guarantee" in text
+    assert "confidence" not in text and "range held the actual" not in text      # the old one-backtest line is gone
+
+
+def test_the_point_forecast_is_the_models_own_whatever_the_ranges_are(forecast_run, monkeypatch):
+    """Calibration changes low / high only: forecast_units / forecast_inr of the run are exactly what the model
+    gives for the newest month (forecast_all), and the backtest errors are those of the 6-month backtest alone."""
+    monkeypatch.setattr(forecast, "MAX_ITER", FEW_ROUNDS)
+    inputs, tables, metric, summary = forecast_run
+    months = forecast.monthly_sales(inputs["lines"], inputs["calendar"], inputs["data_from"], DATA_TO)
+    complete = months[months["complete"]].reset_index(drop=True)
+    product_units, customer, company_units = forecast.build_panels(inputs, complete)
+    company = complete["net_sales_inr"].to_numpy(dtype=float)
+    got = forecast.forecast_all(product_units, customer, company, company_units, len(complete) - 1)
+    rows = tables[forecast.TABLE]
+    assert [r["forecast_inr"] for r in rows if r["level"] == "TOTAL"] == [db.money(v) for v in got["total_inr"]]
+    by_product = {(r["product_id"], r["horizon_months"]): r for r in rows if r["level"] == "PRODUCT"}
+    by_customer = {(r["customer_id"], r["horizon_months"]): r for r in rows if r["level"] == "CUSTOMER"}
+    for i, pid in enumerate(product_units["ids"]):
+        for h in range(1, 7):
+            assert by_product[(pid, h)]["forecast_units"] == round(float(got["units"][0][i, h - 1]), 1)
+            assert by_product[(pid, h)]["forecast_inr"] == db.money(got["inr"][0][i, h - 1])
+    for i, cid in enumerate(customer["ids"]):
+        assert by_customer[(cid, 1)]["forecast_inr"] == db.money(got["customer"][0][i, 0])
+    checks, totals = forecast.backtest(product_units, customer, company, company_units, len(complete))
+    assert metric[1] == totals["INR"]["mape"]                    # the same backtest error as without the rolling
+    assert any(f"WAPE {checks['product units']['wape_6m']} %" in line for line in summary)
+
+
+def _panels(products=6, customers=3):
+    inputs = _sales_data(products=products, customers=customers)
+    months = forecast.monthly_sales(inputs["lines"], inputs["calendar"], inputs["data_from"], DATA_TO)
+    complete = months[months["complete"]].reset_index(drop=True)
+    product_units, customer, company_units = forecast.build_panels(inputs, complete)
+    return product_units, customer, complete["net_sales_inr"].to_numpy(dtype=float), company_units
+
+
+def test_a_rolling_forecast_reads_no_month_after_its_origin(monkeypatch):
+    """The forecast made at origin month 20 is the same when every later month is changed (x 3 in all the model's
+    inputs): the rolling backtest uses only data available at the origin. And the rolling origins are every month
+    from ROLL_START to the one before the newest."""
+    monkeypatch.setattr(forecast, "MAX_ITER", FEW_ROUNDS)
+    product_units, customer, company, company_units = _panels()
+    t = 20
+    first = forecast.forecast_all(product_units, customer, company, company_units, t)
+
+    def later_changed(array):
+        array = np.array(array, dtype=float)
+        array[..., t + 1:] *= 3
+        return array
+    for panel in (product_units, customer):
+        for key in ("y", "other", "breadth", "group", "orders", "company"):
+            if key in panel:
+                panel[key] = later_changed(panel[key])
+    again = forecast.forecast_all(product_units, customer, later_changed(company), later_changed(company_units), t)
+    for key in ("units", "inr", "customer"):
+        for part_a, part_b in zip(first[key], again[key]):
+            assert np.array_equal(part_a, part_b), key
+    assert np.array_equal(first["total_inr"], again["total_inr"])
+    assert np.array_equal(first["total_units"], again["total_units"])
+    assert np.array_equal(first["p_keep"], again["p_keep"]) and np.array_equal(first["c_keep"], again["c_keep"])
+    origins = []
+    monkeypatch.setattr(forecast, "forecast_all", lambda pu, cu, co, un, t: origins.append(t) or {"t": t})
+    rolled = forecast.rolling_forecasts(product_units, customer, company, company_units, 30)
+    assert origins == list(range(forecast.ROLL_START, 29)) == list(rolled) and rolled[20] == {"t": 20}
+
+
+def test_needed_factor_and_stretch_count_a_hit_the_same_way():
+    """needed_factor: how far the range would have had to reach; <= the factor used = a hit. stretch: the range
+    with that factor - the forecast stays, the low end never goes under 0."""
+    forecast_, low, high = np.array([10.0] * 6), np.array([6.0] * 6), np.array([18.0] * 6)
+    actual = np.array([10.0, 6.0, 4.0, 18.0, 26.0, 0.0])
+    needed = forecast.needed_factor(actual, forecast_, low, high)
+    assert needed.tolist() == [0.0, 1.0, 1.5, 1.0, 2.0, 2.5]
+    assert (needed <= 1).tolist() == ((actual >= low) & (actual <= high)).tolist()      # the plain range check
+    low2, high2 = forecast.stretch(forecast_, low, high, 2.0)
+    assert (low2[0], high2[0]) == (2.0, 26.0)
+    assert (needed <= 2).tolist() == ((actual >= low2) & (actual <= high2)).tolist()
+    assert forecast.stretch(forecast_, low, high, 5.0)[0].tolist() == [0.0] * 6           # never below 0
+    # a side without any width: only the forecast itself is inside it
+    assert forecast.needed_factor([3.0, 5.0, 5.0], [5.0, 5.0, 5.0], [5.0] * 3, [5.0] * 3).tolist()[:2] == [np.inf, 0.0]
+
+
+def test_held_share_is_careful_with_a_small_sample():
+    """The value that held 80 % / 95 % of the scores: the ceil((m + 1) x pct)-th smallest - 95 % needs 19 scores,
+    80 % needs 4; None when there are too few or that score is inf."""
+    assert forecast.held_share([1, 2, 3], 80) is None and forecast.held_share([4, 1, 3, 2], 80) == 4.0
+    assert forecast.held_share(list(range(1, 19)), 95) is None           # 18 scores: no 95 % value
+    assert forecast.held_share(list(range(1, 20)), 95) == 19.0 and forecast.held_share(list(range(1, 20)), 80) == 16.0
+    assert forecast.held_share([1, 2, 3, np.inf], 80) is None and forecast.held_share([], 80) is None
+
+
+def _scores(n_months=30, items=50, seed=1, total=False):
+    """Made-up scores of every rolling origin s and month ahead h with s + h <= the newest month."""
+    rng = np.random.default_rng(seed)
+    return {(s, h): (rng.uniform(0.01, 0.1, 1) * h if total else rng.uniform(0, 2, items))
+            for s in range(forecast.ROLL_START, n_months - 1) for h in range(1, 7) if s + h <= n_months - 1}
+
+
+def test_the_widths_of_an_origin_come_only_from_errors_known_at_it():
+    """calibrate(scores, t) reads only the errors of forecasts whose month is <= t: changing any later error (s + h
+    > t) changes nothing; changing a known one does. For items and for the total."""
+    for total in (False, True):
+        scores = _scores(total=total)
+        for t in (19, 23, 28):
+            widths = forecast.calibrate(scores, t, total)
+            later = {key: value * 50 if key[0] + key[1] > t else value for key, value in scores.items()}
+            assert forecast.calibrate(later, t, total) == widths
+            known = {key: value * 50 if key[0] + key[1] <= t else value for key, value in scores.items()}
+            assert forecast.calibrate(known, t, total) != widths
+    # too little is known: no width (the range is then not calibrated and not tested) - never an invented one
+    assert forecast.calibrate(_scores(), forecast.ROLL_START + 1, False)[80] == {h: None for h in range(1, 7)}
+    early = forecast.calibrate(_scores(total=True), forecast.ROLL_START + forecast.WARM_UP, True)
+    assert early[80][1] is not None and early[80][6] is None            # 6 months ahead: only 1 error known yet
+    # all months ahead together until MIN_CAL_MONTHS origins are known for a month ahead (items)
+    few = forecast.calibrate(_scores(), forecast.ROLL_START + forecast.WARM_UP, False)
+    assert few[80][5] == few[80][6] and few[80][1] != few[80][6]
+    # 95 % is never under 80 %; the total is never under MIN_BAND
+    for widths in (forecast.calibrate(_scores(), 29, False), forecast.calibrate(_scores(total=True), 29, True)):
+        assert all(widths[95][h] >= widths[80][h] for h in range(1, 7))
+    tiny = {key: value * 0.001 for key, value in _scores(total=True).items()}
+    assert set(forecast.calibrate(tiny, 29, True)[80].values()) == {forecast.MIN_BAND}
+
+
+def test_the_coverage_is_measured_on_months_that_did_not_set_the_width():
+    """range_coverage: only the origins after the WARM_UP ones are tested, each with calibrate(.., its own month).
+    So when every actual of the NEWEST month is far outside (score 99), no tested width changes - those forecasts
+    just count as misses - while the widths of the next real forecast (calibrate at the newest month) do change."""
+    n = 30
+    scores = _scores(n)
+    before = {"x": {key: value <= 1 for key, value in scores.items()}}
+    sets = (("x", "PRODUCT", "UNITS", "units", False),)
+    cells = _coverage(sets, {"x": scores}, before, n)
+    first_tested = forecast.ROLL_START + forecast.WARM_UP
+    for h in range(1, 7):                                   # counted by hand, straight from the definition
+        hits = tested = 0
+        for t in range(first_tested, n - 1):
+            if t + h <= n - 1:
+                width = forecast.calibrate(scores, t, False)[80][h]
+                hits, tested = hits + int((scores[(t, h)] <= width).sum()), tested + 50
+        assert (cells[("x", 80, h)]["hits"], cells[("x", 80, h)]["tested"]) == (hits, tested)
+        assert cells[("x", 80, h)]["months"] == set(range(first_tested + h, n))
+    assert cells[("x", 80, 0)]["hits"] == sum(cells[("x", 80, h)]["hits"] for h in range(1, 7))
+    assert cells[("x", 80, 0)]["tested"] == sum(50 for t in range(first_tested, n - 1) for h in range(1, 7)
+                                                if t + h <= n - 1)
+    assert cells[("x", 80, 0)]["hits_before"] == sum(int((scores[(t, h)] <= 1).sum())
+                                                     for t in range(first_tested, n - 1) for h in range(1, 7)
+                                                     if t + h <= n - 1)
+    assert cells[("x", 95, 0)]["hits"] > cells[("x", 80, 0)]["hits"]          # the wider range holds more
+    assert 0.7 < cells[("x", 80, 0)]["hits"] / cells[("x", 80, 0)]["tested"] < 0.9      # close to its target
+    shocked = {key: np.full(50, 99.0) if key[0] + key[1] == n - 1 else value for key, value in scores.items()}
+    after = _coverage(sets, {"x": shocked}, before, n)
+    for h in range(1, 7):                                   # the misses are exactly the newest month's forecasts
+        newest = int((scores[(n - 1 - h, h)] <= forecast.calibrate(scores, n - 1 - h, False)[80][h]).sum())
+        assert after[("x", 80, h)]["hits"] == cells[("x", 80, h)]["hits"] - newest
+        assert after[("x", 80, h)]["tested"] == cells[("x", 80, h)]["tested"]
+    assert forecast.calibrate(shocked, n - 2, False) == forecast.calibrate(scores, n - 2, False)
+    assert forecast.calibrate(shocked, n - 1, False) != forecast.calibrate(scores, n - 1, False)
+
+
+def _coverage(sets, scores, before, n):
+    original = forecast.RANGE_SETS
+    forecast.RANGE_SETS = sets
+    try:
+        return forecast.range_coverage(scores, before, n)
+    finally:
+        forecast.RANGE_SETS = original
+
+
+def test_no_percentage_for_a_small_sample():
+    """Under MIN_TESTED values, or under MIN_TESTED_MONTHS different months: hits and tested, but no percentage."""
+    assert (forecast.MIN_TESTED, forecast.MIN_TESTED_MONTHS) == (20, 6)
+    cell = lambda tested, months: {"tested": tested, "months": set(range(months))}       # noqa: E731
+    assert forecast.observed_pct(8, cell(10, 10)) is None                  # 10 months of the total: too few values
+    assert forecast.observed_pct(15_000, cell(17_000, 5)) is None          # many item-months, but of only 5 months
+    assert forecast.observed_pct(16, cell(20, 6)) == 80
+    assert forecast.observed_pct(32, cell(39, 10)) == 82                   # whole percent for a small sample
+    assert forecast.observed_pct(1_234, cell(1_500, 10)) == 82.3
+    assert forecast.said(8, cell(10, 10)) == "8 of 10 (too few to say a %)"
+    assert forecast.said(1_234, cell(1_500, 10), " item-months") == "1,234 of 1,500 item-months = 82.3 %"
+    assert forecast.said(0, cell(0, 0)) == "not tested"
+
+
+def test_the_coverage_table_of_the_run(forecast_run):
+    """ml_forecast_coverage: one row per level / measure, range (80, 95) and months ahead (0 = all, 1..6) = 70 rows;
+    the company total has one value per month and month ahead - too few for a percentage per month ahead."""
+    _, tables, _, summary = forecast_run
+    rows = tables[forecast.COVERAGE_TABLE]
+    assert [r["coverage_id"] for r in rows] == list(range(1, 71))
+    assert all(set(r) == set(forecast.COVERAGE_TABLE.column_names) for r in rows)
+    assert sorted({(r["level"], r["measure"]) for r in rows}) == [
+        ("CUSTOMER", "INR"), ("PRODUCT", "INR"), ("PRODUCT", "UNITS"), ("TOTAL", "INR"), ("TOTAL", "UNITS")]
+    assert {r["interval_pct"] for r in rows} == {80, 95} and {r["horizon_months"] for r in rows} == set(range(7))
+    cell = {(r["level"], r["measure"], r["interval_pct"], r["horizon_months"]): r for r in rows}
+    for r in rows:
+        assert 0 <= r["hits"] <= r["tested"] and r["calibrated"] == "Y"
+        assert (r["coverage_pct"] is None) == (r["enough_data"] == "N")
+        assert r["enough_data"] == ("Y" if r["tested"] >= 20 and r["tested_months"] >= 6 else "N")
+        if r["coverage_pct"] is not None:
+            assert abs(r["coverage_pct"] - r["hits"] / r["tested"] * 100) <= 0.5
+        if r["horizon_months"] == 0:                         # all months ahead = the sum of the 6
+            parts = [cell[(r["level"], r["measure"], r["interval_pct"], h)] for h in range(1, 7)]
+            assert (r["hits"], r["tested"]) == (sum(p["hits"] for p in parts), sum(p["tested"] for p in parts))
+            assert r["width_factor"] is None and r["band_pct"] is None
+        assert (r["hits_before"] is None) == (r["interval_pct"] == 95)
+        assert r["data_to"] == datetime.date(2026, 10, 31) and r["run_at"] == datetime.datetime(2026, 11, 24)
+    # the test months: the forecasts made at Jan 2026 .. Sep 2026 (origins 19 .. 28 of May 2024 .. Oct 2026)
+    total = cell[("TOTAL", "INR", 80, 0)]
+    assert (total["tested_from_month"], total["tested_to_month"], total["tested_months"]) == ("Jan 2026", "Oct 2026", 10)
+    assert total["tested"] == 39 and cell[("TOTAL", "INR", 80, 1)]["tested"] == 10
+    for h in range(1, 7):                                    # 10, 9, 8, 6, 4, 2 months: never a percentage
+        one = cell[("TOTAL", "INR", 80, h)]
+        assert one["enough_data"] == "N" and one["coverage_pct"] is None and one["band_pct"] >= 3
+        assert cell[("TOTAL", "INR", 95, h)]["band_pct"] >= one["band_pct"]
+        assert cell[("PRODUCT", "UNITS", 95, h)]["width_factor"] >= cell[("PRODUCT", "UNITS", 80, h)]["width_factor"]
+    assert cell[("PRODUCT", "UNITS", 80, 1)]["tested"] == 12 * 10 and cell[("CUSTOMER", "INR", 80, 1)]["tested"] == 50
+    assert cell[("PRODUCT", "UNITS", 80, 6)]["tested_months"] == 5 and cell[("PRODUCT", "UNITS", 80, 6)]["enough_data"] == "N"
+    assert any(line.startswith("ranges company total INR: the 80 % range (target) held the actual in ")
+               for line in summary)
+    # the total's rolling backtest is saved for ml_inputdata/: 81 forecasts per measure, 45 made at the test origins
+    saved = SAVED["forecast_rolling_backtest.csv"]
+    inr = saved[saved["measure"] == "INR"]
+    assert len(saved) == 2 * len(inr) == 162 and (inr["test_origin"] == "Y").sum() == 45
+    assert inr.iloc[0].to_dict() | {"forecast": 0, "actual": 0, "error_pct": 0} == {
+        "measure": "INR", "origin_month": "Jun 2025", "forecast_month": "Jul 2025", "months_ahead": 1,
+        "forecast": 0, "actual": 0, "error_pct": 0, "test_origin": "N"}
+    assert any("too few to say a %" in line for line in summary)
 
 
 def test_open_orders_count_what_is_ordered_and_not_invoiced_yet():
@@ -640,7 +901,7 @@ def test_another_gold_database_in_env_is_refused(monkeypatch):
 
 
 def test_every_ml_table_and_column_has_a_comment():
-    for table in [db.RUN_LOG, forecast.TABLE, customer_risk.TABLE, segments.TABLE, *cross_sell.TABLES,
+    for table in [db.RUN_LOG, *forecast.TABLES, customer_risk.TABLE, segments.TABLE, *cross_sell.TABLES,
                   *reorder_plan.TABLES]:
         assert table.name.startswith("ml_") and table.comment
         assert all(comment for _, _, comment in table.columns)
@@ -649,7 +910,13 @@ def test_every_ml_table_and_column_has_a_comment():
                                "trained_on"],
                 "ml_sales_forecast": ["forecast_id", "level", "product_id", "product_code", "product_description", "sales_month",
                                       "period_start", "period_end", "forecast_inr", "low_inr", "high_inr", "model_name",
-                                      "mape_pct", "train_from_month", "train_to_month", "train_months", "data_to", "run_at"],
+                                      "mape_pct", "train_from_month", "train_to_month", "train_months", "data_to", "run_at",
+                                      "low_units", "high_units", "low_inr_95", "high_inr_95", "low_units_95",
+                                      "high_units_95"],
+                # 10-Dec: how often the forecast's ranges held the actual (the Insights page reads these columns)
+                "ml_forecast_coverage": ["coverage_id", "level", "measure", "interval_pct", "horizon_months", "hits",
+                                         "tested", "tested_months", "coverage_pct", "enough_data", "calibrated",
+                                         "tested_from_month", "tested_to_month", "data_to", "run_at"],
                 "ml_customer_risk": ["customer_id", "customer_name", "risk_score", "risk_level", "reason", "last_invoice_date",
                                      "days_since_last_invoice", "sales_last_3m_inr", "sales_prev_3m_inr", "change_pct",
                                      "invoices_last_12m", "lifetime_sales_inr", "run_at"],
@@ -670,7 +937,7 @@ def test_every_ml_table_and_column_has_a_comment():
                 "ml_material_forecast": ["material_id", "material_code", "forecast_month", "month_start", "month_end",
                                          "months_ahead", "forecast_qty", "low_qty", "high_qty", "model", "run_at"],
                 "ml_material_models": ["model", "wape_pct", "mae", "test_months", "chosen", "run_at"]}
-    tables = {t.name: t for t in [db.RUN_LOG, forecast.TABLE, customer_risk.TABLE, segments.TABLE,
+    tables = {t.name: t for t in [db.RUN_LOG, *forecast.TABLES, customer_risk.TABLE, segments.TABLE,
                                   *cross_sell.TABLES, *reorder_plan.TABLES]}
     for name, columns in contract.items():
         assert set(columns) <= set(tables[name].column_names), name
@@ -701,6 +968,9 @@ class FakeWarehouse:
         self.params.append(tuple(params))
         answers = [
             ("information_schema.tables", ["name"], [[t] for t in self.tables]),
+            # 10-Dec: insights asks which columns ml_sales_forecast has (the *_95 range columns). None here = a run
+            # from before 10-Dec, the replies below as before; the new shape is in test_insights_interval.py
+            ("information_schema.columns", ["name"], []),
             ("FROM ml_run_log", ["run_at", "data_to"], [[datetime.datetime(2026, 11, 17, 16, 0), datetime.date(2026, 10, 31)]]),
             ("level = 'TOTAL'", ["month", "period_start", "period_end", "forecast", "low", "high", "model_name", "mape_pct"],
              [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20), Decimal("535000000.00"),
@@ -831,7 +1101,8 @@ def test_the_full_reply_with_fake_rows(client, user, fake_mysql):
     assert fc["model"] == "Gradient boosting" and fc["mape_pct"] == 3.9
     assert fc["history"] == [{"month": "Sep 2026", "actual": 472683500.0}, {"month": "Oct 2026", "actual": 517494500.0}]
     assert fc["months"][0] == {"month": "Nov 2026", "period_start": "2026-10-21", "period_end": "2026-11-20",
-                               "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0}
+                               "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0,
+                               "low_wide": None, "high_wide": None}       # 10-Dec: no 95 % range in this old run
     assert fc["products"][0] == {"product_code": "FG00542", "product_description": "Pump", "month": "Nov 2026",
                                  "units": 143.0, "low_units": 120.5, "high_units": 170.2, "forecast": 5400000.0}
     assert fc["customers"][0]["customer_name"] == "Sakura Pump Japan Co., Ltd." and fc["customers"][0]["low"] == 12400000.0

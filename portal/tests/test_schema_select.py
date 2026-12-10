@@ -154,6 +154,12 @@ ML_VARIANTS = {
     "ml_cross_sell_backtest": [
         "how good are the cross-sell suggestions", "hit rate of the suggestions", "Hit Rate@5",
         "how accurate is the cross-sell", "cross-sell backtest", "precision@5 of the cross-sell rules"],
+    # 10-Dec: how often the forecast's ranges held the actual (the rolling backtest)
+    "ml_forecast_coverage": [
+        "how often did the 80 % range hold the actual sales", "how reliable is the sales forecast range",
+        "coverage of the forecast range", "can we trust the forecast", "confidence interval of the sales forecast",
+        "how confident is the forecast", "is the 95 % range of the forecast calibrated",
+        "how often was the actual inside the range", "forecast interval coverage by months ahead"],
     "ml_customer_risk": [
         "which customers might stop buying", "customers likely to leave", "who will stop ordering from us",
         "churn risk", "customers at risk", "risk score of Allied Castings", "are we losing customers",
@@ -223,6 +229,9 @@ def test_each_way_of_asking_picks_its_ml_table(table, question):
     "raw material stock value now", "raw materials received in Oct 2026", "which customers re-ordered last month",
     # 25-Nov: the cross-sell backtest's words stay narrow (its baseline is "best sellers")
     "best sellers last month", "top 5 best sellers in FY 2026-27", "how accurate is the invoice data",
+    # 10-Dec: the forecast coverage's words need a forecast / range word AND a how-sure word
+    "who makes 80 % of our sales", "price range of coolant pumps", "can we trust the stock report",
+    "customers within the top 10", "insurance coverage",
 ])
 def test_a_normal_question_picks_no_ml_table(question):
     assert ml_picked(question) == set()

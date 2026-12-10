@@ -9,7 +9,14 @@ run_at     when the latest run wrote its results ('2026-11-17T16:00:00'); data_t
 forecast   the model, its backtest MAPE %, the last 12 complete sales months (actual net sales), the forecast of
            the next 6 sales months with an 80 % range (6 'months' rows), and (24-Nov, the multivariate forecast) the
            10 products with the most forecast units over those months (one 'products' row per product and month:
-           units, their range and INR) and the 10 customers with the highest forecast INR ('customers' rows)
+           units, their range and INR) and the 10 customers with the highest forecast INR ('customers' rows).
+           10-Dec: the wider 95 % range of each row (low_wide / high_wide, low_units_wide / high_units_wide; null
+           when the run has none) and 'interval': the target level of the range (80 %), the wider level (95 or
+           null) and how often the ranges of past backtests really held the actual value (ml_forecast_coverage:
+           hits of tested, per level, measure, interval level and months ahead; coverage_pct is null when too few
+           were tested). The target level and the observed coverage are two different numbers - neither is a
+           promise for one forecast. An ML run from before 10-Dec (no ml_forecast_coverage, no *_95 columns in
+           ml_sales_forecast): interval is null and the wide values are null, the rest as before
 risk       customers per risk level, and the 25 with the highest risk score
 segments   the customer groups: customers, sales, average recency and invoices
 cross_sell (25-Nov, replaces the product pairs) the cross-sell suggestions (market-basket analysis of invoices,
@@ -41,6 +48,9 @@ log = logging.getLogger(__name__)
 
 ML_TABLES = ("ml_run_log", "ml_sales_forecast", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
              "ml_reorder_plan")
+# read only when they are there (an older ML run has none of them, and the page still works); 10-Dec:
+# ml_forecast_coverage is one of these, so a run from before it stays "ready"
+OPTIONAL_TABLES = ("ml_cross_sell_backtest", "ml_material_models", "ml_material_forecast", "ml_forecast_coverage")
 RISK_LEVELS = ("High", "Medium", "Low")
 PRIORITIES = ("Critical", "High", "Medium", "Low", "Adequate")   # ml_reorder_plan.risk_priority, most urgent first
 MYSQL_DOWN = "The company data (MySQL) can't be read right now - please try again in a minute."
@@ -64,7 +74,8 @@ def empty():
     """The reply before the first ML run: ready false and every part empty."""
     return {
         "ready": False, "run_at": None, "data_to": None, "error": None,
-        "forecast": {"model": None, "mape_pct": None, "history": [], "months": [], "products": [], "customers": []},
+        "forecast": {"model": None, "mape_pct": None, "history": [], "months": [], "products": [], "customers": [],
+                     "interval": None},
         "risk": {"counts": {level: 0 for level in RISK_LEVELS}, "customers": []},
         "segments": [],
         "cross_sell": _empty_cross_sell(),
@@ -105,22 +116,84 @@ def _counts(sql, keys):
 
 TOP_FORECAST = 10   # the products / customers of the forecast card
 
+# 10-Dec: the ranges of the forecast and how often they held. low_* / high_* of ml_sales_forecast stay the 80 % range
+# (the target level); the *_95 columns are the wider 95 % range. ml_forecast_coverage has the backtest result: of
+# the values tested, how many fell inside their range. Both are optional - an older ML run has neither (the office
+# PC until run_ml is run there), so the columns are checked first and the table is read only when it is there.
+TARGET_PCT, WIDE_PCT = 80, 95
+FORECAST_COVERAGE = "ml_forecast_coverage"
+WIDE_COLUMNS = ("low_inr_95", "high_inr_95", "low_units_95", "high_units_95")
+COLUMNS_SQL = ("SELECT column_name AS name FROM information_schema.columns "
+               "WHERE table_schema = %s AND table_name = %s")
+FORECAST_COVERAGE_SQL = (
+    "SELECT level, measure, interval_pct, horizon_months, hits, tested, tested_months, coverage_pct, enough_data, "
+    "calibrated, tested_from_month, tested_to_month FROM ml_forecast_coverage "
+    "ORDER BY level, measure, interval_pct, horizon_months")
 
-def _forecast(data_to):
-    months = _rows("SELECT sales_month AS month, period_start, period_end, forecast_inr AS forecast, "
-                   "low_inr AS low, high_inr AS high, model_name, mape_pct FROM ml_sales_forecast "
-                   "WHERE level = 'TOTAL' ORDER BY period_start")
+
+def _has_wide_columns():
+    """True when ml_sales_forecast has the four *_95 columns (information_schema, read fresh each time)."""
+    rows = _rows(COLUMNS_SQL, (warehouse.database_name(), "ml_sales_forecast"))
+    columns = {str(r["name"]).lower() for r in rows}
+    return all(name in columns for name in WIDE_COLUMNS)
+
+
+def _whole(value):
+    return int(value) if value is not None else 0
+
+
+def _interval(tables, wide):
+    """forecast.interval: the target level, the wider level (None when the forecast has no wider range) and the
+    observed coverage of the backtests - or None when the run has no ml_forecast_coverage (or it is empty or
+    cannot be read: the forecast is still shown, without any coverage). A row with too few tested values keeps
+    its counts but never a percentage (coverage_pct None, enough False)."""
+    if FORECAST_COVERAGE not in tables:
+        return None
+    try:
+        rows = _rows(FORECAST_COVERAGE_SQL)
+    except warehouse.QueryError as exc:   # e.g. a table of another shape: no coverage, the forecast stays
+        log.warning("Insights: the forecast coverage could not be read: %s", exc)
+        return None
+    if not rows:
+        return None
+    coverage = []
+    for row in rows:
+        enough = row.get("enough_data") == "Y" and row.get("coverage_pct") is not None
+        coverage.append({"level": row["level"], "measure": row["measure"], "interval_pct": _whole(row["interval_pct"]),
+                         "horizon": _whole(row["horizon_months"]), "hits": _whole(row["hits"]),
+                         "tested": _whole(row["tested"]), "tested_months": _whole(row.get("tested_months")),
+                         "coverage_pct": round(float(row["coverage_pct"]), 1) if enough else None, "enough": enough})
+    # the run's own facts (calibrated, the months tested) from the company row of the target level, all horizons
+    main = next((r for r, c in zip(rows, coverage) if (c["level"], c["measure"], c["interval_pct"], c["horizon"])
+                 == ("TOTAL", "INR", TARGET_PCT, 0)), rows[0])
+    return {"target_pct": TARGET_PCT, "wide_pct": WIDE_PCT if wide else None,
+            "calibrated": main.get("calibrated") == "Y", "tested_from": main.get("tested_from_month"),
+            "tested_to": main.get("tested_to_month"), "coverage": coverage}
+
+
+def _forecast(data_to, tables=()):
+    # 10-Dec: the wider range is read only when its columns are there (an older run: NULL, so the SQL never fails)
+    wide = _has_wide_columns()
+    inr_wide = "f.low_inr_95 AS low_wide, f.high_inr_95 AS high_wide" if wide else "NULL AS low_wide, NULL AS high_wide"
+    units_wide = ("f.low_units_95 AS low_units_wide, f.high_units_95 AS high_units_wide" if wide
+                  else "NULL AS low_units_wide, NULL AS high_units_wide")
+    months = _rows("SELECT f.sales_month AS month, f.period_start, f.period_end, f.forecast_inr AS forecast, "
+                   f"f.low_inr AS low, f.high_inr AS high, {inr_wide}, f.model_name, f.mape_pct "
+                   "FROM ml_sales_forecast f WHERE f.level = 'TOTAL' ORDER BY f.period_start")
     # 24-Nov: every product and customer has forecast rows now - only the top 10 of each are read
     products = _rows("SELECT f.product_code, f.product_description, f.sales_month AS month, f.forecast_units AS units, "
-                     "f.low_units, f.high_units, f.forecast_inr AS forecast FROM ml_sales_forecast f JOIN "
+                     f"f.low_units, f.high_units, {units_wide}, f.forecast_inr AS forecast, f.low_inr AS low, "
+                     "f.high_inr AS high FROM ml_sales_forecast f JOIN "
                      "(SELECT product_id FROM ml_sales_forecast WHERE level = 'PRODUCT' GROUP BY product_id "
                      f"ORDER BY SUM(forecast_units) DESC LIMIT {TOP_FORECAST}) t ON t.product_id = f.product_id "
                      "WHERE f.level = 'PRODUCT' ORDER BY f.period_start")
     customers = _rows("SELECT f.customer_code, f.customer_name, f.sales_month AS month, f.forecast_inr AS forecast, "
-                      "f.low_inr AS low, f.high_inr AS high FROM ml_sales_forecast f JOIN "
+                      f"f.low_inr AS low, f.high_inr AS high, {inr_wide} FROM ml_sales_forecast f JOIN "
                       "(SELECT customer_id FROM ml_sales_forecast WHERE level = 'CUSTOMER' GROUP BY customer_id "
                       f"ORDER BY SUM(forecast_inr) DESC LIMIT {TOP_FORECAST}) t ON t.customer_id = f.customer_id "
                       "WHERE f.level = 'CUSTOMER' ORDER BY f.period_start")
+    # the wider level is named only when the company forecast really has both ends of it
+    has_wide = any(m.get("low_wide") is not None and m.get("high_wide") is not None for m in months)
     history = []
     if data_to:
         # the last 12 complete sales months up to data_to (only the last ~13 months of invoices are read)
@@ -134,9 +207,9 @@ def _forecast(data_to):
     first = months[0] if months else {}
     return {"model": first.get("model_name"), "mape_pct": first.get("mape_pct"),
             "history": [{"month": h["month"], "actual": h["actual"]} for h in history],
-            "months": [{k: m[k] for k in ("month", "period_start", "period_end", "forecast", "low", "high")}
-                       for m in months],
-            "products": products, "customers": customers}
+            "months": [{k: m.get(k) for k in ("month", "period_start", "period_end", "forecast", "low", "high",
+                                              "low_wide", "high_wide")} for m in months],
+            "products": products, "customers": customers, "interval": _interval(tables, has_wide)}
 
 
 def _risk():
@@ -311,7 +384,7 @@ def build():
         return reply
     reply["run_at"], reply["data_to"] = runs[0]["run_at"], runs[0]["data_to"]
     reply["ready"] = all(name in tables for name in ML_TABLES)
-    parts = [("forecast", "ml_sales_forecast", lambda: _forecast(reply["data_to"])),
+    parts = [("forecast", "ml_sales_forecast", lambda: _forecast(reply["data_to"], tables)),
              ("risk", "ml_customer_risk", _risk), ("segments", "ml_customer_segments", _segments),
              ("cross_sell", "ml_cross_sell", lambda: _cross_sell(tables)),
              ("reorder", "ml_reorder_plan", lambda: _reorder(tables))]

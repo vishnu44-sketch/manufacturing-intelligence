@@ -635,8 +635,10 @@ export interface InsightsForecastMonth {
   period_start: string // '2026-10-21'
   period_end: string // '2026-11-20'
   forecast: number
-  low: number
+  low: number // the 80 % range (the target level)
   high: number
+  low_wide?: number | null // 10-Dec: the wider 95 % range; null / missing when the ML run has none
+  high_wide?: number | null
 }
 
 export interface InsightsProductForecast {
@@ -646,7 +648,11 @@ export interface InsightsProductForecast {
   units: number // forecast units (24-Nov: the multivariate forecast)
   low_units: number
   high_units: number
+  low_units_wide?: number | null // 10-Dec: the wider 95 % range of the units
+  high_units_wide?: number | null
   forecast: number // forecast INR
+  low?: number | null // 10-Dec: the 80 % range of the INR
+  high?: number | null
 }
 
 export interface InsightsCustomerForecast {
@@ -656,11 +662,38 @@ export interface InsightsCustomerForecast {
   forecast: number // forecast INR
   low: number
   high: number
+  low_wide?: number | null // 10-Dec: the wider 95 % range
+  high_wide?: number | null
+}
+
+// 10-Dec: how often the ranges of past backtests really held the actual value (ml_forecast_coverage), one row per
+// level, measure, interval level and months ahead. interval_pct is the TARGET level of the range; hits of tested
+// is what was OBSERVED - two different numbers, neither a promise for one forecast.
+export interface InsightsCoverage {
+  level: 'TOTAL' | 'PRODUCT' | 'CUSTOMER' | string
+  measure: 'INR' | 'UNITS' | string
+  interval_pct: number // 80 or 95
+  horizon: number // 0 = all horizons together, 1..6 = months ahead
+  hits: number // tested values that fell inside their range
+  tested: number // months (TOTAL) or item-months (PRODUCT / CUSTOMER)
+  tested_months: number
+  coverage_pct: number | null // null when too few were tested (enough false): the counts are shown, no percentage
+  enough: boolean
+}
+
+export interface InsightsInterval {
+  target_pct: number // 80: the level low / high are made for
+  wide_pct: number | null // 95 when the forecast has the wider range
+  calibrated: boolean
+  tested_from: string | null // 'Nov 2025' (a sales month)
+  tested_to: string | null
+  coverage: InsightsCoverage[]
 }
 
 export interface InsightsForecast {
   model: string
-  mape_pct: number // the average error on the last 6 months, %
+  mape_pct: number // the point forecast's average backtest error on the last 6 months, % (not the range's coverage)
+  interval?: InsightsInterval | null // 10-Dec: null / missing for an ML run from before the coverage backtest
   history: InsightsHistoryMonth[] // the last 12 complete sales months
   months: InsightsForecastMonth[] // the next 6
   products: InsightsProductForecast[] // the top 10 products by forecast units, one row per month

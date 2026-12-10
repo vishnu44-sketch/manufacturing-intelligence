@@ -8,6 +8,12 @@
 // 1. Sales forecast - the last 12 sales months and the next 6 (a dashed line over a soft low-high band), the first 3
 //    forecast numbers in INR Cr with their range, the model's error on the last 6 months, and (24-Nov) the top-10
 //    products by forecast units and the top-10 customers by forecast INR (tables that open on a click);
+//    10-Dec: every forecast has its lower and upper bound beside it, named by the level the range is made for
+//    ("80% range", and the wider "95% range" when the run has one), and a block says how the ranges did in past
+//    backtests: the TARGET level and the OBSERVED coverage as two separate values with their counts ("covered 41 of
+//    54 tested forecasts"), per months ahead too; a sample that is too small shows its counts and no percentage. The
+//    MAPE line is the point forecast's backtest error - a different thing from the range's coverage. Nothing here
+//    is called a confidence, and no coverage is promised for the future;
 // 2. Customers at risk - how many High / Medium / Low, and the customers most likely to stop buying;
 // 3. Customer groups - a donut of the customers in each group, and a short line per group;
 // 4. Cross-sell suggestions (25-Nov, replaces "Bought together") - the market-basket analysis of the invoices: how many
@@ -34,10 +40,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
 import { readColours, shortValue } from '../charts/chartOption'
+import { rangeNames } from '../charts/insightsOption'
 import useThemeName from '../charts/useThemeName'
 import { askPath, useRouter } from '../router'
 import type {
-  CrossSellLookup, InsightsCrossSell, InsightsData, InsightsForecast, InsightsReorder, InsightsReorderItem, InsightsRiskCustomer, InsightsSegment,
+  CrossSellLookup, InsightsCoverage, InsightsCrossSell, InsightsData, InsightsForecast, InsightsInterval, InsightsReorder,
+  InsightsReorderItem, InsightsRiskCustomer, InsightsSegment,
 } from '../types'
 
 const InsightsChart = lazy(() => import('../charts/InsightsChart'))
@@ -201,7 +209,38 @@ const ChartWait = ({ height }: { height: number }) => <Skeleton className="w-ful
 
 // ------------------------------------------------------------------------------------------------ 1. sales forecast
 
-type ForecastCell = { main: string; sub: string }
+type ForecastCell = { main: string; sub: string[] } // sub: the range(s) of the forecast, then its INR
+type RangeNames = { main: string; wide: string | null }
+
+// 10-Dec: the observed coverage of the ranges (forecast.interval.coverage, from the backtests of the ML run)
+
+/** What was tested at a level: forecasts for the company total (a month is forecast from several earlier months, so
+ *  there are more forecasts than months), item-months for products / customers. */
+const testedUnit = (level: string, count: number) =>
+  (level === 'PRODUCT' ? 'product-months' : level === 'CUSTOMER' ? 'customer-months' : count === 1 ? 'forecast' : 'forecasts')
+
+/** One coverage row of the backtests (horizon 0 = all the months ahead together). */
+export function coverageRow(interval: InsightsInterval | null | undefined, level: string, measure: string, pct: number | null, horizon = 0) {
+  return (interval?.coverage ?? []).find((c) => c.level === level && c.measure === measure && c.interval_pct === pct && c.horizon === horizon)
+}
+
+/** A row with a percentage that may be shown: enough values were tested. */
+const hasPct = (c: InsightsCoverage) => c.enough && Number.isFinite(c.coverage_pct) && c.tested > 0
+
+/** The counts of a coverage row: 'covered 41 of 54 tested forecasts'. */
+export const coverageCounts = (c: InsightsCoverage) =>
+  `covered ${qty(c.hits)} of ${qty(c.tested)} tested ${testedUnit(c.level, c.tested)}`
+
+/** The observed coverage of a row in words: 'about 76% - covered 41 of 54 tested forecasts'; a sample that is too
+ *  small gets its counts and no percentage: 'covered 3 of 4 tested forecasts - too few to give a percentage'. */
+export function coverageText(c: InsightsCoverage | undefined): string {
+  if (!c) return 'not tested in this run'
+  return hasPct(c) ? `about ${Math.round(c.coverage_pct as number)}% - ${coverageCounts(c)}` : `${coverageCounts(c)} - too few to give a percentage`
+}
+
+/** A low - high range in short Indian units, or '' when an end is missing. */
+const shortRange = (low: number | null | undefined, high: number | null | undefined) =>
+  (Number.isFinite(low) && Number.isFinite(high) ? `${shortValue(low as number)} – ${shortValue(high as number)}` : '')
 type ForecastRow = { key: string; name: string; code: string; total: number; cells: Map<string, ForecastCell> }
 
 /** Rows of a forecast table: one per product / customer, a cell per forecast month, sorted by their total. */
@@ -223,16 +262,37 @@ function forecastRows<T extends { month: string }>(items: T[] | undefined, month
  *  forecast INR - the multivariate forecast has every product and customer; the server sends the top 10 of each. */
 function forecastTables(forecast: InsightsForecast) {
   const months = (forecast.months ?? []).map((m) => m.month)
+  // 10-Dec: each cell names its bounds by the level of the range ('80%: 1,100 – 1,400'); the wider range, when the
+  // run has one, on its own line ('95% (wider): ...'); 'Range:' when the run has no backtest of its ranges
+  const interval = forecast.interval ?? null
+  const main = interval ? `${interval.target_pct}%` : 'Range'
+  const wide = interval?.wide_pct ? `${interval.wide_pct}% (wider)` : null
+  const lines = (...items: (string | false | null)[]) => items.filter((line): line is string => !!line)
   const products = forecastRows(forecast.products, months, (p) => p.product_code, (p) => p.product_description,
-    (p) => p.units, (p) => ({ main: `${qty(p.units)} units`, sub: `${qty(p.low_units)} – ${qty(p.high_units)} · ${inr(p.forecast)}` }))
+    (p) => p.units, (p) => {
+      const money = shortRange(p.low, p.high)
+      return {
+        main: `${qty(p.units)} units`,
+        sub: lines(
+          `${main}: ${qty(p.low_units)} – ${qty(p.high_units)}`,
+          wide && Number.isFinite(p.low_units_wide) && Number.isFinite(p.high_units_wide) && `${wide}: ${qty(p.low_units_wide)} – ${qty(p.high_units_wide)}`,
+          money ? `${inr(p.forecast)} (${main}: ${money})` : inr(p.forecast)),
+      }
+    })
   const customers = forecastRows(forecast.customers, months, (c) => c.customer_code || c.customer_name,
-    (c) => c.customer_name, (c) => c.forecast, (c) => ({ main: inr(c.forecast), sub: `${shortValue(c.low)} – ${shortValue(c.high)}` }))
-  return { months, products, customers }
+    (c) => c.customer_name, (c) => c.forecast, (c) => ({
+      main: inr(c.forecast),
+      sub: lines(`${main}: ${shortRange(c.low, c.high) || '-'}`, wide && shortRange(c.low_wide, c.high_wide) && `${wide}: ${shortRange(c.low_wide, c.high_wide)}`),
+    }))
+  const key = interval
+    ? `Under each forecast: the lower and upper bound of its ${interval.target_pct}% range${wide ? `, then of the wider ${interval.wide_pct}% range` : ''}.`
+    : 'Under each forecast: the lower and upper bound of its estimated range.'
+  return { months, products, customers, key }
 }
 
 /** One forecast table behind a button: a row per product / customer, a column per month and the total. */
-function ForecastTable({ id, what, rows, months, total }: {
-  id: string; what: string; rows: ForecastRow[]; months: string[]; total: (n: number) => string
+function ForecastTable({ id, what, rows, months, total, note }: {
+  id: string; what: string; rows: ForecastRow[]; months: string[]; total: (n: number) => string; note: string
 }) {
   const [open, setOpen] = useState(false)
   if (!rows.length) return null
@@ -244,7 +304,8 @@ function ForecastTable({ id, what, rows, months, total }: {
         {open ? 'Hide' : 'Show'} the top {rows.length} {what} forecasts
       </Button>
       {open && (
-        <div id={id}>
+        <div id={id} className="flex flex-col gap-1.5">
+          <div className={NOTE} data-range-key="">{note}</div>
           <Frame label={`Top ${what} forecasts`}>
             <TableHeader>
               <TableRow>
@@ -267,7 +328,7 @@ function ForecastTable({ id, what, rows, months, total }: {
                         {v ? (
                           <>
                             <div className="font-medium text-heading">{v.main}</div>
-                            <div className="text-[11px] text-muted-foreground">{v.sub}</div>
+                            {v.sub.map((line, i) => <div key={i} className="text-[11px] text-muted-foreground">{line}</div>)}
                           </>
                         ) : '-'}
                       </TableCell>
@@ -285,8 +346,8 @@ function ForecastTable({ id, what, rows, months, total }: {
 }
 
 /** Every forecast month (12 since 18-Nov) in a small table behind a button: month, its dates, the forecast and
- *  the likely range (it widens further ahead). */
-function AllMonths({ months }: { months: InsightsForecast['months'] }) {
+ *  beside it the lower and upper bound of its range (it widens further ahead); 10-Dec: the wider range too. */
+function AllMonths({ months, names }: { months: InsightsForecast['months']; names: RangeNames }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="flex flex-col gap-2.5">
@@ -304,7 +365,8 @@ function AllMonths({ months }: { months: InsightsForecast['months'] }) {
                   <TableHead>Sales month</TableHead>
                   <TableHead>Dates</TableHead>
                   <TableHead className="text-right">Forecast</TableHead>
-                  <TableHead className="text-right">Likely range</TableHead>
+                  <TableHead className="text-right">{names.main} (low – high)</TableHead>
+                  {names.wide && <TableHead className="text-right">{names.wide} (low – high)</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -314,6 +376,11 @@ function AllMonths({ months }: { months: InsightsForecast['months'] }) {
                     <TableCell className="whitespace-nowrap text-muted-foreground">{dayText(m.period_start)} to {dayText(m.period_end)}</TableCell>
                     <TableCell className="text-right tabular-nums" title={inrFull(m.forecast)}>INR {crore(m.forecast)} Cr</TableCell>
                     <TableCell className="text-right whitespace-nowrap tabular-nums">{crore(m.low)} – {crore(m.high)} Cr</TableCell>
+                    {names.wide && (
+                      <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
+                        {crore(m.low_wide as number)} – {crore(m.high_wide as number)} Cr
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -325,18 +392,130 @@ function AllMonths({ months }: { months: InsightsForecast['months'] }) {
   )
 }
 
+/** One value of the range block: a small caption, the big value and a line under it. */
+function RangeValue({ id, caption, value, note }: { id: string; caption: string; value: string; note: string }) {
+  return (
+    <div data-range-value={id} className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-muted px-3.5 py-3">
+      <dt className={CAPTION}>{caption}</dt>
+      <dd className="m-0 text-[20px] leading-tight font-semibold text-heading tabular-nums">{value}</dd>
+      <dd className="m-0 text-xs leading-relaxed text-muted-foreground">{note}</dd>
+    </div>
+  )
+}
+
+/** A cell of the months-ahead table: 'about 83% (10 of 12 forecasts)', or the counts alone when too few were tested. */
+function HorizonCell({ row }: { row: InsightsCoverage | undefined }) {
+  if (!row) return <TableCell className={cn(NUM, 'text-muted-foreground')}>not tested</TableCell>
+  const counts = `${qty(row.hits)} of ${qty(row.tested)} ${testedUnit(row.level, row.tested)}`
+  return (
+    <TableCell className={NUM}>
+      {hasPct(row)
+        ? <><span className="font-medium text-heading">about {Math.round(row.coverage_pct as number)}%</span> <span className="text-muted-foreground">({counts})</span></>
+        : <span className="text-muted-foreground">{counts} - too few for a percentage</span>}
+    </TableCell>
+  )
+}
+
+/** 10-Dec: how far the ranges can be trusted, from the backtests of the ML run. The target level (what the range is
+ *  made for) and the observed coverage (how often past ranges really held the actual sales) are two separate values;
+ *  the coverage per months ahead; the product and customer ranges; and the note that none of it is a promise.
+ *  A run without a backtest of its ranges (interval null) gets one calm line and no coverage at all. */
+function RangeTrust({ interval, wideName }: { interval: InsightsInterval | null; wideName: string | null }) {
+  if (!interval) {
+    return (
+      <div className={NOTE} data-range-note="">
+        The low – high range of each forecast is the model's estimate, not a guarantee. This run has not yet measured
+        how often such ranges held the actual sales.
+      </div>
+    )
+  }
+  const target = interval.target_pct
+  const wide = wideName ? interval.wide_pct : null
+  const total = coverageRow(interval, 'TOTAL', 'INR', target)
+  const totalWide = coverageRow(interval, 'TOTAL', 'INR', wide)
+  const period = interval.tested_from && interval.tested_to ? `, ${interval.tested_from} to ${interval.tested_to}` : ''
+  const horizons = [1, 2, 3, 4, 5, 6].filter((h) => coverageRow(interval, 'TOTAL', 'INR', target, h) || coverageRow(interval, 'TOTAL', 'INR', wide, h))
+  const others = [
+    { name: 'Product forecasts (units)', level: 'PRODUCT', measure: 'UNITS' },
+    { name: 'Customer forecasts (INR)', level: 'CUSTOMER', measure: 'INR' },
+  ].filter((o) => coverageRow(interval, o.level, o.measure, target) || coverageRow(interval, o.level, o.measure, wide))
+  return (
+    <div role="group" aria-label="How the ranges did in past backtests" data-interval="" className="flex min-w-0 flex-col gap-3">
+      <div>
+        <h4 className="m-0 text-[13px] font-semibold text-heading">How the ranges did in past backtests</h4>
+        <div className={NOTE}>Company total (INR). The target is what the range is made for; the observed value is what really happened in the tests.</div>
+      </div>
+      <dl className="m-0 grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2">
+        <RangeValue id="target" caption="Target level of the range" value={`${target}%`}
+          note={`The range is made to hold the actual sales about ${target}% of the time. A design target, not a measured result.`} />
+        <RangeValue id="observed" caption="Observed in backtests"
+          value={total ? (hasPct(total) ? `about ${Math.round(total.coverage_pct as number)}%` : 'Too few to say') : 'Not tested'}
+          note={total
+            ? `The ${target}% range ${coverageCounts(total)}${period}${hasPct(total) ? '.' : ' - too few to give a percentage.'}`
+            : `The ${target}% range of the company total was not tested in this run.`} />
+      </dl>
+      {wide && (
+        <div className="text-[13px] leading-relaxed text-heading" data-range-wide="">
+          Wider range - target level {wide}%, observed in backtests: {coverageText(totalWide)}.
+        </div>
+      )}
+      {horizons.length > 0 && (
+        <Frame label="Observed coverage by months ahead">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Months ahead</TableHead>
+              <TableHead className="text-right">{target}% range: observed</TableHead>
+              {wide && <TableHead className="text-right">{wide}% range (wider): observed</TableHead>}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {horizons.map((h) => (
+              <TableRow key={h} data-horizon={h}>
+                <TableCell className="font-medium text-heading">{h} {h === 1 ? 'month' : 'months'} ahead</TableCell>
+                <HorizonCell row={coverageRow(interval, 'TOTAL', 'INR', target, h)} />
+                {wide && <HorizonCell row={coverageRow(interval, 'TOTAL', 'INR', wide, h)} />}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Frame>
+      )}
+      {others.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Observed coverage of the product and customer ranges">
+          {others.map((o) => (
+            <li key={o.level} className={NOTE} data-coverage-level={o.level}>
+              <span className="font-medium text-heading">{o.name}</span>, {target}% range: {coverageText(coverageRow(interval, o.level, o.measure, target))}
+              {wide && <>; {wide}% range (wider): {coverageText(coverageRow(interval, o.level, o.measure, wide))}</>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className={cn(NOTE, 'flex items-start gap-1.5')} data-range-note="">
+        <Info aria-hidden="true" className="mt-0.5 size-3.5 flex-none" />
+        <span>
+          These figures come from past backtests. Future coverage is only estimated from them - it is never guaranteed,
+          and the target level ({target}%) is not the chance that any one month lands inside its range.
+          {interval.calibrated ? ' The ranges were calibrated on past backtest errors.' : ''}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 function ForecastCard({ forecast }: { forecast: InsightsForecast | null | undefined }) {
   const tables = useMemo(() => (forecast ? forecastTables(forecast)
-    : { months: [] as string[], products: [] as ForecastRow[], customers: [] as ForecastRow[] }), [forecast])
+    : { months: [] as string[], products: [] as ForecastRow[], customers: [] as ForecastRow[], key: '' }), [forecast])
   const months = forecast?.months ?? []
   const history = forecast?.history ?? []
+  // 10-Dec: the range is named by the level it is made for ('80% range'); the wider one only when the run has it
+  const names = useMemo(() => (forecast ? rangeNames(forecast) : { main: 'Estimated range', wide: null }), [forecast])
   const label = forecast
     ? `Net sales of the last ${history.length} sales months and the forecast for the next ${months.length}: `
-      + months.map((m) => `${m.month} INR ${crore(m.forecast)} Cr (between ${crore(m.low)} and ${crore(m.high)} Cr)`).join(', ')
+      + months.map((m) => `${m.month} INR ${crore(m.forecast)} Cr (${names.main} ${crore(m.low)} to ${crore(m.high)} Cr`
+        + `${names.wide ? `, ${names.wide} ${crore(m.low_wide as number)} to ${crore(m.high_wide as number)} Cr` : ''})`).join(', ')
     : ''
   return (
     <InsightCard id="forecast" icon={TrendingUp} tone="brand" title="Sales forecast" wide ask="forecast"
-      note={`Net sales of the last 12 sales months (21st to 20th) and the expected next ${months.length || 3}, with a likely range`}>
+      note={`Net sales of the last 12 sales months (21st to 20th) and the expected next ${months.length || 3}, each with a lower and an upper bound`}>
       {!forecast || !months.length ? <NoResults /> : (
         <>
           <Suspense fallback={<ChartWait height={280} />}>
@@ -352,24 +531,36 @@ function ForecastCard({ forecast }: { forecast: InsightsForecast | null | undefi
                 <span className="mt-1 text-[22px] leading-tight font-semibold text-heading tabular-nums" title={inrFull(m.forecast)}>
                   INR {crore(m.forecast)} Cr
                 </span>
-                <span className="text-xs text-muted-foreground tabular-nums">Likely {crore(m.low)} – {crore(m.high)} Cr</span>
+                <span className="text-xs text-muted-foreground tabular-nums" data-range="main">{names.main}: {crore(m.low)} – {crore(m.high)} Cr</span>
+                {names.wide && (
+                  <span className="text-xs text-muted-foreground tabular-nums" data-range="wide">
+                    {names.wide}: {crore(m.low_wide as number)} – {crore(m.high_wide as number)} Cr
+                  </span>
+                )}
               </li>
             ))}
           </ul>
+          <RangeTrust interval={forecast.interval ?? null} wideName={names.wide} />
+          {/* 10-Dec: the MAPE is the error of the single forecast number in the backtest - not the range's coverage */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             {Number.isFinite(forecast.mape_pct) && (
               <span className="inline-flex items-center gap-1.5 text-[13px] text-heading" data-mape="">
                 <Info aria-hidden="true" className="size-4 flex-none text-muted-foreground" />
-                Model accuracy: about {Math.round(forecast.mape_pct * 10) / 10}% error (MAPE) on the last 6 months, company total
+                <span>Point forecast backtest error: about {Math.round(forecast.mape_pct * 10) / 10}% (MAPE) on the last 6 months, company total</span>
               </span>
             )}
             {forecast.model && <span className={NOTE}>Model: {forecast.model}</span>}
           </div>
-          {months.length > 3 && <AllMonths months={months} />}
+          {Number.isFinite(forecast.mape_pct) && (
+            <div className={NOTE} data-mape-note="">
+              This is how far the single forecast number was from the actual sales. It is a different measure from how often the range held them.
+            </div>
+          )}
+          {months.length > 3 && <AllMonths months={months} names={names} />}
           <ForecastTable id="insights-products" what="product" rows={tables.products} months={tables.months}
-            total={(n) => `${qty(n)} units`} />
+            total={(n) => `${qty(n)} units`} note={tables.key} />
           <ForecastTable id="insights-customers" what="customer" rows={tables.customers} months={tables.months}
-            total={(n) => inr(n)} />
+            total={(n) => inr(n)} note={tables.key} />
         </>
       )}
     </InsightCard>
