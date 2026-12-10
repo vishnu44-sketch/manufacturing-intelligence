@@ -1,7 +1,7 @@
 // The frame of every page: a top bar across the window (the "MI" mark and the product name on the left; on the
 // right "New chat" (a new Assistant chat), "History", the dark-mode button and the user's round badge, which opens a small menu with
 // the name, the role and "Sign out"), and under it the light menu on the left, in groups: Home (Home, Assistant),
-// Intelligence (Knowledge graph, ML Dashboard, Machine Health), Tools (History) and - for staff only - Administration (Users,
+// Intelligence (Knowledge graph, ML Dashboard, Machine Health), Tools (History, Cost Estimator, Material planning) and - for staff only - Administration (Users,
 // Documents, Data, SQL, Audit, System). The page it is on is a filled pill. The browser tab shows "<page> · SS Manufacturing".
 // Above the page is a row with its title (a page can go without it: header={false}, as Home and the Assistant do).
 // The « button under the menu makes it small (icons only, the name on hover) on every page; » opens it again. The
@@ -11,7 +11,7 @@
 // "New chat" is a new Assistant chat on every page, the ML Dashboard too.
 import {
   Calculator, ChevronsLeft, ChevronsRight, Clock, Database, FileText, HeartPulse, History, House, LayoutDashboard, LogOut, type LucideIcon, Menu,
-  MessageSquareText, Moon, Network, Plus, Server, ShieldCheck, SquareTerminal, Sun, Users,
+  MessageSquareText, Moon, Network, PackageSearch, Plus, Server, ShieldCheck, SquareTerminal, Sun, Users,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -23,7 +23,7 @@ import BrandMark from './BrandMark'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import './shell.css'
 
-export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | ''
+export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | 'materials' | ''
 
 /** A time as the clock shows it, in India time: "Friday, 06 November 2026 · 10:56 AM IST". */
 export function istText(at: Date): string {
@@ -68,6 +68,8 @@ const MENU: Group[] = [
     { to: '/history', item: 'history', name: 'History', icon: History },
     // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user
     { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
+    // 10-Dec: Material planning (forecast -> component requirements through a synthetic BOM -> shortages), every user
+    { to: '/materials', item: 'materials', name: 'Material planning', icon: PackageSearch },
   ] },
   { name: 'Administration', staffOnly: true, entries: [
     { to: '/users', item: 'users', name: 'Users', icon: Users },

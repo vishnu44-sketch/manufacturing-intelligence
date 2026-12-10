@@ -112,6 +112,15 @@ export function query(params: Record<string, string | number | undefined>): stri
   return text ? `?${text}` : ''
 }
 
+/** 10-Dec: a query string with step=... added once per step, after the other values
+ *  ('?fy=2627&limit=25&step=customer%3A16&step=sales_person%3A5'). */
+export function withSteps(text: string, steps: string[]): string {
+  if (!steps.length) return text
+  const search = new URLSearchParams()
+  for (const step of steps) search.append('step', step)
+  return `${text || '?'}${text ? '&' : ''}${search.toString()}`
+}
+
 /** Downloads a file (the Excel of an answer) and saves it under the server's file name. With a body it is
  *  a POST (with the CSRF token), e.g. the Excel of a query on the SQL page. A failure (e.g. MySQL is down)
  *  becomes an ApiError with the server's friendly message. */
@@ -278,14 +287,18 @@ export const api = {
     request<GraphSearchReply>('GET', `/api/graph/search${query({ q, types, offset: page.offset, limit: page.limit })}`),
   graphNode: (type: string, id: string, fy: string, limit?: number) =>
     request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, fy, limit })}`),
+  // 10-Dec: the path as a filter - every step (a node id) narrows the next level (?step=customer:16&step=...)
+  graphPath: (steps: string[], fy: string, limit?: number) =>
+    request<GraphNodeReply>('GET', `/api/graph/path${withSteps(query({ fy, limit }), steps)}`),
   graphSimilar: (customerId: string, fy: string, limit?: number) =>
     request<GraphSimilarReply>('GET', `/api/graph/similar${query({ customer_id: customerId, fy, limit })}`),
   // 09-Dec: the Browse start page (the lists, with how many and their net sales) and one page of a list, the
   // biggest first (q: a part of the name; parent: a node id the list is opened within, e.g. 'category:Gear pumps')
   graphTypes: (fy: string) => request<GraphTypesReply>('GET', `/api/graph/types${query({ fy })}`),
-  graphBrowse: (params: { type: string; fy?: string; q?: string; parent?: string; offset?: number; limit?: number }) =>
-    request<GraphBrowseReply>('GET', `/api/graph/browse${query({ type: params.type, fy: params.fy, q: params.q,
-      parent: params.parent, offset: params.offset, limit: params.limit })}`),
+  // 10-Dec: steps = the path the list is opened within (instead of parent): only that combination's items
+  graphBrowse: (params: { type: string; fy?: string; q?: string; parent?: string; offset?: number; limit?: number; steps?: string[] }) =>
+    request<GraphBrowseReply>('GET', `/api/graph/browse${withSteps(query({ type: params.type, fy: params.fy, q: params.q,
+      parent: params.parent, offset: params.offset, limit: params.limit }), params.steps ?? [])}`),
   // "Explain this": the AI writes a few sentences about one node from the server's facts - uses AI tokens
   graphExplain: (type: string, id: string, fy: string) =>
     request<GraphExplainReply>('POST', '/api/graph/explain', { type, id, fy }),

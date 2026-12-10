@@ -5,8 +5,12 @@ of the Machine Health page (portal/maintenance.py, maintenance_api.py).
   left out, never invented), runs on the products' production days (fallback days without them), every reading
   inside its run, the events after the fault (the service before the next reading), every scenario on every product
   and machine, readings in the AI4I value ranges, verify() finds a broken dataset
-- the model: whole runs held out (every scenario among them, never in training), the 5 readings only, the result
-  per fault type (caught / missed / recall %, normal readings flagged, accuracy) and the tables' shape
+- 10-Dec: 4 fault types - every labelled Power Failure reading is outside 3,500-9,000 W, every Overstrain Failure
+  reading above 11,000 minNm, every Heat Dissipation Failure reading under 8.6 K at under 1,380 rpm, and no reading of
+  another condition breaks those rules (with a margin); about 40 % normal and 15 % of each fault
+- the model: whole runs held out (every scenario among them, never in training), the 5 readings and (10-Dec) the
+  temperature gap, power and strain computed from that same reading only (right for a known reading, no other reading
+  changes them), the result per fault type (caught / missed / recall %, normal readings flagged, accuracy) and the tables' shape
 - the runner may write sim_* tables (and still nothing but ml_* / sim_* in ss_gold)
 - the API: sign-in, GET only, ready false before the first run, the reply shapes of the contract, the filters as
   driver parameters, 400 / 404, 503 when MySQL is down - on an in-memory SQLite copy of the run's tables (the SQL is
@@ -123,7 +127,8 @@ def test_the_events_come_after_the_fault_and_the_service_before_the_next_reading
     runs, readings, events = f["sim_production_runs"], f["sim_machine_readings"], f["sim_machine_events"]
     fault_runs = set(runs.loc[runs["scenario"] != "normal", "run_id"])
     assert set(events["run_id"]) == fault_runs and len(events) == 2 * len(fault_runs)
-    service = {"tool_wear": "Tool replacement", "heat_dissipation": "Cooling service"}
+    service = {"tool_wear": "Tool replacement", "heat_dissipation": "Cooling service", "power": "Drive service",
+               "overstrain": "Feed reduction"}
     for run in runs[runs["scenario"] != "normal"].itertuples():
         mine = readings[readings["run_id"] == run.run_id]
         faults = mine[mine["target"] == 1]
@@ -136,8 +141,14 @@ def test_the_events_come_after_the_fault_and_the_service_before_the_next_reading
         assert alarm["event_time"] >= faults["reading_time"].min()
         assert faults["reading_time"].max() < fixed["event_time"] < after["reading_time"].min()
         assert (after["target"] == 0).all() and len(after) >= 3                # back to normal after the service
-        if run.scenario == "tool_wear":
+        if run.scenario in ("tool_wear", "overstrain"):
             assert after["tool_wear_min"].iloc[0] <= 5                         # a new tool
+        assert alarm["outcome"].startswith("Operator alarm: ")
+    alarms = events.merge(runs[["run_id", "scenario"]], on="run_id")
+    alarms = alarms[alarms["event_type"] == "Fault flagged"].groupby("scenario")["outcome"].apply(" | ".join)
+    assert "over the 200 min limit" in alarms["tool_wear"] and "heat is not carried away" in alarms["heat_dissipation"]
+    assert "over the 9 kW limit" in alarms["power"] and "under the 3.5 kW minimum" in alarms["power"]   # both ways
+    assert "over the 11,000 minNm limit" in alarms["overstrain"]
     assert maintenance.verify(maintenance.simulate(maintenance.production_days(_inputs())[1]),
                               set(maintenance.PRODUCT_CODES)) == []
 
@@ -153,18 +164,56 @@ def test_the_fault_patterns_and_the_value_ranges(result):
     assert (readings.loc[normal, "tool_wear_min"] <= 212).all() and (gap[normal] > 8.5).all()
     assert readings["air_temp_k"].between(295, 305).all() and readings["process_temp_k"].between(304, 316).all()
     assert readings["rotational_speed_rpm"].between(1150, 2900).all() and readings["torque_nm"].between(4, 77).all()
-    assert set(readings["failure_type"]) == {maintenance.NORMAL, maintenance.TOOL_WEAR, maintenance.HEAT}
+    assert set(readings["failure_type"]) == {maintenance.NORMAL, maintenance.TOOL_WEAR, maintenance.HEAT,
+                                             maintenance.POWER, maintenance.OVERSTRAIN}
     assert ((readings["target"] == 1) == ~normal).all()
+
+
+def _power_and_strain(readings):
+    """The AI4I measures by hand: power W = Nm x rpm x 2 pi / 60, strain minNm = tool wear min x Nm."""
+    power = readings["torque_nm"] * readings["rotational_speed_rpm"] * 2 * np.pi / 60
+    return power, readings["tool_wear_min"] * readings["torque_nm"]
+
+
+def test_the_power_and_overstrain_rules_hold_for_the_labels(result):
+    readings = _frames(result[0])["sim_machine_readings"]
+    power, strain = _power_and_strain(readings)
+    gap = (readings["process_temp_k"] - readings["air_temp_k"]).round(1)
+    kind = readings["failure_type"]
+    is_power, is_strain, is_heat = kind == maintenance.POWER, kind == maintenance.OVERSTRAIN, kind == maintenance.HEAT
+    assert is_power.sum() > 0 and is_strain.sum() > 0
+    # a labelled Power Failure is really outside 3,500 - 9,000 W - too much (overload) and too little both happen
+    assert ((power[is_power] < 3500) | (power[is_power] > 9000)).all()
+    assert (power[is_power] > 9000).any() and (power[is_power] < 3500).any()
+    # a labelled Overstrain Failure is really above the one limit of 11,000 minNm
+    assert maintenance.OVERSTRAIN_LIMIT == 11000 and (strain[is_strain] > 11000).all()
+    # no reading of another condition breaks those rules - with a margin, so the model is not taught a coin toss
+    assert power[~is_power].between(3600, 8900).all()
+    assert (strain[~is_strain] <= 10500).all()
+    assert not ((gap[~is_heat] < 8.6) & (readings.loc[~is_heat, "rotational_speed_rpm"] < 1380)).any()
+    assert (gap[is_heat] < 8.6).all()
+    # the module's own helpers say the same
+    flags = maintenance.rule_flags(readings)
+    for failure, mask in ((maintenance.POWER, is_power), (maintenance.OVERSTRAIN, is_strain),
+                          (maintenance.HEAT, is_heat)):
+        assert np.array_equal(flags[failure], mask.to_numpy()), failure
+    assert maintenance.power_w([50.0], [1910])[0] == pytest.approx(10000, abs=5)
+    # an overstrain comes with a worn tool and a slow, loaded spindle (not a tool wear failure, not a power failure)
+    assert readings.loc[is_strain, "tool_wear_min"].between(170, 196).all()
+    assert (readings.loc[is_strain, "rotational_speed_rpm"] < 1300).all()
+    assert (strain[kind == maintenance.TOOL_WEAR] <= 10500).all()
 
 
 def test_neither_the_product_nor_the_machine_tells_the_scenario(result):
     runs = _frames(result[0])["sim_production_runs"]
     for key in ("product_code", "machine_id"):
         counts = pd.crosstab(runs[key], runs["scenario"])
-        assert set(counts.columns) == {"normal", "tool_wear", "heat_dissipation"}
+        assert set(counts.columns) == set(maintenance.SCENARIOS)
         assert (counts >= 2).all().all(), key
     shares = runs["scenario"].value_counts(normalize=True)
-    assert 0.2 <= shares["tool_wear"] <= 0.3 and 0.2 <= shares["heat_dissipation"] <= 0.3
+    assert 0.37 <= shares["normal"] <= 0.43
+    for scenario in ("tool_wear", "heat_dissipation", "power", "overstrain"):
+        assert 0.13 <= shares[scenario] <= 0.17, scenario
 
 
 def test_verify_finds_a_broken_dataset():
@@ -174,9 +223,16 @@ def test_verify_finds_a_broken_dataset():
     broken["readings"].loc[1, "target"] = 1                                           # label disagrees
     runs = broken["runs"].set_index("run_id")
     broken["events"].loc[0, "event_time"] = runs.loc[broken["events"].loc[0, "run_id"], "run_start"]  # before the fault
+    readings = broken["readings"]
+    normal = readings.index[readings["failure_type"] == maintenance.NORMAL][5]
+    readings.loc[normal, ["torque_nm", "rotational_speed_rpm"]] = [60.0, 2000]                  # 12.6 kW, no label
+    strained = readings.index[readings["failure_type"] == maintenance.OVERSTRAIN][0]
+    readings.loc[strained, "torque_nm"] = 20.0                                                  # under the limit
     problems = maintenance.verify(broken, set(maintenance.PRODUCT_CODES))
     assert "a reading is outside its run" in problems and "target and failure_type disagree" in problems
     assert any("comes before the fault" in p for p in problems)
+    assert "a reading breaks the 'Power Failure' rule without that label" in problems
+    assert "a 'Overstrain Failure' reading does not break its rule" in problems
     assert maintenance.verify(sim, {"FG01484"}) == ["a run has a product code that is not in dim_products"]
 
 
@@ -187,7 +243,7 @@ def test_whole_runs_are_held_out_with_every_scenario_and_never_trained_on(monkey
     runs, readings = sim["runs"], sim["readings"]
     test = maintenance.split_runs(runs)
     assert test == maintenance.split_runs(runs)                                         # the same every time
-    assert set(runs.loc[runs["run_id"].isin(test), "scenario"]) == {"normal", "tool_wear", "heat_dissipation"}
+    assert set(runs.loc[runs["run_id"].isin(test), "scenario"]) == set(maintenance.SCENARIOS)
     assert 0.2 <= len(test) / len(runs) <= 0.3
     seen = {}
 
@@ -199,10 +255,48 @@ def test_whole_runs_are_held_out_with_every_scenario_and_never_trained_on(monkey
     monkeypatch.setattr(maintenance, "RandomForestClassifier", Spy)
     model = maintenance.train(readings, test)
     trained = readings[~readings["run_id"].isin(test)]
-    assert len(seen["X"]) == len(trained) and seen["X"].shape[1] == 5                  # the 5 readings only
-    assert np.array_equal(seen["X"], trained[maintenance.FEATURES].to_numpy(dtype=float))
+    assert len(seen["X"]) == len(trained) and seen["X"].shape[1] == 8          # 5 readings + gap, power, strain
+    assert np.array_equal(seen["X"], maintenance.model_inputs(trained))
     assert model.class_weight == "balanced_subsample"
-    assert maintenance.FEATURES == ["air_temp_k", "process_temp_k", "rotational_speed_rpm", "torque_nm", "tool_wear_min"]
+    assert maintenance.FEATURES == ["air_temp_k", "process_temp_k", "rotational_speed_rpm", "torque_nm", "tool_wear_min",
+                                    "temp_gap_k", "power_w", "strain_minnm"]
+
+
+def _reading(**values):
+    base = {"run_id": "R0001", "air_temp_k": 300.0, "process_temp_k": 308.4, "rotational_speed_rpm": 1500,
+            "torque_nm": 40.0, "tool_wear_min": 200, "failure_type": maintenance.NORMAL}
+    return {**base, **values}
+
+
+def test_the_derived_inputs_are_right_for_a_known_reading():
+    (row,) = maintenance.model_inputs(pd.DataFrame([_reading()]))
+    got = dict(zip(maintenance.FEATURES, row))
+    assert got["temp_gap_k"] == pytest.approx(8.4)                       # 308.4 - 300.0 K
+    assert got["power_w"] == pytest.approx(40.0 * 1500 * 2 * np.pi / 60)  # 6,283.19 W
+    assert got["power_w"] == pytest.approx(6283.19, abs=0.01)
+    assert got["strain_minnm"] == pytest.approx(8000.0)                  # 200 min x 40 Nm
+    assert [got[c] for c in maintenance.READING_COLUMNS] == [300.0, 308.4, 1500.0, 40.0, 200.0]
+
+
+def test_the_derived_inputs_use_only_that_reading():
+    alone = maintenance.model_inputs(pd.DataFrame([_reading()]))[0]
+    others = [_reading(air_temp_k=296.1, process_temp_k=303.0, rotational_speed_rpm=2300, torque_nm=70.0,
+                       tool_wear_min=240, failure_type=maintenance.OVERSTRAIN),
+              _reading(rotational_speed_rpm=1200, torque_nm=5.0, tool_wear_min=0, failure_type=maintenance.POWER)]
+    for frame in (pd.DataFrame([others[0], _reading(), others[1]]),           # before and after it
+                  pd.DataFrame([_reading(), *others]).iloc[::-1]):             # another order
+        inputs = maintenance.model_inputs(frame)
+        position = [i for i, r in enumerate(frame.to_dict("records")) if r == _reading()][0]
+        assert np.array_equal(inputs[position], alone)
+    # the label, the run and anything outside the 5 readings play no part
+    labelled = maintenance.model_inputs(pd.DataFrame([_reading(failure_type=maintenance.HEAT, run_id="R0099")]))[0]
+    assert np.array_equal(labelled, alone)
+    # the whole simulated data set: each row's inputs equal those of that row on its own
+    sim = maintenance.simulate(maintenance.production_days(_inputs())[1])
+    readings = sim["readings"].sample(25, random_state=1)
+    together = maintenance.model_inputs(readings)
+    for i in range(len(readings)):
+        assert np.array_equal(together[i], maintenance.model_inputs(readings.iloc[[i]])[0])
 
 
 def test_the_scores_mark_the_held_out_readings(result):
@@ -214,21 +308,24 @@ def test_the_scores_mark_the_held_out_readings(result):
     assert scores["fault_probability"].between(0, 1).all()
     assert ((scores["flagged"] == "Y") == (scores["predicted_failure_type"] != maintenance.NORMAL)).all()
     normal_pred = scores["predicted_failure_type"] == maintenance.NORMAL
-    assert (scores.loc[normal_pred, "fault_probability"] <= 0.67).all()     # 'No Failure' won: its share is >= 1/3
+    assert (scores.loc[normal_pred, "fault_probability"] <= 0.8).all()      # 'No Failure' won: its share is >= 1/5
     assert (scores["actual_failure_type"] == f["sim_machine_readings"]["failure_type"]).all()
 
 
 def test_evaluate_counts_caught_missed_and_false_flags():
     n, tw, hd = maintenance.NORMAL, maintenance.TOOL_WEAR, maintenance.HEAT
-    actual = [n, n, n, n, tw, tw, hd, hd, hd, hd]
-    predicted = [n, n, n, tw, tw, n, hd, hd, hd, tw]
-    runs = ["A", "A", "B", "B", "A", "A", "C", "C", "C", "C"]
+    pw, os_ = maintenance.POWER, maintenance.OVERSTRAIN
+    actual = [n, n, n, n, tw, tw, hd, hd, hd, hd, pw, pw, pw, os_, os_]
+    predicted = [n, n, n, tw, tw, n, hd, hd, hd, tw, pw, n, os_, os_, os_]
+    runs = ["A", "A", "B", "B", "A", "A", "C", "C", "C", "C", "D", "D", "D", "E", "E"]
     out = maintenance.evaluate(actual, predicted, runs)
-    assert out == {"test_readings": 10, "accuracy_pct": 70.0, "normal_readings": 4, "false_flags": 1,
+    assert out == {"test_readings": 15, "accuracy_pct": 66.67, "normal_readings": 4, "false_flags": 1,
                    "false_flag_pct": 25.0, "tool_wear_readings": 2, "tool_wear_caught": 1, "tool_wear_missed": 1,
                    "tool_wear_recall_pct": 50.0, "heat_dissipation_readings": 4, "heat_dissipation_caught": 3,
-                   "heat_dissipation_missed": 1, "heat_dissipation_recall_pct": 75.0, "fault_recall_pct": 66.67,
-                   "fault_runs": 2, "fault_runs_caught": 2}
+                   "heat_dissipation_missed": 1, "heat_dissipation_recall_pct": 75.0, "power_readings": 3,
+                   "power_caught": 1, "power_missed": 2, "power_recall_pct": 33.33, "overstrain_readings": 2,
+                   "overstrain_caught": 2, "overstrain_missed": 0, "overstrain_recall_pct": 100.0,
+                   "fault_recall_pct": 63.64, "fault_runs": 4, "fault_runs_caught": 4}
 
 
 def test_the_model_row_and_the_run_log_metric(result):
@@ -237,9 +334,10 @@ def test_the_model_row_and_the_run_log_metric(result):
     assert set(row) == set(maintenance.MODELS_TABLE.column_names)
     assert row["model"] == "Random Forest" and row["chosen"] == "Y"
     assert row["train_runs"] + row["test_runs"] == 87
-    assert row["tool_wear_caught"] + row["tool_wear_missed"] == row["tool_wear_readings"] > 0
-    assert row["heat_dissipation_caught"] + row["heat_dissipation_missed"] == row["heat_dissipation_readings"] > 0
-    assert row["normal_readings"] + row["tool_wear_readings"] + row["heat_dissipation_readings"] == row["test_readings"]
+    for key in ("tool_wear", "heat_dissipation", "power", "overstrain"):
+        assert row[f"{key}_caught"] + row[f"{key}_missed"] == row[f"{key}_readings"] > 0, key
+    faults = sum(row[f"{key}_readings"] for key, _ in maintenance.FAULT_KEYS)
+    assert row["normal_readings"] + faults == row["test_readings"]
     assert row["accuracy_pct"] > 90 and row["false_flag_pct"] < 5 and row["fault_recall_pct"] > 60
     assert metric == "fault recall % (held-out runs)" and value == row["fault_recall_pct"]
     assert 0 < row["fault_runs_caught"] <= row["fault_runs"]
@@ -380,11 +478,25 @@ def test_the_overview(client, user, mysql_copy, result):
         {"failure_type": "Tool Wear Failure", "caught": row["tool_wear_caught"], "missed": row["tool_wear_missed"],
          "recall_pct": row["tool_wear_recall_pct"]},
         {"failure_type": "Heat Dissipation Failure", "caught": row["heat_dissipation_caught"],
-         "missed": row["heat_dissipation_missed"], "recall_pct": row["heat_dissipation_recall_pct"]}]
+         "missed": row["heat_dissipation_missed"], "recall_pct": row["heat_dissipation_recall_pct"]},
+        {"failure_type": "Power Failure", "caught": row["power_caught"], "missed": row["power_missed"],
+         "recall_pct": row["power_recall_pct"]},
+        {"failure_type": "Overstrain Failure", "caught": row["overstrain_caught"], "missed": row["overstrain_missed"],
+         "recall_pct": row["overstrain_recall_pct"]}]
+
+
+def test_a_model_table_of_an_older_ml_run_still_shows(client, user, mysql_copy, result):
+    """Before run_ml runs again the table has only the first two fault types: the page still works with those."""
+    old = {k: v for k, v in result[0]["ml_maintenance_models"][0].items() if not k.startswith(("power", "overstrain"))}
+    mysql_copy({**result[0], "ml_maintenance_models": [old],
+                "ml_run_log": [{"run_id": 7, "scenario": "maintenance", "run_at": RUN_AT}]})
+    client.force_login(user)
+    faults = api_get(client, "api_maintenance").json()["model"]["faults"]
+    assert [f["failure_type"] for f in faults] == ["Tool Wear Failure", "Heat Dissipation Failure"]
 
 
 RUN_KEYS = {"run_id", "machine_id", "machine_name", "product_code", "product_description", "run_start", "run_end",
-            "readings", "flagged_readings", "first_flag_time", "max_fault_probability", "in_test"}
+            "readings", "flagged_readings", "first_flag_time", "max_fault_probability", "in_test", "flagged_types"}
 
 
 def test_the_runs_and_their_filters(client, user, mysql_copy, result):
@@ -400,6 +512,10 @@ def test_the_runs_and_their_filters(client, user, mysql_copy, result):
         mine = scores[scores["run_id"] == run["run_id"]]
         assert run["flagged_readings"] == int((mine["flagged"] == "Y").sum())
         assert run["in_test"] == (mine["in_test"].iloc[0] == "Y")
+        by_type = mine.loc[mine["flagged"] == "Y", "predicted_failure_type"].value_counts()
+        assert run["flagged_types"] == [{"failure_type": t, "readings": int(by_type[t])}
+                                        for t in pages.FAILURE_TYPES if t in by_type]
+        assert sum(t["readings"] for t in run["flagged_types"]) == run["flagged_readings"]
         assert run["max_fault_probability"] == pytest.approx(mine["fault_probability"].max())
         if run["flagged_readings"]:
             first_flag = mine.loc[mine["flagged"] == "Y", "reading_time"].min()
@@ -442,6 +558,13 @@ def test_one_run_with_its_readings_and_events(client, user, mysql_copy, result):
     assert {r["actual_failure_type"] for r in body["readings"]} == {"No Failure", "Tool Wear Failure"}
     assert [e["event_type"] for e in body["events"]] == ["Fault flagged", "Tool replacement"]
     assert set(body["events"][0]) == {"event_id", "event_time", "event_type", "outcome"}
+    runs = f["sim_production_runs"]
+    for scenario, failure, service in (("power", "Power Failure", "Drive service"),
+                                       ("overstrain", "Overstrain Failure", "Feed reduction")):
+        run_id = runs.loc[runs["scenario"] == scenario, "run_id"].iloc[0]
+        body = api_get(client, "api_maintenance_run", data={"id": run_id}).json()
+        assert {r["actual_failure_type"] for r in body["readings"]} == {"No Failure", failure}
+        assert [e["event_type"] for e in body["events"]] == ["Fault flagged", service]
     normal = f["sim_production_runs"].loc[f["sim_production_runs"]["scenario"] == "normal", "run_id"].iloc[0]
     assert api_get(client, "api_maintenance_run", data={"id": normal}).json()["events"] == []
 
@@ -459,7 +582,8 @@ def test_a_bad_or_unknown_run_id(client, user, mysql_copy, value, status):
 
 @pytest.mark.parametrize("question", [
     "Which machines showed tool wear in October?", "What was machine MC02 producing when it flagged a fault?",
-    "How accurate is the predictive maintenance model?", "any heat dissipation problems?", "machine breakdowns"])
+    "How accurate is the predictive maintenance model?", "any heat dissipation problems?", "machine breakdowns",
+    "any power failures last month?", "which runs had an overstrain?"])
 def test_a_machine_question_shows_the_maintenance_tables(question):
     from portal.rag import agent
     from portal.tests.test_ml_questions import ALLOWED

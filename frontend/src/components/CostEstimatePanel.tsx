@@ -18,6 +18,7 @@ import { costApi } from '../costApi'
 import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, CostPart, CostRoute } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, MissingBox, NOTE, NUM, SELECT, Section, money, num } from './costShared'
 import { type Subject, geometryOf, partOf } from './CostPartPicker'
+import { UsedInLine } from './costProductLink'
 
 /** What the estimate is for, in the request's words (a saved part by its id, else the geometry and its SAP code). */
 function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'part_id' | 'product_code' | 'geometry'> {
@@ -369,6 +370,13 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
     <>
       <Section id="breakdown" step={2} icon={Calculator} title="Cost breakdown"
         note="Confirm the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
+        {part && part.used_in && part.used_in.status !== 'none' && (
+          <p className="m-0 flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12.5px] text-muted-foreground" data-estimate-part="">
+            <span className="font-semibold text-heading">{part.product_code}</span>
+            <span>{part.item_master?.description || part.description}{part.item_master?.item_group ? ` · ${part.item_master.item_group}` : ''} ·</span>
+            <UsedInLine part={part} className="text-[12.5px]" />
+          </p>
+        )}
         {part && part.missing.length > 0 && (
           <MissingBox title={`${part.product_code} still misses some costing inputs`} missing={part.missing} />
         )}

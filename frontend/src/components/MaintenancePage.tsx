@@ -7,13 +7,17 @@
 //   caught / missed on the held-out runs), the machines as Browse-like cards (runs, flagged runs) and the products with
 //   runs (a filter by SAP code or name: the demo starts from a familiar product).
 // - A machine's or a product's runs (?machine=MC01 / ?product=FG01484): one card per run - the product (name + SAP
-//   code), the machine, the period, readings, flagged readings and a "Held-out test run" badge.
+//   code), the machine, the period, readings, flagged readings (per fault type) and a "Held-out test run" badge; a
+//   filter by the model's result (10-Dec: all 5 conditions - normal, tool wear, heat dissipation, power, overstrain -
+//   each with its count of runs).
 // - One run (?run=R0001): the machine, the product and the period; the reading selector (a slider, previous / next and
-//   "next flagged" - keyboard friendly) with the reading's 5 values, the model's result in plain words with the fault
+//   "next flagged" - keyboard friendly) with the reading's 5 values (and its power and strain, the measures of the
+//   power and overstrain rules), the model's result in plain words with the fault
 //   probability, and the simulated actual condition next to it (so the demo shows caught / missed honestly); and small
 //   line charts over the reading times (fault probability; temperatures; speed; torque; tool wear) with the flagged
-//   spans shaded, the simulated events as dashed lines and the selected reading as a solid line - a click on a chart
-//   picks the reading there. The simulated events are listed under the charts.
+//   spans shaded in the fault type's colour (a legend names the 4 colours), the simulated events as dashed lines and
+//   the selected reading as a solid line - a click on a chart picks the reading there. The simulated events are listed
+//   under the charts.
 // The address keeps where the user is, so Back / Forward and a shared link work. Not linked to the Knowledge graph:
 // the graph page has no address that opens a product node (the SAP code is shown as text). Drawn with Tailwind +
 // shadcn/ui in the theme's colour names only, so the page follows the light and the dark theme; ECharts loads lazily.
@@ -31,16 +35,19 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { ICON_POP, MotionCard } from './MotionCard'
 import { AuthError, problemText } from '../api'
-import { READING_CHARTS } from '../charts/maintenanceOption'
+import { readColours } from '../charts/chartOption'
+import { READING_CHARTS, faultColour } from '../charts/maintenanceOption'
+import useThemeName from '../charts/useThemeName'
 import { maintenanceApi } from '../maintenanceApi'
 import type {
-  MaintenanceEvent, MaintenanceMachine, MaintenanceModel, MaintenanceOverview, MaintenanceProduct, MaintenanceReading,
+  FailureType, MaintenanceEvent, MaintenanceMachine, MaintenanceModel, MaintenanceOverview, MaintenanceProduct, MaintenanceReading,
   MaintenanceRun, MaintenanceRunDetail, MaintenanceRuns,
 } from '../maintenanceTypes'
 import { Link } from '../router'
 import {
-  VERDICT_TEXT, type Verdict, clockOf, conditionText, faultName, flaggedSpans, isFault, maintenancePath, nearestReading,
-  periodText, probabilityText, resultText, timeText, verdictOf,
+  CONDITIONS, FAULT_TYPES, VERDICT_TEXT, type Verdict, clockOf, conditionText, faultName, flaggedSpans, flaggedTypesText,
+  isFault, maintenancePath, nearestReading, periodText, powerKw, probabilityText, resultText, runShows, strainOf, timeText,
+  verdictOf,
 } from './maintenanceData'
 
 const MaintenanceChart = lazy(() => import('../charts/MaintenanceChart'))
@@ -153,7 +160,7 @@ function ModelCard({ model, runAt }: { model: MaintenanceModel | null; runAt: st
             </li>
           </ul>
           {model.faults.length > 0 && (
-            <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @min-[720px]:grid-cols-2" aria-label="Fault types">
+            <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @min-[720px]:grid-cols-2 @min-[1180px]:grid-cols-4" aria-label="Fault types">
               {model.faults.map((f) => {
                 const total = f.caught + f.missed
                 return (
@@ -276,8 +283,39 @@ function RunCard({ run }: { run: MaintenanceRun }) {
         <Badge variant={run.flagged_readings > 0 ? 'warning' : 'success'} className="tabular-nums">
           {run.flagged_readings > 0 ? `${count(run.flagged_readings)} flagged` : 'None flagged'}
         </Badge>
+        {(run.flagged_types ?? []).map((t) => (
+          <Badge key={t.failure_type} variant="outline" className="tabular-nums" data-flag-type={t.failure_type}>
+            {faultName(t.failure_type)} {count(t.readings)}
+          </Badge>
+        ))}
       </span>
     </Link>
+  )
+}
+
+/** The runs by the model's result: every run, or the runs where it sees one of the 5 conditions (normal = nothing
+ *  flagged), each with its count - a condition with no run stays listed (0), so all 5 are always seen. */
+function RunFilter({ runs, show, onShow }: { runs: MaintenanceRun[]; show: FailureType | ''; onShow: (c: FailureType | '') => void }) {
+  const theme = useThemeName()
+  const colours = useMemo(() => readColours(theme), [theme])
+  const choices: { value: FailureType | ''; label: string; runs: number }[] = [
+    { value: '', label: 'All runs', runs: runs.length },
+    ...CONDITIONS.map((c) => ({ value: c, label: faultName(c), runs: runs.filter((run) => runShows(run, c)).length })),
+  ]
+  return (
+    <div role="group" aria-label="Show runs by the model's result" className="flex flex-wrap items-center gap-1.5">
+      <span className={cn(CAPTION, 'mr-1')}>Model result</span>
+      {choices.map((c) => (
+        <Button key={c.value || 'all'} type="button" size="xs" variant={show === c.value ? 'default' : 'outline'}
+          aria-pressed={show === c.value} data-filter={c.value || 'all'} onClick={() => onShow(c.value)}>
+          {c.value && (
+            <span aria-hidden="true" className="size-2 rounded-full border border-border"
+              style={{ background: isFault(c.value) ? faultColour(c.value, colours) : 'transparent' }} />
+          )}
+          {c.label} <span className="tabular-nums">({count(c.runs)})</span>
+        </Button>
+      ))}
+    </div>
   )
 }
 
@@ -286,6 +324,7 @@ function RunsView({ machine, product, overview }: { machine: string; product: st
   const [reply, setReply] = useState<{ key: string; runs: MaintenanceRuns } | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
+  const [show, setShow] = useState<FailureType | ''>('') // '' = every run
 
   useEffect(() => {
     let gone = false
@@ -297,6 +336,7 @@ function RunsView({ machine, product, overview }: { machine: string; product: st
   }, [key, machine, product, tries])
 
   const fresh = reply?.key === key ? reply.runs : null
+  const shown = !fresh ? [] : show ? fresh.runs.filter((run) => runShows(run, show)) : fresh.runs
   const m = machine ? overview.machines.find((x) => x.machine_id === machine) : undefined
   const p = product ? overview.products.find((x) => x.product_code === product) : undefined
   const title = machine ? (m ? `${m.machine_name} (${machine})` : `Machine ${machine}`) : (p?.product_description || `Product ${product}`)
@@ -312,15 +352,20 @@ function RunsView({ machine, product, overview }: { machine: string; product: st
             <div className={GRID} aria-hidden="true">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[140px] rounded-xl" />)}</div>
           ) : fresh.error ? <ErrorBox>{fresh.error}</ErrorBox>
           : !fresh.runs.length ? <Empty>No runs here.</Empty> : (
-            <ul className={GRID} aria-label="Runs">
-              {fresh.runs.map((run, i) => (
-                <li key={run.run_id} className="min-w-0">
-                  <MotionCard colour={run.flagged_readings > 0 ? 'var(--color-warning)' : 'var(--color-success)'} index={i}>
-                    <RunCard run={run} />
-                  </MotionCard>
-                </li>
-              ))}
-            </ul>
+            <>
+              <RunFilter runs={fresh.runs} show={show} onShow={setShow} />
+              {!shown.length ? <Empty>No run here where the model sees {faultName(show).toLowerCase()} readings.</Empty> : (
+                <ul className={GRID} aria-label="Runs">
+                  {shown.map((run, i) => (
+                    <li key={run.run_id} className="min-w-0">
+                      <MotionCard colour={run.flagged_readings > 0 ? 'var(--color-warning)' : 'var(--color-success)'} index={i}>
+                        <RunCard run={run} />
+                      </MotionCard>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
       </Panel>
     </>
@@ -339,6 +384,8 @@ const VALUES: { name: string; unit: string; value: (r: MaintenanceReading) => nu
   { name: 'Rotational speed', unit: 'rpm', value: (r) => r.rotational_speed_rpm },
   { name: 'Torque', unit: 'Nm', value: (r) => r.torque_nm },
   { name: 'Tool wear', unit: 'min', value: (r) => r.tool_wear_min },
+  { name: 'Power', unit: 'kW', value: (r) => powerKw(r) }, // a power failure: outside 3.5 - 9 kW
+  { name: 'Wear x torque', unit: 'minNm', value: (r) => strainOf(r) }, // an overstrain failure: above 11,000
 ]
 
 const reading1 = (n: number) => (Number.isFinite(n) ? n.toLocaleString('en-IN', { maximumFractionDigits: 1 }) : '-')
@@ -424,6 +471,8 @@ function ReadingPanel({ readings, selected, onSelect }:
 function ChartsCard({ detail, selected, onSelect }:
   { detail: MaintenanceRunDetail; selected: number; onSelect: (index: number) => void }) {
   const spans = flaggedSpans(detail.readings)
+  const theme = useThemeName()
+  const colours = useMemo(() => readColours(theme), [theme])
   const [first, ...rest] = READING_CHARTS
   const chart = (c: typeof first, height?: number) => (
     <div key={c.kind} className="flex min-w-0 flex-col gap-1">
@@ -436,10 +485,19 @@ function ChartsCard({ detail, selected, onSelect }:
   return (
     <Panel title="Readings over the run" label="Readings over the run"
       note={<>
-        Shaded: the model flags a fault ({spans.length ? `${spans.length} span${spans.length === 1 ? '' : 's'}` : 'none in this run'};
-        amber tool wear, rose heat dissipation) · dashed line: a simulated event · solid line: the selected reading. Click a
-        chart to pick the reading there.
+        Shaded: the model flags a fault ({spans.length ? `${spans.length} span${spans.length === 1 ? '' : 's'}` : 'none in this run'})
+        · dashed line: a simulated event · solid line: the selected reading. Click a chart to pick the reading there.
       </>}>
+      <ul aria-label="Shading" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-[12px] text-muted-foreground">
+        <li className="flex items-center gap-1.5" data-legend="No Failure">
+          <span aria-hidden="true" className="size-2.5 rounded-sm border border-border" />Normal: no shade
+        </li>
+        {FAULT_TYPES.map((t) => (
+          <li key={t} className="flex items-center gap-1.5" data-legend={t}>
+            <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: faultColour(t, colours) }} />{faultName(t)}
+          </li>
+        ))}
+      </ul>
       {chart(first, 200)}
       <div className="grid grid-cols-1 gap-4 @min-[700px]:grid-cols-2">{rest.map((c) => chart(c))}</div>
     </Panel>
@@ -539,6 +597,7 @@ function RunView({ id }: { id: string }) {
                     <dd className="m-0 text-[14px] font-semibold text-heading">{periodText(run.run_start, run.run_end)}</dd>
                     <dd className="m-0 text-[12.5px] text-muted-foreground tabular-nums">
                       {count(run.readings)} readings · {count(run.flagged_readings)} flagged
+                      {flaggedTypesText(run.flagged_types) ? ` (${flaggedTypesText(run.flagged_types)})` : ''}
                       {run.first_flag_time ? ` · first flag ${clockOf(run.first_flag_time) || timeText(run.first_flag_time)}` : ''}
                     </dd>
                   </div>

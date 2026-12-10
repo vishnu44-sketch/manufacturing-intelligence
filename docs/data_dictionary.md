@@ -9,7 +9,7 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - Fact tables (the numbers): `fact_invoice_lines` (invoice and credit note lines - sales), `fact_sales_order_lines` (sales order lines - orders booked), `fact_stock_ledger` (stock balances and movements, one snapshot per Inventory Audit Report date).
 - Dimension tables (the descriptions): `dim_calendar` (one row per day, financial year and sales month), `dim_customers`, `dim_products`, `dim_fx_rates` (INR to JPY rate windows), `dim_sales_people`, `dim_tax_codes` (GST codes on sales orders), `dim_stock_movement_types` (kinds of stock ledger row).
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
-- ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_forecast_coverage` (how often that forecast's 80 % / 95 % ranges held the actual sales in the backtest), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_run_log` (the ML runs).
+- ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_forecast_coverage` (how often that forecast's 80 % / 95 % ranges held the actual sales in the backtest), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_demand_forecast` (product demand forecast in units per CALENDAR month for material planning - not the sales forecast, which is in sales months), `ml_demand_models` (the methods compared for it: MAE, WAPE, bias), `ml_demand_coverage` (how often its ranges held the actual units), `ml_run_log` (the ML runs).
 - Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy).
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
@@ -714,6 +714,96 @@ Columns:
 - `chosen` CHAR(1): 'Y' = the model with the lowest WAPE, used for the forecast; 'N' = not chosen.
 - `run_at` DATETIME: When ml/run_ml.py made this row.
 
+## ml_demand_forecast - product demand forecast in UNITS per CALENDAR month for material planning (next 6 calendar months)
+
+Table `ml_demand_forecast` (ML results: an estimate, not recorded facts). Primary key: `forecast_id`.
+What one row is: one finished product in one future CALENDAR month (1st to last day): the forecast units (forecast_units), the range with an 80 % target (low_units .. high_units) and the wider one with a 95 % target (low_units_95 .. high_units_95), the product's class at the cutoff (volume_class) and the method that made the row. Every product that was ever invoiced has 6 rows (months_ahead 1..6 after train_cutoff); a product the item master marks inactive has 0. Units = invoiced quantity by invoice date (credit notes / returns are not taken off; lines without a product code are left out).
+Use it for 'product demand forecast', 'expected demand of a product / a family in the next calendar months', 'how many units must we plan / build' and as the demand input of the material plan. It is NOT the sales forecast: `ml_sales_forecast` is in SALES months (21st to 20th) and also in INR - never join, add or compare the two month by month (a calendar month and a sales month of the same name cover different days). A family = SUM(forecast_units) JOIN dim_products on product_id (or GROUP BY product_family); never add low_units / high_units over many products or months. A range's 80 % / 95 % is its target, never a guarantee: the observed coverage is in `ml_demand_coverage`, the accuracy of the method in `ml_demand_models`. Joins: product_id -> dim_products.
+
+Columns:
+- `forecast_id` INT (primary key): Row key: 1, 2, 3 ... (products in product_id order, each with its 6 months).
+- `product_id` INT: -> dim_products.product_id of the finished product.
+- `product_code` VARCHAR(30): SAP item code, e.g. 'FG00123'.
+- `product_description` VARCHAR(255): Product description.
+- `product_family` VARCHAR(50): The product's family = dim_products.product_category, e.g. 'Coolant pumps'; NULL when the item master has none.
+- `forecast_month` VARCHAR(10): The CALENDAR month forecast, e.g. 'Nov 2026' (01-Nov-2026 .. 30-Nov-2026). Not a sales month.
+- `month_start` DATE: First day of that calendar month.
+- `month_end` DATE: Last day of that calendar month.
+- `months_ahead` TINYINT: 1 = the calendar month after train_cutoff, ... 6 = the sixth.
+- `forecast_units` DECIMAL(15,1): Forecast units in the month (the expected value; not a whole number - add the products up before rounding). 0 for a product the item master marks inactive.
+- `low_units` DECIMAL(15,1): Low end of the 80 % range (80 % is its target, see ml_demand_coverage). Never add low_units up over many products or months: the sum is far too low.
+- `high_units` DECIMAL(15,1): High end of the 80 % range. Never add high_units up over many products or months: the sum is far too high.
+- `low_units_95` DECIMAL(15,1): Low end of the wider 95 % range; NULL when the past data could not support a 95 % range.
+- `high_units_95` DECIMAL(15,1): High end of the wider 95 % range; NULL when the past data could not support a 95 % range.
+- `volume_class` VARCHAR(15): The product's class at train_cutoff: 'high-volume' (sold in at least 9 of the last 12 months), 'intermittent', 'new' (under 6 months since its first invoice), 'dormant' (nothing sold in the last 12 months).
+- `method` VARCHAR(100): The method that made this row: the one chosen for the product's class in the backtest (ml_demand_models.chosen = 'Y'), or 'Inactive in the item master: no demand planned'.
+- `is_fallback` CHAR(1): 'Y' = made by a fallback rule (the fallback rule for new / dormant products, or 0 for an inactive product), 'N' = made by a compared forecasting method chosen for the product's class.
+- `model_version` VARCHAR(40): Version of the forecasting code and the month it was trained to, e.g. 'demand-1.0/2026-10'.
+- `train_cutoff` DATE: Last day of data the model saw = the last day of the newest complete calendar month. Nothing dated after it was used.
+- `data_to` DATE: Newest invoice date in ss_gold when the forecast was made.
+- `run_at` DATETIME: When ml/run_ml.py made this forecast.
+
+## ml_demand_models - the methods compared for the product demand forecast (rolling backtest: MAE, WAPE, bias)
+
+Table `ml_demand_models` (ML results: the backtest of the product demand forecast). Primary key: `model_row_id`.
+What one row is: one method (a simple rule such as 'Average of the last 6 months', a gradient boosting model, the fallback rule, or 'Selected system (the chosen method of each class)' = the forecast as it is really made) in one period ('SELECTION' = the target months the method was chosen on, 'FINAL_TEST' = the last 6 complete months, which took no part in the choice) and one segment (all products, months ahead, product family, volume class, or the company total per month) with its MAE, WAPE % and signed bias.
+Use it for 'how accurate is the demand forecast', 'which method / model was chosen for the demand forecast', 'demand forecast error by family / by months ahead / for intermittent products', 'is the demand forecast biased'. For the honest accuracy read period = 'FINAL_TEST'; the forecast as used = method 'Selected system (the chosen method of each class)'; the method chosen per class = segment_type 'VOLUME_CLASS' AND chosen = 'Y'. wape_pct and bias_pct are ALREADY percentages (NULL when the actual units are 0). n_months = how many different months the values come from - the same month is forecast from several cutoffs, so say the number of months with a result. Point accuracy only: the ranges are in `ml_demand_coverage`.
+
+Columns:
+- `model_row_id` INT (primary key): Row key: 1, 2, 3 ...
+- `method` VARCHAR(100): The method, e.g. 'Average of the last 6 months', 'Gradient boosting, one model per month ahead (direct)', or 'Selected system (the chosen method of each class)' = the forecast as it is really made.
+- `method_kind` VARCHAR(10): 'baseline' = a simple rule, 'model' = gradient boosting (or its blend), 'fallback' = the fallback rule, 'system' = the selected system.
+- `period` VARCHAR(12): 'SELECTION' = the target months the method was chosen on; 'FINAL_TEST' = the last 6 complete months, never used to choose a method or to set a range.
+- `segment_type` VARCHAR(15): 'OVERALL', 'HORIZON' (months ahead), 'FAMILY' (product_category), 'VOLUME_CLASS' ('high-volume', 'intermittent', 'new', 'dormant') or 'TOTAL' (all products added up per month first: the error of the company's monthly total).
+- `segment` VARCHAR(50): The segment: 'all products'; '1' .. '6'; the family name or '(no category)'; the class; 'company total per month'.
+- `n_values` INT: How many values were compared: product-months (TOTAL rows: monthly totals, one per cutoff and month ahead).
+- `n_months` SMALLINT: How many DIFFERENT target months those values come from. Forecasts of the same month made at several cutoffs overlap, so n_values looks more solid than it is: this is the number of independent months.
+- `actual_units` DECIMAL(15,1): Sum of the actual units of those values.
+- `forecast_units` DECIMAL(15,1): Sum of the forecast units of those values.
+- `mae` DECIMAL(15,3): Mean absolute error in units per value. NULL when no value was compared.
+- `wape_pct` DECIMAL(9,2): WAPE % = SUM(|actual - forecast|) / SUM(actual) x 100, ALREADY a percent (lower is better). NULL when the actual units are 0.
+- `bias_units` DECIMAL(15,3): Signed bias in units per value = AVG(forecast - actual): above 0 = forecasts too high.
+- `bias_pct` DECIMAL(9,2): Signed bias % = (SUM(forecast) - SUM(actual)) / SUM(actual) x 100, ALREADY a percent (+ = too high). NULL when the actual units are 0.
+- `chosen` CHAR(1): 'Y' = the forecast uses this method for this segment (VOLUME_CLASS rows: the method chosen for the class; all other segments: the selected system), else 'N'.
+- `period_from_month` VARCHAR(10): First target month of the period, e.g. 'May 2025'.
+- `period_to_month` VARCHAR(10): Last target month of the period, e.g. 'Apr 2026'.
+- `first_cutoff` DATE: The first cutoff (last day of data) of the forecasts compared in this period.
+- `last_cutoff` DATE: The last cutoff of the forecasts compared in this period.
+- `data_to` DATE: Newest invoice date in ss_gold when the backtest was made.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_demand_coverage - how often the product demand forecast's 80 % / 95 % ranges held the actual units (final test)
+
+Table `ml_demand_coverage` (ML results: the track record of the demand forecast's RANGES, not a forecast). Primary key: `coverage_id`.
+What one row is: one segment (all products, or one volume class), one range (interval_pct 80 = low_units .. high_units of ml_demand_forecast, 95 = low_units_95 .. high_units_95) and the months ahead (1..6; 0 = all together): how many tested actuals of the final test (the last 6 complete months) were inside the range - for all product-months (hits of tested, coverage_pct) and for only those that sold something (hits_sold of tested_sold, coverage_sold_pct).
+Use it for 'how reliable is the demand forecast range', 'how often did the demand range hold the actual', 'coverage of the demand forecast'. interval_pct is the TARGET of the range, coverage_pct what was OBSERVED on past months - a track record, never a guaranteed or exact probability for a future month or one product. More than half of the product-months sell nothing and are inside any range that starts at 0, so always give coverage_sold_pct (months that sold) next to coverage_pct. coverage_pct NULL (enough_data 'N') = too few values tested: give hits of tested and say it is too few for a percentage. calibrated 'N' = the earlier errors left the range as the quantile models gave it. above_high = actuals over the high end (the side that matters for a shortage).
+
+Columns:
+- `coverage_id` INT (primary key): Row key: 1, 2, 3 ...
+- `segment_type` VARCHAR(15): 'OVERALL' = all products, 'VOLUME_CLASS' = one class of products.
+- `segment` VARCHAR(50): 'all products' or the class: 'high-volume', 'intermittent', 'new', 'dormant'.
+- `interval_pct` TINYINT: The TARGET of the range tested: 80 = low_units .. high_units, 95 = low_units_95 .. high_units_95. Not what it achieved - that is coverage_pct.
+- `months_ahead` TINYINT: Months ahead of the forecasts tested: 1 .. 6; 0 = all months ahead together.
+- `hits` INT: How many tested actuals were inside the range.
+- `tested` INT: How many product-months were tested (many, but from few months, and the products of one month move together).
+- `tested_months` SMALLINT: How many different target months were tested.
+- `coverage_pct` DECIMAL(5,1): OBSERVED coverage = hits / tested x 100, ALREADY a percent. NULL when too few values were tested (enough_data 'N'). Never a guarantee.
+- `hits_sold` INT: Of the tested product-months that SOLD something (actual above 0): how many were inside the range.
+- `tested_sold` INT: How many of the tested product-months sold something. The others (actual 0) are inside any range that starts at 0, so they lift coverage_pct without saying much.
+- `coverage_sold_pct` DECIMAL(5,1): OBSERVED coverage of only the product-months that sold something = hits_sold / tested_sold x 100, ALREADY a percent; lower than coverage_pct, and the more useful number for a product that does sell. NULL when too few were tested.
+- `below_low` INT: Tested actuals under the low end of the range.
+- `above_high` INT: Tested actuals over the high end of the range (the side that matters for a shortage).
+- `enough_data` CHAR(1): 'Y' = at least 20 values of at least 6 different months were tested, coverage_pct is given; 'N' = too few to give a percentage.
+- `calibrated` CHAR(1): 'Y' = the tested ranges had a side made wider or narrower from the backtest errors of the months before the final test; 'N' = nothing tested, or the earlier errors left both sides as the quantile models gave them (both factors 1.000: the calibration did nothing).
+- `avg_width_units` DECIMAL(15,2): Average width (high - low) of the tested ranges in units: how sharp the range is.
+- `low_factor` DECIMAL(9,3): VOLUME_CLASS rows with months_ahead 1..6: the factor the CURRENT forecast applies to the distance from the forecast down to the low end of the base range (10 % quantile model), set from every error known at the newest month. 1 = unchanged. NULL otherwise.
+- `high_factor` DECIMAL(9,3): The same for the distance from the forecast up to the high end (90 % quantile model): above 1 = made wider.
+- `tested_from_month` VARCHAR(10): First target month tested, e.g. 'May 2026'; NULL when nothing was tested.
+- `tested_to_month` VARCHAR(10): Last target month tested, e.g. 'Oct 2026'.
+- `widths_from_errors_to` VARCHAR(10): The tested widths were set from the errors of target months up to this month (the last month of the selection period), e.g. 'Apr 2026'.
+- `data_to` DATE: Newest invoice date in ss_gold when the check was made.
+- `run_at` DATETIME: When ml/run_ml.py made this check.
+
 ## sim_machines - SIMULATED machines of the Predictive Maintenance demo
 
 Table `sim_machines` (SIMULATED demo data, not real machines; made by `python manage.py run_ml`). Primary key: `machine_id`.
@@ -737,13 +827,13 @@ Columns:
 - `product_description` VARCHAR(255): Its description from dim_products.
 - `run_start` DATETIME: Start of the run.
 - `run_end` DATETIME: End of the run (run_start + 8 hours).
-- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear' or 'heat_dissipation'.
+- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear', 'heat_dissipation', 'power' or 'overstrain' (about 40 % normal, 15 % each fault).
 - `simulated` CHAR(1): 'Y' always.
 
 ## sim_machine_readings - SIMULATED machine readings every 10 minutes (temperatures, speed, torque, tool wear)
 
 Table `sim_machine_readings` (SIMULATED demo data). Primary key: `reading_id`.
-What one row is: one reading of a run (48 per run, every 10 minutes): the 5 measurements and the simulated condition. A tool wear failure = tool wear from about 200 min; a heat dissipation failure = process_temp_k - air_temp_k under 8.6 K at under 1,380 rpm. The model's judgement of the same reading is ml_maintenance_scores (same reading_id).
+What one row is: one reading of a run (48 per run, every 10 minutes): the 5 measurements and the simulated condition. A tool wear failure = tool wear from about 200 min; a heat dissipation failure = process_temp_k - air_temp_k under 8.6 K at under 1,380 rpm; a power failure = power (W) = torque_nm * rotational_speed_rpm * 2 * PI() / 60 outside 3,500 - 9,000 W; an overstrain failure = tool_wear_min * torque_nm above 11,000 minNm (one limit for every product). The model's judgement of the same reading is ml_maintenance_scores (same reading_id).
 
 Columns:
 - `reading_id` INT (primary key): Reading number.
@@ -753,29 +843,29 @@ Columns:
 - `reading_time` DATETIME: When the reading was taken, inside its run.
 - `air_temp_k` DECIMAL(5,1): Air temperature, kelvin (about 296 - 304).
 - `process_temp_k` DECIMAL(5,1): Process temperature, kelvin (about 305 - 314).
-- `rotational_speed_rpm` INT: Spindle speed, rpm.
-- `torque_nm` DECIMAL(5,1): Torque, Nm.
+- `rotational_speed_rpm` INT: Spindle speed, rpm (power W = torque_nm * rotational_speed_rpm * 2 * PI() / 60).
+- `torque_nm` DECIMAL(5,1): Torque, Nm (tool_wear_min * torque_nm = the overstrain measure, minNm).
 - `tool_wear_min` INT: Minutes of cutting since the last tool change.
 - `target` TINYINT: 1 = a simulated fault, 0 = normal.
-- `failure_type` VARCHAR(30): 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'.
+- `failure_type` VARCHAR(30): 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'.
 
-## sim_machine_events - SIMULATED machine events: fault alarms, tool replacements, cooling services
+## sim_machine_events - SIMULATED machine events: fault alarms, tool replacements, cooling services, drive services, feed reductions
 
 Table `sim_machine_events` (SIMULATED demo data). Primary key: `event_id`.
-What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear) or 'Cooling service' (heat dissipation) after the fault, with the readings back to normal. Normal runs have no events.
+What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power) or 'Feed reduction' (overstrain: tool replaced, feed rate cut) after the fault, with the readings back to normal. Normal runs have no events.
 
 Columns:
 - `event_id` INT (primary key): Event number (time order).
 - `run_id` VARCHAR(10): -> sim_production_runs.run_id.
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `event_time` DATETIME: When it happened.
-- `event_type` VARCHAR(30): 'Fault flagged', 'Tool replacement' or 'Cooling service'.
+- `event_type` VARCHAR(30): 'Fault flagged', 'Tool replacement', 'Cooling service', 'Drive service' or 'Feed reduction'.
 - `outcome` VARCHAR(255): What was seen or done.
 
 ## ml_maintenance_scores - predictive maintenance: the model's judgement of every machine reading
 
 Table `ml_maintenance_scores` (ML results on SIMULATED readings). Primary key: `reading_id`.
-What one row is: one reading of sim_machine_readings with the model's judgement (predicted_failure_type, fault_probability) next to the simulated actual condition. It judges the reading's condition at that time; it does NOT forecast breakdown dates. Use it for 'which machines showed signs of a problem / tool wear / overheating', 'when was a fault flagged'. Join sim_production_runs on run_id for the product and sim_machines on machine_id for the name.
+What one row is: one reading of sim_machine_readings with the model's judgement (predicted_failure_type, fault_probability) next to the simulated actual condition. It judges the reading's condition at that time; it does NOT forecast breakdown dates. Use it for 'which machines showed signs of a problem / tool wear / overheating / power failures / overstrain', 'when was a fault flagged'. Join sim_production_runs on run_id for the product and sim_machines on machine_id for the name.
 
 Columns:
 - `reading_id` INT (primary key): -> sim_machine_readings.reading_id.
@@ -783,7 +873,7 @@ Columns:
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `product_code` VARCHAR(30): SAP item code made in the run.
 - `reading_time` DATETIME: When the reading was taken.
-- `predicted_failure_type` VARCHAR(30): The model's judgement: 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'.
+- `predicted_failure_type` VARCHAR(30): The model's judgement: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'.
 - `fault_probability` DECIMAL(5,4): 1 - the model's probability of 'No Failure' (0.8123 = 81.23 %).
 - `flagged` CHAR(1): 'Y' = the model sees a fault; 'N' = normal.
 - `actual_failure_type` VARCHAR(30): The simulated actual condition.
@@ -794,12 +884,12 @@ Columns:
 ## ml_maintenance_models - how accurate the predictive maintenance model is
 
 Table `ml_maintenance_models` (ML results on SIMULATED readings: the model's test). Primary key: `model`.
-What one row is: the model (Random Forest on the 5 readings) and its result on whole runs held out from training: per fault type the readings caught / missed and recall %, the normal readings wrongly flagged (false_flag_pct) and accuracy. All _pct columns are ALREADY percentages.
+What one row is: the model (Random Forest on the 5 readings and 3 measures computed from the same reading: temperature gap, power, strain) and its result on whole runs held out from training: per fault type the readings caught / missed and recall %, the normal readings wrongly flagged (false_flag_pct) and accuracy. All _pct columns are ALREADY percentages.
 
 Columns:
 - `model` VARCHAR(40) (primary key): 'Random Forest'.
 - `chosen` CHAR(1): 'Y' = used for ml_maintenance_scores.
-- `features` VARCHAR(120): The readings it learns from.
+- `features` VARCHAR(120): What it learns from: the 5 readings (air_temp_k, process_temp_k, rotational_speed_rpm, torque_nm, tool_wear_min) and, computed from that same reading only, temp_gap_k (process - air, K), power_w (torque x rpm x 2 pi / 60, W) and strain_minnm (tool wear x torque, minNm).
 - `train_runs` INT: Runs it was trained on.
 - `test_runs` INT: Whole runs held out to test it.
 - `test_readings` INT: Readings of those runs.
@@ -811,6 +901,10 @@ Columns:
 - `tool_wear_recall_pct` DECIMAL(6,2): tool_wear_caught / tool_wear_readings, %.
 - `heat_dissipation_readings`, `heat_dissipation_caught`, `heat_dissipation_missed` INT: The same for heat dissipation failures.
 - `heat_dissipation_recall_pct` DECIMAL(6,2): heat_dissipation_caught / heat_dissipation_readings, %.
+- `power_readings`, `power_caught`, `power_missed` INT: The same for power failures.
+- `power_recall_pct` DECIMAL(6,2): power_caught / power_readings, %.
+- `overstrain_readings`, `overstrain_caught`, `overstrain_missed` INT: The same for overstrain failures.
+- `overstrain_recall_pct` DECIMAL(6,2): overstrain_caught / overstrain_readings, %.
 - `fault_recall_pct` DECIMAL(6,2): All fault readings judged right / all fault readings, %.
 - `fault_runs`, `fault_runs_caught` INT: Held-out runs with a fault, and those with at least one fault reading judged right.
 - `run_at` DATETIME: When ml/run_ml.py made this row.

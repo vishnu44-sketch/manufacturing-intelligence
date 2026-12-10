@@ -1582,6 +1582,27 @@ ORDER BY c.interval_pct, c.horizon_months;
 Why: ml_forecast_coverage is the track record of the forecast's ranges in a rolling backtest (the model trained again for each past origin month on the months before it only; each tested forecast got its width from errors known before it was made). interval_pct is the TARGET of the range (80 = low_inr to high_inr, 95 = low_inr_95 to high_inr_95); hits of tested and coverage_pct are what was OBSERVED on past months. horizon_months 0 = all months ahead together, 1 to 6 = that many months ahead. coverage_pct NULL (enough_data 'N') = too few values tested: the answer gives hits of tested and says it is too few to give a percentage - it never works one out. The answer says "in the backtest the range held the actual in <hits> of <tested>", calls 80 % / 95 % the target, and never calls any of it a guarantee or an exact confidence of a future month. band_pct = the +/- % of the current TOTAL forecast per month ahead (width_factor is for PRODUCT / CUSTOMER rows). Company total in INR by default; one level and one measure at a time.
 Expected: (run of 10-Dec-2026, data to 31-Oct-2026) 14 rows, forecast months tested Jan 2026 to Oct 2026 (10 months). 80 % range, all months ahead: held 32 of 39 = 82 % (the old range before calibration: 92 %); per month ahead too few to give a percentage: 8 of 10, 7 of 9, 6 of 8, 5 of 6, 4 of 4, 2 of 2; current width +/- 7.19 % (1 month ahead) to +/- 19.21 % (6 months ahead). 95 % range, all months ahead: held 35 of 36 = 97 % (forecast months Feb 2026 to Oct 2026); current width +/- 8.61 % to +/- 23.00 %.
 
+## Q: What is the product demand forecast for the next 6 months?
+
+Also asked as: demand forecast per calendar month; forecast demand in units for material planning; expected demand next month; demand plan for the next quarter; how many units should we plan to build.
+
+```sql
+SELECT d.forecast_month,
+       d.month_start,
+       d.month_end,
+       d.months_ahead,
+       COUNT(*) AS products,
+       ROUND(SUM(d.forecast_units), 0) AS forecast_units,
+       MAX(d.train_cutoff) AS train_cutoff,
+       MAX(d.data_to) AS data_to
+FROM ml_demand_forecast d
+GROUP BY d.forecast_month, d.month_start, d.month_end, d.months_ahead
+ORDER BY d.month_start;
+```
+
+Why: the product DEMAND forecast is ml_demand_forecast: units per finished product and CALENDAR month (month_start to month_end, 1st to last day), made for material planning from the invoices up to train_cutoff. It is not ml_sales_forecast (sales months 21st to 20th, also INR) - the two are never joined or added; the answer says "calendar month" and the dates. The company's demand of a month = SUM(forecast_units) over the products; low_units / high_units are per product and are NOT summed (the sum of the low ends is far too low, of the high ends far too high) - for one product add its low_units and high_units columns and a WHERE on product_code. It is an estimate: per product the demand is small and irregular, the accuracy is in ml_demand_models (period 'FINAL_TEST') and how often the ranges held in ml_demand_coverage.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026, train cutoff 31-Oct-2026) 6 rows, 3,972 products each: Nov 2026 (01-Nov-2026 to 30-Nov-2026) 11,989 units, Dec 2026 11,854, Jan 2027 11,747, Feb 2027 11,812, Mar 2027 12,837, Apr 2027 (01-Apr-2027 to 30-Apr-2027) 11,761.
+
 ## Q: Which customers will buy the most in the next quarter?
 
 Also asked as: top 5 customers in the next 3 months; my top customer next month; forecast per customer; how much will Lotus Hydraulics buy in the next 6 months; customer-wise sales forecast; expected sales of customer X.
@@ -2270,6 +2291,8 @@ SELECT m.machine_id,
        COUNT(DISTINCT s.run_id) AS flagged_runs,
        SUM(s.predicted_failure_type = 'Tool Wear Failure') AS tool_wear_readings,
        SUM(s.predicted_failure_type = 'Heat Dissipation Failure') AS heat_dissipation_readings,
+       SUM(s.predicted_failure_type = 'Power Failure') AS power_readings,
+       SUM(s.predicted_failure_type = 'Overstrain Failure') AS overstrain_readings,
        MIN(s.reading_time) AS first_flag_time,
        MAX(s.reading_time) AS last_flag_time,
        MAX(s.fault_probability) AS max_fault_probability
@@ -2281,8 +2304,8 @@ GROUP BY m.machine_id, m.machine_name, r.product_code, r.product_description
 ORDER BY m.machine_id, flagged_runs DESC, r.product_code;
 ```
 
-Why: the machine data is SIMULATED (say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
-Expected: (run of 09-Dec-2026, simulated data) 12 rows, every machine with all 3 products; MC02 CNC Lathe L-02 with FG01484 GCI TX-675-3A 0.4kW: 6 flagged runs, 20 tool wear and 13 heat dissipation readings, last 19-Oct-2026 12:20. Tool wear in Oct 2026: MC02 only (R0086 FG00542, R0087 FG01484).
+Why: the machine data is SIMULATED (say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). The fault types: 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'. One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
+Expected: (run of 10-Dec-2026, simulated data, 4 fault types, model with temperature gap / power / strain inputs) 12 rows, every machine with all 3 products; MC04 Machining Centre VMC-04 with FG00542 YTH-PARTS TX-325-3A 2.2kW: 8 flagged runs, 19 tool wear, 8 heat dissipation, 0 power and 19 overstrain readings, last 30-Jul-2026 13:20; MC01 CNC Lathe L-01 with FG01484 GCI TX-675-3A 0.4kW: 7 flagged runs, 26 power readings. Tool wear in Oct 2026: MC03 only (R0085 FG00006, 5 readings, last 14-Oct-2026 12:50).
 
 ## Q: How accurate is the predictive maintenance model?
 
@@ -2301,6 +2324,12 @@ SELECT mm.model,
        mm.heat_dissipation_caught,
        mm.heat_dissipation_missed,
        mm.heat_dissipation_recall_pct,
+       mm.power_caught,
+       mm.power_missed,
+       mm.power_recall_pct,
+       mm.overstrain_caught,
+       mm.overstrain_missed,
+       mm.overstrain_recall_pct,
        mm.normal_readings,
        mm.false_flags,
        mm.false_flag_pct,
@@ -2312,4 +2341,4 @@ ORDER BY mm.chosen DESC, mm.model;
 ```
 
 Why: the model was tested on whole runs it never saw (test_runs) of the SIMULATED machine data (say so): fault readings caught / missed per fault type, normal readings wrongly flagged (false_flag_pct) and accuracy - all _pct ALREADY percents.
-Expected: (run of 09-Dec-2026) Random Forest, 64 runs trained, 23 held out (1,104 readings): accuracy 98.37 %; tool wear 33 caught, 1 missed (97.06 %); heat dissipation 26 caught, 10 missed (72.22 %); 7 of 1,034 normal readings flagged (0.68 %); all 12 fault runs caught.
+Expected: (run of 10-Dec-2026, 4 fault types, features = the 5 readings + temp_gap_k, power_w, strain_minnm) Random Forest, 66 runs trained, 21 held out (1,008 readings): accuracy 99.60 %; tool wear 16 caught, 1 missed (94.12 %); heat dissipation 19 caught, 0 missed (100 %); power 18 caught, 0 missed (100 %); overstrain 21 caught, 0 missed (100 %); 3 of 933 normal readings flagged (0.32 %); all 12 fault runs caught.

@@ -1,7 +1,8 @@
 // 09-Dec: the pure helpers of the Machine Health page (no React, so the tests can check them): the page's
 // addresses, the times as the app writes them, the model's result and the simulated condition in plain words,
 // whether the model caught / missed a reading, and the spans of readings the model flags (shaded on the charts).
-import type { FailureType, MaintenanceReading } from '../maintenanceTypes'
+// 10-Dec: 4 fault types (Power Failure and Overstrain Failure added) - the 5 conditions a run list can be filtered by.
+import type { FailureType, MaintenanceFlagType, MaintenanceReading, MaintenanceRun } from '../maintenanceTypes'
 
 export const MAINTENANCE_PATH = '/maintenance'
 
@@ -16,6 +17,10 @@ export function maintenancePath(at: { machine?: string; product?: string; run?: 
 }
 
 export const NO_FAILURE = 'No Failure'
+/** The model's fault types, in the order of the model card, the legend and the run filter. */
+export const FAULT_TYPES: FailureType[] = ['Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure']
+/** The 5 conditions the model can see in a reading: normal operation first, then the faults. */
+export const CONDITIONS: FailureType[] = [NO_FAILURE, ...FAULT_TYPES]
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/
@@ -76,6 +81,8 @@ export function resultText(type: FailureType): string {
   if (!isFault(type)) return 'Consistent with normal operation'
   if (type === 'Tool Wear Failure') return 'Possible tool wear issue'
   if (type === 'Heat Dissipation Failure') return 'Possible heat dissipation issue'
+  if (type === 'Power Failure') return 'Possible power issue'
+  if (type === 'Overstrain Failure') return 'Possible overstrain issue'
   return `Possible ${String(type).replace(/ failure$/i, '').toLowerCase()} issue`
 }
 
@@ -86,9 +93,28 @@ export function conditionText(type: FailureType): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** A fault type's short name (the model card, the chart legend): 'Tool wear', 'Heat dissipation'. */
+/** A fault type's short name (the model card, the chart legend): 'Tool wear', 'Heat dissipation'; 'Normal'. */
 export function faultName(type: FailureType): string {
+  if (!isFault(type)) return 'Normal'
   return conditionText(type).replace(/ failure$/i, '')
+}
+
+/** A reading's power in kW (AI4I: torque Nm x speed rad/s; a power failure is outside 3.5 - 9 kW). */
+export const powerKw = (r: Pick<MaintenanceReading, 'torque_nm' | 'rotational_speed_rpm'>) =>
+  (r.torque_nm * r.rotational_speed_rpm * 2 * Math.PI) / 60 / 1000
+
+/** A reading's strain in minNm (AI4I: tool wear min x torque Nm; an overstrain failure is above 11,000). */
+export const strainOf = (r: Pick<MaintenanceReading, 'tool_wear_min' | 'torque_nm'>) => r.tool_wear_min * r.torque_nm
+
+/** Does the model see this condition in the run? 'No Failure' = a run without a flagged reading. */
+export function runShows(run: Pick<MaintenanceRun, 'flagged_readings' | 'flagged_types'>, condition: FailureType): boolean {
+  if (!isFault(condition)) return run.flagged_readings === 0
+  return (run.flagged_types ?? []).some((t) => t.failure_type === condition && t.readings > 0)
+}
+
+/** A run's flagged readings per fault type in words: 'Tool wear 3 · Power 2' ('' when none). */
+export function flaggedTypesText(types: MaintenanceFlagType[] | null | undefined): string {
+  return (types ?? []).filter((t) => t.readings > 0).map((t) => `${faultName(t.failure_type)} ${t.readings}`).join(' · ')
 }
 
 export type Verdict = 'normal' | 'caught' | 'missed' | 'false-alarm' | 'other-fault'

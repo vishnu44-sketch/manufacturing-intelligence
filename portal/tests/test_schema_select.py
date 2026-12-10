@@ -160,6 +160,16 @@ ML_VARIANTS = {
         "coverage of the forecast range", "can we trust the forecast", "confidence interval of the sales forecast",
         "how confident is the forecast", "is the 95 % range of the forecast calibrated",
         "how often was the actual inside the range", "forecast interval coverage by months ahead"],
+    # 10-Dec: the product demand forecast in calendar months (ml/demand_forecast.py): the question names it
+    "ml_demand_forecast": [
+        "what is the product demand forecast for the next 6 months", "demand forecast for FG00006",
+        "forecast demand of coolant pumps", "expected demand next month per product", "demand plan for the next quarter",
+        "which products have a fallback demand forecast"],
+    "ml_demand_models": [
+        "how accurate is the demand forecast", "which method was chosen for the demand forecast",
+        "WAPE of the demand forecast by product family"],
+    "ml_demand_coverage": [
+        "how often did the demand forecast range hold the actual units", "coverage of the demand forecast's 80 % range"],
     "ml_customer_risk": [
         "which customers might stop buying", "customers likely to leave", "who will stop ordering from us",
         "churn risk", "customers at risk", "risk score of Allied Castings", "are we losing customers",
@@ -232,6 +242,8 @@ def test_each_way_of_asking_picks_its_ml_table(table, question):
     # 10-Dec: the forecast coverage's words need a forecast / range word AND a how-sure word
     "who makes 80 % of our sales", "price range of coolant pumps", "can we trust the stock report",
     "customers within the top 10", "insurance coverage",
+    # 10-Dec: the demand forecast's words need "demand forecast / plan" or "forecast / expected demand"
+    "customer demand last month", "which products are in demand", "sales by calendar month in FY 2026-27",
 ])
 def test_a_normal_question_picks_no_ml_table(question):
     assert ml_picked(question) == set()
@@ -283,3 +295,23 @@ def test_a_raw_material_forecast_never_picks_the_sales_forecast(question):
 def test_the_docs_have_ml_and_normal_examples():
     with_ml = [e for e in EXAMPLES if "ml_" in e["text"].split("```sql", 1)[1].split("```", 1)[0]]
     assert len(with_ml) >= 9 and len(EXAMPLES) - len(with_ml) >= 30
+
+
+@pytest.mark.parametrize("question", [
+    "what is the product demand forecast for the next 6 months", "how accurate is the demand forecast",
+    "coverage of the demand forecast's 80 % range"])
+def test_a_demand_forecast_question_shows_its_three_tables_and_not_the_sales_forecast(question):
+    """10-Dec: the product demand forecast is in CALENDAR months, the sales forecast in sales months (21st-20th): a
+    question that names the demand forecast sees ml_demand_forecast with its methods and ranges, never the two
+    sales-forecast tables next to it."""
+    assert ml_picked(question) == set(agent.DEMAND_ML_TABLES)
+
+
+@pytest.mark.parametrize("question", ["raw material demand next quarter", "forecast demand of RM0021"])
+def test_a_raw_material_question_never_picks_the_product_demand_forecast(question):
+    assert not ml_picked(question) & set(agent.DEMAND_ML_TABLES)
+
+
+def test_a_plain_forecast_question_stays_with_the_sales_forecast():
+    assert ml_picked("sales forecast for the next 3 months") == {"ml_sales_forecast"}
+    assert ml_picked("how reliable is the sales forecast range") == {"ml_sales_forecast", "ml_forecast_coverage"}

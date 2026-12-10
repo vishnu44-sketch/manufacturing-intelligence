@@ -174,13 +174,15 @@ def add_missing_columns(conn, table):
     return added
 
 
-def write_results(results, log_rows, engine=None):
+def write_results(results, log_rows, engine=None, same_run=False):
     """Write the ML results into ss_gold.
 
     results  : list of (MlTable, rows) - each table is DROPPED, CREATED and filled (the latest run only)
     log_rows : one dict per scenario for ml_run_log (run_id is added here: last run + 1)
     Every table passes check_target first, and the connection must really be on ss_gold, before anything is
-    dropped. Returns {table name: rows in the table after the write} and the run_id."""
+    dropped. Returns {table name: rows in the table after the write} and the run_id.
+    same_run (10-Dec, run_ml.py --only): the run of some scenarios alone - their log rows REPLACE their rows in the
+    latest run (no new run_id), so the latest run keeps one row per scenario; the first run ever is run 1."""
     for table, _ in results:
         check_target(GOLD_DB, table.name)
     engine = engine or gold_engine()
@@ -196,7 +198,12 @@ def write_results(results, log_rows, engine=None):
             insert_rows(conn, table, rows)
         run_ddl(conn, RUN_LOG.create_sql(if_not_exists=True))
         add_missing_columns(conn, RUN_LOG)     # an ml_run_log made before a column was added gets it now
-        run_id = (conn.execute(text(f"SELECT MAX(run_id) FROM `{GOLD_DB}`.`{RUN_LOG.name}`")).scalar() or 0) + 1
+        latest = conn.execute(text(f"SELECT MAX(run_id) FROM `{GOLD_DB}`.`{RUN_LOG.name}`")).scalar() or 0
+        run_id = latest if same_run and latest else latest + 1
+        if run_id == latest:
+            for row in log_rows:
+                conn.execute(text(f"DELETE FROM `{GOLD_DB}`.`{RUN_LOG.name}` WHERE run_id = :run_id "
+                                  "AND scenario = :scenario"), {"run_id": run_id, "scenario": row["scenario"]})
         insert_rows(conn, RUN_LOG, [{**row, "run_id": run_id} for row in log_rows])
         counts = {table.name: conn.execute(text(f"SELECT COUNT(*) FROM `{GOLD_DB}`.`{table.name}`")).scalar()
                   for table, _ in results}

@@ -16,7 +16,8 @@ import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { readColours } from '../charts/chartOption'
 import { FULL_CARDS, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
 import { charts, lastChart } from '../test/fakeEcharts'
-import { fakeFetch } from '../test/fakeFetch'
+import { type Replies, fakeFetch as fakeFetchOnly } from '../test/fakeFetch'
+import { pathUrl, withPaths } from '../test/graphPaths'
 import { renderAt } from '../test/render'
 import type { GraphEdge, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
 import GraphPage, { NO_WEBGL } from './GraphPage'
@@ -25,6 +26,9 @@ import { TYPE_COLOURS, forgetGraphPage } from './graphData'
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
 vi.mock('3d-force-graph', () => import('../test/fakeForceGraph'))
+
+// 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too
+const fakeFetch = (replies: Replies) => fakeFetchOnly(withPaths(replies))
 
 function node(type: GraphNode['type'], key: string, label: string, amount: number | null, extra: Partial<GraphNode> = {}): GraphNode {
   return { id: `${type}:${key}`, type, type_name: type, key, label, sub: '', amount,
@@ -66,6 +70,8 @@ const REPLIES = {
   '/api/graph/search?q=Aurora': { body: { q: 'Aurora', results: [AURORA] } },
   '/api/graph/node?type=customer&id=3680&limit=25': { body: AURORA_REPLY },
   '/api/graph/node?type=product&id=45&limit=25': { body: MOTOR_REPLY },
+  // going into the motor from Aurora (the 3D clicks are tested here: the motor's own links stand for its tree)
+  [pathUrl(['customer:3680', 'product:45'])]: { body: MOTOR_REPLY },
   '/api/graph/similar?customer_id=3680': { body: SIMILAR },
   '/api/graph/types': { body: { period: PERIOD, types: [] } },
 }

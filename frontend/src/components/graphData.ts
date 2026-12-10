@@ -6,7 +6,11 @@
 // 2D tree, its legend and the 3D view; the node at the top keeps its own type's colour (never the brand blue).
 // BAND_ORDER: the rows of the 2D tree under the top card, per type of that card; BROWSE_PARENTS: the lists the
 // Browse page can open within a node ("See all").
-import type { GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphNodeType, GraphPeriod, GraphSimilarReply } from '../types'
+// 10-Dec: the path as a filter - PATH_TYPES / FIXED_BY / pathLeft are the server's rules (knowledge_graph.py): a type
+// already in the path, or fixed by one of its steps, is never offered again.
+import type {
+  GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphNodeType, GraphPathState, GraphPeriod, GraphSimilarReply,
+} from '../types'
 
 export const MAX_NODES = 150 // more than this is hard to read: the rest is left out with a message
 export const NEIGHBOURS = 25 // the top neighbours of each edge type the API sends
@@ -78,6 +82,38 @@ export function canBrowseWithin(type: string, parent: GraphNodeType): boolean {
   return Boolean(BROWSE_PARENTS[type as GraphNodeType]?.includes(parent))
 }
 
+/** 10-Dec: the types a path step can be (not a document page). */
+export const PATH_TYPES: GraphNodeType[] = ['customer', 'product', 'category', 'sales_person', 'state', 'sale_type']
+
+/** 10-Dec: the types a step fixes - one value for all of its lines, so never offered after it: a customer has one
+ *  bill-to state (or country), a product is in one category. */
+export const FIXED_BY: Partial<Record<GraphNodeType, GraphNodeType[]>> = { customer: ['state'], product: ['category'] }
+
+/** The types the next level of a path offers: not in the path and not fixed by one of its steps (PATH_TYPES order).
+ *  A path with a document page offers none. */
+export function pathLeft(types: GraphNodeType[]): GraphNodeType[] {
+  if (types.some((type) => !PATH_TYPES.includes(type))) return []
+  const fixed = new Set(types.flatMap((type) => FIXED_BY[type] ?? []))
+  return PATH_TYPES.filter((type) => !types.includes(type) && !fixed.has(type))
+}
+
+/** Whether this node can be the next step of the path (a double-click / Open): its type is still offered and the
+ *  path has not ended. Otherwise it opens on its own (a new path). */
+export function canExtendPath(path: GraphNode[], node: GraphNode, state?: GraphPathState): boolean {
+  if (!path.length || state === 'end' || state === 'empty') return false
+  return pathLeft(path.map((step) => step.type)).includes(node.type)
+}
+
+/** Whether the Browse page can list this type within the path ("See all" of a band): any type the path offers. */
+export function canBrowseInPath(type: string, pathTypes: GraphNodeType[]): boolean {
+  return pathTypes.length > 0 && pathLeft(pathTypes).includes(type as GraphNodeType)
+}
+
+/** The key of a path's reply in graphReplies ('2627|path|customer:16|sales_person:5'). */
+export function pathKey(fy: string, ids: string[]): string {
+  return `${fy}|path|${ids.join('|')}`
+}
+
 /** 'Bought · products (25 of 453)': the heading of one group of links in the side panel. */
 export function groupTitle(edge: string, type: GraphNodeType, shown: number, total: number): string {
   const count = shown < total ? `top ${shown} of ${total}` : String(total)
@@ -141,7 +177,7 @@ export interface SavedGraphPage {
 
 const SAVE_KEY = 'mi.graphPage.v2' // v2: the path (a v1 page, saved before it, is not read)
 let saved: SavedGraphPage | null | undefined // undefined = not read from sessionStorage yet
-// the API's node replies (`${fy}|${id}`): coming back to the page does not ask for them again
+// the API's node replies (`${fy}|${id}`) and path replies (pathKey): coming back to the page does not ask again
 export const graphReplies = new Map<string, GraphNodeReply>()
 // "Explain this" replies (`${fy}|${id}`): a node explained once is not asked again while the app is open (AI tokens)
 export const graphExplanations = new Map<string, GraphExplainReply>()

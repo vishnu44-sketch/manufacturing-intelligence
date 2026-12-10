@@ -26,6 +26,38 @@ export interface CostPart {
   engineering_confirmed: boolean
   simulated: boolean
   missing: string[] // the costing inputs this part has not got yet (e.g. "route", "material rate")
+  item_master?: CostItemMaster | null // 10-Dec: its row in the item master (null: not there, or not readable)
+  item_master_read?: boolean // false: the item master could not be read right now
+  used_in?: CostUsedIn // 10-Dec: the finished products that use it - SIMULATED (the synthetic demo BOM)
+}
+
+/** The part's row in the item master (dim_products). */
+export interface CostItemMaster {
+  description: string
+  item_group: string // e.g. "Raw material"
+  category: string | null // the product category (a raw material has none)
+  hsn_code: string | null
+}
+
+/** One finished product whose (synthetic demo) BOM contains the part. */
+export interface CostUsedInProduct {
+  product_code: string
+  description: string // e.g. "Coolant pump CP-166-3A 7.5kW (415V 50Hz)"
+  family: string | null // e.g. "Coolant pump"
+  category: string | null // e.g. "Coolant pumps"
+  qty_per_unit: number // per product unit, with scrap, all BOM paths added
+  uom: string | null
+  path: string[] // the made items between the product and the part (sub-assembly, machined item)
+  from_date: string | null // null: today; else the later BOM revision date from which the product uses it
+}
+
+/** "Used in": linked (products), not_in_bom, unavailable (the demo BOM can't be read) or none (no item code). */
+export interface CostUsedIn {
+  status: 'linked' | 'not_in_bom' | 'unavailable' | 'none'
+  simulated: boolean // always true: the demo BOM is a project assumption, not engineering data
+  source: string // "Synthetic demo BOM"
+  text: string // the sentence to show (what it is / why there is nothing)
+  products: CostUsedInProduct[]
 }
 
 export interface CostPartsReply { parts: CostPart[] }

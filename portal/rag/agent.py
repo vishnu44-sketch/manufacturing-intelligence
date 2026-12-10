@@ -190,7 +190,8 @@ ML_RESULTS_NOTE = ("these rows are ML results on the data up to data_to. Words: 
 # 09-Dec: the answer step of a query on the Predictive Maintenance tables (sim_* and ml_maintenance_*) gets this note
 SIMULATED_NOTE = ("the machines, runs, readings and events are SIMULATED demo data, not real machine data - say so "
                   "once in the answer. The model judges each reading's condition (No Failure, Tool Wear Failure, "
-                  "Heat Dissipation Failure); it does not forecast when a machine will break down.")
+                  "Heat Dissipation Failure, Power Failure, Overstrain Failure); it does not forecast when a machine "
+                  "will break down.")
 _SIMULATED_TABLE = re.compile(r"\b(?:sim_[a-z_]+|ml_maintenance_[a-z_]+)\b", re.I)
 FAILED_ANSWER = ("Sorry, I could not write a working query for this question (3 tries). "
                  "Try asking it in a different or simpler way.")
@@ -244,7 +245,10 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     # stopped buying", "sales along with freight") picks no ml_ table (test_schema_select.py checks both)
     # 25-Nov: not for raw materials (their use forecast is ml_material_forecast, never sales)
     # 09-Dec: "predictive maintenance" is the machine health model (ml_maintenance_*), no sales forecast
-    "ml_sales_forecast": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d))(?=.*(?:"
+    # 10-Dec: nor when the question names the product DEMAND forecast (ml_demand_forecast, below: CALENDAR months) -
+    # the two month definitions are never mixed
+    "ml_sales_forecast": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d|demand (?:fore?ca?st|plan)|"
+                         r"(?:fore?ca?st|expected|predicted|planned) (?:product |unit )?demand))(?=.*(?:"
                          r"fore?ca?st|predic(?!tive[\s-]*mainten)|project|expect|estimat|future|upcoming|outlook|"
                          r"coming (?:months?|quarters?|year)|rest of (?:the |this )?(?:year|fy|financial year)|"
                          r"next (?:\d+ |two |three |six |few |twelve )?(?:sales )?"
@@ -253,10 +257,17 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     # 10-Dec: how often the forecast's ranges held the actual in the rolling backtest (ml/forecast.py). Needs a
     # forecast / range word AND a how-sure word, so "how often did Allied Castings order" picks nothing; not for the
     # raw materials' use forecast or the machine model (they have their own model tables)
-    "ml_forecast_coverage": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d))"
+    "ml_forecast_coverage": r"(?s)^(?!.*\b(?:(?:raw[\s-]*)?materials?\b|rm\d|demand (?:fore?ca?st|plan)|"
+                            r"(?:fore?ca?st|expected|predicted|planned) (?:product |unit )?demand))"
                             r"(?=.*(?:fore?ca?st|predic(?!tive[\s-]*mainten)|\branges?\b|\bintervals?\b))"
                             r"(?=.*(?:coverage|\bintervals?\b|confiden|trust|reliab|how often|calibrat|"
                             r"(?:80|95) ?%|\b(?:held|holds?|inside|within) (?:the |its )?(?:actual|range)))",
+    # 10-Dec: the product DEMAND forecast in units per CALENDAR month for material planning (ml/demand_forecast.py):
+    # the question must name it - "demand forecast" / "demand plan" / "forecast (expected, predicted) demand" - so a
+    # plain forecast question stays with the sales forecast. Not for raw materials (their use forecast is
+    # ml_material_forecast). The group below brings its accuracy and range tables.
+    "ml_demand_forecast": r"(?s)^(?!.*\b(?:raw[\s-]*materials?\b|rm\d))(?=.*(?:demand (?:fore?ca?st|plan)|"
+                          r"(?:fore?ca?st|expected|predicted|planned) (?:product |unit )?demand))",
     "ml_customer_risk": r"churn|chrun|attrition|risk|"
                         r"(?:might|may|will|could|likely to|about to|going to|plan(?:ning)? to) (?:stop|leave|quit|lose)|"
                         r"stops? (?:buying|ordering|purchasing)|losing|leaving us|"
@@ -308,8 +319,9 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     # 09-Dec: Predictive Maintenance on SIMULATED machine data (ml/maintenance.py) - the model's judgement of each
     # reading; the group below brings its model table and the 4 sim_ tables. "machine learning" is no machine.
     "ml_maintenance_scores": r"\bmachines?\b(?![\s-]*learning)|mainten|tool[\s-]*wear|heat[\s-]*dissipat|\bfaults?\b|"
+                             r"power[\s-]*(?:failures?|faults?)|over[\s-]*strain|overload|"
                              r"break[\s-]*downs?\b|\bmc\d{2}\b|sensors?\b|\btorque\b|\brpm\b|rotational speed|"
-                             r"cooling service|tool (?:change|replacement)|downtime|\bsim_",
+                             r"cooling service|drive service|feed reduction|tool (?:change|replacement)|downtime|\bsim_",
 }
 # 25-Nov: the 3 tables of ml/reorder_plan.py are one ML result - a question that picks one is shown all three (the use
 # forecast's value is at the plan's unit_cost, the plan's accuracy is the models' WAPE: docs/sql_examples.md)
@@ -319,11 +331,13 @@ CROSS_SELL_ML_TABLES = ("ml_cross_sell", "ml_cross_sell_backtest")
 # 09-Dec: Predictive Maintenance - the model's tables and the SIMULATED machine data they are made from, one result
 MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_machines", "sim_production_runs",
                       "sim_machine_readings", "sim_machine_events")
-ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES)
+# 10-Dec: the product demand forecast (calendar months), the methods compared for it and how its ranges held
+DEMAND_ML_TABLES = ("ml_demand_forecast", "ml_demand_models", "ml_demand_coverage")
+ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES, DEMAND_ML_TABLES)
 MAIN_TABLES = {"fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger", "load_log", "ml_sales_forecast",
                "ml_forecast_coverage",
                "ml_customer_risk", "ml_customer_segments", "ml_cross_sell", "ml_cross_sell_backtest", "ml_reorder_plan",
-               "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES}
+               "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES, *DEMAND_ML_TABLES}
 # a retry after a first try that showed only some tables gets the columns of the OTHER tables: the tables shown
 # before are still in the first request above it (03-Nov: the whole schema again cost ~550 tokens a retry)
 OTHER_TABLES_NOTE = ("\n\nThe rest of the ss_gold schema (the tables whose columns were not shown above; "
@@ -1006,7 +1020,8 @@ ML_TOPICS = {"forecast": "sales forecast", "risk": "customers at risk", "segment
 # 25-Nov: 'runout' (the removed stock run-out) is now 'reorder' - an old "ML_QUESTION: runout" still finds it; 'pairs'
 # (the removed product pairs) is now 'cross-sell' - an old "ML_QUESTION: pairs" still finds it
 # 09-Dec: 'maintenance' first - "what was the machine producing" is no sales forecast ('produc')
-_ML_TOPIC_WORDS = (("maintenance", r"mainten|machine(?![\s-]*learning)|tool\s*wear|heat|fault|break\W*down|failure"),
+_ML_TOPIC_WORDS = (("maintenance", r"mainten|machine(?![\s-]*learning)|tool\s*wear|heat|fault|break\W*down|failure|"
+                                   r"over\W*strain|overload"),
                    ("reorder", r"re-?order|run\W*out|stock|days\s+left|material"),
                    ("cross-sell", r"cross|pair|together|basket|bundl|suggest|up-?sell"),
                    ("risk", r"risk|churn|stop"), ("segments", r"segment|group|cluster"),
@@ -1156,10 +1171,20 @@ ML_FACT_LINES = {
                      "point), Low (runs out within lead time + 30 days), else Adequate; raw_material_monthly_use.csv"),
     # 09-Dec: Predictive Maintenance on SIMULATED machine data: ml/maintenance.py
     "maintenance": ("Machine health (SIMULATED demo data)", "Random Forest on 5 readings every 10 minutes (air and "
-                    "process temperature K, speed rpm, torque Nm, tool wear min) of simulated 8-hour runs of 4 "
+                    "process temperature K, speed rpm, torque Nm, tool wear min) plus 3 measures computed from the "
+                    "same reading (temperature gap K, power W, strain minNm) of simulated 8-hour runs of 4 "
                     "fictional machines making real products on their production days; it judges each reading: No "
-                    "Failure, Tool Wear Failure or Heat Dissipation Failure (no breakdown date forecast); checked on "
-                    "whole runs held out; maintenance_readings.csv"),
+                    "Failure, Tool Wear Failure, Heat Dissipation Failure, Power Failure (torque x speed outside "
+                    "3,500 - 9,000 W) or Overstrain Failure (tool wear x torque above 11,000 minNm) (no breakdown date "
+                    "forecast); checked on whole runs held out; maintenance_readings.csv"),
+    # 10-Dec: the product demand forecast in CALENDAR months for material planning: ml/demand_forecast.py
+    "demand_forecast": ("Product demand forecast (material planning)", "units per finished product and CALENDAR "
+                        "month (invoiced quantity by invoice date) for the next 6 calendar months - not the sales "
+                        "forecast, which is in sales months (21st-20th); simple rules (last month, 3 / 6 / 12-month "
+                        "average, same month last year) and gradient boosting models compared in a rolling backtest, "
+                        "one method chosen per product class (high-volume, intermittent, new, dormant) and checked "
+                        "on the last 6 months kept apart (ml_demand_models); ranges with an 80 % / 95 % target (no "
+                        "guarantee; how often they held: ml_demand_coverage); demand_monthly_units.csv"),
 }
 
 

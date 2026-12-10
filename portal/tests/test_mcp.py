@@ -139,7 +139,8 @@ def test_example_questions_come_from_the_docs():
     # 09-Dec: 82 (+ 2 Predictive Maintenance examples on the simulated machine data: machines with signs of a problem
     # and what they made, the model's accuracy)
     # 10-Dec: 83 (+ how often the forecast's 80 % range held the actual sales: ml_forecast_coverage)
-    assert len(questions) == 83 and "Which items are below their minimum inventory level right now?" in questions
+    # 10-Dec: 84 (+ the product demand forecast per calendar month: ml_demand_forecast)
+    assert len(questions) == 84 and "Which items are below their minimum inventory level right now?" in questions
     assert "How accurate is the predictive maintenance model?" in questions
     assert "Which raw materials should we reorder first?" in questions
     assert "What should we suggest to a customer who buys FG00006?" in questions

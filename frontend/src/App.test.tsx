@@ -264,6 +264,7 @@ describe('App', () => {
     expect(parseRoute('/system')).toEqual({ kind: 'system' })
     expect(parseRoute('/cost')).toEqual({ kind: 'cost' }) // 09-Dec: the Cost Estimator
     expect(parseRoute('/cost/')).toEqual({ kind: 'cost' })
+    expect(parseRoute('/materials')).toEqual({ kind: 'materials', item: '', scenario: 'expected' }) // 10-Dec: Material planning
   })
 })
 

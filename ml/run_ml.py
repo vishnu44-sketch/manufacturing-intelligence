@@ -8,7 +8,7 @@
    invoice lines, sales order lines, customers, products, the calendar and the stock ledger (raw materials). Only data
    dated up to data_to = the newest invoice date (never after today) is used: the models work 'as of the newest
    data', not as of today.
-2. Each scenario (forecast, customer_risk, segments, cross_sell, reorder_plan, maintenance) writes its
+2. Each scenario (forecast, customer_risk, segments, cross_sell, reorder_plan, demand_forecast, maintenance) writes its
    training data as CSV into ml_inputdata/ and trains its model. 09-Dec: maintenance first makes SIMULATED machine
    data (sim_* tables: machines, runs on the products' production days, readings, events) and trains on it.
 3. Only when EVERY scenario worked, the result tables are written: DROP + CREATE + INSERT of the ml_* tables,
@@ -17,6 +17,10 @@
 4. Prints a short summary per scenario (rows, key number, seconds).
 
 --dry-run trains and writes the CSV files but writes nothing into MySQL.
+--only demand_forecast (10-Dec) trains and writes one scenario alone (its own tables); the tables of the other
+scenarios are left as they are. May be given more than once. Its ml_run_log line REPLACES the scenario's line in the
+latest run (no new run_id), so 'the latest run = MAX(run_id)' still lists every scenario. After a data load run the
+whole pipeline (no --only), so that all results are as of the same data_to.
 """
 import argparse
 import sys
@@ -27,9 +31,11 @@ from pathlib import Path
 if __package__ in (None, ""):            # run as a file (python ml/run_ml.py): make "import ml" work
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ml import cross_sell, customer_risk, db, forecast, maintenance, reorder_plan, segments  # noqa: E402
+from ml import (cross_sell, customer_risk, db, demand_forecast, forecast, maintenance, reorder_plan,  # noqa: E402
+                segments)
 
-SCENARIOS = [forecast, customer_risk, segments, cross_sell, reorder_plan, maintenance]
+# 10-Dec: + demand_forecast (product units per CALENDAR month for material planning; its own 3 tables)
+SCENARIOS = [forecast, customer_risk, segments, cross_sell, reorder_plan, demand_forecast, maintenance]
 
 
 def read_inputs(engine):
@@ -57,7 +63,7 @@ def read_inputs(engine):
         "customers": db.read_frame(engine, """
             SELECT customer_id, customer_code, customer_name FROM dim_customers"""),
         "products": db.read_frame(engine, """
-            SELECT product_id, product_code, product_description, item_group, product_category
+            SELECT product_id, product_code, product_description, item_group, product_category, is_active
             FROM dim_products"""),
         # 25-Nov: the raw materials (reorder_plan.py): their movements in every stock report (DISTINCT - one
         # movement is kept once), the closing stock of the newest report and the planning fields of the item master
@@ -117,8 +123,9 @@ def read_inputs(engine):
     return inputs
 
 
-def run(dry_run=False, out=print):
-    """Train every scenario and (unless dry_run) write the results. Returns the summary per scenario."""
+def run(dry_run=False, out=print, only=None):
+    """Train every scenario and (unless dry_run) write the results. Returns the summary per scenario.
+    only = scenario names (10-Dec): train and write just those - the other scenarios' tables are left as they are."""
     started = time.time()
     engine = db.gold_engine()
     try:
@@ -129,7 +136,12 @@ def run(dry_run=False, out=print):
             f"{len(inputs['orders']):,} order lines, data {inputs['data_from']:%d-%b-%Y} .. {data_to:%d-%b-%Y} "
             f"(the models work as of {data_to:%d-%b-%Y})")
         results, log_rows, summaries = [], [], []
-        for scenario in SCENARIOS:
+        scenarios = [s for s in SCENARIOS if not only or s.SCENARIO in only]
+        unknown = set(only or ()) - {s.SCENARIO for s in SCENARIOS}
+        if unknown:
+            raise SystemExit(f"No such scenario: {', '.join(sorted(unknown))}. "
+                             f"The scenarios: {', '.join(s.SCENARIO for s in SCENARIOS)}.")
+        for scenario in scenarios:
             began = time.time()
             rows, (metric_name, metric_value), lines = scenario.run(inputs, data_to, run_at, db.save_csv)
             # a scenario with several tables (reorder_plan) gives {MlTable: rows}; its TABLE is the main one
@@ -154,7 +166,8 @@ def run(dry_run=False, out=print):
         if dry_run:
             out("\n--dry-run: nothing written to MySQL (the CSV files are in ml_inputdata/).")
         else:
-            counts, run_id = db.write_results(results, log_rows, engine)
+            # --only: the scenario's line replaces its line in the latest run (the other scenarios stay listed)
+            counts, run_id = db.write_results(results, log_rows, engine, **({"same_run": True} if only else {}))
             out(f"\nWrote run {run_id} into {db.GOLD_DB}: " + ", ".join(f"{k} {v}" for k, v in counts.items())
                 + " + ml_run_log")
         out(f"Training data: {db.DATA_DIR}  |  total {time.time() - started:.1f} s")
@@ -166,8 +179,11 @@ def run(dry_run=False, out=print):
 def main():
     parser = argparse.ArgumentParser(description="Train the ML scenarios on ss_gold and write the ml_* tables.")
     parser.add_argument("--dry-run", action="store_true", help="train and write the CSV files, but not MySQL")
+    parser.add_argument("--only", action="append", metavar="SCENARIO",
+                        help="train and write only this scenario (e.g. demand_forecast); may be given more than "
+                             "once. The other scenarios' tables are left as they are")
     args = parser.parse_args()
-    run(dry_run=args.dry_run)
+    run(dry_run=args.dry_run, only=args.only)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,9 @@ TODAY = datetime.date(2026, 11, 17)  # sales month Nov 2026 (21-Oct-2026 to 20-N
 # 10-Dec: + ml_forecast_coverage (how often the forecast's ranges held the actual, ml/forecast.py)
 ML_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_forecast_coverage", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
              "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models",
-             "ml_maintenance_scores", "ml_maintenance_models"}
+             "ml_maintenance_scores", "ml_maintenance_models",
+             # 10-Dec: + the product demand forecast in calendar months, its methods and its ranges (ml/demand_forecast.py)
+             "ml_demand_forecast", "ml_demand_models", "ml_demand_coverage"}
 SIM_TABLES = {"sim_machines", "sim_production_runs", "sim_machine_readings", "sim_machine_events"}
 GOLD_TABLES = {"dim_calendar", "dim_customers", "dim_fx_rates", "dim_products", "dim_sales_people",
                "dim_stock_movement_types", "dim_tax_codes", "fact_invoice_lines", "fact_sales_order_lines",
@@ -110,6 +112,10 @@ def test_the_docs_describe_every_ml_table():
     ("What is the forecast for Coolant pump?", "ml_sales_forecast"),
     ("How often did the 80 % range hold the actual sales?", "ml_forecast_coverage"),
     ("How reliable is the sales forecast range?", "ml_forecast_coverage"),
+    # 10-Dec: the product demand forecast (units per CALENDAR month) - its 3 tables come together
+    ("What is the product demand forecast for the next 6 months?", "ml_demand_forecast"),
+    ("How accurate is the demand forecast?", "ml_demand_models"),
+    ("How often did the demand forecast range hold the actual units?", "ml_demand_coverage"),
     ("Which customers might stop buying?", "ml_customer_risk"),
     ("customers at risk of churn", "ml_customer_risk"),
     ("What customer groups do we have?", "ml_customer_segments"),

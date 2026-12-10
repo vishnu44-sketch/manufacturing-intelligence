@@ -38,6 +38,37 @@ browse(type, fy, q, parent, offset, limit)  09-Dec: one page of such a list, the
                           (parent: a category's products, a sales person's customers ...) with the pair's sales;
                           items with no sales line in the period are left out. A whole list is one grouped
                           query, kept CACHE_SECONDS; a filtered one (q / parent) one grouped query a page.
+                          10-Dec: steps = the list within a whole path (below), every step a filter.
+drill(steps, fy, limit)   10-Dec: THE PATH AS A FILTER (lineage drill-down; the page's tree uses it for every step).
+                          Vishnu: "opening a card forgets the path - Customer A -> Rekha shows ALL of Rekha's
+                          customers, then customers -> products -> customers ... an endless loop". Now each step
+                          opened is added to the path and the next level counts only the lines that match ALL its
+                          steps: Customer A -> A's products, categories, sales people, sale types; A -> Rekha -> only
+                          what Rekha sold to A (products, categories, sale types) with its net sales / quantity /
+                          invoices; A -> Rekha -> Trochoid pumps -> only those products.
+                          - A type already in the path is never offered again (no loop), nor a type the path fixes
+                            (FIXED_BY): a customer's state / country (a customer has one bill-to state) and a
+                            product's category (a product is in one category) - both are columns of the node's own
+                            row. Sale type and sales person are columns of each LINE, so they stay offered: 469
+                            customers buy as two sale types; today every customer has one known sales person, so
+                            A -> Rekha shows A's own numbers (less any Unknown sales person lines) - still the step
+                            the user asked for, and right as soon as a customer has two.
+                          - It ends ("End of this path", state 'end', no bands): at a product reached by a drill (a
+                            path of 2+ steps whose last step is a product - the finest level), or when no type is
+                            left. A product as the FIRST step still shows its customers, sales people, states and
+                            sale types (its category is fixed). The top card then carries the numbers of that exact
+                            combination: net sales, quantity, invoices, first and last invoice date.
+                          - A combination with no sales line in the period: state 'empty', "No sales for this
+                            combination", no bands (never an error).
+                          - A one-step path is the node on its own ("Open on its own" on the page). node() stays as
+                            it was (the side panel's details of a card, "Explain this", Similar customers).
+                          Validation (parse_path): 1..6 steps "type:key" (step=...&step=...), known types only, each
+                          type once, never a fixed type after the step that fixes it, keys by parse_key (-1 is
+                          NotFound like node()); a document page only as the single step (node()'s page reply).
+                          SQL: one totals query and one bands query (a derived table per type, each its own ORDER
+                          BY / LIMIT) on fact_invoice_lines + the dims, every key a driver parameter; FY aware;
+                          the Unknown (-1) rows stay in the totals with the usual note, never a card; the reply is
+                          kept CACHE_SECONDS per (path, FY, limit).
 """
 import datetime
 import decimal
@@ -1175,7 +1206,7 @@ def _browse_rows(kind, conditions, args, fy, page=None):
     return [], int(_rows(f"SELECT COUNT(DISTINCT {group_key}) {body}", [*args, *params])[0][0] or 0)
 
 
-def browse(kind, fy="", q="", parent="", offset=None, limit=None):
+def browse(kind, fy="", q="", parent="", offset=None, limit=None, steps=()):
     """{type, name, total, offset, limit, parent, period, items: [{id, type, label, sub, sales, sales_text,
     invoices}]}: one page of a type's list, the biggest by net sales in the period first (then the name, then the
     id, so the pages never repeat or skip an item). Only items with at least one sales line in the period are
@@ -1186,6 +1217,10 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None):
     sales person's / state's / sale type's customers, a product's customers); the sales and invoices are then
     those of the pair (what that customer bought of that product). An unknown parent is NotFound, a pair not
     allowed BadRequest. limit 1..48 (24), offset 0..10,000.
+    steps (10-Dec): the list opened within a whole path ("See all" under Customer A › Rekha: only the products
+    Rekha sold to A) - every step a filter (parse_path), the sales those of the combination; any type the path
+    still offers (path_left) may be listed, one it already has or fixes is BadRequest; reply path = its steps.
+    parent and steps together: BadRequest.
     A whole list (no q, no parent) is read once - one grouped query - and kept CACHE_SECONDS, so its pages are
     instant; a filtered list is one grouped query a page (LIMIT / OFFSET, COUNT(*) OVER () for the total)."""
     kind = parse_type(kind, BROWSE_TYPES)
@@ -1194,9 +1229,22 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None):
     offset = parse_offset(offset)
     limit = parse_limit(limit, BROWSE_LIMIT, BROWSE_MAX_LIMIT)
     within = parse_parent(kind, parent)
+    path = parse_path(steps) if any(str(step or "").strip() for step in (steps or ())) else []
+    if within and path:
+        raise BadRequest("Give a parent or a path (step=...), not both.")
+    if path and kind not in path_left([k for k, _ in path])[0]:
+        raise BadRequest(f"{BROWSE_NAMES[kind]} cannot be listed within this path: the path already has or fixes "
+                         "that type.")
     when = period(fy)
     parent_node = None
+    path_nodes = []
     conditions, args = [GROUP[kind][3]], []
+    if path:
+        path_nodes = [{"id": n["id"], "type": n["type"], "label": n["label"]} for n in _path_nodes(path)]
+        parent_node = path_nodes[-1]
+        for (step_kind, step_key), step in zip(path, path_nodes):
+            conditions.append(NODE_FILTER[step_kind])
+            args.append(step["label"] if step_kind == "sale_type" else step_key)  # 'export' -> 'Export'
     if within:
         parent_kind, parent_key = within
         parent_label, _ = _info(parent_kind, parent_key)
@@ -1209,7 +1257,7 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None):
     if text:
         conditions.append(find)
         args += [f"%{escape_like(text)}%"] * find.count("%s")
-    if within or text:
+    if within or path or text:
         rows, total = _browse_rows(kind, conditions, args, fy, (limit, offset))
     else:
         every = _cached(("browse", kind, fy), lambda: _browse_rows(kind, conditions, args, fy)[0])
@@ -1224,4 +1272,209 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None):
         items.append({"id": f"{kind}:{k}", "type": kind, "label": str(name or ""), "sub": sub,
                       "sales": round(_num(amount), 2), "sales_text": short_inr(amount), "invoices": int(invoices or 0)})
     return {"type": kind, "name": BROWSE_NAMES[kind], "total": total, "offset": offset, "limit": limit,
-            "parent": parent_node, "period": when, "items": items}
+            "parent": parent_node, "path": path_nodes, "period": when, "items": items}
+
+
+# ------------------------------------------------------------------ the path as a filter (10-Dec: lineage drill-down)
+# 10-Dec (Vishnu: "opening a card forgets the path - Customer A -> Rekha shows ALL of Rekha's customers, then
+# customers -> products -> customers ... an endless loop"): every step opened is a filter. The next level shows only
+# the lines that match ALL the steps (Customer A -> Rekha: only what Rekha sold to A); a type already in the path is
+# never offered again, nor a type the path fixes (FIXED_BY); the path ends at a product reached by a drill, or when
+# no type is left. Fixed SQL, every key a driver parameter.
+PATH_TYPES = ("customer", "product", "category", "sales_person", "state", "sale_type")
+MAX_PATH = len(PATH_TYPES)  # each type at most once
+# a type that has one value for every line of a node: offering it after that node filters nothing
+FIXED_BY = {"customer": ("state",),     # a customer has one bill-to state (or country)
+            "product": ("category",)}   # a product is in one category
+# the link from the top card to a band of each type (the old edge names, so the panel and the tooltips read the same)
+PATH_EDGES = {"customer": "BOUGHT", "product": "BOUGHT", "category": "IN_CATEGORY", "sales_person": "HANDLED_BY",
+              "state": "IN_STATE", "sale_type": "BUYS_AS"}
+END_TEXT = "End of this path"
+EMPTY_TEXT = "No sales for this combination"
+
+
+def parse_path(values, allowed=PATH_TYPES):
+    """['customer:16', 'sales_person:5'] -> [('customer', 16), ('sales_person', 5)]: 1..MAX_PATH steps, each
+    type once and never after a step that fixes it (FIXED_BY), the keys checked by parse_key (a -1 key is
+    NotFound, as in node()). Anything else: BadRequest. A single document step is allowed when 'document' is in
+    allowed (the path endpoint then shows the page as node() does)."""
+    if isinstance(values, str):
+        values = [values]
+    steps = [str(value or "").strip() for value in (values or []) if str(value or "").strip()]
+    if not steps:
+        raise BadRequest("Give the path: one step or more, such as step=customer:16.")
+    if len(steps) > MAX_PATH:
+        raise BadRequest(f"A path has at most {MAX_PATH} steps.")
+    path, seen = [], set()
+    for text in steps:
+        head, colon, rest = text.partition(":")
+        if not colon:
+            raise BadRequest("A step is a node id such as customer:16 or category:Trochoid pumps.")
+        kind = parse_type(head, allowed)
+        if kind == "document" and len(steps) > 1:
+            raise BadRequest("A document page is never a step of a longer path.")
+        if kind in seen:
+            raise BadRequest(f"The path has the {TYPE_NAMES[kind].lower()} type twice: each type is picked once.")
+        for earlier in seen:
+            if kind in FIXED_BY.get(earlier, ()):
+                raise BadRequest(f"A {TYPE_NAMES[earlier].lower()} fixes its {TYPE_NAMES[kind].lower()}: it cannot "
+                                 "follow it in the path.")
+        seen.add(kind)
+        path.append((kind, parse_key(kind, rest)))
+    return path
+
+
+def path_left(kinds):
+    """(the types the next level offers, {a type left out because the path fixes it: the type that fixes it}),
+    in PATH_TYPES order."""
+    fixed = {other: kind for kind in kinds for other in FIXED_BY.get(kind, ())}
+    left = [kind for kind in PATH_TYPES if kind not in kinds and kind not in fixed]
+    return left, {kind: by for kind, by in fixed.items() if kind not in kinds}
+
+
+def _step_info(kind, key):
+    """(label, sub) of one step, kept CACHE_SECONDS (a path asks for its first steps again on every step)."""
+    return _cached(("info", kind, str(key)), lambda: _info(kind, key))
+
+
+def _path_nodes(path):
+    """The steps as nodes (label and sub from their own rows; a sale type's key as the data writes it)."""
+    nodes = []
+    for kind, key in path:
+        label, sub = _step_info(kind, key)
+        if kind == "sale_type":
+            key = label  # 'export' -> 'Export'
+        nodes.append(_node(kind, key, label, sub))
+    return nodes
+
+
+def _path_filter(path):
+    """(' AND '.join of every step's condition, [its keys]): the lines of the combination."""
+    return " AND ".join(NODE_FILTER[kind] for kind, _ in path), [key for _, key in path]
+
+
+def _path_ask(nodes, left, end, when):
+    """A question for the Ask page about this exact combination (it names every step and the period, as _ask
+    does for one node). A one-step path asks what node() asks."""
+    if len(nodes) == 1:
+        return _ask(nodes[0]["type"], nodes[0]["label"], when)
+    period_words = f" in {when['label']}" if when.get("fy") else " up to today"
+    names = ", ".join(f"{TYPE_ONE[n['type']] if n['type'] in TYPE_ONE else 'sale type'} {n['label']}" for n in nodes)
+    if end or not left:
+        return f"Net sales, quantity and invoices for {names}{period_words}"
+    return f"Net sales by {TYPE_ONE.get(left[0], 'sale type')} for {names}{period_words}"
+
+
+def drill(steps, fy="", limit=DEFAULT_LIMIT):
+    """{node, path, period, neighbours, edges, groups, notes, state, left, fixed}: the last step of the path as
+    the top card with the numbers of the WHOLE combination (net sales, quantity, invoices, lines, the dates of its
+    lines; last_invoice = the last INVOICE line's date, not a credit note's), and under it one band per type still
+    left (path_left), each its top `limit` by net sales within the combination, the link carrying that net sales /
+    quantity / invoices. groups[].total = how many of
+    that type the combination has ("+N more"). state: 'open' (bands follow), 'end' (a product reached after a
+    first step, or no type left: no bands - "End of this path") or 'empty' (no sales line for the combination in
+    the period: "No sales for this combination"). The Unknown (-1) customer / product / sales person is never a
+    card; its amount stays in the total with the usual note. A category or a product at the top of an open path
+    keeps its PDF pages (COVERED_BY). A one-step path is the node on its own ("Open on its own"); a single document
+    step is node()'s page reply. Kept CACHE_SECONDS per (path, FY, limit)."""
+    path = parse_path(steps, PATH_TYPES + ("document",))
+    fy = parse_fy(fy)
+    limit = parse_limit(limit)
+    if path[0][0] == "document":
+        reply = node("document", path[0][1], fy, limit)
+        reply.update(path=[dict(reply["node"])], state="open", left=[], fixed=[])
+        return reply
+    nodes = _path_nodes(path)  # NotFound for an unknown step, before anything is counted
+    path = [(kind, n["key"] if kind == "sale_type" else key) for (kind, key), n in zip(path, nodes)]
+    when = period(fy)
+    return _cached(("path", tuple((kind, str(key)) for kind, key in path), fy, limit),
+                   lambda: _drill(path, nodes, fy, limit, when))
+
+
+def _drill(path, nodes, fy, limit, when):
+    kinds = [kind for kind, _ in path]
+    left, fixed = path_left(kinds)
+    join, where, params = _period_sql(fy)
+    filters, keys = _path_filter(path)
+    counts = [f"COUNT(DISTINCT CASE WHEN {GROUP[o][3]} THEN {GROUP[o][0]} END)" for o in left]
+    unknowns = [o for o in left if o in UNKNOWN]
+    sums = [f"SUM(CASE WHEN {UNKNOWN[o][0]} THEN f.net_taxable_value ELSE 0 END)" for o in unknowns]
+    columns = ["SUM(f.net_taxable_value)", "SUM(f.net_quantity)", INVOICES, "COUNT(*)", "MIN(f.invoice_date)",
+               "MAX(f.invoice_date)", "MAX(CASE WHEN f.document_type = 'INVOICE' THEN f.invoice_date END)",
+               *counts, *sums]
+    row = _rows(f"SELECT {', '.join(columns)} FROM {_facts(filters, *counts)}{join} WHERE {filters}{where}",
+                [*keys, *params])[0]
+    amount, qty, invoices, lines, first, last, last_invoice = row[:7]
+    found = {other: int(row[7 + i] or 0) for i, other in enumerate(left)}
+    unknown = {other: _num(row[7 + len(left) + i]) for i, other in enumerate(unknowns)}
+    lines = int(lines or 0)
+    end = kinds[-1] == "product" and len(path) > 1 or not left
+    state = "empty" if not lines else "end" if end else "open"
+
+    top = dict(nodes[-1])
+    top.update(amount=round(_num(amount), 2), amount_text=indian(amount), quantity=_num(qty),
+               quantity_text=quantity_text(qty), invoices=int(invoices or 0), invoices_text=indian(invoices or 0, 0),
+               lines=lines, data_from=_day(first), data_to=_day(last), last_invoice=_day(last_invoice), path_state=state,
+               within=" › ".join(n["label"] for n in nodes[:-1]),
+               ask=_path_ask(nodes, left, end, when))
+    neighbours, edges, groups, notes = [], [], [], []
+    if state == "open":
+        for kind, key, label, sub, band_amount, band_qty, band_invoices in _path_bands(filters, keys, left, fy, limit):
+            neighbour = _node(kind, key, label, sub, band_amount)
+            neighbour.update(quantity=_num(band_qty), quantity_text=quantity_text(band_qty),
+                             invoices=int(band_invoices or 0), invoices_text=indian(band_invoices or 0, 0))
+            neighbours.append(neighbour)
+            edge, out = path_edge(kinds[-1], kind)
+            source, target = (top["id"], neighbour["id"]) if out else (neighbour["id"], top["id"])
+            edges.append(_edge(source, target, edge, band_amount, band_qty, band_invoices))
+        for other in left:
+            shown = sum(1 for n in neighbours if n["type"] == other)
+            groups.append({"edge": path_edge(kinds[-1], other)[0], "type": other, "shown": shown,
+                           "total": found[other]})
+        for other, value in unknown.items():
+            if value:
+                notes.append(f"{UNKNOWN[other][1]}: {indian(value)} is in the total but not drawn.")
+        _add_documents(kinds[-1], path[-1][1], top, neighbours, edges, groups)
+    elif state == "end":
+        notes.append(f"{END_TEXT}: these are the numbers of this exact combination in {when['text']}.")
+    else:
+        notes.append(f"{EMPTY_TEXT} in {when['text']}.")
+    return {"node": top, "path": nodes, "period": when, "neighbours": neighbours, "edges": edges, "groups": groups,
+            "notes": notes, "state": state, "left": left if state == "open" else [],
+            "fixed": [{"type": kind, "by": by} for kind, by in fixed.items()]}
+
+
+def path_edge(top, other):
+    """(the edge name, the top card is its source) of the link from a top card of type `top` to a band of type
+    `other` - the old edges where the pair has one (customer -BOUGHT-> product, product -IN_CATEGORY-> category,
+    customer -HANDLED_BY-> sales person ...: a customer is always the source), else top -> band named by the
+    band's type (a sales person -BOUGHT-> its products, -BUYS_AS-> its sale types)."""
+    if {top, other} == {"product", "category"}:
+        return "IN_CATEGORY", top == "product"
+    if other == "customer":
+        return ("BOUGHT" if top == "category" else PATH_EDGES[top]), False
+    return PATH_EDGES[other], True
+
+
+def _path_bands(filters, keys, left, fy, limit):
+    """[(type, key, label, sub, amount, quantity, invoices)]: the top `limit` of each type left, by net sales within
+    the combination (then the name, then the key) - one query: one grouped part per type, each in a derived table
+    of its own so it keeps its ORDER BY / LIMIT."""
+    join, where, params = _period_sql(fy)
+    parts, args = [], []
+    for i, other in enumerate(left):
+        group_key, label, sub, keep = GROUP[other]
+        grouped = list(dict.fromkeys(part for part in (group_key, label, sub) if part))
+        body = f"{filters} AND {keep}"
+        parts.append(
+            f"SELECT * FROM (SELECT '{other}' AS kind, {group_key} AS k, {label} AS label, {sub or chr(39) * 2} AS sub, "
+            f"SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, {INVOICES} AS invoices "
+            f"FROM {_facts(body, label, sub)}{join} WHERE {body}{where} GROUP BY {', '.join(grouped)} "
+            f"ORDER BY amount DESC, label, k LIMIT %s) b{i}")
+        args += [*keys, *params, limit]
+    if not parts:
+        return []
+    rows = _rows(" UNION ALL ".join(parts), args, len(left) * limit)
+    rank = {kind: i for i, kind in enumerate(left)}
+    rows.sort(key=lambda r: (rank[r[0]], -_num(r[4]), str(r[2] or ""), str(r[1])))
+    return [tuple(row) for row in rows]

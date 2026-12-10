@@ -3,6 +3,8 @@
 // / "Simulated" and the costing inputs it still misses), or upload a STEP file (for a chosen SAP item, when wanted):
 // the server reads its geometry. When the STEP reader is not running (options.step_reader false, or the upload got a
 // 503) the page says so and offers the geometry as typed fields. The chosen part's geometry shows under it.
+// 10-Dec: a card also says which finished products use the part ("Used in: …", SIMULATED - the synthetic demo BOM);
+// the chosen part shows its item master row and every such product (costProductLink.tsx).
 import { Box, Check, FileUp, PencilLine, Search } from 'lucide-react'
 import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -15,6 +17,7 @@ import { ApiError, AuthError, problemText } from '../api'
 import { STEP_MAX_BYTES, costApi } from '../costApi'
 import type { CostGeometry, CostPart } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines } from './costShared'
+import { ProductLinkDetails, UsedInLine, productLinkText } from './costProductLink'
 
 /** What the estimate is for: a saved part, a STEP file read by the server, or geometry typed in. */
 export type Subject =
@@ -66,8 +69,10 @@ function PartCard({ part, chosen, onPick }: { part: CostPart; chosen: boolean; o
         {chosen && <Check aria-hidden="true" className="size-4 flex-none text-primary" />}
       </span>
       <span className="text-xs text-muted-foreground">
+        {part.item_master?.item_group ? `${part.item_master.item_group} · ` : ''}
         Drawing {part.drawing_no || '-'}{part.revision ? ` rev ${part.revision}` : ''} · {part.material_grade || 'no material'}
       </span>
+      <UsedInLine part={part} />
       <PartBadges part={part} />
       {part.missing.length > 0 && (
         <span className="text-xs text-warning" data-part-missing="">Missing: {part.missing.join(', ')}</span>
@@ -171,7 +176,7 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
     if (!words.length) return parts
     return parts.filter((p) => {
-      const text = `${p.product_code} ${p.description} ${p.drawing_no} ${p.revision} ${p.material_grade}`.toLowerCase()
+      const text = `${p.product_code} ${p.description} ${p.drawing_no} ${p.revision} ${p.material_grade} ${productLinkText(p)}`.toLowerCase()
       return words.every((w) => text.includes(w))
     })
   }, [parts, q])
@@ -219,7 +224,7 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
           <div className="relative max-w-[460px]">
             <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input type="search" value={q} maxLength={100} className="h-9 pl-9!" aria-label="Find a part"
-              placeholder="SAP code, description, drawing or material" onChange={(event) => setQ(event.target.value)} />
+              placeholder="SAP code, description, drawing, material or product" onChange={(event) => setQ(event.target.value)} />
           </div>
           {!parts.length ? (
             <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">
@@ -295,6 +300,7 @@ export function SubjectSummary({ subject, parts }: { subject: Subject; parts: Co
           Drawing {part.drawing_no || '-'}{part.revision ? ` rev ${part.revision}` : ''} · material {part.material_grade || '-'}
         </div>
       )}
+      {part && <ProductLinkDetails part={part} />}
       <GeometryTiles geometry={geometryOf(subject)} />
       {subject.kind === 'step' && subject.warnings.length > 0 && (
         <ul className="m-0 list-disc pl-5 text-[12.5px] text-warning" aria-label="STEP warnings">

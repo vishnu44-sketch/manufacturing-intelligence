@@ -1291,10 +1291,22 @@ def graph_types(request):
 @api_view(["GET"])
 def graph_browse(request):
     """09-Dec: ?type=customer&fy=2627&q=aur&parent=product:45&offset=0&limit=24 -> one page of a type's list, the
-    biggest by net sales first (limit 1..48, offset 0..10,000; parent: the node the list is opened within)."""
+    biggest by net sales first (limit 1..48, offset 0..10,000; parent: the node the list is opened within).
+    10-Dec: &step=customer:16&step=sales_person:5 (instead of parent): the list within that whole path."""
     get = request.GET
     return _graph_reply(lambda: knowledge_graph.browse(get.get("type", ""), get.get("fy", ""), get.get("q", ""),
-                                                       get.get("parent", ""), get.get("offset"), get.get("limit")))
+                                                       get.get("parent", ""), get.get("offset"), get.get("limit"),
+                                                       get.getlist("step")))
+
+
+@api_view(["GET"])
+def graph_path(request):
+    """10-Dec: ?step=customer:16&step=sales_person:5&fy=2627&limit=25 -> the path as a filter: the last step as the
+    top card with the numbers of the whole combination, and one band per type still left, each counted within the
+    combination (knowledge_graph.drill). 400 for a bad path (an unknown or repeated type, more than 6 steps, a type
+    the path fixes), 404 for an unknown node."""
+    get = request.GET
+    return _graph_reply(lambda: knowledge_graph.drill(get.getlist("step"), get.get("fy", ""), get.get("limit")))
 
 
 @api_view(["POST"])

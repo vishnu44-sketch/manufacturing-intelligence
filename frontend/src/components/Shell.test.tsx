@@ -65,7 +65,8 @@ describe('Shell: the menu (05-Nov)', () => {
     expect(names('Intelligence')).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health'])   // 18-Nov: ML Dashboard; 09-Dec: no ML Insights, Machine Health
     expect(menu().getByRole('link', { name: 'Machine Health' })).toHaveAttribute('href', '/maintenance')   // 09-Dec
     expect(menu().getByRole('link', { name: 'ML Dashboard' })).toHaveAttribute('href', '/ml-dashboard')
-    expect(names('Tools')).toEqual(['History', 'Cost Estimator'])   // 19-Nov: no Memory page; 09-Dec: the Cost Estimator
+    expect(names('Tools')).toEqual(['History', 'Cost Estimator', 'Material planning'])   // 19-Nov: no Memory page; 09-Dec: the Cost Estimator; 10-Dec: Material planning
+    expect(menu().getByRole('link', { name: 'Material planning' })).toHaveAttribute('href', '/materials')
     expect(menu().getByRole('link', { name: 'Cost Estimator' })).toHaveAttribute('href', '/cost')
     expect(menu().getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['History'])
     first.unmount()

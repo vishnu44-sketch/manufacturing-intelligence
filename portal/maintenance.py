@@ -12,6 +12,11 @@ runs(machine, product)   /api/maintenance/runs: one row per run, newest last
 run_detail(run_id)       /api/maintenance/run: one run with its readings (the model's judgement next to the
                          simulated actual condition) and its events
 
+10-Dec: 4 fault types (FAILURE_TYPES; Power Failure and Overstrain Failure added). A run row has flagged_types:
+[{failure_type, readings}] - the readings the model flags per fault type (only the types it flags, in FAILURE_TYPES
+order). The model row is read with SELECT * so a table of an older ML run (without the new types' columns) still
+works: a fault type without its columns is left out of model.faults.
+
 Before the first ML run with maintenance (the tables are not there) overview gives ready false and runs []; MySQL
 down raises Unavailable (the views answer 503 with MYSQL_DOWN - never a 500). A value that cannot be a machine id,
 product code or run id raises BadRequest (400); an unknown run NotFound (404). Datetimes are 'YYYY-MM-DDTHH:MM:SS',
@@ -30,7 +35,10 @@ SIM_TABLES = ("sim_machines", "sim_production_runs", "sim_machine_readings", "si
 ML_TABLES = ("ml_maintenance_scores", "ml_maintenance_models")
 TABLES = SIM_TABLES + ML_TABLES
 NORMAL = "No Failure"
-FAILURE_TYPES = ("Tool Wear Failure", "Heat Dissipation Failure")   # the order of the model's faults list
+# the fault types and their column prefix in ml_maintenance_models, in the order of the model's faults list
+FAULTS = (("Tool Wear Failure", "tool_wear"), ("Heat Dissipation Failure", "heat_dissipation"),
+          ("Power Failure", "power"), ("Overstrain Failure", "overstrain"))
+FAILURE_TYPES = tuple(failure for failure, _ in FAULTS)
 MYSQL_DOWN = "The machine data (MySQL) can't be read right now - please try again in a minute."
 NOT_READY = "No machine data yet - an admin must run the ML step (python manage.py run_ml)."
 BAD_MACHINE = "Choose a machine id like MC01."
@@ -106,9 +114,7 @@ MACHINES_SQL = (
     "ON f.run_id = r.run_id GROUP BY m.machine_id, m.machine_name, m.machine_type ORDER BY m.machine_id")
 PRODUCTS_SQL = ("SELECT product_code, MAX(product_description) AS product_description, COUNT(*) AS runs "
                 "FROM sim_production_runs GROUP BY product_code ORDER BY MIN(run_start), product_code")
-MODEL_SQL = ("SELECT model, test_runs, accuracy_pct, false_flag_pct, tool_wear_caught, tool_wear_missed, "
-             "tool_wear_recall_pct, heat_dissipation_caught, heat_dissipation_missed, heat_dissipation_recall_pct "
-             "FROM ml_maintenance_models ORDER BY chosen = 'Y' DESC, model LIMIT 1")
+MODEL_SQL = "SELECT * FROM ml_maintenance_models ORDER BY chosen = 'Y' DESC, model LIMIT 1"
 RUN_AT_SQL = ("SELECT MAX(run_at) AS run_at FROM ml_run_log WHERE scenario = 'maintenance' "
               "AND run_id = (SELECT MAX(run_id) FROM ml_run_log WHERE scenario = 'maintenance')")
 
@@ -120,7 +126,9 @@ def empty():
 
 def _model(row):
     faults = []
-    for failure, key in zip(FAILURE_TYPES, ("tool_wear", "heat_dissipation")):
+    for failure, key in FAULTS:
+        if f"{key}_caught" not in row:      # a table of an older ML run: this type is not there yet
+            continue
         faults.append({"failure_type": failure, "caught": int(row.get(f"{key}_caught") or 0),
                        "missed": int(row.get(f"{key}_missed") or 0), "recall_pct": row.get(f"{key}_recall_pct")})
     return {"model": row["model"], "test_runs": int(row.get("test_runs") or 0),
@@ -151,7 +159,9 @@ RUNS_SQL = (
     "SELECT r.run_id, r.machine_id, m.machine_name, r.product_code, r.product_description, r.run_start, r.run_end, "
     "COUNT(s.reading_id) AS readings, COALESCE(SUM(s.predicted_failure_type <> 'No Failure'), 0) AS flagged_readings, "
     "MIN(CASE WHEN s.predicted_failure_type <> 'No Failure' THEN s.reading_time END) AS first_flag_time, "
-    "MAX(s.fault_probability) AS max_fault_probability, MAX(s.in_test) AS in_test "
+    "MAX(s.fault_probability) AS max_fault_probability, MAX(s.in_test) AS in_test, "
+    + ", ".join(f"COALESCE(SUM(s.predicted_failure_type = '{failure}'), 0) AS {key}_flagged" for failure, key in FAULTS)
+    + " "
     "FROM sim_production_runs r JOIN sim_machines m ON m.machine_id = r.machine_id "
     "LEFT JOIN ml_maintenance_scores s ON s.run_id = r.run_id "
     "WHERE (%s = '' OR r.machine_id = %s) AND (%s = '' OR r.product_code = %s) AND (%s = '' OR r.run_id = %s) "
@@ -168,8 +178,9 @@ MAX_RUNS = 500
 
 
 def _run_row(row):
+    types = [{"failure_type": failure, "readings": int(row.pop(f"{key}_flagged", 0) or 0)} for failure, key in FAULTS]
     return {**row, "readings": int(row["readings"] or 0), "flagged_readings": int(row["flagged_readings"] or 0),
-            "in_test": row.get("in_test") == "Y"}
+            "in_test": row.get("in_test") == "Y", "flagged_types": [t for t in types if t["readings"]]}
 
 
 def _select_runs(machine="", product="", run_id=""):

@@ -11,6 +11,16 @@ back into ss_gold as ml_* tables (the AI and the Insights page read them as the 
                      ml_cross_sell_backtest
   reorder_plan.py    raw-material use forecast (3 months) and reorder plan                 -> ml_reorder_plan,
                      ml_material_forecast, ml_material_models
+  demand_forecast.py (10-Dec) product DEMAND in units per CALENDAR month for the next 6 months, for material
+                     planning (not the sales forecast: that one is in sales months 21st-20th): simple rules and
+                     gradient boosting compared in a rolling backtest, the method chosen per product class, a final
+                     test kept apart, 80 % / 95 % ranges                              -> ml_demand_forecast,
+                     ml_demand_models, ml_demand_coverage
+  maintenance.py     (09-Dec) machine health on SIMULATED machine data (sim_* tables): a Random Forest judges each
+                     reading - No Failure, Tool Wear, Heat Dissipation, Power or Overstrain Failure (10-Dec: the
+                     last two added), tested on whole runs held out   -> ml_maintenance_scores, ml_maintenance_models
+
+One scenario alone:  venv\\Scripts\\python.exe ml\\run_ml.py --only demand_forecast
 
 Run it with:  venv\\Scripts\\python.exe ml\\run_ml.py   (or: python manage.py run_ml)
 db.py holds the table definitions' class, the MySQL connection and the safety checks of every write.

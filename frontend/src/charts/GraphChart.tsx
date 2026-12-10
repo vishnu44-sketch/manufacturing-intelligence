@@ -9,6 +9,8 @@
 // page scrolls as usual - in full screen too (05-Nov). The three small buttons at the top right of the box zoom in,
 // zoom out and reset the view; Fit (in the header) resets it too: the whole tree framed again.
 // The card around it is Tailwind CSS + shadcn/ui (Card, Button, Spinner), like the rest of the Knowledge graph page.
+// 10-Dec: pathTypes = the types of the path's steps (the page's path is a filter): "See all" is offered for every
+// band the path still allows, and the top card of a path that ended / has no sales says so (graphOption.topLines).
 // The colours follow the theme (light / dark): when it changes the option is built again and the view (the zoom,
 // what is in the middle) stays as the user left it - the same when a card is selected or a band opened.
 import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
@@ -18,6 +20,7 @@ import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import type { GraphData } from '../components/graphData'
+import type { GraphNodeType } from '../types'
 import { NARROW, downloadPng, pngName, readColours } from './chartOption'
 import EChart from './EChart'
 import type { EChartsType } from './echarts'
@@ -36,6 +39,7 @@ export interface GraphChartProps {
   onOpen: (id: string) => void
   onSeeAll?: (band: string) => void // "See all": the Browse list of that band within the top node
   totals?: Record<string, number> // how many links each band of the top node has in all
+  pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps
   height?: number // full screen: the graph as tall as the screen
 }
 
@@ -115,7 +119,7 @@ function dotsBox(chart: EChartsType): Box | null {
 interface Shown { data: GraphData; center: string | null; fits: number; width: number }
 
 export default function GraphChart({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, height,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height,
 }: GraphChartProps) {
   const theme = useThemeName()
   const colours = useMemo(() => readColours(theme), [theme])
@@ -133,7 +137,7 @@ export default function GraphChart({
   handlers.current = { onSelect, onOpen, onSeeAll, toggleBand }
   // as tall as the tree needs, within the limits (full screen: the screen's height)
   const tall = useMemo(() => height ?? Math.min(narrow ? MAX_TALL_NARROW : MAX_TALL,
-    Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals }))), [height, data, center, narrow, width, expanded, totals])
+    Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes }))), [height, data, center, narrow, width, expanded, totals, pathTypes])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [fits, setFits] = useState(0) // each Fit / reset: a new option (zoom 1, the whole tree framed)
@@ -146,10 +150,10 @@ export default function GraphChart({
     // nodes, another node at the top, another width and Fit start at normal zoom, the whole tree framed
     const sameView = last !== null && last.center === center && last.data === data && last.fits === fits && last.width === width
     return buildGraphOption(data, colours, {
-      center, narrow, width, height: tall, selected, expanded, totals,
+      center, narrow, width, height: tall, selected, expanded, totals, pathTypes,
       ...(sameView ? viewOf(chart.current) : {}),
     })
-  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals])
+  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals, pathTypes])
 
   useEffect(() => {
     shown.current = { data, center, fits, width }
@@ -256,7 +260,8 @@ export default function GraphChart({
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
         {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details; double-click it (or use Open) to
-        go into it; double-click the top card to go back. &quot;+N more&quot; shows the rest of a row. Drag to move; scroll on
+        go into it - the next row then shows only what matches the whole path; double-click the top card to go back.
+        &quot;+N more&quot; shows the rest of a row. Drag to move; scroll on
         the graph, pinch or use the + and − buttons to zoom; Fit shows the whole tree again.
       </div>
     </Card>

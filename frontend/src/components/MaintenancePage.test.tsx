@@ -2,19 +2,22 @@
 // SIMULATED DATA note on every view, the model card (accuracy, false alarms, caught / missed per fault type), the
 // machine -> runs -> run flow and the product way in (the SAP item code), the run's charts (flagged spans, event and
 // selected-reading lines), the reading selector's result in plain words against the simulated condition, the note
-// before the ML step has run, and the red boxes when a call fails. ECharts and fetch are fakes.
+// before the ML step has run, and the red boxes when a call fails. 10-Dec: all 5 conditions (normal, tool wear, heat
+// dissipation, power, overstrain) - the model card, the run filter with its counts, the per-type badges, the chart
+// shading colours and their legend. ECharts and fetch are fakes.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
-import { READING_CHARTS, readingOption } from '../charts/maintenanceOption'
+import { READING_CHARTS, faultColour, readingOption } from '../charts/maintenanceOption'
 import type { MaintenanceOverview, MaintenanceReading, MaintenanceRun, MaintenanceRunDetail } from '../maintenanceTypes'
 import { parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import {
-  conditionText, flaggedSpans, maintenancePath, nearestReading, periodText, probabilityText, resultText, verdictOf,
+  CONDITIONS, FAULT_TYPES, conditionText, faultName, flaggedSpans, flaggedTypesText, maintenancePath, nearestReading,
+  periodText, powerKw, probabilityText, resultText, runShows, strainOf, verdictOf,
 } from './maintenanceData'
 import MaintenancePage from './MaintenancePage'
 
@@ -43,6 +46,8 @@ const OVERVIEW: MaintenanceOverview = {
     faults: [
       { failure_type: 'Tool Wear Failure', caught: 42, missed: 8, recall_pct: 84 },
       { failure_type: 'Heat Dissipation Failure', caught: 30, missed: 5, recall_pct: 85.7 },
+      { failure_type: 'Power Failure', caught: 12, missed: 4, recall_pct: 75 },
+      { failure_type: 'Overstrain Failure', caught: 17, missed: 0, recall_pct: 100 },
     ],
   },
   error: null,
@@ -52,8 +57,13 @@ const RUN: MaintenanceRun = {
   run_id: 'R0001', machine_id: 'MC01', machine_name: 'CNC Lathe 1', product_code: 'FG01484', product_description: 'Gear pump GP-120',
   run_start: '2026-10-30T08:00:00', run_end: '2026-10-30T16:00:00', readings: 6, flagged_readings: 2,
   first_flag_time: '2026-10-30T09:30:00', max_fault_probability: 0.91, in_test: true,
+  flagged_types: [{ failure_type: 'Tool Wear Failure', readings: 1 }, { failure_type: 'Heat Dissipation Failure', readings: 1 }],
 }
-const RUN2: MaintenanceRun = { ...RUN, run_id: 'R0002', in_test: false, flagged_readings: 0, first_flag_time: null }
+const RUN2: MaintenanceRun = { ...RUN, run_id: 'R0002', in_test: false, flagged_readings: 0, first_flag_time: null, flagged_types: [] }
+const RUN3: MaintenanceRun = {
+  ...RUN, run_id: 'R0003', in_test: false, flagged_readings: 7,
+  flagged_types: [{ failure_type: 'Power Failure', readings: 4 }, { failure_type: 'Overstrain Failure', readings: 3 }],
+}
 
 const reading = (i: number, predicted: string, actual: string, p: number, wear: number): MaintenanceReading => ({
   reading_id: 1000 + i, reading_time: `2026-10-30T${String(8 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}:00`,
@@ -78,7 +88,7 @@ const DETAIL: MaintenanceRunDetail = {
 const REPLIES: Replies = {
   '/api/me': { body: ASHA },
   '/api/maintenance': { body: OVERVIEW },
-  '/api/maintenance/runs?machine=MC01': { body: { runs: [RUN, RUN2], error: null } },
+  '/api/maintenance/runs?machine=MC01': { body: { runs: [RUN, RUN2, RUN3], error: null } },
   '/api/maintenance/runs?product=FG01484': { body: { runs: [RUN], error: null } },
   '/api/maintenance/run?id=R0001': { body: DETAIL },
 }
@@ -147,6 +157,48 @@ describe('Machine Health: the helpers', () => {
   })
 })
 
+describe('Machine Health: the 5 conditions (10-Dec: power and overstrain added)', () => {
+  it('names every condition, finds the runs that show one and computes the power and strain of a reading', () => {
+    expect(CONDITIONS).toEqual(['No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'])
+    expect(CONDITIONS.map(faultName)).toEqual(['Normal', 'Tool wear', 'Heat dissipation', 'Power', 'Overstrain'])
+    expect(resultText('Power Failure')).toBe('Possible power issue')
+    expect(resultText('Overstrain Failure')).toBe('Possible overstrain issue')
+    expect(conditionText('Overstrain Failure')).toBe('Overstrain failure')
+    expect(verdictOf({ predicted_failure_type: 'Power Failure', actual_failure_type: 'Power Failure' })).toBe('caught')
+    expect(verdictOf({ predicted_failure_type: 'Overstrain Failure', actual_failure_type: 'Tool Wear Failure' })).toBe('other-fault')
+    expect(runShows(RUN3, 'Power Failure')).toBe(true)
+    expect(runShows(RUN3, 'Tool Wear Failure')).toBe(false)
+    expect(runShows(RUN2, 'No Failure')).toBe(true)
+    expect(runShows(RUN3, 'No Failure')).toBe(false)
+    expect(flaggedTypesText(RUN3.flagged_types)).toBe('Power 4 · Overstrain 3')
+    expect(flaggedTypesText([])).toBe('')
+    // AI4I: power W = Nm x rad/s (outside 3.5 - 9 kW: a power failure); strain = tool wear min x Nm (above 11,000)
+    expect(powerKw({ torque_nm: 50, rotational_speed_rpm: 1910 })).toBeCloseTo(10.0, 1)
+    expect(strainOf({ tool_wear_min: 180, torque_nm: 65 })).toBe(11700)
+  })
+
+  it('each fault type has its own shade on the charts, named in the span', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const colours = readColours(theme)
+      const shades = FAULT_TYPES.map((t) => faultColour(t, colours))
+      expect(new Set(shades).size).toBe(4)
+    }
+    const readings = [
+      reading(0, 'No Failure', 'No Failure', 0.02, 10),
+      reading(1, 'Power Failure', 'Power Failure', 0.9, 20),
+      reading(2, 'Power Failure', 'Power Failure', 0.95, 22),
+      reading(3, 'No Failure', 'No Failure', 0.1, 24),
+      reading(4, 'Overstrain Failure', 'Overstrain Failure', 0.88, 182),
+      reading(5, 'No Failure', 'No Failure', 0.05, 2),
+    ]
+    const option = readingOption({
+      chart: READING_CHARTS[0], readings, events: [], selected: -1, colours: readColours('light'), narrow: false,
+    }) as Option
+    expect(option.series[0].markArea.data.map((a: Option[]) => [a[0].xAxis, a[1].xAxis, a[0].name]))
+      .toEqual([[1, 3, 'Power'], [4, 5, 'Overstrain']])
+  })
+})
+
 describe('Machine Health: the start page', () => {
   it('shows the SIMULATED DATA note and the model card in plain words', async () => {
     openApp('/maintenance')
@@ -162,6 +214,10 @@ describe('Machine Health: the start page', () => {
     expect(wear).toHaveTextContent('84% caught')
     expect(wear).toHaveTextContent('Caught 42 of 50 fault readings · missed 8')
     expect(model.querySelector('[data-fault="Heat Dissipation Failure"]')).toHaveTextContent('85.7% caught')
+    expect(model.querySelector('[data-fault="Power Failure"]')).toHaveTextContent('Power75% caught')
+    expect(model.querySelector('[data-fault="Power Failure"]')).toHaveTextContent('Caught 12 of 16 fault readings · missed 4')
+    expect(model.querySelector('[data-fault="Overstrain Failure"]')).toHaveTextContent('Overstrain100% caught')
+    expect(model.querySelectorAll('[data-fault]')).toHaveLength(4)
     // the machines (as Browse cards) and the products
     const machines = screen.getByRole('list', { name: 'Machines' })
     expect(within(machines).getByRole('link', { name: /CNC Lathe 1/ })).toHaveAttribute('href', '/maintenance?machine=MC01')
@@ -191,8 +247,28 @@ describe('Machine Health: the start page', () => {
     expect(first).toHaveTextContent('2 flagged')
     expect(within(runs).getByRole('link', { name: /Run R0002/ })).not.toHaveTextContent('Held-out test run')
     expect(callsTo(fetch, '/api/maintenance/runs?machine=MC01', 'GET')).toHaveLength(1)
+    // the flagged readings per fault type on the card
+    expect(first.querySelector('[data-flag-type="Tool Wear Failure"]')).toHaveTextContent('Tool wear 1')
+    expect(within(runs).getByRole('link', { name: /Run R0003/ }).querySelector('[data-flag-type="Power Failure"]'))
+      .toHaveTextContent('Power 4')
 
-    fireEvent.click(first)
+    // the filter by the model's result: all 5 conditions with their runs, even a 0
+    const filter = screen.getByRole('group', { name: "Show runs by the model's result" })
+    const buttons = within(filter).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      'All runs (3)', 'Normal (1)', 'Tool wear (1)', 'Heat dissipation (1)', 'Power (1)', 'Overstrain (1)'])
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(filter).getByRole('button', { name: /^Power/ }))
+    expect(within(filter).getByRole('button', { name: /^Power/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0003'])
+    fireEvent.click(within(filter).getByRole('button', { name: /^Normal/ }))
+    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0002'])
+    fireEvent.click(within(filter).getByRole('button', { name: /^Heat dissipation/ }))
+    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0001'])
+    fireEvent.click(within(filter).getByRole('button', { name: /^All runs/ }))
+    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link')).toHaveLength(3)
+
+    fireEvent.click(within(screen.getByRole('list', { name: 'Runs' })).getByRole('link', { name: /Run R0001/ }))
     expect(where()).toBe('/maintenance?run=R0001')
     const header = await screen.findByRole('region', { name: 'Run' })
     expect(banner()).toBeInTheDocument()
@@ -203,6 +279,11 @@ describe('Machine Health: the start page', () => {
     expect(header).toHaveTextContent('30-Oct-2026, 8:00 AM – 4:00 PM')
     expect(header).toHaveTextContent('Held-out test run')
     expect(header).toHaveTextContent('Simulated run')
+    expect(header).toHaveTextContent('2 flagged (Tool wear 1 · Heat dissipation 1)')
+    // the legend of the shading: normal and the 4 fault types
+    const legend = screen.getByRole('list', { name: 'Shading' })
+    expect(within(legend).getAllByRole('listitem').map((li) => li.textContent))
+      .toEqual(['Normal: no shade', 'Tool wear', 'Heat dissipation', 'Power', 'Overstrain'])
     // the path back: Machines › CNC Lathe 1 › Run R0001
     const path = screen.getByRole('navigation', { name: 'Machine Health path' })
     expect(within(path).getByRole('link', { name: 'CNC Lathe 1' })).toHaveAttribute('href', '/maintenance?machine=MC01')
@@ -247,6 +328,9 @@ describe('Machine Health: the reading selector', () => {
     expect(actual()).toHaveTextContent('Correct - both normal')
     expect(screen.getByRole('button', { name: 'Previous reading' })).toBeDisabled()
     expect(selectedReading().getByText('Tool wear').nextElementSibling).toHaveTextContent('10 min')
+    // power = 40 Nm x 1,500 rpm x 2 pi / 60 = 6.3 kW; wear x torque = 10 x 40 = 400 minNm
+    expect(selectedReading().getByText('Power').nextElementSibling).toHaveTextContent('6.3 kW')
+    expect(selectedReading().getByText('Wear x torque').nextElementSibling).toHaveTextContent('400 minNm')
 
     fireEvent.click(screen.getByRole('button', { name: 'Next reading' }))
     expect(screen.getByRole('heading', { name: 'Reading 2 of 6' })).toBeInTheDocument()

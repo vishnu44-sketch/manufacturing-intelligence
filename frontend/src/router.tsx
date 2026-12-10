@@ -14,6 +14,7 @@
 //   /maintenance[?machine=MC01|?product=FG01484|?run=R0001]  09-Dec: Machine Health (Predictive Maintenance, every user):
 //                          the machines and products, a machine's / product's runs, or one run
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
+//   /materials[?item=RM-0001][&scenario=low|high]  10-Dec: Material planning (every user): the plan, or one component
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
 //   /system                the System page: the connections, the main tables and how it works (staff)
 // The old Django addresses (/ask/, /ask/new/, /ask/c/<id>/, /ask/<id>/, /app/...) still open the same screens.
@@ -40,6 +41,7 @@ export type Route =
   | { kind: 'mldashboard' }
   | { kind: 'maintenance'; machine: string; product: string; run: string } // 09-Dec: Machine Health
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
+  | { kind: 'materials'; item: string; scenario: 'expected' | 'low' | 'high' } // 10-Dec: Material planning
   | { kind: 'audit'; page: number; user: string; action: string; from: string; to: string; q: string }
   | { kind: 'system' }
   | { kind: 'login' }
@@ -76,6 +78,10 @@ export function parseRoute(pathname: string, search = ''): Route {
     return { kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run') }
   }
   if (rest === '/cost') return { kind: 'cost' }
+  if (rest === '/materials') {
+    const scenario = (params.get('scenario') ?? '').trim().toLowerCase()
+    return { kind: 'materials', item: (params.get('item') ?? '').trim(), scenario: scenario === 'low' || scenario === 'high' ? scenario : 'expected' }
+  }
   if (rest === '/audit') {
     return {
       kind: 'audit', page: Math.max(1, Number(params.get('page')) || 1), user: params.get('user') ?? '',

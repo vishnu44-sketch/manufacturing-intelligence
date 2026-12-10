@@ -10,6 +10,9 @@
 //  - every node is a rounded card: a coloured strip and an icon tile of its type, its name (cut with …, the full
 //    name in the tooltip) and one fact line - the numbers of its link to the top card ('INR 12.5 L · 3 invoices'),
 //    else its own (graphLook.linkFact). A clicked card gets the same border and ring in its own colour;
+//  - 10-Dec (the path as a filter): the top card of a path that ended says "End of this path" (with its last invoice
+//    date and quantity), of a combination with no sales "No sales for this combination"; "See all" is offered for
+//    every band the path allows (view.pathTypes: the list then follows the whole path);
 //  - the lines are an org chart in the theme's muted colour: down from the top card, along a gutter on the left,
 //    a bus over each row and a short drop to each card (a document's or a "buys like" drop is dashed); a link
 //    between two cards under the top one is a faint dashed curve. A drop's tooltip is its link's numbers.
@@ -17,7 +20,7 @@
 // zoom as one piece and Download PNG takes it as it is. The legend shows only the types on the screen, each in its
 // one colour (graphData.TYPE_COLOURS). nodeSize / edgeWidth / nodeTip / edgeTip are the 3D view's too.
 import {
-  type GraphData, BAND_ORDER, EDGE_NAMES, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER, bandName, canBrowseWithin,
+  type GraphData, BAND_ORDER, EDGE_NAMES, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin,
 } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, cutText, escapeHtml } from './chartOption'
@@ -51,6 +54,7 @@ export interface GraphView {
   at?: number[]
   expanded?: Iterable<string> // the bands whose "+N more" was opened
   totals?: Record<string, number> // how many links each band has in all (the top node's reply: groups)
+  pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps ("See all" follows the path); none: the old rule
 }
 
 /** A node's size on a log scale between the smallest and the biggest amount drawn (the 3D view's balls). */
@@ -200,7 +204,9 @@ export interface ShownBand extends Band {
   extra: ('more' | 'less' | 'all')[]
 }
 
-export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: Set<string>, narrow = false): ShownBand[] {
+export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: Set<string>, narrow = false,
+  pathTypes?: GraphNodeType[]): ShownBand[] {
+  const browsable = (key: string) => (top ? pathTypes?.length ? canBrowseInPath(key, pathTypes) : canBrowseWithin(key, top.type) : false)
   const limit = narrow ? BAND_LIMIT_NARROW : BAND_LIMIT
   return bands.map((band) => {
     const fits = band.nodes.length <= limit + 1 // a band of 13: all 13, not 12 and "+1 more"
@@ -210,7 +216,7 @@ export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: 
     const extra: ShownBand['extra'] = []
     if (hidden > 0) extra.push('more')
     if (open) extra.push('less')
-    if (top && canBrowseWithin(band.key, top.type) && (band.total > band.nodes.length || hidden > 0)) extra.push('all')
+    if (browsable(band.key) && (band.total > band.nodes.length || hidden > 0)) extra.push('all')
     return { ...band, shown, hidden, extra }
   })
 }
@@ -326,6 +332,19 @@ export function captionPicture(text: string, colours: Colours): [string, number,
   return [picture(svg), width, height]
 }
 
+/** The 2nd and 3rd line of the top card: its type and place, and its numbers - 10-Dec: at the end of a path
+ *  "End of this path · last invoice 21-Oct-2026" and its net sales, invoices and quantity; for a combination with
+ *  no sales "No sales for this combination" and no numbers. */
+export function topLines(node: GraphNode): [string, string] {
+  if (node.path_state === 'empty') return ['No sales for this combination', '']
+  if (node.path_state === 'end') {
+    const last = node.last_invoice ? ` · last invoice ${node.last_invoice}` : ''
+    const qty = node.quantity_text ? ` · qty ${node.quantity_text}` : ''
+    return [`End of this path${last}`, `${factLine(node)}${qty}`]
+  }
+  return [[node.type_name || TYPE_NAMES[node.type], node.sub].filter(Boolean).join(' · '), factLine(node)]
+}
+
 /** The words of a band's caption: 'Customers · 24' (the count in all, with Indian commas). */
 export function captionOf(band: Band): string {
   return `${bandName(band.key)} · ${band.total.toLocaleString('en-IN')}`
@@ -354,7 +373,7 @@ export function planTree(data: GraphData, view: GraphView = {}): TreePlan {
   const narrow = Boolean(view.narrow)
   const byId = new Map(data.nodes.map((node) => [node.id, node]))
   const top = (view.center && byId.get(view.center)) || data.nodes[0]
-  const bands = shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow)
+  const bands = shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow, view.pathTypes)
   const card = narrow ? CARD_NARROW : CARD
   const topCard = narrow ? TOP_CARD_NARROW : TOP_CARD
   const width = view.width || (narrow ? 360 : 900)
@@ -434,10 +453,10 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
       const node = card.node
       const type = node?.type ?? card.band?.type ?? 'customer'
       if (card.kind === 'top' && node) {
-        const second = [node.type_name || TYPE_NAMES[node.type], node.sub].filter(Boolean).join(' · ')
+        const [second, fact] = topLines(node)
         return {
           id: node.id, name: node.label, category: TYPE_ORDER.indexOf(node.type), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('top', plan.topCard, node.type, [node.label, second, factLine(node)], colours, true),
+          symbol: cardPicture('top', plan.topCard, node.type, [node.label, second, fact], colours, true),
           symbolSize: sized(plan.topCard),
         }
       }

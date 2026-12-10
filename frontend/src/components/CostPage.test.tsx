@@ -3,6 +3,8 @@
 // example: 0.8 kg x INR 120 = 96; one operation, 60 min setup + 10 min run at INR 600/h, batch 20 -> 130; total 226,
 // batch 4,520), the missing-inputs message, the what-if at 20 vs 100 parts (226 vs 202), the recent estimates, the
 // menu item and the page's title. fetch is a fake (no server); the fake estimate applies the plan's costing rule.
+// 10-Dec: each part's product link - the item master row and "Used in" (finished products of the SIMULATED demo BOM),
+// "Not in the demo BOM", and "not available" when the demo BOM can't be read.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import App from '../App'
@@ -11,6 +13,7 @@ import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import CostPage from './CostPage'
 import { money } from './costShared'
+import { shortProductName, usedInSummary } from './costProductLink'
 
 const SHAFT: CostPart = {
   part_id: 1, product_code: 'FG01484', description: 'Pump shaft 25 mm', drawing_no: 'DRG-1484', revision: 'B',
@@ -348,5 +351,94 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Cost Estimator' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('Cost Estimator · SS Manufacturing'))
     expect(await screen.findByRole('list', { name: 'Parts' })).toBeInTheDocument()
+  })
+})
+
+// ------------------------------------------------------------------------------------------------ 10-Dec: product link
+
+const SIM = 'Simulated: the finished products come from the synthetic demo bill of materials (a project assumption for the Material planning demo), not from approved engineering BOMs.'
+const ROTOR: CostPart = {
+  ...SHAFT, part_id: 8, product_code: 'RM0008', description: 'Rotor SPCC type 8', drawing_no: 'SIM-RM0008', revision: 'A',
+  item_master: { description: 'Rotor SPCC type 8', item_group: 'Raw material', category: null, hsn_code: '84139190' },
+  item_master_read: true,
+  used_in: {
+    status: 'linked', simulated: true, source: 'Synthetic demo BOM', text: SIM,
+    products: [
+      { product_code: 'FG02344', description: 'Hydraulic motor TX-123-2C 3.7kW (415V 50Hz)', family: 'Hydraulic motor', category: 'Hydraulic motors', qty_per_unit: 1.04, uom: 'EA', path: ['SA-HMR-123L', 'MC-HMRT-RM0008'], from_date: null },
+      { product_code: 'FG00849', description: 'Trochoid pump PR-123-2C 7.5kW (415V 50Hz)', family: 'Trochoid pump', category: 'Trochoid pumps', qty_per_unit: 1.04, uom: 'EA', path: ['SA-TPH-123L', 'MC-TPRT-RM0008'], from_date: null },
+      { product_code: 'FG01241', description: 'Trochoid pump VT-368-2C 0.75kW (415V 50Hz)', family: 'Trochoid pump', category: 'Trochoid pumps', qty_per_unit: 2.08, uom: 'EA', path: ['SA-TPH-368S', 'MC-TPRT-RM0008'], from_date: '2027-01-01' },
+    ],
+  },
+}
+const LONE: CostPart = {
+  ...BUSH, part_id: 12, product_code: 'RM0012', description: 'Rotor ADC12 type 12',
+  item_master: { description: 'Rotor ADC12 type 12', item_group: 'Raw material', category: null, hsn_code: '84139190' },
+  item_master_read: true,
+  used_in: { status: 'not_in_bom', simulated: true, source: 'Synthetic demo BOM', text: 'Not in the demo BOM: no finished product of the synthetic demo BOM uses this part.', products: [] },
+}
+const UNREAD: CostPart = {
+  ...BUSH, part_id: 13, product_code: 'RM0013', description: 'Casing FC200 type 13', item_master: null, item_master_read: false,
+  used_in: { status: 'unavailable', simulated: true, source: 'Synthetic demo BOM', text: "The product link is not available right now (the synthetic demo BOM can't be read).", products: [] },
+}
+
+async function openLinked() {
+  fakeFetch(replies({ '/api/cost/parts': { body: { parts: [ROTOR, LONE, UNREAD] } } }))
+  renderAt('/cost', <CostPage />)
+  return screen.findByRole('list', { name: 'Parts' })
+}
+
+describe('Cost Estimator - the product link (10-Dec)', () => {
+  it('shortens a product name and sums up the products in one line', () => {
+    expect(shortProductName('Coolant pump CP-166-3A 7.5kW (415V 50Hz)')).toBe('Coolant pump CP-166-3A')
+    expect(shortProductName('Gearbox')).toBe('Gearbox')
+    expect(usedInSummary(ROTOR)).toBe('Hydraulic motor TX-123-2C +2 more · Hydraulic motors, Trochoid pumps')
+    expect(usedInSummary(LONE)).toBe('Not in the demo BOM')
+    expect(usedInSummary(UNREAD)).toBe('Product link not available right now')
+    expect(usedInSummary(SHAFT)).toBe('') // an older reply without a link
+  })
+
+  it('says on each card which products use the part, marked simulated - or why there are none', async () => {
+    const list = await openLinked()
+    const rotor = within(list).getByRole('button', { name: /RM0008/ })
+    expect(rotor).toHaveTextContent('Raw material · Drawing SIM-RM0008 rev A')
+    const line = rotor.querySelector('[data-used-in="linked"]') as HTMLElement
+    expect(line).toHaveTextContent('Used in: Hydraulic motor TX-123-2C +2 more · Hydraulic motors, Trochoid pumps')
+    expect(within(line).getByText('Simulated')).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: /RM0012/ }).querySelector('[data-used-in="not_in_bom"]')).toHaveTextContent('Not in the demo BOM')
+    expect(within(list).getByRole('button', { name: /RM0013/ }).querySelector('[data-used-in="unavailable"]')).toHaveTextContent('Product link not available right now')
+    // a product's name or category finds the part
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a part' }), { target: { value: 'trochoid' } })
+    expect(within(list).getByRole('button', { name: /RM0008/ })).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: /RM0012/ })).toBeNull()
+  })
+
+  it('shows the chosen part\'s item master and every product that uses it, and the link in the cost breakdown', async () => {
+    await openLinked()
+    fireEvent.click(screen.getByRole('button', { name: /RM0008/ }))
+    const link = document.querySelector('[data-product-link]') as HTMLElement
+    expect(link.querySelector('[data-item-master]')).toHaveTextContent('Item master: Rotor SPCC type 8 · Raw material · no product category · HSN 84139190')
+    expect(link).toHaveTextContent('Simulated · Synthetic demo BOM')
+    const products = within(link).getByRole('list', { name: 'Products that use RM0008' })
+    expect(within(products).getAllByRole('listitem')).toHaveLength(3)
+    const first = products.querySelector('[data-used-in-product="FG02344"]') as HTMLElement
+    expect(first).toHaveTextContent('FG02344 Hydraulic motor TX-123-2C 3.7kW (415V 50Hz) · Hydraulic motor / Hydraulic motors · 1.04 EA per unit (with scrap) · via SA-HMR-123L › MC-HMRT-RM0008')
+    expect(products.querySelector('[data-used-in-product="FG01241"]')).toHaveTextContent('from 2027-01-01')
+    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('not from approved engineering BOMs')
+    // the cost breakdown names the part and its products too
+    expect(document.querySelector('[data-estimate-part]')).toHaveTextContent('RM0008Rotor SPCC type 8 · Raw material ·Used in: Hydraulic motor TX-123-2C +2 more')
+  })
+
+  it('says a part is in no demo BOM, and that the link is not available when it can\'t be read - the page still works', async () => {
+    await openLinked()
+    fireEvent.click(screen.getByRole('button', { name: /RM0012/ }))
+    let link = document.querySelector('[data-product-link]') as HTMLElement
+    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('Not in the demo BOM')
+    expect(within(link).queryByRole('list')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /RM0013/ }))
+    link = document.querySelector('[data-product-link]') as HTMLElement
+    expect(link.querySelector('[data-item-master]')).toHaveTextContent("The item master can't be read right now.")
+    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('The product link is not available right now')
+    expect(screen.getByRole('button', { name: 'Estimate' })).toBeInTheDocument()
   })
 })

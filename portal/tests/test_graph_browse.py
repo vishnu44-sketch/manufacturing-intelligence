@@ -172,7 +172,7 @@ def test_short_inr():
 # ------------------------------------------------------------------ one list
 def test_browse_reply_shape_by_net_sales(signed_in, mysql):
     body = get(signed_in, "api_graph_browse", type="customer", fy="2627").json()
-    assert set(body) == {"type", "name", "total", "offset", "limit", "parent", "period", "items"}
+    assert set(body) == {"type", "name", "total", "offset", "limit", "parent", "path", "period", "items"}  # 10-Dec: path
     assert (body["type"], body["name"], body["total"], body["offset"], body["limit"], body["parent"]) == (
         "customer", "Customers", 30, 0, 24, None)
     assert body["period"]["label"] == "FY 2026-27 so far"

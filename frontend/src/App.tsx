@@ -16,6 +16,7 @@ import HistoryPage from './components/HistoryPage'
 import HomePage from './components/HomePage'
 import Login from './components/Login'
 import MaintenancePage from './components/MaintenancePage' // 09-Dec: Machine Health (/maintenance, every user)
+import MaterialsPage from './components/MaterialsPage' // 10-Dec: Material planning (/materials, every user)
 import MlDashboard from './components/MlDashboard'
 import Shell, { type MenuItem } from './components/Shell'
 import SqlPage from './components/SqlPage'
@@ -39,6 +40,7 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Health', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
+    case 'materials': return ['Material planning', 'materials']
     case 'users': return ['Users', 'users']
     case 'documents': return ['Documents', 'documents']
     case 'data': return ['Data', 'data']
@@ -60,6 +62,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'mldashboard': return <MlDashboard />
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} />
     case 'cost': return <CostPage />
+    case 'materials': return <MaterialsPage item={route.item} scenario={route.scenario} />
     case 'users': return <UsersPage />
     case 'documents': return <DocumentsPage source={route.source} find={route.find} q={route.q} />
     case 'data': return <DataPage />

@@ -1,5 +1,7 @@
 """09-Dec: the Cost Estimator - the costing rule (the plan's worked example exactly), missing inputs, and the API
 (/api/cost/...): shapes, 400s, own history, the STEP reader (mi-cad) mocked - never a real HTTP call.
+10-Dec: each part's product link (item master + "Used in" from the synthetic demo BOM, cost_links.py) - the warehouse
+is always a fake here (never the real ss_gold).
 Run with:  APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_cost.py -q -p no:cacheprovider
 """
 import datetime
@@ -10,8 +12,9 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
-from portal import cost
+from portal import cost, cost_links, materials
 from portal.models import CadPart, CostEstimate, CostOperation, CostRoute, MaterialRate
+from portal.rag import warehouse
 
 WORKED_OP = {"seq": 10, "operation": "CNC turning", "work_centre": "L-1", "setup_min_per_batch": 60,
              "run_min_per_part": 10, "hourly_rate_inr": 600}
@@ -31,6 +34,63 @@ def data_folder(tmp_path, monkeypatch):
         raise httpx.ConnectError("no mi-cad in tests")
     monkeypatch.setattr(cost.httpx, "get", no_network)
     monkeypatch.setattr(cost.httpx, "post", no_network)
+
+
+# ---------- a fake ss_gold for the product link (cost_links.py) ----------
+
+D = datetime.date
+FAKE_MASTER = [("RM0001", "Rotor FC200 type 1", "Raw material", None, "84139190"),
+               ("RM0002", "Shaft FC200 type 2", "Raw material", None, "84139190"),
+               ("RM0003", "Casing FC200 type 3", "Raw material", None, "84139190")]
+# parent, revision, effective_from, effective_to, component, qty_per, scrap_pct, uom - two products use RM0001 through
+# a sub-assembly and a machined item; FG00003 uses RM0003 only from its revision B (a later date); RM0002 is in no BOM
+FAKE_BOM = [("FG00001", "A", D(2024, 4, 1), None, "SA-1", 1, 0, "EA"),
+            ("SA-1", "A", D(2024, 4, 1), None, "MC-RT-RM0001", 1, 0, "EA"),
+            ("MC-RT-RM0001", "A", D(2024, 4, 1), None, "RM0001", 1, 4, "EA"),
+            ("FG00002", "A", D(2024, 4, 1), None, "SA-2", 1, 0, "EA"),
+            ("SA-2", "A", D(2024, 4, 1), None, "MC-RT-RM0001", 2, 0, "EA"),
+            ("FG00003", "A", D(2024, 4, 1), D(2026, 12, 31), "PP-1", 1, 0, "EA"),
+            ("FG00003", "B", D(2027, 1, 1), None, "RM0003", 1, 0, "EA")]
+FAKE_PRODUCTS = [("FG00001", "Coolant pump CP-1 0.4kW", "Coolant pump", "Coolant pumps"),
+                 ("FG00002", "Hydraulic motor HM-2 1.5kW", "Hydraulic motor", "Hydraulic motors"),
+                 ("FG00003", "Trochoid pump TP-3 0.75kW", "Trochoid pump", "Trochoid pumps")]
+
+
+class FakeWarehouse:
+    """warehouse.run_select_params for cost_links' three fixed SELECTs; .calls counts the reads, .fail makes a read
+    fail ('all' = MySQL down, 'bom' = the sim tables are not there)."""
+
+    def __init__(self):
+        self.calls, self.fail = [], None
+
+    def __call__(self, sql, params=(), max_rows=500):
+        self.calls.append(sql)
+        if self.fail == "all":
+            raise warehouse.WarehouseUnavailable("Cannot connect to MySQL")
+        if sql.startswith("SELECT product_code, product_description, item_group"):
+            rows = [list(r) for r in FAKE_MASTER if r[0] in params]
+            return {"columns": ["product_code", "product_description", "item_group", "product_category", "hsn_code"],
+                    "rows": rows, "truncated": False}
+        if self.fail == "bom":
+            raise warehouse.QueryError("(1146) Table 'ss_gold.sim_bom_headers' doesn't exist")
+        if sql == cost_links.BOM_SQL:
+            return {"columns": ["parent_item_code", "revision", "effective_from", "effective_to", "component_item_code",
+                                "qty_per", "scrap_pct", "uom"], "rows": [list(r) for r in FAKE_BOM], "truncated": False}
+        if sql == cost_links.PRODUCTS_SQL:
+            return {"columns": ["product_code", "product_description", "family_name", "category"],
+                    "rows": [list(r) for r in FAKE_PRODUCTS], "truncated": False}
+        raise AssertionError(f"unexpected SQL: {sql}")
+
+
+@pytest.fixture(autouse=True)
+def fake_gold(monkeypatch):
+    """Every test: the product link reads a fake ss_gold (never the real one), today is 10-Dec-2026, no kept reads."""
+    fake = FakeWarehouse()
+    monkeypatch.setattr(cost_links.warehouse, "run_select_params", fake)
+    monkeypatch.setattr(materials, "today", lambda: D(2026, 12, 10))
+    cost_links.clear_cache()
+    yield fake
+    cost_links.clear_cache()
 
 
 # ---------- the costing rule ----------
@@ -310,3 +370,82 @@ def test_options_say_when_the_reader_is_up(client, user, db, monkeypatch):
 def test_the_default_reader_address_is_the_compose_service(monkeypatch):
     monkeypatch.delenv("CAD_SERVICE_URL", raising=False)
     assert cost.service_url() == "http://mi-cad:8000"
+
+
+# ---------- 10-Dec: the product link of each part ----------
+
+def _parts_by_code(client):
+    response = client.get(reverse("api_cost_parts"))
+    assert response.status_code == 200
+    return {p["product_code"]: p for p in response.json()["parts"]}
+
+
+@pytest.fixture
+def three_parts(records):
+    for code in ("RM0002", "RM0003"):
+        CadPart.objects.create(product_code=code, description=f"Part {code}", drawing_no=f"SIM-{code}", revision="A",
+                               material_grade="FC200", route=records["route"])
+    return records
+
+
+def test_a_part_shows_its_item_master_and_the_products_that_use_it(client, user, three_parts):
+    client.force_login(user)
+    part = _parts_by_code(client)["RM0001"]
+    assert part["item_master"] == {"description": "Rotor FC200 type 1", "item_group": "Raw material",
+                                   "category": None, "hsn_code": "84139190"}
+    used = part["used_in"]
+    assert used["status"] == "linked" and used["simulated"] is True and used["source"] == "Synthetic demo BOM"
+    assert used["text"].startswith("Simulated:") and "synthetic demo bill of materials" in used["text"]
+    assert [p["product_code"] for p in used["products"]] == ["FG00001", "FG00002"]     # by category, then code
+    first, second = used["products"]
+    assert first == {"product_code": "FG00001", "description": "Coolant pump CP-1 0.4kW", "family": "Coolant pump",
+                     "category": "Coolant pumps", "qty_per_unit": 1.04, "uom": "EA",
+                     "path": ["SA-1", "MC-RT-RM0001"], "from_date": None}
+    assert second["qty_per_unit"] == 2.08 and second["category"] == "Hydraulic motors"   # 2 x 1.04 (4 % scrap)
+
+
+def test_a_part_in_no_bom_says_not_in_the_demo_bom(client, user, three_parts):
+    client.force_login(user)
+    used = _parts_by_code(client)["RM0002"]["used_in"]
+    assert used["status"] == "not_in_bom" and used["products"] == [] and "Not in the demo BOM" in used["text"]
+
+
+def test_a_product_that_uses_the_part_from_a_later_revision_says_from_when(client, user, three_parts):
+    client.force_login(user)
+    products = _parts_by_code(client)["RM0003"]["used_in"]["products"]
+    assert [(p["product_code"], p["from_date"], p["path"]) for p in products] == [("FG00003", "2027-01-01", [])]
+
+
+def test_all_parts_are_linked_with_three_reads_and_kept(client, user, three_parts, fake_gold):
+    client.force_login(user)
+    _parts_by_code(client)
+    assert len(fake_gold.calls) == 3                    # item master + BOM + products, for ALL parts
+    _parts_by_code(client)
+    assert len(fake_gold.calls) == 3                    # the second page load reads nothing
+
+
+def test_without_the_sim_tables_the_page_still_works(client, user, three_parts, fake_gold):
+    fake_gold.fail = "bom"
+    client.force_login(user)
+    part = _parts_by_code(client)["RM0001"]
+    assert part["item_master"]["description"] == "Rotor FC200 type 1"      # the item master is still read
+    assert part["used_in"]["status"] == "unavailable" and part["used_in"]["products"] == []
+    assert "not available" in part["used_in"]["text"]
+
+
+def test_mysql_down_is_no_500_and_says_the_link_is_not_available(client, user, three_parts, fake_gold):
+    fake_gold.fail = "all"
+    client.force_login(user)
+    parts = _parts_by_code(client)
+    assert set(parts) == {"RM0001", "RM0002", "RM0003"}
+    for part in parts.values():
+        assert part["item_master"] is None and part["item_master_read"] is False
+        assert part["used_in"]["status"] == "unavailable" and part["used_in"]["simulated"] is True
+    assert parts["RM0001"]["missing"]                   # the costing part of the reply is unchanged
+
+
+def test_the_estimate_is_unchanged_by_the_link(client, user, records, fake_gold):
+    client.force_login(user)
+    response = post(client, "api_cost_estimate", {"part_id": records["part"].pk, "batch_qty": 20})
+    assert response.status_code == 200 and response.json()["total_per_part"] == 226.0
+    assert fake_gold.calls == []                        # an estimate never reads ss_gold

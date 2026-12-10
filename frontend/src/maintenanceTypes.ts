@@ -1,11 +1,13 @@
 // 09-Dec: what the Machine Health page (Predictive Maintenance, /maintenance) reads from the API - read-only, no AI
 // call. The machines, runs, readings and events are SIMULATED for the demo; the products are real item-master
 // products (the same SAP item codes as the rest of the app). The model judges the condition of one reading (normal,
-// or a tool wear / heat dissipation fault pattern) - it does not forecast when a breakdown happens.
+// or a tool wear / heat dissipation / power / overstrain fault pattern - 10-Dec: the last two added) - it does not
+// forecast when a breakdown happens.
 // Times are the server's 'YYYY-MM-DDTHH:MM:SS'; units: K, K, rpm, Nm, min.
 
 /** The model's and the simulation's names of a condition. */
-export type FailureType = 'No Failure' | 'Tool Wear Failure' | 'Heat Dissipation Failure' | (string & {})
+export type FailureType =
+  | 'No Failure' | 'Tool Wear Failure' | 'Heat Dissipation Failure' | 'Power Failure' | 'Overstrain Failure' | (string & {})
 
 export interface MaintenanceMachine {
   machine_id: string
@@ -48,6 +50,12 @@ export interface MaintenanceOverview {
   error: string | null
 }
 
+/** How many readings of a run the model flags as one fault type (only the types it flags). */
+export interface MaintenanceFlagType {
+  failure_type: FailureType
+  readings: number
+}
+
 export interface MaintenanceRun {
   run_id: string
   machine_id: string
@@ -61,6 +69,7 @@ export interface MaintenanceRun {
   first_flag_time: string | null
   max_fault_probability: number // 0..1
   in_test: boolean // held out of the training: the model never saw this run
+  flagged_types: MaintenanceFlagType[] // 10-Dec: the flagged readings per fault type (in the model card's order)
 }
 
 /** GET /api/maintenance/runs?machine=MC01 (or ?product=FG01484) */
@@ -85,7 +94,7 @@ export interface MaintenanceReading {
 export interface MaintenanceEvent {
   event_id: number
   event_time: string
-  event_type: string // 'Tool replacement', 'Cooling service' ...
+  event_type: string // 'Fault flagged', 'Tool replacement', 'Cooling service', 'Drive service', 'Feed reduction'
   outcome: string
 }
 

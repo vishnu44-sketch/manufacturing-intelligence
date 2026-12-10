@@ -399,7 +399,15 @@ export interface GraphNode {
   shared_amount_text?: string
   // a search hit
   fuzzy?: boolean // a close spelling of what was typed ("Did you mean ...?")
+  // 10-Dec: the top card of a path (GET /api/graph/path): its numbers are those of the whole combination
+  path_state?: GraphPathState
+  last_invoice?: string // the last INVOICE line's date ('' for none)
+  within?: string // the steps before it: 'Aurora Hydraulics Private Limited › Rekha Pillai' ('' for a first step)
 }
+
+/** 10-Dec: a path's top card: 'open' (bands follow), 'end' (a product reached, or no type left: "End of this
+ *  path") or 'empty' ("No sales for this combination"). */
+export type GraphPathState = 'open' | 'end' | 'empty'
 
 export interface GraphEdge {
   id: string
@@ -442,6 +450,12 @@ export interface GraphNodeReply {
   edges: GraphEdge[]
   groups: GraphGroup[]
   notes: string[]
+  // 10-Dec: a path's reply (GET /api/graph/path) - the steps, its state, the types the next level offers, and the
+  // types left out because the path fixes them (a customer's state, a product's category)
+  path?: GraphNode[]
+  state?: GraphPathState
+  left?: GraphNodeType[]
+  fixed?: { type: GraphNodeType; by: GraphNodeType }[]
 }
 
 export interface GraphSearchReply {
@@ -498,6 +512,7 @@ export interface GraphBrowseReply {
   offset: number
   limit: number
   parent: { id: string; type: GraphNodeType; label: string } | null
+  path?: { id: string; type: GraphNodeType; label: string }[] // 10-Dec: the path the list is opened within
   period: GraphPeriod
   items: GraphBrowseItem[]
 }

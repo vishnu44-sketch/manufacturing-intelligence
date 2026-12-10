@@ -2,7 +2,9 @@
 errors, a CSRF token on every POST). Every signed-in user may estimate; the records (parts, rates, routes) are
 read-only here. The costing rule and the STEP reader client are in cost.py, the model in cost_model.py.
 
-GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock) and what each still misses
+GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock) and what each still misses; 10-Dec:
+                          + each part's item master row and the finished products that use it ("Used in", from the
+                          SYNTHETIC demo BOM - marked simulated; see cost_links.py)
 GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
 POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved
 POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running
@@ -13,7 +15,7 @@ import math
 from django.http import JsonResponse
 from django.utils import timezone
 
-from . import cost
+from . import cost, cost_links
 from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
 
@@ -69,13 +71,16 @@ def _part_missing(part, rates):
 @api_view(["GET"])
 def parts(request):
     rates = _current_rates()
+    rows = list(CadPart.objects.all())
+    found = cost_links.links([part.product_code for part in rows])     # one read for all parts (cached)
     return JsonResponse({"parts": [{
         "part_id": part.pk, "product_code": part.product_code, "description": part.description,
         "drawing_no": part.drawing_no, "revision": part.revision, "material_grade": part.material_grade,
         "has_step": bool(part.step_file), "geometry": _geometry(part), "route_id": part.route_id,
         "engineering_confirmed": part.engineering_confirmed, "simulated": part.simulated,
         "stock_form": part.stock_form, "missing": _part_missing(part, rates),
-    } for part in CadPart.objects.all()]})
+        **cost_links.link_of(part.product_code, found),
+    } for part in rows]})
 
 
 def _model_summary():

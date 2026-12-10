@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, cost_api, maintenance_api, views
+from . import api, cost_api, maintenance_api, materials_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -48,10 +48,13 @@ urlpatterns = [
     path("api/graph/explain", api.graph_explain_node, name="api_graph_explain"),  # AI sentences on a click (tokens)
     path("api/graph/types", api.graph_types, name="api_graph_types"),  # 09-Dec: the Browse start page's lists
     path("api/graph/browse", api.graph_browse, name="api_graph_browse"),  # 09-Dec: one page of a list
+    path("api/graph/path", api.graph_path, name="api_graph_path"),  # 10-Dec: the path as a filter (drill-down)
     # 09-Dec: the Machine Health page (Predictive Maintenance on SIMULATED data, every user, read-only) - maintenance_api.py
     path("api/maintenance", maintenance_api.overview, name="api_maintenance"),
     path("api/maintenance/runs", maintenance_api.runs, name="api_maintenance_runs"),
     path("api/maintenance/run", maintenance_api.run, name="api_maintenance_run"),
+    # 10-Dec: the Material planning page (SYNTHETIC bill-of-materials demo, every user, read-only) - materials_api.py
+    path("api/materials", materials_api.plan, name="api_materials"),
     # 09-Dec: the Cost Estimator page (CAD cost estimation, every signed-in user) - see cost_api.py
     path("api/cost/parts", cost_api.parts, name="api_cost_parts"),
     path("api/cost/options", cost_api.options, name="api_cost_options"),

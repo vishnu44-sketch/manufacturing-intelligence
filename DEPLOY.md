@@ -231,7 +231,8 @@ table `ml_product_pairs`. The sales forecast (10-Dec) writes two tables: `ml_sal
 80 % / 95 % ranges held the actual sales in a rolling backtest: hits, tested, observed coverage % - the range's
 80 % / 95 % is its target, never a guarantee). All the ml_* result tables: `ml_sales_forecast`, `ml_forecast_coverage`,
 `ml_customer_risk`, `ml_customer_segments`,
-`ml_cross_sell`, `ml_cross_sell_backtest`, `ml_reorder_plan`, `ml_material_forecast`, `ml_material_models`, plus
+`ml_cross_sell`, `ml_cross_sell_backtest`, `ml_reorder_plan`, `ml_material_forecast`, `ml_material_models`,
+`ml_demand_forecast`, `ml_demand_models`, `ml_demand_coverage`, plus
 `ml_run_log`. run_ml drops the tables of retired models itself (`RETIRED_TABLES` in
 `ml/db.py`: `ml_stock_runout`, `ml_invoice_alerts`, `ml_product_pairs`), so no manual DROP is needed after pulling this change. The ML Dashboard
 page (`/api/insights`) and the AI read them as the read-only user. It also writes each model's training data
@@ -240,7 +241,16 @@ newest invoice date (ml_run_log.data_to), not today. One run takes about 13 minu
 forecast 687 s, reorder plan 76 s, the rest about 1-6 s each; ml_run_log.seconds). Before 10-Dec it took 3-4 minutes
 (sales forecast 120-150 s): the forecast now trains the same model again for 16 past origin months (the rolling
 backtest that checks and sets its ranges; `ROLL_START` in `ml/forecast.py` - a later start is quicker but tests
-fewer months). Run it again after every data load (full or batch). After pulling this change run it once: the
+fewer months). The product demand forecast (10-Dec, `ml/demand_forecast.py`: units per finished product and CALENDAR
+month for material planning; tables `ml_demand_forecast`, `ml_demand_models`, `ml_demand_coverage`) adds about 10-14
+minutes more (566 s on an idle laptop, 804 s with other work running: it trains its models again for 18 past cutoff months), so a whole run is now about
+23-27 minutes. That step alone: `python ml/run_ml.py --only demand_forecast` (add `--dry-run` to train without writing;
+its ml_run_log line replaces the scenario's line in the latest run; the other ml_* tables are left as they are). On the
+Docker office PC: `docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py --only demand_forecast`.
+Use `--only` for a first fill or a retrain on unchanged data; after a data load run the whole pipeline, so every
+result is as of the same data_to, and run it once a calendar month has closed (the demand forecast uses complete
+calendar months only: data to 31-Oct gives Nov-Apr; data to 15-Nov still gives Nov-Apr). The material plan reads
+`ml_demand_forecast`, so run its step after this one. Run it again after every data load (full or batch). After pulling this change run it once: the
 ML Dashboard shows the forecast without the range check until `ml_forecast_coverage` is there.
 
 On the laptop (the MySQL admin login of `.env`, like the loader):
@@ -278,6 +288,9 @@ data on every run), then trains its model and writes `ml_maintenance_scores` and
 command is unchanged: after pulling, `docker compose build`, then
 `docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py`, then
 `docker compose restart mi-web mi-mcp` (the AI must see the 6 new tables) and `ingest_docs` (the new docs pieces).
+10-Dec: the simulation has 4 fault types (Tool Wear, Heat Dissipation, Power, Overstrain Failure) - after pulling, run
+the step again (`... loader ml/run_ml.py --only maintenance`) and `ingest_docs`; until then the page shows the older
+run's two fault types.
 
 ## 8. Before a demo: test each model
 

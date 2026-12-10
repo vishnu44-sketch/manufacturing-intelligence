@@ -2,10 +2,23 @@
 
 SS Manufacturing has no machine sensor data, so this scenario makes a small, fixed demo dataset of machines, production
 runs, readings and events, writes it into ss_gold as sim_* tables (the prefix says: simulated) and trains a model that
-judges each reading: normal operation, a tool wear failure or a heat dissipation failure. The model judges the
-condition AT the reading; it does not forecast when a machine will break down. The value ranges follow the public
+judges each reading: normal operation ('No Failure') or one of 4 faults - 'Tool Wear Failure', 'Heat Dissipation
+Failure', 'Power Failure', 'Overstrain Failure' (10-Dec: the last two added). The model judges the condition AT the
+reading; it does not forecast when a machine will break down. The value ranges and the fault rules follow the public
 AI4I 2020 predictive maintenance sample (air 295-304 K, process 305-314 K, 1,170-2,890 rpm, 4-77 Nm, tool wear
-0-253 min; heat dissipation failure = process-air gap under 8.6 K at low speed; tool wear failure at 200-240 min).
+0-253 min):
+- tool wear failure: the tool fails at 200-240 min of wear (no exact rule: the onset is drawn at 198-212 min);
+- heat dissipation failure: process - air temperature under HEAT_GAP_K (8.6 K) AND speed under HEAT_SPEED_RPM (1,380);
+- power failure: power = torque [Nm] x rotational speed [rad/s] (rpm x 2 pi / 60) outside POWER_MIN_W - POWER_MAX_W
+  (3,500 - 9,000 W) - too little (the drive does not deliver) or too much (overload);
+- overstrain failure: strain = tool wear [min] x torque [Nm] above OVERSTRAIN_LIMIT = 11,000 minNm. AI4I has one
+  limit per product quality (L 11,000, M 12,000, H 13,000); here ONE limit for every product - the model sees only
+  the readings (and the measures computed from them), not the product, and 11,000 (the strictest, L) is the cautious
+  choice.
+- AI4I's random failure (0.1 % of readings, no pattern in the readings) is left out on purpose: nothing in the
+  readings tells it, so no model can learn it.
+Every labelled fault reading breaks its rule; every other reading keeps clear of the heat, power and overstrain rules
+with a margin (gap >= 8.8 K below 1,380 rpm; power 3,700 - 8,800 W; strain <= 10,400 minNm) - verify checks both.
 
 Generation rules (fixed seed SEED: every run of run_ml makes exactly the same data, ids and scores):
 - Products: the real finished goods PRODUCT_CODES with their description from dim_products (a code missing there is
@@ -17,27 +30,49 @@ Generation rules (fixed seed SEED: every run of run_ml makes exactly the same da
   different machines; each run lasts 8 h from 06:00 or 14:00 (naive local time, like the rest of ss_gold) with a
   reading every 10 minutes: 48 readings, the first at run_start, the last 10 minutes before run_end. run_id R0001 ...
   in time order.
-- Scenarios: about 50 % 'normal', 25 % 'tool_wear', 25 % 'heat_dissipation', shuffled so that every product and every
-  machine has each scenario at least twice (neither the product nor the machine predicts the result).
+- Scenarios (10-Dec): about 40 % 'normal' and 15 % each of 'tool_wear', 'heat_dissipation', 'power' and
+  'overstrain', shuffled so that every product and every machine has each scenario at least twice when it can
+  (neither the product nor the machine predicts the result).
   * normal: air 296.5-302 K drifting slowly, process = air + a 9.2-10.8 K gap, speed 1,380-1,750 rpm with ordinary
     changes (some runs slow down to 1,250-1,370 rpm for 3-6 readings with a healthy gap, others speed up to
     1,900-2,300 rpm), torque from a constant power (5.2-7.6 kW) / speed + noise, tool wear climbing from 0-100 min
     by 1.2-2.6 min a reading, always under 193 min.
-  * tool_wear: tool wear climbs from 60-110 min to 198-212 min at reading 30-38 (the fault onset); from there 4-7
-    readings are labelled 'Tool Wear Failure' (wear up to ~240 min, torque 4-9 Nm higher); an operator's 'Fault
-    flagged' event 3 minutes after the first fault reading; a 'Tool replacement' event 5 minutes after the last; then
-    tool wear restarts at 0-4 min and the readings are normal again.
+  * tool_wear: a lighter cut (power 4.2-5.6 kW); tool wear climbs from 60-110 min to 198-212 min at reading 30-38
+    (the fault onset); from there 4-7 readings are labelled 'Tool Wear Failure' (wear up to ~240 min, torque
+    1.5-4 Nm higher, strain still under the overstrain limit); an operator's 'Fault flagged' event 3 minutes after
+    the first fault reading; a 'Tool replacement' event 5 minutes after the last; then tool wear restarts at 0-4 min
+    and the readings are normal again.
   * heat_dissipation: from reading 12-36 the process-air gap shrinks over 3-5 readings (labelled normal) to 7.4-8.4 K
     while the speed drops to 1,230-1,370 rpm; 4-7 readings are labelled 'Heat Dissipation Failure' (gap < 8.6 K and
     speed < 1,380 rpm); 'Fault flagged' 3 minutes after the first, 'Cooling service' 5 minutes after the last; then
     the gap and the speed recover.
+  * power (tool wear stays low, 0-40 min + 1.2-2.4 min a reading): from reading 12-36 the power drifts over 3-5
+    readings (labelled normal, still inside 3.7-8.8 kW) and then 4-7 readings are labelled 'Power Failure': every
+    other power run (in time order, the first one included) an OVERLOAD (the speed rises to 1,750-2,050 rpm and the
+    torque with it: 9.3-10.8 kW), the others a drive that does NOT DELIVER (1,450-1,700 rpm at a low torque:
+    2.3-3.2 kW) - so both kinds are always there to learn from; 'Fault flagged' 3 minutes after the
+    first, 'Drive service' 5 minutes after the last; then speed and torque are back to the run's normal.
+  * overstrain: a heavy cut on a worn tool - from reading 20-38 over 3-5 readings (labelled normal, strain up to
+    ~10,100 minNm) the spindle slows under load to 1,170-1,250 rpm while the torque rises; then 4-7 readings are
+    labelled 'Overstrain Failure' (tool wear 174-194 min x torque about 62-70 Nm = about 11,600-12,600 minNm,
+    power under 8.7 kW, the gap healthy); 'Fault flagged' 3 minutes after the first, 'Feed reduction' (tool replaced, feed rate cut)
+    5 minutes after the last; then tool wear restarts at 0-4 min and speed and torque are back to normal.
   target = 1 and failure_type = the fault on the labelled readings, else 0 and 'No Failure'.
 - Checks (verify): every product code is in dim_products, every reading / event belongs to one run of one machine,
   every reading is inside its run, no reading twice, labels agree with target, the service event comes after the
-  fault and before the next reading.
+  fault and before the next reading, and the heat / power / overstrain rules above hold exactly for the labels.
 
-Model: a Random Forest (scikit-learn, class_weight='balanced_subsample') on the 5 readings only (air_temp_k,
-process_temp_k, rotational_speed_rpm, torque_nm, tool_wear_min) - no product, machine or time. WHOLE runs are held
+Model: a Random Forest (scikit-learn, class_weight='balanced_subsample') on FEATURES (model_inputs): the 5 readings
+(air_temp_k, process_temp_k, rotational_speed_rpm, torque_nm, tool_wear_min) and, since 10-Dec, 3 measures computed
+from the SAME reading - the AI4I quantities the heat, power and overstrain faults depend on:
+- temp_gap_k = process_temp_k - air_temp_k (K), the heat dissipation measure;
+- power_w = torque_nm x rotational_speed_rpm x 2 pi / 60 (W), the power measure (power_w() above);
+- strain_minnm = tool_wear_min x torque_nm (minNm), the overstrain measure (strain() above).
+Why: a tree splits on one input at a time, so from the raw readings it can only approximate a difference (the gap) or
+a product (power, strain) with many small steps, and a fault reading between those steps is missed (with the 5
+readings only, 10 of 18 held-out power fault readings and 16 of 19 heat ones were caught). Given the measure, one split
+finds the limit. No leakage: each measure uses only that reading's own 5 values - no other or later reading, no label,
+no product, machine or time. WHOLE runs are held
 out: TEST_SHARE of the runs of each scenario (so every scenario is in the test part). The model trained on the other
 runs scores every reading (in_test 'Y' = a held-out run the model never saw); ml_maintenance_models has its result on
 the held-out readings: per fault type caught / missed / recall %, normal readings flagged (false_flag_pct), accuracy.
@@ -64,13 +99,27 @@ RUN_HOURS = 8
 SHIFT_STARTS = (6, 14)            # 06:00 or 14:00
 MIN_DAYS = 10                     # fewer production days: the fallback days are used
 FALLBACK_DAYS = 29
-SCENARIO_SHARE = (("tool_wear", 0.25), ("heat_dissipation", 0.25))   # the rest is 'normal'
+SCENARIO_SHARE = (("tool_wear", 0.15), ("heat_dissipation", 0.15), ("power", 0.15),
+                  ("overstrain", 0.15))   # the rest is 'normal'
+SCENARIOS = ("normal", "tool_wear", "heat_dissipation", "power", "overstrain")
 TEST_SHARE = 0.25
 NORMAL = "No Failure"
 TOOL_WEAR = "Tool Wear Failure"
 HEAT = "Heat Dissipation Failure"
-FAILURE_OF = {"tool_wear": TOOL_WEAR, "heat_dissipation": HEAT}
-FEATURES = ["air_temp_k", "process_temp_k", "rotational_speed_rpm", "torque_nm", "tool_wear_min"]
+POWER = "Power Failure"
+OVERSTRAIN = "Overstrain Failure"
+FAILURE_OF = {"tool_wear": TOOL_WEAR, "heat_dissipation": HEAT, "power": POWER, "overstrain": OVERSTRAIN}
+FAULT_KEYS = tuple(FAILURE_OF.items())   # (key, failure type) in the order of ml_maintenance_models' columns
+# the AI4I fault rules (module text) and the margins every reading of another condition keeps from them
+HEAT_GAP_K, HEAT_SPEED_RPM = 8.6, 1380
+POWER_MIN_W, POWER_MAX_W = 3500, 9000
+OVERSTRAIN_LIMIT = 11000          # minNm (tool wear x torque); AI4I's limit for quality L, here for every product
+SAFE_GAP_K = 8.8
+SAFE_POWER_W = (3700, 8800)
+SAFE_STRAIN = 10400
+READING_COLUMNS = ["air_temp_k", "process_temp_k", "rotational_speed_rpm", "torque_nm", "tool_wear_min"]
+DERIVED = ["temp_gap_k", "power_w", "strain_minnm"]   # 10-Dec: computed from the same reading (model_inputs)
+FEATURES = READING_COLUMNS + DERIVED
 MODEL_NAME = "Random Forest"
 
 MACHINES_TABLE = MlTable("sim_machines", (
@@ -92,7 +141,7 @@ RUNS_TABLE = MlTable("sim_production_runs", (
     ("product_description", "VARCHAR(255)", "Its item description from dim_products, e.g. 'GCI TX-675-3A 0.4kW (415V 50Hz)'."),
     ("run_start", "DATETIME NOT NULL", "Start of the run (local time; 06:00 or 14:00)."),
     ("run_end", "DATETIME NOT NULL", "End of the run (run_start + 8 hours)."),
-    ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement) or 'heat_dissipation' (a heat dissipation fault, then a cooling service)."),
+    ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement), 'heat_dissipation' (a heat dissipation fault, then a cooling service), 'power' (a power fault, then a drive service) or 'overstrain' (an overstrain fault, then a feed reduction)."),
     ("simulated", "CHAR(1) NOT NULL", "'Y' = simulated demo data, always."),
 ], primary_key=["run_id"], indexes=["machine_id", "product_code"])
 
@@ -106,11 +155,11 @@ READINGS_TABLE = MlTable("sim_machine_readings", (
     ("reading_time", "DATETIME NOT NULL", "When the reading was taken (local time), inside the run."),
     ("air_temp_k", "DECIMAL(5,1)", "Air temperature in kelvin (about 296 - 304 K)."),
     ("process_temp_k", "DECIMAL(5,1)", "Process temperature in kelvin (about 305 - 315 K); process_temp_k - air_temp_k under 8.6 K at low speed = poor heat dissipation."),
-    ("rotational_speed_rpm", "INT", "Rotational speed of the spindle, rpm."),
-    ("torque_nm", "DECIMAL(5,1)", "Torque in newton metres."),
+    ("rotational_speed_rpm", "INT", "Rotational speed of the spindle, rpm; power W = torque_nm x rotational_speed_rpm x 2 pi / 60, outside 3,500 - 9,000 W = a power failure."),
+    ("torque_nm", "DECIMAL(5,1)", "Torque in newton metres; tool_wear_min x torque_nm above 11,000 minNm = an overstrain failure."),
     ("tool_wear_min", "INT", "Tool wear in minutes of cutting since the last tool change (a tool wear failure from about 200 min)."),
     ("target", "TINYINT NOT NULL", "1 = the simulation put a fault in this reading, 0 = normal."),
-    ("failure_type", "VARCHAR(30) NOT NULL", "The simulated condition: 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'."),
+    ("failure_type", "VARCHAR(30) NOT NULL", "The simulated condition: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'."),
 ], primary_key=["reading_id"], indexes=["run_id", "machine_id", "reading_time"])
 
 EVENTS_TABLE = MlTable("sim_machine_events", (
@@ -120,7 +169,7 @@ EVENTS_TABLE = MlTable("sim_machine_events", (
     ("run_id", "VARCHAR(10) NOT NULL", "-> sim_production_runs.run_id."),
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
     ("event_time", "DATETIME NOT NULL", "When it happened (local time)."),
-    ("event_type", "VARCHAR(30) NOT NULL", "'Fault flagged' (operator alarm), 'Tool replacement' or 'Cooling service'."),
+    ("event_type", "VARCHAR(30) NOT NULL", "'Fault flagged' (operator alarm), then the service: 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power) or 'Feed reduction' (overstrain)."),
     ("outcome", "VARCHAR(255)", "What was seen or done, e.g. 'Tool replaced; tool wear reset, readings back to normal'."),
 ], primary_key=["event_id"], indexes=["run_id", "machine_id"])
 
@@ -133,7 +182,7 @@ SCORES_TABLE = MlTable("ml_maintenance_scores", (
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
     ("product_code", "VARCHAR(30) NOT NULL", "SAP item code made in the run (-> dim_products.product_code)."),
     ("reading_time", "DATETIME NOT NULL", "When the reading was taken (local time)."),
-    ("predicted_failure_type", "VARCHAR(30) NOT NULL", "The model's judgement of the reading: 'No Failure', 'Tool Wear Failure' or 'Heat Dissipation Failure'."),
+    ("predicted_failure_type", "VARCHAR(30) NOT NULL", "The model's judgement of the reading: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'."),
     ("fault_probability", "DECIMAL(5,4)", "1 - the model's probability of 'No Failure': 0 = surely normal, 1 = surely a fault (0.8123 = 81.23 %)."),
     ("flagged", "CHAR(1) NOT NULL", "'Y' = the model sees a fault (predicted_failure_type is not 'No Failure'); 'N' = normal."),
     ("actual_failure_type", "VARCHAR(30) NOT NULL", "The simulated actual condition (sim_machine_readings.failure_type)."),
@@ -148,7 +197,7 @@ MODELS_TABLE = MlTable("ml_maintenance_models", (
     "and accuracy. chosen = 'Y' for the model used in ml_maintenance_scores. Made by ml/run_ml.py."), [
     ("model", "VARCHAR(40) NOT NULL", "Model name, e.g. 'Random Forest'."),
     ("chosen", "CHAR(1) NOT NULL", "'Y' = the model used for ml_maintenance_scores."),
-    ("features", "VARCHAR(120)", "The readings it learns from: air and process temperature, speed, torque, tool wear."),
+    ("features", "VARCHAR(120)", "What it learns from: the 5 readings (air and process temperature, speed, torque, tool wear) and, computed from the same reading, temperature gap (K), power (W) and strain (minNm)."),
     ("train_runs", "INT", "Runs it was trained on."),
     ("test_runs", "INT", "Whole runs held out to test it (every scenario among them)."),
     ("test_readings", "INT", "Readings of the held-out runs."),
@@ -164,6 +213,14 @@ MODELS_TABLE = MlTable("ml_maintenance_models", (
     ("heat_dissipation_caught", "INT", "Of those, judged 'Heat Dissipation Failure' by the model."),
     ("heat_dissipation_missed", "INT", "Of those, not judged 'Heat Dissipation Failure'."),
     ("heat_dissipation_recall_pct", "DECIMAL(6,2)", "heat_dissipation_caught / heat_dissipation_readings, %."),
+    ("power_readings", "INT", "Held-out readings with a simulated power failure."),
+    ("power_caught", "INT", "Of those, judged 'Power Failure' by the model."),
+    ("power_missed", "INT", "Of those, not judged 'Power Failure'."),
+    ("power_recall_pct", "DECIMAL(6,2)", "power_caught / power_readings, %."),
+    ("overstrain_readings", "INT", "Held-out readings with a simulated overstrain failure."),
+    ("overstrain_caught", "INT", "Of those, judged 'Overstrain Failure' by the model."),
+    ("overstrain_missed", "INT", "Of those, not judged 'Overstrain Failure'."),
+    ("overstrain_recall_pct", "DECIMAL(6,2)", "overstrain_caught / overstrain_readings, %."),
     ("fault_recall_pct", "DECIMAL(6,2)", "All fault readings caught with the right type / all fault readings, % (ml_run_log's metric)."),
     ("fault_runs", "INT", "Held-out runs with a simulated fault."),
     ("fault_runs_caught", "INT", "Of those, the runs where the model judged at least one fault reading with the right type."),
@@ -221,17 +278,21 @@ def _scenarios(runs, rng):
         labels += [name] * int(round(n * share))
     labels += ["normal"] * (n - len(labels))
     labels = np.array(labels[:n])
+    codes = np.array([SCENARIOS.index(s) for s in labels])
+    groups = [pd.factorize(runs[key])[0] for key in ("product_code", "machine_id")]
+    full = 2 * len(SCENARIOS) * sum(int(g.max()) + 1 for g in groups)
     best, best_score = None, -1
-    for _ in range(200):
-        pick = rng.permutation(labels)
+    for _ in range(2000):
+        order = rng.permutation(n)
+        pick = codes[order]
         score = 0
-        for key in ("product_code", "machine_id"):
-            for _, group in pd.Series(pick).groupby(runs[key].to_numpy()):
-                counts = group.value_counts()
-                score += sum(min(int(counts.get(s, 0)), 2) for s in ("normal", "tool_wear", "heat_dissipation"))
+        for g in groups:
+            counts = np.zeros((int(g.max()) + 1, len(SCENARIOS)), dtype=int)
+            np.add.at(counts, (g, pick), 1)
+            score += int(np.minimum(counts, 2).sum())
         if score > best_score:
-            best, best_score = pick, score
-        if score == 6 * (runs["product_code"].nunique() + runs["machine_id"].nunique()):
+            best, best_score = labels[order], score
+        if score == full:
             break
     return list(best)
 
@@ -278,57 +339,152 @@ def _torque(power, speed, rng):
     return power / (speed * 2 * math.pi / 60) + rng.normal(0, 2.0, len(speed))
 
 
+def power_w(torque, speed):
+    """Power in W = torque [Nm] x rotational speed [rad/s] (rpm x 2 pi / 60)."""
+    return np.asarray(torque, dtype=float) * np.asarray(speed, dtype=float) * 2 * math.pi / 60
+
+
+def strain(wear, torque):
+    """The overstrain measure in minNm = tool wear [min] x torque [Nm]."""
+    return np.asarray(wear, dtype=float) * np.asarray(torque, dtype=float)
+
+
+def rule_flags(readings):
+    """{failure type: bool array}: the readings (stored values) that break the heat dissipation, power and overstrain
+    rules of the module text. Tool wear has no exact rule (AI4I: the tool fails somewhere in 200-240 min)."""
+    air, process = readings["air_temp_k"].to_numpy(dtype=float), readings["process_temp_k"].to_numpy(dtype=float)
+    speed, torque = readings["rotational_speed_rpm"].to_numpy(dtype=float), readings["torque_nm"].to_numpy(dtype=float)
+    power = power_w(torque, speed)
+    return {HEAT: (np.round(process - air, 1) < HEAT_GAP_K) & (speed < HEAT_SPEED_RPM),
+            POWER: (power < POWER_MIN_W) | (power > POWER_MAX_W),
+            OVERSTRAIN: strain(readings["tool_wear_min"].to_numpy(dtype=float), torque) > OVERSTRAIN_LIMIT}
+
+
+SERVICE = {"tool_wear": ("Tool replacement", "Tool replaced; tool wear reset, readings back to normal"),
+           "heat_dissipation": ("Cooling service", "Coolant flow restored and fan cleaned; temperature gap back to "
+                                "normal"),
+           "power": ("Drive service", "Spindle drive and power supply checked; power back in the 3.5 - 9 kW range"),
+           "overstrain": ("Feed reduction", "Tool replaced and feed rate reduced; strain back under the limit")}
+
+
+def _alarm(scenario, reading):
+    """The operator's text of the 'Fault flagged' event, from the first fault reading (stored values)."""
+    speed, torque, wear = reading["rotational_speed_rpm"], reading["torque_nm"], reading["tool_wear_min"]
+    if scenario == "tool_wear":
+        return f"Operator alarm: tool wear {wear} min, over the 200 min limit"
+    if scenario == "heat_dissipation":
+        gap = reading["process_temp_k"] - reading["air_temp_k"]
+        return f"Operator alarm: temperature gap {gap:.1f} K at {speed} rpm, heat is not carried away"
+    if scenario == "power":
+        kw = float(power_w(torque, speed)) / 1000
+        if kw * 1000 > POWER_MAX_W:
+            return f"Operator alarm: spindle power {kw:.1f} kW, over the 9 kW limit (drive overload)"
+        return f"Operator alarm: spindle power {kw:.1f} kW, under the 3.5 kW minimum (the drive does not deliver)"
+    return (f"Operator alarm: strain {float(strain(wear, torque)):,.0f} minNm (tool wear x torque), over the "
+            f"{OVERSTRAIN_LIMIT:,} minNm limit")
+
+
+def _ramp(start, ramp):
+    """(reading, share) of the ramp readings before a fault: share 1/(ramp+1) ... ramp/(ramp+1)."""
+    return [(k, (i + 1) / (ramp + 1)) for i, k in enumerate(range(start - ramp, start))]
+
+
 def _simulate_run(run, rng):
     """(readings frame, events list) of one run, following the generation rules of the module text."""
     n = READINGS_PER_RUN
     times = [run.run_start + pd.Timedelta(minutes=READING_MINUTES * k) for k in range(n)]
     scenario = run.scenario
     air, gap, speed, power, wear = _healthy(rng, n, scenario == "normal")
-    torque = _torque(power, speed, rng)
-    failure = np.array([NORMAL] * n, dtype=object)
-    events = []
+    power = np.full(n, power)
+    torque = None
+    start = end = None
     if scenario == "tool_wear":
+        power[:] = rng.uniform(4200, 5600)   # a lighter cut: the worn tool does not overstrain
+        torque = _torque(power, speed, rng)
         start, length = int(rng.integers(30, 39)), int(rng.integers(4, 8))
         end = start + length - 1
         onset, wear0 = rng.uniform(198, 212), rng.uniform(60, 110)
         step = (onset - wear0) / start
         wear = wear0 + step * np.arange(n)
         wear[start:end + 1] = onset + step * 1.15 * np.arange(length)
-        after = n - end - 1
-        wear[end + 1:] = rng.uniform(0, 4) + rng.uniform(1.6, 2.6) * np.arange(after)
-        torque[start:end + 1] += np.linspace(rng.uniform(4, 6), rng.uniform(7, 9), length)
-        failure[start:end + 1] = TOOL_WEAR
-        events.append((times[start] + pd.Timedelta(minutes=3), "Fault flagged",
-                       f"Operator alarm: tool wear {wear[start]:.0f} min, over the 200 min limit"))
-        events.append((times[end] + pd.Timedelta(minutes=5), "Tool replacement",
-                       "Tool replaced; tool wear reset, readings back to normal"))
+        wear[end + 1:] = rng.uniform(0, 4) + rng.uniform(1.6, 2.6) * np.arange(n - end - 1)
+        torque[start:end + 1] += np.linspace(rng.uniform(1.5, 2.5), rng.uniform(3, 4), length)
     elif scenario == "heat_dissipation":
         start, length, ramp = int(rng.integers(12, 37)), int(rng.integers(4, 8)), int(rng.integers(3, 6))
         end = start + length - 1
         gap_fault, speed_fault = rng.uniform(7.4, 8.4), rng.uniform(1230, 1370)
         gap_base, speed_base = float(np.median(gap)), float(np.median(speed))
-        for i, k in enumerate(range(start - ramp, start)):   # the gap shrinks and the speed drops (still normal)
-            share = (i + 1) / (ramp + 1)
-            gap[k] = gap_base + (gap_fault - gap_base) * share + rng.normal(0, 0.08)
-            gap[k] = max(gap[k], 8.75)
+        for k, share in _ramp(start, ramp):   # the gap shrinks and the speed drops (still normal)
+            gap[k] = max(gap_base + (gap_fault - gap_base) * share + rng.normal(0, 0.08), 8.75)
             speed[k] = speed_base + (speed_fault - speed_base) * share + rng.normal(0, 15)
         gap[start:end + 1] = np.minimum(gap_fault + rng.normal(0, 0.12, length), 8.45)
         speed[start:end + 1] = np.minimum(speed_fault + rng.normal(0, 20, length), 1370)
         air[start - ramp:end + 1] += np.linspace(0.3, 1.0, end - start + ramp + 1)   # a hot surrounding
         torque = _torque(power, speed, rng)
-        failure[start:end + 1] = HEAT
-        events.append((times[start] + pd.Timedelta(minutes=3), "Fault flagged",
-                       f"Operator alarm: temperature gap {gap[start]:.1f} K at {speed[start]:.0f} rpm, "
-                       "heat is not carried away"))
-        events.append((times[end] + pd.Timedelta(minutes=5), "Cooling service",
-                       "Coolant flow restored and fan cleaned; temperature gap back to normal"))
+    elif scenario == "power":
+        wear = rng.uniform(0, 40) + rng.uniform(1.2, 2.4) * np.arange(n)
+        start, length, ramp = int(rng.integers(12, 37)), int(rng.integers(4, 8)), int(rng.integers(3, 6))
+        end = start + length - 1
+        overload = bool(run.overload)
+        if overload:      # the cut gets heavier at a higher speed: the drive is overloaded
+            speed_fault, power_fault = rng.uniform(1750, 2050), rng.uniform(9300, 10800)
+            power_edge = rng.uniform(8200, 8600)
+        else:             # the drive does not deliver: low torque at an ordinary speed
+            speed_fault, power_fault = rng.uniform(1450, 1700), rng.uniform(2300, 3200)
+            power_edge = rng.uniform(3900, 4400)
+        speed_base, power_base = float(np.median(speed)), float(power[0])
+        for k, share in _ramp(start, ramp):   # the power drifts towards the limit (still normal)
+            speed[k] = speed_base + (speed_fault - speed_base) * share + rng.normal(0, 15)
+            power[k] = power_base + (power_edge - power_base) * share
+        speed[start:end + 1] = speed_fault + rng.normal(0, 20, length)
+        power[start:end + 1] = power_fault + rng.normal(0, 120, length)
+        torque = _torque(power, speed, rng)
+        span = slice(start - ramp, end + 1)
+        omega = speed[span] * 2 * math.pi / 60
+        torque[span] = power[span] / omega + rng.normal(0, 0.3, len(omega))
+        fault_omega = speed[start:end + 1] * 2 * math.pi / 60
+        torque[start:end + 1] = (np.maximum(torque[start:end + 1], 9250 / fault_omega) if overload
+                                 else np.minimum(torque[start:end + 1], 3250 / fault_omega))
+    elif scenario == "overstrain":
+        start, length, ramp = int(rng.integers(20, 39)), int(rng.integers(4, 8)), int(rng.integers(3, 6))
+        end = start + length - 1
+        onset, step = rng.uniform(174, 184), rng.uniform(1.2, 1.6)
+        wear = onset + step * (np.arange(n) - start)          # a worn tool: onset min of wear at the fault
+        wear[end + 1:] = rng.uniform(0, 4) + rng.uniform(1.6, 2.6) * np.arange(n - end - 1)
+        torque = _torque(power, speed, rng)
+        speed_fault, speed_base = rng.uniform(1170, 1250), float(np.median(speed))
+        before = start - ramp - 1
+        strain_base = float(wear[before] * torque[before])
+        for k, share in _ramp(start, ramp):   # the spindle slows under the load, the torque rises (still normal)
+            speed[k] = speed_base + (speed_fault - speed_base) * share + rng.normal(0, 15)
+            torque[k] = (strain_base + (10100 - strain_base) * share) / wear[k]
+        speed[start:end + 1] = np.minimum(speed_fault + rng.normal(0, 12, length), 1260)
+        fault_omega = speed[start:end + 1] * 2 * math.pi / 60
+        target = rng.uniform(11700, 12600) + rng.normal(0, 100, length)
+        torque[start:end + 1] = np.minimum(target / wear[start:end + 1], 8650 / fault_omega)
+    if torque is None:
+        torque = _torque(power, speed, rng)
+    failure = np.array([NORMAL] * n, dtype=object)
+    if start is not None:
+        failure[start:end + 1] = FAILURE_OF[scenario]
+    # every reading of another condition keeps clear of the heat, power and overstrain rules (module text)
+    wear = np.clip(wear, 0, 253)
+    omega = speed * 2 * math.pi / 60
+    torque = np.where(failure != POWER, np.clip(torque, SAFE_POWER_W[0] / omega, SAFE_POWER_W[1] / omega), torque)
+    torque = np.where(failure != OVERSTRAIN, np.minimum(torque, SAFE_STRAIN / np.maximum(wear, 1)), torque)
+    gap = np.where((failure != HEAT) & (speed < HEAT_SPEED_RPM + 20), np.maximum(gap, SAFE_GAP_K), gap)
     air = np.clip(air, 295.5, 304.5)
     readings = pd.DataFrame({
         "run_id": run.run_id, "machine_id": run.machine_id, "product_code": run.product_code, "reading_time": times,
         "air_temp_k": np.round(air, 1), "process_temp_k": np.round(air + gap, 1),
         "rotational_speed_rpm": np.round(speed).astype(int), "torque_nm": np.round(np.clip(torque, 4, 77), 1),
-        "tool_wear_min": np.round(np.clip(wear, 0, 253)).astype(int),
+        "tool_wear_min": np.round(wear).astype(int),
         "target": (failure != NORMAL).astype(int), "failure_type": failure.astype(str)})
+    events = []
+    if start is not None:
+        service, outcome = SERVICE[scenario]
+        events.append((times[start] + pd.Timedelta(minutes=3), "Fault flagged", _alarm(scenario, readings.iloc[start])))
+        events.append((times[end] + pd.Timedelta(minutes=5), service, outcome))
     return readings, events
 
 
@@ -343,6 +499,9 @@ def simulate(days):
     runs = _plan_runs(days, rng)
     runs["scenario"] = _scenarios(runs, rng)
     runs["simulated"] = "Y"
+    power_runs = np.flatnonzero(runs["scenario"].to_numpy() == "power")
+    runs["overload"] = False                     # not a table column: which power runs are an overload (module text)
+    runs.loc[power_runs[::2], "overload"] = True
     readings, events = [], []
     for run in runs.itertuples():
         frame, run_events = _simulate_run(run, rng)
@@ -388,6 +547,12 @@ def verify(sim, product_codes):
             problems.append("target and failure_type disagree")
         if (readings["product_code"].to_numpy() != by_run.loc[readings["run_id"], "product_code"].to_numpy()).any():
             problems.append("a reading has another product than its run")
+        for failure, broken in rule_flags(readings).items():   # the AI4I rules hold exactly for the labels
+            labelled = (readings["failure_type"] == failure).to_numpy()
+            if (labelled & ~broken).any():
+                problems.append(f"a '{failure}' reading does not break its rule")
+            if (broken & ~labelled).any():
+                problems.append(f"a reading breaks the '{failure}' rule without that label")
     by_run_readings = dict(tuple(readings.groupby("run_id"))) if len(events) else {}
     for event in events.itertuples():
         run_readings = by_run_readings.get(event.run_id, readings.iloc[0:0])
@@ -415,17 +580,25 @@ def split_runs(runs):
     return test
 
 
+def model_inputs(readings):
+    """The model's inputs (FEATURES, a float array, one row per reading): the 5 stored readings and the 3 measures
+    computed row by row from that reading only (module text) - temperature gap, power and strain."""
+    values = readings[READING_COLUMNS].to_numpy(dtype=float)
+    air, process, speed, torque, wear = values.T
+    return np.column_stack([values, np.round(process - air, 1), power_w(torque, speed), strain(wear, torque)])
+
+
 def train(readings, test_ids):
     """The Random Forest trained on the readings of the runs NOT in test_ids."""
     fit = readings[~readings["run_id"].isin(test_ids)]
     model = RandomForestClassifier(n_estimators=150, min_samples_leaf=2, class_weight="balanced_subsample",
                                    random_state=RANDOM_STATE, n_jobs=2)   # the same trees with any n_jobs
-    return model.fit(fit[FEATURES].to_numpy(dtype=float), fit["failure_type"].to_numpy())
+    return model.fit(model_inputs(fit), fit["failure_type"].to_numpy())
 
 
 def score(model, readings):
     """(predicted failure type, fault probability = 1 - P(No Failure)) of every reading."""
-    proba = model.predict_proba(readings[FEATURES].to_numpy(dtype=float))
+    proba = model.predict_proba(model_inputs(readings))
     classes = list(model.classes_)
     normal = proba[:, classes.index(NORMAL)] if NORMAL in classes else np.zeros(len(readings))
     predicted = np.array(classes, dtype=object)[proba.argmax(axis=1)]
@@ -446,7 +619,7 @@ def evaluate(actual, predicted, run_ids=None):
            "normal_readings": int(normal.sum()), "false_flags": false_flags,
            "false_flag_pct": _pct(false_flags, int(normal.sum()))}
     caught_all = faults_all = 0
-    for key, failure in (("tool_wear", TOOL_WEAR), ("heat_dissipation", HEAT)):
+    for key, failure in FAULT_KEYS:
         rows = actual == failure
         caught = int((predicted[rows] == failure).sum())
         out.update({f"{key}_readings": int(rows.sum()), f"{key}_caught": caught,
@@ -523,16 +696,16 @@ def run(inputs, data_to, run_at, save_csv):
                READINGS_TABLE: _records(readings, READINGS_TABLE), EVENTS_TABLE: _records(sim["events"], EVENTS_TABLE)}
     counts = runs["scenario"].value_counts()
     summary = [
-        f"SIMULATED: {len(sim['machines'])} machines, {len(runs)} runs ({_period(sim)}; normal "
-        f"{counts.get('normal', 0)}, tool wear {counts.get('tool_wear', 0)}, heat dissipation "
-        f"{counts.get('heat_dissipation', 0)}), {len(readings):,} readings, {len(sim['events'])} events"
+        f"SIMULATED: {len(sim['machines'])} machines, {len(runs)} runs ({_period(sim)}; "
+        + ", ".join(f"{s.replace('_', ' ')} {counts.get(s, 0)}" for s in SCENARIOS)
+        + f"), {len(readings):,} readings, {len(sim['events'])} events"
         + (f"; fallback days (no production days) for {', '.join(fallback)}" if fallback else
            "; run days = the products' Production receipt days in the stock ledger"),
         f"{MODEL_NAME} on {len(runs) - len(test_ids)} runs, {len(test_ids)} whole runs held out "
-        f"({result['test_readings']} readings): accuracy {result['accuracy_pct']} %, tool wear "
-        f"{result['tool_wear_caught']}/{result['tool_wear_readings']} caught, heat dissipation "
-        f"{result['heat_dissipation_caught']}/{result['heat_dissipation_readings']} caught, normal readings flagged "
-        f"{result['false_flags']}/{result['normal_readings']} ({result['false_flag_pct']} %); fault runs caught "
-        f"{result['fault_runs_caught']}/{result['fault_runs']}",
+        f"({result['test_readings']} readings): accuracy {result['accuracy_pct']} %, "
+        + ", ".join(f"{key.replace('_', ' ')} {result[f'{key}_caught']}/{result[f'{key}_readings']} caught"
+                    for key, _ in FAULT_KEYS)
+        + f", normal readings flagged {result['false_flags']}/{result['normal_readings']} "
+        f"({result['false_flag_pct']} %); fault runs caught {result['fault_runs_caught']}/{result['fault_runs']}",
     ]
     return results, (metric, result["fault_recall_pct"]), summary

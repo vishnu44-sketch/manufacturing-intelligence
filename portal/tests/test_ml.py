@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ml import cross_sell, customer_risk, db, forecast, reorder_plan, run_ml, segments
+from ml import cross_sell, customer_risk, db, demand_forecast, forecast, reorder_plan, run_ml, segments
 from portal import insights
 from portal.rag import warehouse
 from portal.tests.test_views_ask import api_get, api_post
@@ -866,8 +866,9 @@ def test_the_runner_takes_one_table_or_several_from_a_scenario(monkeypatch):
     """A scenario's run() gives a list of rows (its TABLE) or {MlTable: rows} (reorder_plan: 3 tables, TABLE the
     main one): every table is written, ml_run_log counts the rows of the main table."""
     assert [m.SCENARIO for m in run_ml.SCENARIOS] == [
-        "sales_forecast", "customer_risk", "customer_segments", "cross_sell", "reorder_plan",
+        "sales_forecast", "customer_risk", "customer_segments", "cross_sell", "reorder_plan", "demand_forecast",
         "maintenance"]  # no stock_runout / pairs; 09-Dec: + maintenance (simulated machine data, test_maintenance.py)
+    # 10-Dec: + demand_forecast (product units per calendar month for material planning, test_demand_forecast.py)
     one = type("One", (), {"SCENARIO": "one", "TABLE": forecast.TABLE,
                            "run": staticmethod(lambda *a: ([{"forecast_id": 1}], ("m", 1.5), ["one ok"]))})
     many_rows = {reorder_plan.PLAN_TABLE: [{"material_code": "RM0001"}, {"material_code": "RM0002"}],
@@ -902,7 +903,7 @@ def test_another_gold_database_in_env_is_refused(monkeypatch):
 
 def test_every_ml_table_and_column_has_a_comment():
     for table in [db.RUN_LOG, *forecast.TABLES, customer_risk.TABLE, segments.TABLE, *cross_sell.TABLES,
-                  *reorder_plan.TABLES]:
+                  *reorder_plan.TABLES, *demand_forecast.TABLES]:
         assert table.name.startswith("ml_") and table.comment
         assert all(comment for _, _, comment in table.columns)
         assert "COMMENT=" in table.create_sql() and "`ss_gold`." in table.create_sql()
@@ -936,9 +937,19 @@ def test_every_ml_table_and_column_has_a_comment():
                                     "forecast_qty_3m", "forecast_months", "model", "run_at"],
                 "ml_material_forecast": ["material_id", "material_code", "forecast_month", "month_start", "month_end",
                                          "months_ahead", "forecast_qty", "low_qty", "high_qty", "model", "run_at"],
-                "ml_material_models": ["model", "wape_pct", "mae", "test_months", "chosen", "run_at"]}
+                "ml_material_models": ["model", "wape_pct", "mae", "test_months", "chosen", "run_at"],
+                # 10-Dec: the product demand forecast per calendar month (the material plan reads these columns)
+                "ml_demand_forecast": ["forecast_id", "product_id", "product_code", "product_description",
+                                       "product_family", "forecast_month", "month_start", "month_end", "months_ahead",
+                                       "forecast_units", "low_units", "high_units", "low_units_95", "high_units_95",
+                                       "method", "is_fallback", "model_version", "train_cutoff", "data_to", "run_at"],
+                "ml_demand_models": ["method", "period", "segment_type", "segment", "n_values", "n_months", "mae",
+                                     "wape_pct", "bias_pct", "chosen", "run_at"],
+                "ml_demand_coverage": ["segment_type", "segment", "interval_pct", "months_ahead", "hits", "tested",
+                                       "tested_months", "coverage_pct", "hits_sold", "tested_sold", "coverage_sold_pct",
+                                       "enough_data", "calibrated", "run_at"]}
     tables = {t.name: t for t in [db.RUN_LOG, *forecast.TABLES, customer_risk.TABLE, segments.TABLE,
-                                  *cross_sell.TABLES, *reorder_plan.TABLES]}
+                                  *cross_sell.TABLES, *reorder_plan.TABLES, *demand_forecast.TABLES]}
     for name, columns in contract.items():
         assert set(columns) <= set(tables[name].column_names), name
 

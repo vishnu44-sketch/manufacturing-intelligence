@@ -1,8 +1,9 @@
 // 09-Dec: the ECharts options of the Machine Health page (pure: no React, no ECharts import, so the tests can check
 // them). One small line chart per group of readings of a run, over the reading times: the fault probability (%), the
 // temperatures (air and process, K), the rotational speed (rpm), the torque (Nm) and the tool wear (min). On every
-// chart: a shaded span where the model flags a fault (amber: tool wear, rose: heat dissipation), a dashed vertical
-// line at each simulated event (Tool replacement, Cooling service ...) and a solid one at the reading selected now.
+// chart: a shaded span where the model flags a fault (amber: tool wear, rose: heat dissipation, violet: power, teal:
+// overstrain - 10-Dec), a dashed vertical line at each simulated event (Tool replacement, Cooling service ...) and a
+// solid one at the reading selected now.
 // No animation: the option is set again at each move of the reading selector. Colours come from readColours
 // (light / dark), never written here.
 import type { MaintenanceEvent, MaintenanceReading } from '../maintenanceTypes'
@@ -37,11 +38,14 @@ export const READING_CHARTS: ReadingChart[] = [
   ] },
 ]
 
-/** The shade of a flagged span: amber for tool wear, rose for heat dissipation (another fault: violet). */
+/** The shade of a flagged span (and its legend swatch): amber tool wear, rose heat dissipation, violet power, teal
+ *  overstrain (an unknown fault: the muted grey). */
 export function faultColour(type: string, colours: Colours): string {
   if (type === 'Tool Wear Failure') return colours.series[2]
   if (type === 'Heat Dissipation Failure') return colours.series[6]
-  return colours.series[3]
+  if (type === 'Power Failure') return colours.series[3]
+  if (type === 'Overstrain Failure') return colours.series[1]
+  return colours.muted
 }
 
 const round = (n: number, unit: string) =>
