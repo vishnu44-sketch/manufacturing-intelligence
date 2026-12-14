@@ -334,7 +334,7 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
                              r"break[\s-]*downs?\b|\bmc\d{2}\b|sensors?\b|\btorque\b|\brpm\b|rotational speed|"
                              r"cooling service|drive service|feed reduction|tool (?:change|replacement)|downtime|"
                              r"\bsim_(?:machine|production_runs)",
-    # 14-Dec: the production digital thread - SIMULATED production records of the 2 pilot pumps (ml/production_demo.py,
+    # 14-Dec: the production digital thread - SIMULATED production records of 77 trochoid pumps (ml/production_demo.py,
     # docs/business_rules.md 'Production records'). Kept narrow: "which products did we produce most", "production
     # value of SI receipts", "raw material issues", "a lot of customers" and the sales / forecast / stock questions
     # pick none of them (test_production.py); a question that picks one also gets sim_production_orders (the hub)

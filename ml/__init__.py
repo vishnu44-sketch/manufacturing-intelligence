@@ -21,7 +21,7 @@ back into ss_gold as ml_* tables (the AI and the Insights page read them as the 
                      last two added), tested on whole runs held out   -> ml_maintenance_scores, ml_maintenance_models
 
 Not steps of run_ml (own commands, SYNTHETIC demo data, sim_* tables):
-  production_demo.py (14-Dec) simulated production records of the TP pilot pumps, one order per real SI receipt
+  production_demo.py (14-Dec) simulated production records of the TP trochoid pumps, one order per real SI receipt
                      line, checked against the six reconciliation rules  -> sim_production_orders, sim_material_lots,
                      sim_material_issues, sim_operation_logs, ... (11 tables; python ml/production_demo.py --dry-run)
 

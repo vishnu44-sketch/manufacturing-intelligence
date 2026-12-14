@@ -91,6 +91,12 @@ Consequences:
   operations run on a machine; every other operation is at a manual work centre. This lets the Machine Health runs
   link to the turning operations later without changing this model.
 - Expansion later: the other two families and `--scope all`, the same way the BOM demo grows.
+- *14-Dec (expanded to the whole family):* `ml/production_demo.py` now covers every TP trochoid pump of the BOM demo
+  that has real `SI` receipts: 77 of the 383 trochoid pumps, 1,316 receipt lines, 20,913 units (the other 306 were
+  never produced in the data). `--scope pilot` still builds only FG00849 and FG01241. A medium-frame pump (size M,
+  1.5 - 2.2 kW) takes the middle of the large and small run times and inspection limits. The order numbers run over
+  all pumps in date order, so PO-TP-0001 is no longer the pilot's first order; seed_production_documents moves its
+  own order and lot links to the right drawing when run again.
 
 ## 5. The records and their links
 
@@ -353,3 +359,9 @@ These keys are stable: later stages (document registry, Production page, chat) m
 3. The document registry with upload, versions and links.
 4. The six views on a Production page, the chat registration and docs.
 5. Later: expansion to the other families; ML only when the recorded outcomes support it.
+   *14-Dec: the whole TP family is done* (77 pumps with receipts). Laptop run (data to 31-Oct-2026), about 2.5
+   minutes: 7,856 orders (1,316 finished product, 1,316 pump head, 5,224 machined component), 7,258 lots (718
+   supplier deliveries, 6,540 made), 35,584 issues, 30,108 operation logs (5,224 CNC turning: MC01 2,696, MC02
+   2,528), 401 inspection plans, 139,976 results (2,481 failed), 4,777 NCs (57 open), 162 routes, 571 route
+   operations. Scrap: pumps 0.75 %, pump heads 1.12 %, machined parts 3.61 %; first-pass yield 95.1 % / 95.4 % /
+   96.4 %. All six rules hold. Long tables on the Production page grow 100 rows at a time.

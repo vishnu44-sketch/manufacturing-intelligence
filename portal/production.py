@@ -1,8 +1,8 @@
 """The Production page (production digital thread, stage 4, 14-Dec): read-only replies from the SIMULATED production
-records of the pilot, and one check on the REAL stock ledger.
+records of the trochoid pumps, and one check on the REAL stock ledger.
 
-ml/production_demo.py writes the simulated production records of the pilot (the TP trochoid pumps FG00849 and
-FG01241) into ss_gold as 11 sim_* tables (PRODUCTION_TABLES): work centres, routes and their operations, inspection
+ml/production_demo.py writes the simulated production records of every TP trochoid pump of the BOM demo that has
+real finished-goods receipts (77 pumps since 14-Dec; it began with the pilot FG00849 and FG01241) into ss_gold as 11 sim_* tables (PRODUCTION_TABLES): work centres, routes and their operations, inspection
 plans, production orders, material lots, material issues, operation logs, inspection results, non-conformances and
 production receipts. They use the BOM demo's tables (ml/bom_demo.py: BOM_TABLES). Every finished-product order is
 anchored on one REAL finished-goods receipt line ('SI' document of fact_stock_ledger) - its quantity and date are
@@ -20,7 +20,7 @@ material_variance(filters)   /api/production/material-variance: planned (good ou
                              + the REAL-data check: real MR issue value versus real SI receipt value per month
 yields(filters)              /api/production/yield: yield and scrap per operation and product, top scrap reasons
 times(filters)               /api/production/time: planned versus actual setup / run per operation, slowest
-                             operations, work centres, order lead times, work in progress (none in the pilot)
+                             operations, work centres, order lead times, work in progress (none: every order is anchored)
 quality(filters)             /api/production/quality: first-pass acceptance per characteristic and operation,
                              recurring defect codes, open non-conformances
 cost(filters)                /api/production/cost: planned versus actual cost per order and per finished unit,
@@ -80,8 +80,8 @@ MYSQL_DOWN = "The production records (MySQL) can't be read right now - please tr
 NOT_READY = ("The simulated production records have not been generated yet, so there is nothing to show. An admin "
              "makes them with: python ml/production_demo.py (it needs the BOM demo first: python ml/bom_demo.py).")
 SIMULATED_NOTE = ("Simulated production records (demo): the production orders, routes, lots, material issues, "
-                  "operations, inspections, non-conformances and receipts were generated for the pilot (the TP "
-                  "trochoid pumps FG00849 and FG01241). Each finished-product order is anchored on a real "
+                  "operations, inspections, non-conformances and receipts were generated for the TP trochoid "
+                  "pumps that have real finished-goods receipts. Each finished-product order is anchored on a real "
                   "finished-goods receipt line (SI) - its quantity and date are real; everything inside the order is "
                   "simulated. They are not real production data of any company.")
 REAL_NOTE = ("Real data (fact_stock_ledger): the value of the raw materials and consumables issued to production "
@@ -89,7 +89,7 @@ REAL_NOTE = ("Real data (fact_stock_ledger): the value of the raw materials and 
              "of the posting date. The real data has no production orders: no document holds both an issue and a "
              "receipt, so it cannot say which material went into which product. The product and level filters do "
              "not apply to it; only the dates do.")
-WIP_NOTE = ("No work in progress: every simulated order of the pilot is anchored on a finished-goods receipt that has "
+WIP_NOTE = ("No work in progress: every simulated order is anchored on a finished-goods receipt that has "
             "already happened, so all orders are Closed or Completed. Orders in progress appear here once unanchored "
             "orders are added.")
 BAD_PRODUCT = "Choose a finished product code, e.g. FG00849."

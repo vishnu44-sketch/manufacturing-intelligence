@@ -55,7 +55,7 @@ urlpatterns = [
     path("api/maintenance/run", maintenance_api.run, name="api_maintenance_run"),
     # 10-Dec: the Material planning page (SYNTHETIC bill-of-materials demo, every user, read-only) - materials_api.py
     path("api/materials", materials_api.plan, name="api_materials"),
-    # 14-Dec: the Production page (SIMULATED production records of the pilot + one real-data check, every user,
+    # 14-Dec: the Production page (SIMULATED production records of the trochoid pumps + one real-data check, every user,
     # read-only) - production_api.py
     path("api/production", production_api.overview, name="api_production"),
     path("api/production/material-variance", production_api.material_variance, name="api_production_material"),

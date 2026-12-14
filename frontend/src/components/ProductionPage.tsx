@@ -1,5 +1,5 @@
-// 14-Dec: the Production page (/production, every user) - the production digital thread of the pilot (two trochoid
-// pumps): read-only, no AI call (productionApi.ts). From top to bottom:
+// 14-Dec: the Production page (/production, every user) - the production digital thread of the trochoid pumps (77 with
+// real receipts): read-only, no AI call (productionApi.ts). From top to bottom:
 //   the tabs - Overview, Material variance, Yield & scrap, Production time, Quality, Cost variance, Traceability and
 //     Material plan (the material planning that had its own page until 14-Dec: /materials now opens this tab);
 //   the "Simulated production records (demo)" banner on every tab of the records (the material plan has its own note
@@ -65,7 +65,7 @@ function FilterBar({ tab, filters, choices }: { tab: ProductionTab; filters: Pro
       <label className={cn(LABEL, 'w-[260px] max-[520px]:w-full')}>
         Product
         <select className={SELECT} value={filters.product ?? ''} onChange={(e) => go({ product: e.target.value })}>
-          <option value="">Both pilot pumps</option>
+          <option value="">All trochoid pumps</option>
           {!known && <option value={filters.product}>{filters.product}</option>}
           {products.map((p) => (
             <option key={p.product_code} value={p.product_code}>{p.product_code} - {p.description}</option>

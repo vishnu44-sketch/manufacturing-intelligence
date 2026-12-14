@@ -78,6 +78,8 @@ from ml.db import GOLD_DB, MlTable, check_target, gold_engine, insert_rows, read
 SEED = 20261214
 FAMILY = "TP"
 PILOT_CODES = ("FG00849", "FG01241")          # the TP pilot of the BOM demo: 7.5 kW (L) and 0.75 kW (S)
+SCOPES = ("family", "pilot")                   # family (default, 14-Dec): every TP pump of the BOM demo with real
+                                               # SI receipts; pilot: only PILOT_CODES
 RECEIPT_PREFIX = "SI"                          # real finished-goods receipts from production
 FINISHED, SUBASSEMBLY, MACHINED = "Finished product", "Subassembly", "Machined component"
 LEVELS = (FINISHED, SUBASSEMBLY, MACHINED)
@@ -197,6 +199,9 @@ INSPECTION = {
                          (20, "Vibration velocity", "mm/s", {"L": (0.0, 4.5), "S": (0.0, 2.8)}, None, ("RUN-02",)),
                          (30, "Coupling run-out", "mm", {"L": (0.0, 0.050), "S": (0.0, 0.040)}, 3, ("FIN-09",))],
 }
+for _chars in INSPECTION.values():       # medium frame (M, 1.5 - 2.2 kW): the middle of the large and small limits
+    for _c in _chars:
+        _c[3]["M"] = tuple(round((a + b) / 2, 3) for a, b in zip(_c[3]["L"], _c[3]["S"]))
 BELOW = {"Flow at rated speed", "Discharge pressure"}        # these fail low; every other one fails high (or both)
 CONCESSION_SHARE = 0.02          # a sampled good piece measured marginally out (Use as is), per piece
 
@@ -538,22 +543,30 @@ def _bom_maps(bom):
     return out
 
 
+def _by_size(pair, size):
+    """A (large, small) value for a size class: L, S, or the middle of the two for M (medium frame)."""
+    if size == "L":
+        return pair[0]
+    if size == "S":
+        return pair[1]
+    return round((pair[0] + pair[1]) / 2, 1)
+
+
 def _route_ops(level, role, size, mbom_scrap):
     """The planned operations of a route: [{op_no, work_centre, alternate, description, setup, run, scrap_pct,
     scrap_codes, rework_pct, rework_codes}]."""
-    k = 0 if size == "L" else 1
     ops = []
     if level == MACHINED:
         for i, (op_no, wc, alt, text_, scrap_codes, rework_pct, rework_codes) in enumerate(MC_OPS):
             ops.append({"op_no": op_no, "work_centre": wc, "alternate": alt, "description": text_,
-                        "setup": float(MC_SETUP[role][i]), "run": float(MC_RUN[role][i][k]),
+                        "setup": float(MC_SETUP[role][i]), "run": float(_by_size(MC_RUN[role][i], size)),
                         "scrap_pct": round(mbom_scrap * MC_SCRAP_SHARE[op_no], 2), "scrap_codes": scrap_codes,
                         "rework_pct": rework_pct, "rework_codes": rework_codes})
     else:
         for op_no, wc, alt, text_, setup, run, scrap, scrap_codes, rework_pct, rework_codes in (
                 SA_OPS if level == SUBASSEMBLY else FG_OPS):
             ops.append({"op_no": op_no, "work_centre": wc, "alternate": alt, "description": text_,
-                        "setup": float(setup), "run": float(run[k]), "scrap_pct": float(scrap),
+                        "setup": float(setup), "run": float(_by_size(run, size)), "scrap_pct": float(scrap),
                         "scrap_codes": scrap_codes, "rework_pct": float(rework_pct), "rework_codes": rework_codes})
     return ops
 
@@ -566,9 +579,18 @@ def _plan_values(lower, upper):
     return (lower + upper) / 2, (upper - lower) / 8
 
 
-def master_data(bom, start):
-    """The pilot's work centres, routes, route operations and inspection plans, and what the orders need:
-    returns (tables, routes) where routes = {item_code: {"routing_id", "level", "role", "size", "ops"}}."""
+def scope_codes(bom, codes=None):
+    """The finished products in scope: codes as given, or (None) every finished product of FAMILY in the BOM demo."""
+    if codes is not None:
+        return tuple(codes)
+    return tuple(sorted(i["item_code"] for i in bom["sim_items"]
+                        if i["item_type"] == FINISHED and i.get("family_code") == FAMILY))
+
+
+def master_data(bom, start, products=PILOT_CODES):
+    """The work centres, routes, route operations and inspection plans of the products (finished product codes that
+    have orders), and what the orders need: returns (tables, routes) where routes = {item_code: {"routing_id",
+    "level", "role", "size", "ops"}}."""
     items = {i["item_code"]: i for i in bom["sim_items"]}
     boms = _bom_maps(bom)
     routes, order = {}, []
@@ -581,7 +603,7 @@ def master_data(bom, start):
                         "effective_from": min((b["effective_from"] for b in boms.get(item, [])), default=start)}
         order.append(item)
 
-    for product in PILOT_CODES:
+    for product in products:
         if product not in items or product not in boms:
             raise SystemExit(f"{product} has no item or MBOM in the BOM demo - run ml/bom_demo.py first.")
         size = items[product]["size_class"]
@@ -771,7 +793,7 @@ class _Build:
 
     def route(self, item):
         if item not in self.routes:
-            raise SystemExit(f"{item}: no route - is it a made item of the pilot?")
+            raise SystemExit(f"{item}: no route - is it a made item of the products in scope?")
         return self.routes[item]
 
 
@@ -1103,27 +1125,29 @@ def _costs(build, issues):
             lot_price[order["finished_lot_no"]] = unit
 
 
-def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None):
+def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None, codes=None):
     """The whole dataset as {table name: rows} (+ "_summary": text lines).
 
     bom           the BOM demo's rows: {"sim_items", "sim_bom_headers", "sim_mbom_lines", "sim_mbom_substitutes",
                   "sim_item_planning", "sim_suppliers": [dict, ...]}
-    si_lines      the real SI receipt lines of the pilot products: dicts with product_code, document_no, doc_row,
-                  posting_date (date), quantity, warehouse_code
+    si_lines      the real SI receipt lines of the products: dicts with product_code, document_no, doc_row,
+                  posting_date (date), quantity, warehouse_code (lines of other products are left out)
     machine_runs  the Machine Health runs on the machines ({machine_id, run_start, run_end}): busy time
     stock_date    the newest stock report date (open / closed, the price level)
     machines      the machine ids of sim_machines (only for the summary; verify() checks them)
+    codes         the finished products in scope (scope_codes: None = every FAMILY product of the BOM demo)
     """
     started = clock.time()
-    lines = sorted((dict(line) for line in si_lines if line["product_code"] in PILOT_CODES),
+    codes = set(scope_codes(bom, codes))
+    lines = sorted((dict(line) for line in si_lines if line["product_code"] in codes),
                    key=lambda line: (line["posting_date"], _doc_number(line["document_no"]), line["doc_row"],
                                      line["product_code"]))
     if not lines:
-        raise SystemExit("No real SI receipt line of the pilot products - load the stock ledger first.")
+        raise SystemExit("No real SI receipt line of the products in scope - load the stock ledger first.")
     stock_date = stock_date or max(line["posting_date"] for line in lines)
     first_day = min(line["posting_date"] for line in lines) - timedelta(days=120)
     start = min([h["effective_from"] for h in bom["sim_bom_headers"]] + [first_day])
-    tables, routes = master_data(bom, start)
+    tables, routes = master_data(bom, start, sorted({line["product_code"] for line in lines}))
     runs = {}
     for run in machine_runs:
         runs.setdefault(run["machine_id"], []).append((run["run_start"], run["run_end"]))
@@ -1319,10 +1343,15 @@ def summary(tables, bom, seconds):
                    f"{_pct(am - pm, pm):+.2f} %: quantity {qty_var:+,.0f}, price {am - pm - qty_var:+,.0f}); "
                    f"operations planned {po:,.0f} actual {ao:,.0f} (variance "
                    f"{ao - po:+,.0f}); scrap material {sum(o['scrap_material_cost_inr'] for o in mine):,.0f}")
-    for product in PILOT_CODES:       # whole cost per pump: its order's material + the operations of its whole tree
+    units_of = {}
+    for o in orders:
+        if o["order_level"] == FINISHED:
+            units_of[o["item_code"]] = units_of.get(o["item_code"], 0) + o["good_qty"]
+    shown = sorted(units_of, key=lambda code: (-units_of[code], code))[:5]
+    if len(units_of) > len(shown):
+        out.append(f"finished products: {len(units_of)} with orders; cost per pump of the {len(shown)} with most units:")
+    for product in shown:       # whole cost per pump: its order's material + the operations of its whole tree
         tops = [o for o in orders if o["item_code"] == product]
-        if not tops:
-            continue
         names = {o["order_no"] for o in tops}
         tree = [o for o in orders if o["top_order_no"] in names]
         units = sum(o["good_qty"] for o in tops)
@@ -1338,7 +1367,7 @@ def summary(tables, bom, seconds):
 
 # ---------- the checks (reconciliation rules of the design, section 5) ----------
 
-def verify(tables, bom, si_lines, machines, machine_runs=()):
+def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
     """The problems of a dataset as text lines ([] = sound). Each line starts with its rule:
     rule 0  every row of the 11 tables is marked synthetic, has only known columns and a unique key
     rule 1  per order: good output of the last operation = qty received; received + scrap = started; each
@@ -1656,15 +1685,16 @@ def verify(tables, bom, si_lines, machines, machine_runs=()):
                         bad(4, f"machine {machine}: {s[2]} overlaps the Machine Health run {run.get('run_id')}")
 
     # ----- rule 6: anchored on the real SI lines -----
+    in_scope = set(scope_codes(bom, codes))
     real = {(line["document_no"], int(line["doc_row"])): line for line in si_lines
-            if line["product_code"] in PILOT_CODES}
+            if line["product_code"] in in_scope}
     finished = [o for o in orders.values() if o["order_level"] == FINISHED]
     seen = set()
     for o in finished:
         key = (o["source_document_no"], o["source_doc_row"])
         line = real.get(key)
         if line is None:
-            bad(6, f"{o['order_no']}: {key} is not a real SI line of a pilot product")
+            bad(6, f"{o['order_no']}: {key} is not a real SI line of a product in scope")
             continue
         if key in seen:
             bad(6, f"{o['order_no']}: the SI line {key} has two orders")
@@ -1716,15 +1746,15 @@ def read_inputs(engine):
     if "sim_production_runs" in have:
         runs = _plain_dates(_records(read_frame(engine, "SELECT run_id, machine_id, run_start, run_end "
                                                          "FROM sim_production_runs")), ("run_start", "run_end"))
-    names = ", ".join(f":p{i}" for i in range(len(PILOT_CODES)))
-    si = _records(read_frame(engine, f"""
+    si = _records(read_frame(engine, """
         SELECT DISTINCT p.product_code, sl.document_no, sl.doc_row, sl.posting_date, sl.quantity, sl.warehouse_code
         FROM fact_stock_ledger sl
         JOIN dim_products p ON p.product_id = sl.product_id
         JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
         WHERE m.movement_type = 'Production' AND sl.document_no LIKE :prefix AND sl.quantity > 0
-          AND p.product_code IN ({names}) AND sl.report_date <= CURDATE()""",
-        {"prefix": RECEIPT_PREFIX + " %", **{f"p{i}": c for i, c in enumerate(PILOT_CODES)}}))
+          AND p.product_code IN (SELECT item_code FROM sim_items WHERE item_type = :finished AND family_code = :family)
+          AND sl.report_date <= CURDATE()""",
+        {"prefix": RECEIPT_PREFIX + " %", "finished": FINISHED, "family": FAMILY}))
     for line in si:
         line["doc_row"] = int(line["doc_row"])
         line["quantity"] = float(line["quantity"])
@@ -1751,18 +1781,22 @@ def write_tables(tables, engine):
                 for table in TABLES}
 
 
-def run(dry_run=False, out=print):
-    """Read ss_gold, build the dataset, check it and (unless dry_run) write it. Returns the tables."""
+def run(dry_run=False, out=print, scope="family"):
+    """Read ss_gold, build the dataset, check it and (unless dry_run) write it. Returns the tables.
+    scope 'family' = every FAMILY product of the BOM demo with real SI receipts; 'pilot' = PILOT_CODES only."""
     started = clock.time()
     engine = gold_engine()
     try:
         bom, si, machines, runs, stock_date = read_inputs(engine)
-        out(f"Read ss_gold: {len(si)} real SI receipt lines of {', '.join(PILOT_CODES)}, stock date {stock_date}, "
-            f"{len(runs)} Machine Health runs")
-        tables = build(bom, si, runs, stock_date, machines)
+        codes = scope_codes(bom, PILOT_CODES if scope == "pilot" else None)
+        si = [line for line in si if line["product_code"] in set(codes)]
+        made = sorted({line["product_code"] for line in si})
+        out(f"Read ss_gold: {len(si)} real SI receipt lines of {len(made)} {FAMILY} products "
+            f"({len(codes)} in the BOM demo), stock date {stock_date}, {len(runs)} Machine Health runs")
+        tables = build(bom, si, runs, stock_date, machines, codes)
         for line in tables.pop("_summary"):
             out(line)
-        problems = verify(tables, bom, si, machines, runs)
+        problems = verify(tables, bom, si, machines, runs, codes)
         if problems:
             for problem in problems[:25]:
                 out(f"  PROBLEM: {problem}")
@@ -1783,10 +1817,13 @@ def run(dry_run=False, out=print):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Make the SYNTHETIC production records of the pilot (sim_* tables in ss_gold).")
+        description="Make the SYNTHETIC production records (sim_* tables in ss_gold).")
     parser.add_argument("--dry-run", action="store_true", help="build and check, write nothing into MySQL")
+    parser.add_argument("--scope", choices=SCOPES, default="family",
+                        help="family: every trochoid pump of the BOM demo with real SI receipts (default); "
+                             "pilot: only FG00849 and FG01241")
     args = parser.parse_args()
-    run(dry_run=args.dry_run)
+    run(dry_run=args.dry_run, scope=args.scope)
 
 
 if __name__ == "__main__":

@@ -293,8 +293,9 @@ the step again (`... loader ml/run_ml.py --only maintenance`) and `ingest_docs`;
 run's two fault types.
 
 Production records (14-Dec, stage 2 of the production digital thread, `docs_design/production_thread_data_model.md`):
-`ml/production_demo.py` makes SIMULATED production records of the TP pilot pumps FG00849 and FG01241 - one
-finished-product order per real `SI` receipt line (48), their pump head and machined-part orders, routes, work
+`ml/production_demo.py` makes SIMULATED production records of every TP trochoid pump of the BOM demo that has real
+receipts (77 pumps since 14-Dec; `--scope pilot` = only the first pilot FG00849 and FG01241) - one
+finished-product order per real `SI` receipt line (1,316), their pump head and machined-part orders, routes, work
 centres, lots, issues, operation logs, inspections, non-conformances and receipts - and writes them as 11 `sim_`
 tables (`sim_work_centres`, `sim_routings`, `sim_routing_operations`, `sim_inspection_plans`,
 `sim_production_orders`, `sim_material_lots`, `sim_material_issues`, `sim_operation_logs`,
@@ -302,7 +303,9 @@ tables (`sim_work_centres`, `sim_routings`, `sim_routing_operations`, `sim_inspe
 rows on every run). It is not a step of run_ml and writes nothing into `ml_run_log`. Run it AFTER `ml/bom_demo.py`
 and the run_ml step `maintenance` (it reads their tables, never changes them), and again after a data load (new
 `SI` lines give new orders). It checks the six reconciliation rules first and writes nothing when one fails; add
-`--dry-run` to check without writing. About 1 s.
+`--dry-run` to check without writing. About 2 - 3 minutes (7,856 orders, about 1.4 lakh inspection results); the
+BOM demo must cover every trochoid pump first (`ml/bom_demo.py`, whose default is now all 1,101 products of the three
+families).
 
     venv\Scripts\python.exe ml\production_demo.py --dry-run
     venv\Scripts\python.exe ml\production_demo.py
@@ -393,4 +396,6 @@ Laptop:
 
 Run seed_cost_demo first, so the STEP files exist to copy in. Run the seed again after ml/production_demo.py has
 written its sim_ tables, to add the work instructions, material certificates and the order and lot links. It is safe
-to repeat. --no-warehouse registers only the STEP files. Uploads are limited to 25 MB per file.
+to repeat; after the records were generated again (14-Dec: all 77 trochoid pumps, the orders numbered anew) it moves
+its own order and lot links to the right drawing and says how many it removed. With all pumps it registers about
+1,100 placeholder documents and 16,000 links (a few minutes). --no-warehouse registers only the STEP files. Uploads are limited to 25 MB per file.

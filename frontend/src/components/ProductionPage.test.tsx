@@ -19,6 +19,7 @@ import {
 } from '../test/productionReplies'
 import { ASHA } from '../test/render'
 import { documentIndex, inr, minutes, percent, productionPath, signed, tabOf } from './productionData'
+import { RowsTable } from './productionParts'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -150,7 +151,7 @@ describe('Production: the page', () => {
     })
     await screen.findByRole('table', { name: 'Yield and scrap by operation' })
     const product = screen.getByRole('combobox', { name: 'Product' })
-    expect(within(product).getAllByRole('option').map((o) => o.textContent)).toEqual(['Both pilot pumps', 'FG00849 - Trochoid pump PR-123-2C 7.5kW'])
+    expect(within(product).getAllByRole('option').map((o) => o.textContent)).toEqual(['All trochoid pumps', 'FG00849 - Trochoid pump PR-123-2C 7.5kW'])
     fireEvent.change(product, { target: { value: 'FG00849' } })
     expect(where()).toBe('/production?tab=yield&product=FG00849')
     fireEvent.change(screen.getByRole('combobox', { name: 'Level' }), { target: { value: 'machined' } })
@@ -213,7 +214,7 @@ describe('Production: the page', () => {
     expect(cellsOf(screen.getByRole('table', { name: 'Lead times' }))[0]).toEqual(['Finished product', '1', '60 h', '54 h', '54 h'])
     const wip = document.querySelector('[data-production-panel="wip"]') as HTMLElement
     expect(within(wip).queryByRole('table')).toBeNull()
-    expect(wip).toHaveTextContent('No work in progress: every simulated order of the pilot is anchored on a finished-goods receipt')
+    expect(wip).toHaveTextContent('No work in progress: every simulated order is anchored on a finished-goods receipt')
   })
 
   it('Quality: first-pass acceptance, characteristics, defect codes and the open NCs', async () => {
@@ -402,5 +403,34 @@ describe('Production: the material plan and the states', () => {
   it('the server\'s simulated note names no company', () => {
     expect(SIM_NOTE).toMatch(/^Simulated production records \(demo\)/)
     expect(SIM_NOTE).not.toMatch(/SS Manufacturing/)
+  })
+})
+
+describe('Production: a long table (14-Dec, thousands of orders of 77 pumps)', () => {
+  const columns = [{ head: 'Order', cell: (r: { no: string }) => r.no }]
+  const make = (n: number) => Array.from({ length: n }, (_, i) => ({ no: `PO-TP-${String(i + 1).padStart(4, '0')}` }))
+  const bodyRows = () => document.querySelectorAll('table[aria-label="Orders"] tbody tr').length
+
+  it('grows 100 rows at a time and can go back to the first rows', () => {
+    render(<RowsTable label="Orders" columns={columns} rows={make(250)} rowKey={(r) => r.no} limit={15} />)
+    expect(bodyRows()).toBe(15)
+    expect(screen.getByText('Showing 15 of 250')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show 100 more' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show 100 more' }))
+    expect(bodyRows()).toBe(215)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 35 more' }))
+    expect(bodyRows()).toBe(250)
+    expect(screen.queryByRole('button', { name: /more$/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the first 15' }))
+    expect(bodyRows()).toBe(15)
+  })
+
+  it('a short table still shows all at once', () => {
+    render(<RowsTable label="Orders" columns={columns} rows={make(40)} rowKey={(r) => r.no} limit={10} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 40' }))
+    expect(bodyRows()).toBe(40)
+    fireEvent.click(screen.getByRole('button', { name: 'Show the first 10' }))
+    expect(bodyRows()).toBe(10)
   })
 })

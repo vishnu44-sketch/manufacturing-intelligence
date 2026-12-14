@@ -312,7 +312,7 @@ describe('Material planning: the plan', () => {
     expect(notice()).toHaveTextContent('SYNTHETIC BOM')
     expect(notice()).toHaveTextContent('The bill of materials on this page is synthetic demonstration data.')
     expect(notice()).toHaveTextContent("Its components and quantities are project assumptions, not any real company's engineering data.")
-    expect(notice()).toHaveTextContent('Items marked Synthetic were generated for this pilot; items without the mark are existing stock items.')
+    expect(notice()).toHaveTextContent('Items marked Synthetic were generated for this demo; items without the mark are existing stock items.')
     const scenario = screen.getByRole('region', { name: 'Demand scenario' })
     expect(scenario.querySelector('[data-materials-scenario-note]')).toHaveTextContent(NOTE_TEXT)
     expect(scenario).toHaveTextContent("They are not an 80 % range of a component's requirement")
@@ -724,7 +724,7 @@ describe('Material planning: one component', () => {
     expect(item.querySelector('[data-fact="Shortage"] dd')).toHaveTextContent('None')
     expect(item.querySelector('[data-fact="Supplier"] dd')).toHaveTextContent('-')
     expect(item.querySelector('[data-fact="Order by"] dd')).toHaveTextContent('-')
-    expect(screen.getByText('No finished product in the pilot uses this component.')).toBeInTheDocument()
+    expect(screen.getByText('No finished product in the plan uses this component.')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Step by step' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Substitutes' })).not.toBeInTheDocument()
   })
@@ -943,5 +943,61 @@ describe('Material planning: the Production page', () => {
     await waitFor(() => expect(where()).toBe('/production?tab=materials'))
     expect(await screen.findByRole('table', { name: 'Components' })).toBeInTheDocument()
     expect(notice()).toBeInTheDocument()
+  })
+})
+
+describe('Material planning: long lists (14-Dec, about 1,100 products)', () => {
+  const many = <T,>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i + 1))
+  const BIG: MaterialPlan = {
+    ...PLAN,
+    products: many(60, (i) => ({ ...PLAN.products[0], product_code: `FG${String(i).padStart(5, '0')}`, description: `Trochoid pump ${i}` })),
+    items: many(130, (i) => ({ ...BAR, item_code: `RM${String(i).padStart(4, '0')}`, description: `Rotor ${i}` })),
+  }
+  const productRows = () => document.querySelectorAll('table[aria-label="Products planned"] > tbody > tr[data-product]').length
+
+  it('shows the first rows, more on request, and a search box for each list', async () => {
+    await openPage({ ...REPLIES, '/api/materials?scenario=expected': { body: BIG } })
+    expect(productRows()).toBe(50)
+    expect(rows()).toHaveLength(100)
+    expect(document.querySelector('[data-show-more="products"]')).toHaveTextContent('Showing 50 of 60 products.')
+    fireEvent.click(screen.getByRole('button', { name: 'Show 10 more' }))
+    expect(productRows()).toBe(60)
+    expect(document.querySelector('[data-show-more="products"]')).toBeNull()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search products (code or name)' }), { target: { value: 'pump 1' } })
+    expect(productRows()).toBe(11)                                    // pump 1, 10 - 19
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search products (code or name)' }), { target: { value: 'nothing like it' } })
+    expect(screen.getByText('No product matches this search.')).toBeInTheDocument()
+    expect(document.querySelector('[data-show-more="components"]')).toHaveTextContent('Showing 100 of 130 components.')
+    fireEvent.click(screen.getByRole('button', { name: 'Show 30 more' }))
+    expect(rows()).toHaveLength(130)
+    const search = screen.getByRole('searchbox', { name: 'Search components (code or name)' })
+    fireEvent.change(search, { target: { value: 'rm0007' } })
+    expect(codes()).toEqual(['RM0007'])
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(rows()).toHaveLength(100)
+  })
+
+  it('a short list has no search box and no button', async () => {
+    await openPage()
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-show-more]')).toBeNull()
+  })
+})
+
+describe('Material planning: a product that never sold (14-Dec)', () => {
+  it('shows its note in the muted colour, not as a warning', async () => {
+    const text = 'Never sold (no invoice line in the data), so the demand forecast has no row for it and no demand is planned for it. Nothing is missing: there is no demand to plan.'
+    const plan: MaterialPlan = {
+      ...PLAN,
+      products: [PLAN.products[0], { ...PLAN.products[1], issues: [{ code: 'product_never_sold', text }], per_month: [] }],
+      inputs: { ...PLAN.inputs!, issues: [{ code: 'product_never_sold', severity: 'info', text, products: ['FG00006'] }] },
+    }
+    await openPage({ ...REPLIES, '/api/materials?scenario=expected': { body: plan } })
+    const note = document.querySelector('[data-product-issue="product_never_sold"]') as HTMLElement
+    expect(note).toHaveTextContent('Never sold (no invoice line in the data)')
+    expect(note).toHaveClass('text-muted-foreground')
+    expect(note).not.toHaveClass('text-warning')
+    expect(document.querySelector('[data-materials-inputs-blocking]')).toBeNull()
   })
 })

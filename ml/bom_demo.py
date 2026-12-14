@@ -6,9 +6,10 @@ simulated). Every row it writes has synthetic = 'Y'. The BOM quantities, scrap r
 suppliers and synthetic stock are PROJECT ASSUMPTIONS - not the engineering data of any real company. The whole
 model and every assumption: docs_design/bom_demo_data_model.md.
 
-    venv\\Scripts\\python.exe ml\\bom_demo.py                 the pilot (PILOT_CODES), written into ss_gold
+    venv\\Scripts\\python.exe ml\\bom_demo.py                 every trochoid pump, coolant pump and hydraulic motor
+                                                             (1,101 products; the default since 14-Dec), into ss_gold
     venv\\Scripts\\python.exe ml\\bom_demo.py --dry-run       build and check, write nothing
-    venv\\Scripts\\python.exe ml\\bom_demo.py --scope all     every trochoid pump, coolant pump and hydraulic motor
+    venv\\Scripts\\python.exe ml\\bom_demo.py --scope pilot   only the 6 pilot products (PILOT_CODES)
     docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py     (office Docker)
 
 It is NOT a step of ml/run_ml.py and it writes nothing into ml_run_log. It can be run again at any time: its own
@@ -931,7 +932,7 @@ def write_tables(tables, engine):
                 for table in TABLES}
 
 
-def run(scope="pilot", dry_run=False, out=print):
+def run(scope="all", dry_run=False, out=print):
     """Read ss_gold, build the dataset, check it and (unless dry_run) write it. Returns the tables."""
     engine = gold_engine()
     try:
@@ -961,9 +962,9 @@ def run(scope="pilot", dry_run=False, out=print):
 def main():
     parser = argparse.ArgumentParser(
         description="Make the SYNTHETIC bill-of-materials demo dataset (sim_* tables in ss_gold).")
-    parser.add_argument("--scope", choices=("pilot", "all"), default="pilot",
-                        help="pilot = the 6 pilot products (default); all = every trochoid pump, coolant pump and "
-                             "hydraulic motor")
+    parser.add_argument("--scope", choices=("pilot", "all"), default="all",
+                        help="all = every trochoid pump, coolant pump and hydraulic motor (default since 14-Dec); "
+                             "pilot = the 6 pilot products")
     parser.add_argument("--dry-run", action="store_true", help="build and check, write nothing into MySQL")
     args = parser.parse_args()
     run(scope=args.scope, dry_run=args.dry_run)

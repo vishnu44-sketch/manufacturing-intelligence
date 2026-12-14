@@ -211,11 +211,18 @@ export interface Column<R> {
 }
 
 /** A table of rows: the first `limit` rows, then "Show all N" (the server sends every row, most important first). */
+const LONG_LIST = 200
+const MORE_STEP = 100
+
 export function RowsTable<R>({ label, columns, rows, rowKey, limit = 12, rowProps }:
   { label: string; columns: Column<R>[]; rows: R[]; rowKey: (row: R) => string; limit?: number
     rowProps?: (row: R) => Record<string, string> }) {
-  const [all, setAll] = useState(false)
-  const shown = all ? rows : rows.slice(0, limit)
+  // up to LONG_LIST rows: 'Show all' / 'Show the first'; a longer list (14-Dec: thousands of orders of 77 pumps)
+  // grows MORE_STEP rows at a time, so the page never draws thousands of rows at once
+  const [count, setCount] = useState(limit)
+  const long = rows.length > LONG_LIST
+  const all = count >= rows.length
+  const shown = rows.slice(0, count)
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Table aria-label={label} className="text-[12.5px]" containerClassName="max-h-[560px] rounded-lg border border-border">
@@ -234,13 +241,25 @@ export function RowsTable<R>({ label, columns, rows, rowKey, limit = 12, rowProp
           ))}
         </TableBody>
       </Table>
-      {rows.length > limit && (
+      {rows.length > limit && (long ? (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground">
+          <span className="tabular-nums">Showing {shown.length.toLocaleString('en-IN')} of {rows.length.toLocaleString('en-IN')}</span>
+          {!all && (
+            <Button type="button" variant="outline" size="xs" onClick={() => setCount((n) => n + MORE_STEP)}>
+              Show {Math.min(MORE_STEP, rows.length - count)} more
+            </Button>
+          )}
+          {count > limit && (
+            <Button type="button" variant="ghost" size="xs" onClick={() => setCount(limit)}>Show the first {limit}</Button>
+          )}
+        </div>
+      ) : (
         <div>
-          <Button type="button" variant="outline" size="xs" onClick={() => setAll((v) => !v)} aria-expanded={all}>
+          <Button type="button" variant="outline" size="xs" onClick={() => setCount(all ? limit : rows.length)} aria-expanded={all}>
             {all ? `Show the first ${limit}` : `Show all ${rows.length}`}
           </Button>
         </div>
-      )}
+      ))}
     </div>
   )
 }

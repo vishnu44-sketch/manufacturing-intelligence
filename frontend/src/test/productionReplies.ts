@@ -7,7 +7,7 @@ import type {
   ProductionYield,
 } from '../productionTypes'
 
-export const SIM_NOTE = "Simulated production records (demo): the production orders, routes, lots, material issues, operations, inspections, non-conformances and receipts were generated for the pilot (the TP trochoid pumps FG00849 and FG01241). Each finished-product order is anchored on a real finished-goods receipt line (SI) - its quantity and date are real; everything inside the order is simulated. They are not real production data of any company."
+export const SIM_NOTE = "Simulated production records (demo): the production orders, routes, lots, material issues, operations, inspections, non-conformances and receipts were generated for the TP trochoid pumps that have real finished-goods receipts. Each finished-product order is anchored on a real finished-goods receipt line (SI) - its quantity and date are real; everything inside the order is simulated. They are not real production data of any company."
 
 export const OVERVIEW: ProductionOverview = {
   "ready": true,
@@ -148,7 +148,7 @@ export const OVERVIEW: ProductionOverview = {
       "operations": 1
     }
   ],
-  "wip_note": "No work in progress: every simulated order of the pilot is anchored on a finished-goods receipt that has already happened, so all orders are Closed or Completed. Orders in progress appear here once unanchored orders are added."
+  "wip_note": "No work in progress: every simulated order is anchored on a finished-goods receipt that has already happened, so all orders are Closed or Completed. Orders in progress appear here once unanchored orders are added."
 }
 
 export const MATERIAL: ProductionMaterial = {
@@ -790,7 +790,7 @@ export const TIME: ProductionTime = {
   ],
   "wip": {
     "orders": [],
-    "note": "No work in progress: every simulated order of the pilot is anchored on a finished-goods receipt that has already happened, so all orders are Closed or Completed. Orders in progress appear here once unanchored orders are added."
+    "note": "No work in progress: every simulated order is anchored on a finished-goods receipt that has already happened, so all orders are Closed or Completed. Orders in progress appear here once unanchored orders are added."
   }
 }
 

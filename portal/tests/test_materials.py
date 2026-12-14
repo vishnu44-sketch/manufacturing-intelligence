@@ -71,6 +71,16 @@ def _build(codes=bom_demo.PILOT_CODES, products=None):
     return tables, summary
 
 
+@pytest.fixture(autouse=True)
+def fresh_cache(monkeypatch):
+    """The tests change their MySQL copy between requests: no plan is kept (materials.CACHE_SECONDS = 0), except in
+    test_the_plan_is_kept_a_while_and_read_again_after_it."""
+    materials.clear_cache()
+    monkeypatch.setattr(materials, "CACHE_SECONDS", 0)
+    yield
+    materials.clear_cache()
+
+
 @pytest.fixture(scope="module")
 def dataset():
     return _build()[0]
@@ -1356,3 +1366,49 @@ def test_a_month_that_ended_before_the_stock_date_is_not_planned_again(client, u
                       "forecast_month = 'Nov 2026'")
     body = _plan(client)
     assert body["ready"] is False and body["inputs"]["issues"][0]["code"] == "no_months"
+
+
+def test_the_plan_is_kept_a_while_and_read_again_after_it(client, user, mysql_copy, monkeypatch):
+    """14-Dec: about 1,100 products take some seconds - a scenario's plan is kept CACHE_SECONDS per day."""
+    client.force_login(user)
+    fake = mysql_copy()
+    monkeypatch.setattr(materials, "CACHE_SECONDS", 600)
+    first = _plan(client)
+    reads = len(fake.calls)
+    assert _plan(client) == first and len(fake.calls) == reads                     # kept: nothing read again
+    r = api_get(client, "api_materials", data={"item": "RM0008"})
+    assert r.status_code == 200 and len(fake.calls) == reads                       # the detail uses the same plan
+    _plan(client, scenario="high")
+    assert len(fake.calls) > reads                                                  # another scenario: read
+    reads = len(fake.calls)
+    materials.clear_cache()
+    assert _plan(client) == first and len(fake.calls) > reads                      # cleared: read again
+    reads = len(fake.calls)
+    monkeypatch.setattr(materials, "CACHE_SECONDS", 0)
+    _plan(client)
+    assert len(fake.calls) > reads                                                  # older than CACHE_SECONDS: read
+
+
+def test_a_product_without_a_forecast_that_never_sold_is_only_a_note(client, user, mysql_copy, dataset):
+    """14-Dec: 41 of the 1,101 products never sold, so the demand forecast has no row for them - nothing is missing.
+    A product without a forecast that did sell stays an input missing; without the invoice table nothing changes."""
+    client.force_login(user)
+    ids = {p["product_code"]: p["product_id"] for p in _products()}
+    rows = [row for row in _forecast() if row["product_code"] not in ("FG01241", "FG01581")]
+    sales = [{"invoice_line_id": 1, "product_id": ids["FG01581"], "quantity": 3.0}]      # FG01581 sold, FG01241 never
+    mysql_copy(change={"ml_demand_forecast": rows, "fact_invoice_lines": sales})
+    body = _plan(client)
+    products = {p["product_code"]: p for p in body["products"]}
+    assert [i["code"] for i in products["FG01241"]["issues"]] == ["product_never_sold"]
+    assert products["FG01241"]["issues"][0]["text"].startswith("Never sold (no invoice line in the data)")
+    assert products["FG01241"]["planned_production"] == 0.0
+    assert [i["code"] for i in products["FG01581"]["issues"]] == ["product_missing_forecast"]
+    issues = {i["code"]: i for i in body["inputs"]["issues"]}
+    assert issues["product_never_sold"]["severity"] == "info" and issues["product_never_sold"]["products"] == ["FG01241"]
+    assert issues["product_missing_forecast"]["severity"] == "blocking" and body["inputs"]["ok"] is False
+    # only never-sold products: the plan's inputs are fine
+    mysql_copy(change={"ml_demand_forecast": [r for r in _forecast() if r["product_code"] != "FG01241"],
+                       "fact_invoice_lines": sales})
+    body = _plan(client)
+    assert body["inputs"]["ok"] is True and [i["code"] for i in body["inputs"]["issues"]
+                                             if i["severity"] != "info"] == []

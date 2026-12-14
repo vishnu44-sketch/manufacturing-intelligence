@@ -573,3 +573,34 @@ def test_seed_with_all_tables_links_everything_once(db, monkeypatch):
     before = counts()
     second = run_seed()
     assert counts() == before and "New documents: none." in second and "New links: none." in second
+
+
+class RenumberedGold(FakeGold):
+    """The records generated again (14-Dec: every trochoid pump): PO-TP-0001 / FL-TP-0001 now belong to another item."""
+
+    def __call__(self, sql, params=(), max_rows=500):
+        if "FROM sim_production_orders" in sql:
+            return {"columns": ["order_no", "item_code"], "truncated": False,
+                    "rows": [["PO-TP-0001", "MC-TPRT-RM0008"], ["PO-TP-0002", "FG00849"]]}
+        if "FROM sim_production_receipts" in sql:
+            return {"columns": ["finished_lot_no", "item_code"], "truncated": False,
+                    "rows": [["FL-TP-0001", "MC-TPRT-RM0008"], ["FL-TP-0002", "FG00849"]]}
+        return super().__call__(sql, params, max_rows)
+
+
+def test_seed_again_after_new_records_moves_its_own_outdated_links_only(db, monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", FakeGold(list(SIM_TABLES)))
+    run_seed()
+    pump = Document.objects.get(doc_no="DRG-FG00849")
+    rotor = Document.objects.get(doc_no="DRG-MC-TPRT-RM0008")
+    registry.add_link(pump, "production_order", "PO-TP-0001-SA", note="linked by a person")      # not the seed's
+    monkeypatch.setattr(warehouse, "run_select_params", RenumberedGold(list(SIM_TABLES)))
+    text = run_seed()
+    order_links = {(l.document_id, l.target_key) for l in DocumentLink.objects.filter(target_kind="production_order")}
+    assert order_links == {(rotor.pk, "PO-TP-0001"), (pump.pk, "PO-TP-0002"), (pump.pk, "PO-TP-0001-SA")}
+    lot_links = {(l.document_id, l.target_key) for l in DocumentLink.objects.filter(target_kind="finished_lot")}
+    assert lot_links == {(rotor.pk, "FL-TP-0001"), (pump.pk, "FL-TP-0002")}
+    assert "Outdated links removed (records generated again): Finished lot: 2, Production order: 2." in text
+    before = counts()
+    again = run_seed()
+    assert counts() == before and "Outdated links removed" not in again and "New links: none." in again

@@ -52,6 +52,8 @@ import datetime
 import decimal
 import logging
 import re
+import threading
+import time
 
 from ml import material_plan
 
@@ -64,6 +66,7 @@ SIM_TABLES = ("sim_items", "sim_item_planning", "sim_suppliers", "sim_product_va
 FORECAST_TABLE = "ml_demand_forecast"        # units per finished product and CALENDAR month (ml step, Part A)
 MODELS_TABLE = "ml_demand_models"            # its accuracy per method, period and segment
 COVERAGE_TABLE = "ml_demand_coverage"        # how often its ranges held (observed coverage)
+SALES_TABLE = "fact_invoice_lines"           # 14-Dec: a product without a forecast that never sold is only a note
 MONTH_DEFINITION = "calendar"
 SCENARIOS = tuple(material_plan.SCENARIOS)          # expected, low, high
 STALE_STOCK_DAYS = 45       # the stock report may be this many days older than the forecast's data, not more
@@ -77,6 +80,10 @@ NO_ITEM = "{item} is not a component of the material plan."
 ITEM_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,39}")
 MAX_ROWS = 200_000          # the whole scope (about 1,100 products) is under 20,000 BOM lines
 MADE_TYPES = ("Subassembly", "Machined component")
+CACHE_SECONDS = 600         # 14-Dec: the plan of a scenario is kept 10 minutes (about 1,100 products take ~10 s)
+
+_cache = {}
+_lock = threading.Lock()
 
 # the sentences of the missing-input states (the page shows them as they are)
 ISSUE_TEXT = {
@@ -100,6 +107,8 @@ ISSUE_TEXT = {
                    "no shortage and no order is suggested until a newer stock report is loaded.",
     "product_missing_forecast": "No demand forecast for this product, so nothing is planned for it. Components it "
                                 "shares with other products are understated.",
+    "product_never_sold": "Never sold (no invoice line in the data), so the demand forecast has no row for it and no "
+                          "demand is planned for it. Nothing is missing: there is no demand to plan.",
     "product_missing_months": "The demand forecast does not have every month for this product; the missing months "
                               "are planned as no demand.",
     "product_missing_bom": "No bill of materials is effective for this product in a month it must be built, so "
@@ -219,8 +228,8 @@ def _plain(value):
 def tables():
     """The tables of ss_gold this user can see that the plan needs (read fresh each time)."""
     rows = _rows("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = %s AND "
-                 "(LEFT(table_name, 4) = 'sim_' OR table_name IN (%s, %s, %s))",
-                 (warehouse.database_name(), FORECAST_TABLE, MODELS_TABLE, COVERAGE_TABLE))
+                 "(LEFT(table_name, 4) = 'sim_' OR table_name IN (%s, %s, %s, %s))",
+                 (warehouse.database_name(), FORECAST_TABLE, MODELS_TABLE, COVERAGE_TABLE, SALES_TABLE))
     return {str(r["name"]).lower() for r in rows}
 
 
@@ -304,6 +313,9 @@ FG_REPORT_SQL = (
     "JOIN dim_products p ON p.product_id = sl.product_id "
     "JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id "
     "WHERE p.item_group = 'Finished goods' AND m.movement_type = 'Closing balance' AND sl.report_date = %s")
+# the products of the plan that were ever invoiced (a product without a forecast that never sold is only a note)
+SOLD_SQL = ("SELECT DISTINCT v.product_code FROM sim_product_variants v "
+            "WHERE EXISTS (SELECT 1 FROM fact_invoice_lines il WHERE il.product_id = v.product_id)")
 FG_MASTER_SQL = ("SELECT v.product_code, p.ordered_from_supplier_qty AS incoming, "
                  "p.ordered_by_customers_qty AS reserved, p.lead_time_days "
                  "FROM sim_product_variants v JOIN dim_products p ON p.product_id = v.product_id")
@@ -356,6 +368,8 @@ def _read():
         raise NotReady("missing_forecast")
     forecast_products = int(_rows(FORECAST_COUNT_SQL)[0]["n"] or 0)
     performance = _performance(found)
+    # None = the sales are not known (no invoice table): a product without a forecast stays an input missing
+    sold = {r["product_code"] for r in _rows(SOLD_SQL)} if SALES_TABLE in found else None
 
     items, planning = {}, {}
     for row in _rows(ITEMS_SQL):
@@ -415,7 +429,7 @@ def _read():
             "performance": performance, "items": items, "planning": planning, "boms": boms,
             "substitutes": substitutes, "as_of": as_of, "stock_report": report, "on_hand": on_hand,
             "stock_known": stock_known, "incoming": incoming, "reserved": reserved, "finished": finished,
-            "finished_rows": finished_rows}
+            "finished_rows": finished_rows, "sold": sold}
 
 
 # ---------- the plan ----------
@@ -452,7 +466,9 @@ def _demand(data, scenario):
     demand, issues = {}, {code: [] for code in codes}
     for code in codes:
         if not any(rows[code]):
-            issues[code].append("product_missing_forecast")
+            sold = data.get("sold")
+            issues[code].append("product_never_sold" if sold is not None and code not in sold
+                                else "product_missing_forecast")
             continue
         if not all(rows[code]):
             issues[code].append("product_missing_months")
@@ -621,11 +637,12 @@ def _inputs(data, calc, products, items):
         add("stale_stock", "blocking", ISSUE_TEXT["stale_stock"].format(
             as_of=_iso(as_of), days=calc["stale_days"], forecast_date=_iso(calc["forecast_date"]),
             limit=STALE_STOCK_DAYS))
-    for code in ("product_missing_forecast", "product_missing_bom", "product_missing_months", "product_no_range"):
+    severity = {"product_missing_months": "warning", "product_no_range": "warning", "product_never_sold": "info"}
+    for code in ("product_missing_forecast", "product_never_sold", "product_missing_bom", "product_missing_months",
+                 "product_no_range"):
         hit = [p["product_code"] for p in products if any(i["code"] == code for i in p["issues"])]
         if hit:
-            add(code, "warning" if code in ("product_missing_months", "product_no_range") else "blocking",
-                products=hit)
+            add(code, severity.get(code, "blocking"), products=hit)
     if data["stock_report"] and not data["finished_rows"]:
         add("finished_stock_unknown", "warning")
     for code in material_plan.BLOCK_TEXT:
@@ -652,8 +669,28 @@ def _inputs(data, calc, products, items):
     }
 
 
+def clear_cache():
+    """Forget the kept plans (tests; a newly generated BOM or forecast shows at once)."""
+    with _lock:
+        _cache.clear()
+
+
 def _build(scenario):
-    """(data, calc, products, items) of a scenario. Raises NotReady / Unavailable."""
+    """(data, calc, products, items) of a scenario, kept CACHE_SECONDS per scenario and day (only a plan that was
+    worked out: NotReady / Unavailable are raised every time). Raises NotReady / Unavailable."""
+    key, now = (scenario, today()), time.monotonic()
+    with _lock:
+        hit = _cache.get(key)
+    if hit and now - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    value = _work_out(scenario)
+    with _lock:
+        _cache[key] = (now, value)
+    return value
+
+
+def _work_out(scenario):
+    """(data, calc, products, items) of a scenario, read and worked out now."""
     data = _read()
     calc = _calculate(data, scenario)
     months = calc["months"]

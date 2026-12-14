@@ -1,4 +1,5 @@
-"""14-Dec: fill the production document registry (registry.py) for the production digital-thread pilot.
+"""14-Dec: fill the production document registry (registry.py) for the production digital thread (every trochoid
+pump with simulated production records).
 
 1. The Cost Estimator's STEP files become STEP documents linked to their item code. The file is COPIED into the
    registry folder (<data>/documents/<id>/v1/...): the registry's versions are never overwritten, so they must not
@@ -6,8 +7,8 @@
    (CadPart.engineering_confirmed) stays a draft.
 2. SYNTHETIC placeholder documents (a one-page PDF each, printed "Synthetic document - demo (SS Manufacturing)"),
    approved by this command:
-   - a drawing per made item of the pilot (DRG-<item>), linked to the item; read from sim_routings, else from the
-     MBOM headers of the pilot family (sim_bom_headers);
+   - a drawing per made item with a route (DRG-<item>), linked to the item; read from sim_routings, else from the
+     MBOM headers of the family (sim_bom_headers);
    - a work instruction per route operation (sim_routing_operations.work_instruction_doc, else
      WI-<routing without RT->-<op 3 digits>), linked to the route operation (routing_id + op_no);
    - a material certificate per supplier lot (sim_material_lots.certificate_doc, else MTC-<lot_no>), linked to the lot.
@@ -20,7 +21,9 @@ python manage.py seed_production_documents                    all of the above
 python manage.py seed_production_documents --no-warehouse     only the STEP files (no ss_gold read)
 
 Safe to run again: a document is found by its number, a link by (document, version, target), so nothing is doubled
-and no stored file is touched again.
+and no stored file is touched again. When the production records were generated again (e.g. 14-Dec: from the 2 pilot
+pumps to every trochoid pump, which numbers the orders anew), a link this command made earlier from an order or a
+finished lot to a drawing that is no longer its item's drawing is removed; links made by a person are never touched.
 """
 from collections import Counter
 
@@ -41,7 +44,7 @@ class Missing(Exception):
 
 
 class Command(BaseCommand):
-    help = "Register the Cost Estimator's STEP files and the pilot's synthetic placeholder documents (re-run safe)."
+    help = "Register the Cost Estimator's STEP files and the synthetic placeholder documents (re-run safe)."
 
     def add_arguments(self, parser):
         parser.add_argument("--no-warehouse", action="store_true",
@@ -49,6 +52,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         self.docs_made, self.versions_made, self.links_made = Counter(), Counter(), Counter()
+        self.links_removed = Counter()
         self.skipped = []
         # a document already linked to a target (pinned or not) is not linked to it again
         self.existing_links = set(DocumentLink.objects.values_list("document_id", "target_kind", "target_key", "op_no"))
@@ -255,7 +259,21 @@ class Command(BaseCommand):
         if rows and not made:
             self.skipped.append("material certificates: no lot of sim_material_lots has a certificate number")
 
+    def drop_outdated(self, kind, wanted):
+        """Remove this command's own links of a kind whose (document, target) is no longer wanted (the order or lot
+        now belongs to another item). Returns how many were removed."""
+        old = [(pk, doc, key) for pk, doc, key in DocumentLink.objects.filter(target_kind=kind, note=SOURCE)
+               .values_list("pk", "document_id", "target_key") if (doc, key) not in wanted]
+        if old:
+            DocumentLink.objects.filter(pk__in=[pk for pk, _, _ in old]).delete()
+            for _, doc, key in old:
+                self.existing_links.discard((doc, kind, key, None))
+            self.links_removed[kind] += len(old)
+        return len(old)
+
     def link_pinned(self, drawings, rows, key_col, kind):
+        self.drop_outdated(kind, {(drawings[row["item_code"]][0].pk, str(row[key_col])) for row in rows
+                                  if row["item_code"] in drawings and drawings[row["item_code"]][1] is not None})
         missing = set()
         for row in rows:
             found = drawings.get(row["item_code"])
@@ -288,6 +306,9 @@ class Command(BaseCommand):
         self.stdout.write(f"New stored files (versions): {versions}.")
         links = ", ".join(f"{registry.KINDS[k]}: {v}" for k, v in sorted(self.links_made.items())) or "none"
         self.stdout.write(f"New links: {links}.")
+        if self.links_removed:
+            self.stdout.write("Outdated links removed (records generated again): " + ", ".join(
+                f"{registry.KINDS[k]}: {v}" for k, v in sorted(self.links_removed.items())) + ".")
         totals = Counter(Document.objects.values_list("doc_type", flat=True))
         self.stdout.write("Registry now: " + (", ".join(f"{registry.TYPES[k]}: {v}" for k, v in sorted(totals.items()))
                                               or "empty") + f"; links: {DocumentLink.objects.count()}.")

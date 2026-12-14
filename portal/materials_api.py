@@ -5,7 +5,7 @@ page). The reads and the sums are in materials.py: fixed SQL with driver paramet
 demo (sim_* tables of ml/bom_demo.py), the product forecast and the stock, as the read-only user - no AI call,
 nothing written.
 
-GET /api/materials?scenario=expected|low|high        the plan: the calendar months, the pilot products (demand forecast
+GET /api/materials?scenario=expected|low|high        the plan: the calendar months, the products (demand forecast
                                                      with its range, finished stock, planned production), every
                                                      component most urgent first, the demand model (version, training
                                                      cutoff, run time, performance) and the input checks. ready false

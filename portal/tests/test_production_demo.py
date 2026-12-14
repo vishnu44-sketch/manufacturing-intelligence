@@ -442,3 +442,62 @@ def test_dry_run_writes_nothing_and_a_failed_check_stops_the_run(monkeypatch):
     with pytest.raises(SystemExit, match="nothing written"):
         demo.run(dry_run=False, out=said.append)
     assert any("rule 3" in line for line in said)
+
+
+# ---------- 14-Dec: every trochoid pump with real receipts, the medium frame ----------
+
+def test_a_medium_frame_takes_the_middle_of_the_large_and_small_values():
+    assert demo._by_size((4.0, 2.0), "L") == 4.0 and demo._by_size((4.0, 2.0), "S") == 2.0
+    assert demo._by_size((4.0, 2.0), "M") == 3.0
+    for role, chars in demo.INSPECTION.items():
+        for op_no, name, unit, limits, sample, codes in chars:
+            assert set(limits) == {"L", "M", "S"}, (role, name)
+            for k in (0, 1):
+                low, high = sorted((limits["L"][k], limits["S"][k]))
+                assert low <= limits["M"][k] <= high, (role, name)
+            assert limits["M"][0] <= limits["M"][1], (role, name)
+
+
+def _family_bom():
+    """The two pilot pumps + a medium-frame trochoid pump (1.5 kW) in the BOM demo."""
+    products = _products() + [{"product_id": 1002, "product_code": "FG00210", "item_group": "Finished goods",
+                               "product_description": "Trochoid pump VT-210-2C 1.5kW (415V 50Hz)",
+                               "product_category": "Trochoid pumps", "amount": 9000.0, "lead_time_days": 15,
+                               "minimum_inventory_qty": 20.0, "ledger_unit_cost": 77.0}]
+    tables = bom_demo.build(products, {"FG01241": 20.0, "FG00849": 60.0, "FG00210": 30.0}, STOCK_DATE,
+                            ("FG01241", "FG00849", "FG00210"))
+    return {name: tables[name] for name in demo.READS}
+
+
+def test_the_scope_is_every_family_product_of_the_bom_demo_with_receipts():
+    bom = _family_bom()
+    assert demo.scope_codes(bom) == ("FG00210", "FG00849", "FG01241")
+    assert demo.scope_codes(bom, demo.PILOT_CODES) == demo.PILOT_CODES
+    medium = {"product_code": "FG00210", "document_no": "SI 300", "doc_row": 2, "posting_date": D(2025, 3, 3),
+              "quantity": 14.0, "warehouse_code": "03"}
+    other = {"product_code": "FG09999", "document_no": "SI 301", "doc_row": 1, "posting_date": D(2025, 3, 4),
+             "quantity": 5.0, "warehouse_code": "03"}         # not a product of the BOM demo: left out
+    lines = [*SI_LINES, medium, other]
+    tables = demo.build(bom, lines, RUNS, STOCK_DATE, MACHINES)
+    summary = tables.pop("_summary")
+    assert demo.verify(tables, bom, lines, MACHINES, RUNS) == []
+    finished = [o for o in tables["sim_production_orders"] if o["order_level"] == demo.FINISHED]
+    assert len(finished) == len(SI_LINES) + 1 and {o["item_code"] for o in finished} == {"FG00210", "FG00849", "FG01241"}
+    assert not any(o["item_code"] == "FG09999" for o in tables["sim_production_orders"])
+    # the medium pump has its own route with medium times and limits
+    route = next(r for r in tables["sim_routings"] if r["item_code"] == "FG00210")
+    assert "size M" in route["description"]
+    ops = {o["op_no"]: o for o in tables["sim_routing_operations"] if o["routing_id"] == route["routing_id"]}
+    assert ops[10]["run_min_per_unit"] == demo._by_size(demo.FG_OPS[0][5], "M") == 17.0
+    flow = next(p for p in tables["sim_inspection_plans"]
+                if p["item_code"] == "FG00210" and p["characteristic"] == "Flow at rated speed")
+    assert (flow["lower_limit"], flow["upper_limit"]) == (62.7, 72.6)
+    assert sorted(line.split(":")[0] for line in summary if line.startswith("FG")) == ["FG00210", "FG00849", "FG01241"]
+    # the pilot alone: only its two pumps, and the check of the pilot scope holds
+    pilot = demo.build(bom, lines, RUNS, STOCK_DATE, MACHINES, demo.PILOT_CODES)
+    pilot.pop("_summary")
+    assert {o["item_code"] for o in pilot["sim_production_orders"] if o["order_level"] == demo.FINISHED} == \
+        set(demo.PILOT_CODES)
+    assert demo.verify(pilot, bom, lines, MACHINES, RUNS, demo.PILOT_CODES) == []
+    # an order of a product outside the checked scope is found (rule 6)
+    assert any(p.startswith("rule 6") for p in demo.verify(tables, bom, lines, MACHINES, RUNS, demo.PILOT_CODES))

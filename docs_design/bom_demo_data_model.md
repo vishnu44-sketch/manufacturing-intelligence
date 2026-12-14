@@ -230,6 +230,14 @@ hydraulic motor (1,101 products, about 2,900 items and 18,000 manufacturing BOM 
 templates. The pilot's rows are identical in both scopes: no number depends on which other products are in scope
 (the random draws of an item are seeded by `SEED` and the item's own code).
 
+*14-Dec:* all three families are now the default (`python ml/bom_demo.py` writes the 1,101 products: 2,946 items,
+5,312 BOM headers, 18,003 manufacturing BOM lines); `--scope pilot` builds only the six above. With them the
+material plan has about 1,770 components; 41 of the 1,101 products have no demand forecast (they never sold), so
+nothing is planned for them; the plan names them in a note ('product_never_sold', severity info), not as a missing
+input. A product without a forecast that did sell is still an input missing. The plan of a scenario is kept 10 minutes on the server
+(`portal/materials.py CACHE_SECONDS`), and the page shows the first 50 products and 100 components with a search
+box and a "Show more" button.
+
 ## 5. The material-requirements calculation
 
 `ml/material_plan.py` (pure Python; its module text has every rule), used by the API (`portal/materials.py`).
@@ -407,9 +415,9 @@ Planning
 
 ## 8. Running it
 
-    venv\Scripts\python.exe ml\bom_demo.py --dry-run      build and check, write nothing
-    venv\Scripts\python.exe ml\bom_demo.py                the pilot, written into ss_gold
-    venv\Scripts\python.exe ml\bom_demo.py --scope all    all three families
+    venv\Scripts\python.exe ml\bom_demo.py --dry-run        build and check, write nothing
+    venv\Scripts\python.exe ml\bom_demo.py                  all three families (1,101 products; default since 14-Dec)
+    venv\Scripts\python.exe ml\bom_demo.py --scope pilot    only the six pilot products
 
 The plan needs the product DEMAND forecast (`ml_demand_forecast`: `python ml/run_ml.py`, or only that step with
 `--only demand_forecast`); without it the page says the input is missing. The generator itself does not read the

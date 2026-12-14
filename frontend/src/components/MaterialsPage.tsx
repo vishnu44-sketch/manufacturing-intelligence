@@ -1,9 +1,9 @@
 // 10-Dec: Material planning (/materials, every user). What must be bought, and by when, to build what the product
-// demand forecast expects? The server takes the demand forecast (units per CALENDAR month) of a small pilot of
-// finished products, takes off the finished-goods stock and scheduled receipts (= planned production), works the
-// component requirements out through a multi-level bill of materials (revision by date, units checked, scrap), takes
-// off the usable stock and the incoming supply, and gives the shortages with one suggested order per month and its
-// order-by date. Read-only, no AI call (materialsApi.ts). From top to bottom:
+// demand forecast expects? The server takes the demand forecast (units per CALENDAR month) of the finished products
+// with a BOM (about 1,100 since 14-Dec), takes off the finished-goods stock and scheduled receipts (= planned
+// production), works the component requirements out through a multi-level bill of materials (revision by date,
+// units checked, scrap), takes off the usable stock and the incoming supply, and gives the shortages with one
+// suggested order per month and its order-by date. Read-only, no AI call (materialsApi.ts). From top to bottom:
 //   the SYNTHETIC BOM note - the bill of materials is demonstration data: project assumptions, not real engineering data;
 //   the demand scenario (Lower demand | Expected | Higher demand) - it changes only the demand. Lower / Higher put ALL
 //     products at their lower / upper bound at once: planning cases, never an 80 % range of a component's requirement;
@@ -20,6 +20,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -55,7 +56,7 @@ function SyntheticNotice() {
           SYNTHETIC BOM
         </span>
         The bill of materials on this page is synthetic demonstration data. Its components and quantities are project
-        assumptions, not any real company's engineering data. Items marked Synthetic were generated for this pilot;
+        assumptions, not any real company's engineering data. Items marked Synthetic were generated for this demo;
         items without the mark are existing stock items.
       </div>
     </div>
@@ -121,7 +122,7 @@ function SummaryTiles({ summary }: { summary: MaterialSummary }) {
   return (
     <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 @min-[760px]:grid-cols-3 @min-[1100px]:grid-cols-4 max-[420px]:grid-cols-1"
       aria-label="Plan summary">
-      <Tile label="Products planned" value={num(summary.products, 0)} sub="finished products in the pilot" />
+      <Tile label="Products planned" value={num(summary.products, 0)} sub="finished products with a BOM" />
       {summary.planned_production != null && (
         <Tile label="Planned production" value={units(summary.planned_production)}
           sub={`units to build, of ${units(summary.forecast_units)} units of demand (after finished stock)`} />
@@ -202,9 +203,42 @@ function DemandMeta({ demand }: { demand: MaterialDemand }) {
   )
 }
 
+// 14-Dec: the BOM demo covers about 1,100 products and 1,800 components - a long list shows a search box and the
+// first rows, with a button for more
+const PRODUCT_PAGE = 50
+const COMPONENT_PAGE = 100
+const matches = (q: string, ...texts: (string | null | undefined)[]) => {
+  const t = q.trim().toLowerCase()
+  return !t || texts.some((x) => (x ?? '').toLowerCase().includes(t))
+}
+
+function ListSearch({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <Input type="search" aria-label={label} placeholder={label} value={value} maxLength={60}
+      className="h-8 w-[260px] max-[520px]:w-full" onChange={(e) => onChange(e.target.value)} />
+  )
+}
+
+function ShowMore({ shown, total, step, noun, onMore }:
+  { shown: number; total: number; step: number; noun: string; onMore: () => void }) {
+  if (shown >= total) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground" data-show-more={noun}>
+      <span className="tabular-nums">Showing {num(shown, 0)} of {num(total, 0)} {noun}.</span>
+      <Button type="button" variant="outline" size="xs" onClick={onMore}>
+        Show {num(Math.min(step, total - shown), 0)} more
+      </Button>
+    </div>
+  )
+}
+
 /** The product demand forecast with each product's own range, the finished stock and the planned production. */
 function Products({ products, scenario, demand }: { products: MaterialProduct[]; scenario: MaterialScenario; demand: MaterialDemand | null | undefined }) {
   const [open, setOpen] = useState<string>('')
+  const [q, setQ] = useState('')
+  const [limit, setLimit] = useState(PRODUCT_PAGE)
+  const found = products.filter((p) => matches(q, p.product_code, p.description, p.family))
+  const shownProducts = found.slice(0, limit)
   return (
     <Section id="products" icon={TrendingUp} title="Product demand and planned production"
       note={`Units per calendar month from the product demand forecast (${scenarioName(scenario)}). Planned production = demand - finished stock - scheduled receipts.`}>
@@ -214,7 +248,10 @@ function Products({ products, scenario, demand }: { products: MaterialProduct[];
           Forecast methods of the rows used: {demand.methods.map((m) => `${m.method} (${num(m.rows, 0)} rows)`).join('; ')}.
         </p>
       )}
-      {!products.length ? <Empty>No pilot products.</Empty> : (
+      {products.length > PRODUCT_PAGE && (
+        <ListSearch label="Search products (code or name)" value={q} onChange={(v) => { setQ(v); setLimit(PRODUCT_PAGE) }} />
+      )}
+      {!products.length ? <Empty>No products.</Empty> : !found.length ? <Empty>No product matches this search.</Empty> : (
         <div className={FRAME}>
           <Table aria-label="Products planned" className="text-[12.5px]">
             <TableHeader>
@@ -231,7 +268,7 @@ function Products({ products, scenario, demand }: { products: MaterialProduct[];
               </TableRow>
             </TableHeader>
             <TableBody>
-              {products.map((p) => {
+              {shownProducts.map((p) => {
                 const months = p.per_month ?? []
                 const shown = open === p.product_code
                 return (
@@ -241,7 +278,10 @@ function Products({ products, scenario, demand }: { products: MaterialProduct[];
                         <span className="block font-medium text-heading">{p.description || p.product_code}</span>
                         <span className="block text-[11.5px] text-muted-foreground">SAP code {p.product_code}{p.family ? ` · ${p.family}` : ''}</span>
                         {(p.issues ?? []).map((issue) => (
-                          <span key={issue.code} className="mt-1 block text-[11.5px] leading-snug text-warning" data-product-issue={issue.code}>{issue.text}</span>
+                          <span key={issue.code} data-product-issue={issue.code}
+                            className={cn('mt-1 block text-[11.5px] leading-snug', issue.code === 'product_never_sold' ? 'text-muted-foreground' : 'text-warning')}>
+                            {issue.text}
+                          </span>
                         ))}
                       </TableCell>
                       <TableCell className="max-w-[240px]">
@@ -314,6 +354,8 @@ function Products({ products, scenario, demand }: { products: MaterialProduct[];
           </Table>
         </div>
       )}
+      <ShowMore shown={shownProducts.length} total={found.length} step={PRODUCT_PAGE} noun="products"
+        onMore={() => setLimit((n) => n + PRODUCT_PAGE)} />
     </Section>
   )
 }
@@ -422,7 +464,10 @@ function Components({ items, scenario, filters, onFilters }:
   { items: MaterialItem[]; scenario: MaterialScenario; filters: Filters; onFilters: (f: Filters) => void }) {
   const types = itemTypes(items)
   const type = types.includes(filters.type) ? filters.type : '' // a type this scenario's list does not have: all
-  const shown = filterItems(items, filters.status, type)
+  const [q, setQ] = useState('')
+  const [limit, setLimit] = useState(COMPONENT_PAGE)
+  const shown = filterItems(items, filters.status, type).filter((i) => matches(q, i.item_code, i.description))
+  const listed = shown.slice(0, limit)
   const countOf = (status: MaterialStatus | '') => filterItems(items, status, type).length
   return (
     <Section id="components" icon={ClipboardList} title="Components"
@@ -445,6 +490,9 @@ function Components({ items, scenario, filters, onFilters }:
                 {types.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </label>
+            {items.length > COMPONENT_PAGE && (
+              <ListSearch label="Search components (code or name)" value={q} onChange={(v) => { setQ(v); setLimit(COMPONENT_PAGE) }} />
+            )}
             <span className="ml-auto text-xs text-muted-foreground tabular-nums" data-materials-count="">
               {shown.length === items.length ? `${num(items.length, 0)} components` : `${num(shown.length, 0)} of ${num(items.length, 0)} components`}
             </span>
@@ -452,7 +500,7 @@ function Components({ items, scenario, filters, onFilters }:
           {!shown.length ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">
               <span className="flex-1">No component matches these filters.</span>
-              <Button type="button" variant="outline" size="xs" onClick={() => onFilters({ status: '', type: '' })}>Clear filters</Button>
+              <Button type="button" variant="outline" size="xs" onClick={() => { setQ(''); onFilters({ status: '', type: '' }) }}>Clear filters</Button>
             </div>
           ) : (
             <div className={FRAME}>
@@ -474,7 +522,7 @@ function Components({ items, scenario, filters, onFilters }:
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {shown.map((i) => {
+                  {listed.map((i) => {
                     const made = i.action === 'Make'
                     const blocked = i.blocked ?? []
                     return (
@@ -524,6 +572,8 @@ function Components({ items, scenario, filters, onFilters }:
               </Table>
             </div>
           )}
+          <ShowMore shown={listed.length} total={shown.length} step={COMPONENT_PAGE} noun="components"
+            onMore={() => setLimit((n) => n + COMPONENT_PAGE)} />
         </>
       )}
     </Section>

@@ -36,7 +36,7 @@ const units = (n: number | null | undefined) => num(n, 1)
 export function SyntheticMark() {
   return (
     <Badge variant="outline" className="border-warning/50 text-warning" data-synthetic=""
-      title="Generated for this pilot - a project assumption, not real engineering data">
+      title="Generated for this demo - a project assumption, not real engineering data">
       Synthetic
     </Badge>
   )
@@ -548,7 +548,7 @@ export function ItemView({ code, scenario }: { code: string; scenario: MaterialS
 
             <Section id="used-in" icon={Route} title="Used in"
               note="The finished products that drive this component's requirement. The quantity per unit and the path come from the synthetic bill of materials.">
-              {!usedIn.length ? <Empty>No finished product in the pilot uses this component.</Empty> : (
+              {!usedIn.length ? <Empty>No finished product in the plan uses this component.</Empty> : (
                 <div className={FRAME}>
                   <Table aria-label="Used in" className="text-[12.5px]">
                     <TableHeader>
