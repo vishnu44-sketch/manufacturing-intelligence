@@ -29,13 +29,13 @@ export function scenarioOf(text: string | null | undefined): MaterialScenario {
 /** 'Lower demand' | 'Expected demand' | 'Higher demand'. */
 export const scenarioName = (scenario: MaterialScenario) => SCENARIOS.find((s) => s.value === scenario)?.label ?? 'Expected demand'
 
-/** The page's address: /materials[?item=RM-0001][&scenario=low|high] (the expected demand is not written). */
+/** The plan's address: 14-Dec the Production page's Material plan tab -
+ *  /production?tab=materials[&item=RM-0001][&scenario=low|high] (the expected demand is not written). */
 export function materialsPath(to: { item?: string; scenario?: MaterialScenario } = {}): string {
-  const search = new URLSearchParams()
+  const search = new URLSearchParams({ tab: 'materials' })
   if (to.item) search.set('item', to.item)
   if (to.scenario && to.scenario !== 'expected') search.set('scenario', to.scenario)
-  const text = search.toString()
-  return text ? `/materials?${text}` : '/materials'
+  return `/production?${search.toString()}`
 }
 
 export const STATUSES: MaterialStatus[] = ['Input missing', 'Shortage', 'Order now', 'OK']

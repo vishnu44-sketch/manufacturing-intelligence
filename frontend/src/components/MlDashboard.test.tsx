@@ -468,7 +468,8 @@ describe('ML Dashboard in the app', () => {
     const group = screen.getByRole('group', { name: 'Intelligence' })
     // 09-Dec: no "ML Insights" any more - its chat is the Assistant's
     // 09-Dec: Machine Health (Predictive Maintenance) after it
-    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health'])
+    // 14-Dec: Production after it
+    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health', 'Production'])
     expect(screen.queryByRole('link', { name: 'ML Insights' })).not.toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('ML Dashboard · SS Manufacturing'))
     expect(screen.getByRole('heading', { level: 1, name: 'ML Dashboard' })).toBeInTheDocument()

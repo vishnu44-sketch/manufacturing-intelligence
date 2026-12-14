@@ -192,7 +192,18 @@ SIMULATED_NOTE = ("the machines, runs, readings and events are SIMULATED demo da
                   "once in the answer. The model judges each reading's condition (No Failure, Tool Wear Failure, "
                   "Heat Dissipation Failure, Power Failure, Overstrain Failure); it does not forecast when a machine "
                   "will break down.")
-_SIMULATED_TABLE = re.compile(r"\b(?:sim_[a-z_]+|ml_maintenance_[a-z_]+)\b", re.I)
+# 14-Dec: only the machine tables (the production records of ml/production_demo.py have their own note below)
+_SIMULATED_TABLE = re.compile(r"\b(?:sim_(?:machines|production_runs|machine_readings|machine_events)|"
+                              r"ml_maintenance_[a-z_]+)\b", re.I)
+# 14-Dec: the answer step of a query on the production records (the sim_ tables of ml/production_demo.py)
+PRODUCTION_SIMULATED_NOTE = ("the production orders, routes, operations, lots, material issues, inspections and "
+                             "non-conformances are SIMULATED demo records (synthetic data made from a demo bill of "
+                             "materials), not real production data - say so once in the answer. Only each finished "
+                             "product order's quantity and date come from a real 'SI' production receipt line of the "
+                             "stock ledger.")
+_PRODUCTION_TABLE = re.compile(r"\bsim_(?:production_orders|operation_logs|material_issues|material_lots|"
+                               r"inspection_results|inspection_plans|nonconformances|production_receipts|routings|"
+                               r"routing_operations|work_centres)\b", re.I)
 FAILED_ANSWER = ("Sorry, I could not write a working query for this question (3 tries). "
                  "Try asking it in a different or simpler way.")
 SQL_CUT_OFF = ("The query for this question was too long for the AI to finish this time. Please ask a narrower "
@@ -321,7 +332,38 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     "ml_maintenance_scores": r"\bmachines?\b(?![\s-]*learning)|mainten|tool[\s-]*wear|heat[\s-]*dissipat|\bfaults?\b|"
                              r"power[\s-]*(?:failures?|faults?)|over[\s-]*strain|overload|"
                              r"break[\s-]*downs?\b|\bmc\d{2}\b|sensors?\b|\btorque\b|\brpm\b|rotational speed|"
-                             r"cooling service|drive service|feed reduction|tool (?:change|replacement)|downtime|\bsim_",
+                             r"cooling service|drive service|feed reduction|tool (?:change|replacement)|downtime|"
+                             r"\bsim_(?:machine|production_runs)",
+    # 14-Dec: the production digital thread - SIMULATED production records of the 2 pilot pumps (ml/production_demo.py,
+    # docs/business_rules.md 'Production records'). Kept narrow: "which products did we produce most", "production
+    # value of SI receipts", "raw material issues", "a lot of customers" and the sales / forecast / stock questions
+    # pick none of them (test_production.py); a question that picks one also gets sim_production_orders (the hub)
+    "sim_production_orders": r"production[\s-]*orders?|work[\s-]*orders?|manufacturing orders?|\bpo-tp-|"
+                             r"(?s:^(?!.*\b(?:sell|sold|sales?|invoices?|invoiced)\b).*scrap)|"
+                             r"\byields?\b|rework|first[\s-]*pass|\bfpy\b|\bwip\b|work[\s-]*in[\s-]*progress|"
+                             r"(?:material|cost|production|operation) variances?|cost per pump",
+    "sim_operation_logs": r"operation (?:times?|logs?|minutes|hours)|(?:setup|set-up|cycle) times?|\brun times?|"
+                          r"(?:planned|standard) (?:vs\.? |versus |against )?actual (?:time|minutes|hours)|"
+                          r"(?:slowest|slow|longest) operations?|"
+                          r"(?s:^(?!.*\b(?:sell|sold|sales?|invoices?|invoiced)\b).*scrap)|"
+                          r"\byields?\b|rework|first[\s-]*pass|\bfpy\b|"
+                          r"work[\s-]*cent(?:re|er)s?|operators?\b",
+    "sim_material_issues": r"material variance|issued (?:to|for) (?:the |a )?(?:production |work )?orders?|"
+                           r"(?:material|supplier|finished) lots?\b|\blot[- ]?(?:no|nos|number|numbers)\b|\blot-[a-z0-9]|"
+                           r"\bfl-tp-|traceab|\btrace\b|where[\s-]*used|substitut",
+    "sim_material_lots": r"(?:material|supplier|finished) lots?\b|\blot[- ]?(?:no|nos|number|numbers)\b|\blot-[a-z0-9]|"
+                         r"\bfl-tp-|traceab|\btrace\b|where[\s-]*used|supplier batch|heat (?:no|number)|"
+                         r"(?:mill |material )?test certificates?|\bmtc\b",
+    "sim_inspection_results": r"inspect|first[\s-]*pass|\bfpy\b|characteristic|tolerance|"
+                              r"fail(?:ed|s|ing)? (?:the )?(?:inspection|test|check)",
+    "sim_inspection_plans": r"inspection plans?|characteristic|tolerance|(?:upper|lower) limits?|sampling plan",
+    "sim_nonconformances": r"non[\s-]*conform|\bncs?\b|\bnc-\d|defect|scrap reasons?|reasons? for (?:the )?scrap|"
+                           r"disposition|use as is|quality (?:problems?|issues?)",
+    "sim_production_receipts": r"finished lots?\b|\bfl-tp-|traceab|\btrace\b|received from production",
+    "sim_routings": r"\brout(?:ing|ings)\b|route revision|\brt-[a-z0-9]",
+    "sim_routing_operations": r"\brout(?:ing|ings)\b|operation (?:sequence|steps?|list)|work instructions?|\bwi-[a-z0-9]|"
+                              r"standard (?:times?|minutes)|(?:slowest|slow|longest) operations?",
+    "sim_work_centres": r"work[\s-]*cent(?:re|er)s?|hourly rates?|machine[\s-]*hour rates?|test rigs?",
 }
 # 25-Nov: the 3 tables of ml/reorder_plan.py are one ML result - a question that picks one is shown all three (the use
 # forecast's value is at the plan's unit_cost, the plan's accuracy is the models' WAPE: docs/sql_examples.md)
@@ -334,10 +376,17 @@ MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_mac
 # 10-Dec: the product demand forecast (calendar months), the methods compared for it and how its ranges held
 DEMAND_ML_TABLES = ("ml_demand_forecast", "ml_demand_models", "ml_demand_coverage")
 ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES, DEMAND_ML_TABLES)
+# 14-Dec: the SIMULATED production records of ml/production_demo.py (the Production page). Not one group (11 tables
+# would cost ~1,500 tokens a question): the words pick the tables, plus the hub every production table joins to
+PRODUCTION_TABLES = ("sim_production_orders", "sim_operation_logs", "sim_material_issues", "sim_material_lots",
+                     "sim_inspection_results", "sim_nonconformances", "sim_production_receipts", "sim_routings",
+                     "sim_routing_operations", "sim_work_centres", "sim_inspection_plans")
+PRODUCTION_HUB = "sim_production_orders"
 MAIN_TABLES = {"fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger", "load_log", "ml_sales_forecast",
                "ml_forecast_coverage",
                "ml_customer_risk", "ml_customer_segments", "ml_cross_sell", "ml_cross_sell_backtest", "ml_reorder_plan",
-               "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES, *DEMAND_ML_TABLES}
+               "ml_material_forecast", "ml_material_models", "ml_run_log", *MAINTENANCE_TABLES, *DEMAND_ML_TABLES,
+               *PRODUCTION_TABLES}
 # a retry after a first try that showed only some tables gets the columns of the OTHER tables: the tables shown
 # before are still in the first request above it (03-Nov: the whole schema again cost ~550 tokens a retry)
 OTHER_TABLES_NOTE = ("\n\nThe rest of the ss_gold schema (the tables whose columns were not shown above; "
@@ -1399,6 +1448,8 @@ def _picked_tables(question, hits, all_tables):
     for group in ML_TABLE_GROUPS:  # one ML result: the forecast's value needs the plan's unit_cost, the cross-sell
         if found & set(group):     # suggestions come with how good they are ...
             found |= {table for table in group if table in all_tables}
+    if found & set(PRODUCTION_TABLES) and PRODUCTION_HUB in all_tables:   # 14-Dec: every production table joins it
+        found.add(PRODUCTION_HUB)
     return found
 
 
@@ -1812,6 +1863,8 @@ def explain_values(result, max_rows, max_chars=None, pdf_hits=(), smallest=False
         data_dates += "\n\nML results: " + ML_RESULTS_NOTE
     if _SIMULATED_TABLE.search(result.sql or ""):  # 09-Dec: the machine data is simulated - every answer says so
         data_dates += "\n\nSimulated data: " + SIMULATED_NOTE
+    if _PRODUCTION_TABLE.search(result.sql or ""):  # 14-Dec: the production records are simulated too
+        data_dates += "\n\nSimulated production records: " + PRODUCTION_SIMULATED_NOTE
     totals = ml_totals_note(result.sql)
     if totals:  # 18-Nov: the whole table's totals (a list cut short was told as "out of a larger set")
         data_dates += "\n\n" + totals

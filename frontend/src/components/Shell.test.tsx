@@ -62,11 +62,13 @@ describe('Shell: the menu (05-Nov)', () => {
     const first = page()
     expect(menu().getAllByRole('group').map((g) => g.querySelector('p')?.textContent)).toEqual(['Home', 'Intelligence', 'Tools'])
     expect(names('Home')).toEqual(['Home', 'Assistant'])
-    expect(names('Intelligence')).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health'])   // 18-Nov: ML Dashboard; 09-Dec: no ML Insights, Machine Health
+    expect(names('Intelligence')).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health', 'Production'])   // 18-Nov: ML Dashboard; 09-Dec: no ML Insights, Machine Health; 14-Dec: Production
     expect(menu().getByRole('link', { name: 'Machine Health' })).toHaveAttribute('href', '/maintenance')   // 09-Dec
     expect(menu().getByRole('link', { name: 'ML Dashboard' })).toHaveAttribute('href', '/ml-dashboard')
-    expect(names('Tools')).toEqual(['History', 'Cost Estimator', 'Material planning'])   // 19-Nov: no Memory page; 09-Dec: the Cost Estimator; 10-Dec: Material planning
-    expect(menu().getByRole('link', { name: 'Material planning' })).toHaveAttribute('href', '/materials')
+    expect(menu().getByRole('link', { name: 'Production' })).toHaveAttribute('href', '/production')   // 14-Dec
+    // 19-Nov: no Memory page; 09-Dec: the Cost Estimator; 14-Dec: no Material planning (the Production page's Material plan tab)
+    expect(names('Tools')).toEqual(['History', 'Cost Estimator'])
+    expect(menu().queryByRole('link', { name: 'Material planning' })).not.toBeInTheDocument()
     expect(menu().getByRole('link', { name: 'Cost Estimator' })).toHaveAttribute('href', '/cost')
     expect(menu().getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['History'])
     first.unmount()

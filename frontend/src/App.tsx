@@ -16,7 +16,8 @@ import HistoryPage from './components/HistoryPage'
 import HomePage from './components/HomePage'
 import Login from './components/Login'
 import MaintenancePage from './components/MaintenancePage' // 09-Dec: Machine Health (/maintenance, every user)
-import MaterialsPage from './components/MaterialsPage' // 10-Dec: Material planning (/materials, every user)
+import { materialsPath } from './components/materialsData'
+import ProductionPage from './components/ProductionPage' // 14-Dec: Production (/production, every user), with the Material plan
 import MlDashboard from './components/MlDashboard'
 import Shell, { type MenuItem } from './components/Shell'
 import SqlPage from './components/SqlPage'
@@ -40,7 +41,8 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Health', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
-    case 'materials': return ['Material planning', 'materials']
+    case 'production': return ['Production', 'production']
+    case 'materials': return ['Production', 'production'] // on its way to the Production page's Material plan tab
     case 'users': return ['Users', 'users']
     case 'documents': return ['Documents', 'documents']
     case 'data': return ['Data', 'data']
@@ -62,7 +64,12 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'mldashboard': return <MlDashboard />
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} />
     case 'cost': return <CostPage />
-    case 'materials': return <MaterialsPage item={route.item} scenario={route.scenario} />
+    case 'production':
+      return (
+        <ProductionPage tab={route.tab} product={route.product} level={route.level} from={route.from} to={route.to}
+          lot={route.lot} item={route.item} scenario={route.scenario} />
+      )
+    case 'materials': return null // on its way to the Production page's Material plan tab
     case 'users': return <UsersPage />
     case 'documents': return <DocumentsPage source={route.source} find={route.find} q={route.q} />
     case 'data': return <DataPage />
@@ -101,6 +108,8 @@ function Site() {
   // an old ML Insights address: on to the Assistant, in place of it (Back does not come back here)
   useEffect(() => {
     if (route.kind === 'insights') navigate(oldInsightsPath(route), { replace: true })
+    // 14-Dec: Material planning is the Production page's Material plan tab now
+    if (route.kind === 'materials') navigate(materialsPath({ item: route.item, scenario: route.scenario }), { replace: true })
   }, [route, navigate])
 
   // signed in on /login: on to Home

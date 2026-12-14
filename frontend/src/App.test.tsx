@@ -264,7 +264,15 @@ describe('App', () => {
     expect(parseRoute('/system')).toEqual({ kind: 'system' })
     expect(parseRoute('/cost')).toEqual({ kind: 'cost' }) // 09-Dec: the Cost Estimator
     expect(parseRoute('/cost/')).toEqual({ kind: 'cost' })
-    expect(parseRoute('/materials')).toEqual({ kind: 'materials', item: '', scenario: 'expected' }) // 10-Dec: Material planning
+    expect(parseRoute('/materials')).toEqual({ kind: 'materials', item: '', scenario: 'expected' }) // 10-Dec: Material planning (14-Dec: goes on to Production)
+    expect(parseRoute('/production')).toEqual({ // 14-Dec: Production
+      kind: 'production', tab: 'overview', product: '', level: '', from: '', to: '', lot: '', item: '', scenario: 'expected',
+    })
+    expect(parseRoute('/production/', '?tab=trace&lot=fl-tp-0001')).toMatchObject({ kind: 'production', tab: 'trace', lot: 'FL-TP-0001' })
+    expect(parseRoute('/production', '?tab=nothing&product=fg00849&level=Machined&from=2024-05-01&to=2024-06-30')).toEqual({
+      kind: 'production', tab: 'overview', product: 'FG00849', level: 'machined', from: '2024-05-01', to: '2024-06-30', lot: '', item: '',
+      scenario: 'expected',
+    })
   })
 })
 

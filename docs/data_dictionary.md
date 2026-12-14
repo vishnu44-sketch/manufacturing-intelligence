@@ -11,6 +11,7 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
 - ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_forecast_coverage` (how often that forecast's 80 % / 95 % ranges held the actual sales in the backtest), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_demand_forecast` (product demand forecast in units per CALENDAR month for material planning - not the sales forecast, which is in sales months), `ml_demand_models` (the methods compared for it: MAE, WAPE, bias), `ml_demand_coverage` (how often its ranges held the actual units), `ml_run_log` (the ML runs).
 - Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy).
+- Production records (SIMULATED demo data made by `python ml/production_demo.py` for 2 pilot pumps, not real production data; only each finished-product order's quantity and date come from a real 'SI' production receipt line of `fact_stock_ledger`): `sim_production_orders`, `sim_production_receipts` (finished lots), `sim_operation_logs`, `sim_material_issues`, `sim_material_lots`, `sim_inspection_results`, `sim_nonconformances`, `sim_routings`, `sim_routing_operations`, `sim_work_centres`, `sim_inspection_plans`.
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
 - The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
@@ -908,3 +909,248 @@ Columns:
 - `fault_recall_pct` DECIMAL(6,2): All fault readings judged right / all fault readings, %.
 - `fault_runs`, `fault_runs_caught` INT: Held-out runs with a fault, and those with at least one fault reading judged right.
 - `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## sim_production_orders - SIMULATED production orders: finished pumps, subassemblies and machined parts (scrap, yield, rework, planned vs actual cost)
+
+Table `sim_production_orders` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `order_no`.
+What one row is: Simulated production orders (order view): one row per order. A finished-product order is anchored on one real 'SI' receipt line of fact_stock_ledger (same quantity and date); its subassembly and machined-component orders feed it (parent_order_no). Use it for 'scrap / yield / rework of the production orders', 'planned vs actual material or operation cost', 'which orders fed PO-TP-0001' (parent_order_no, top_order_no). Join sim_production_receipts on order_no for the finished lot; the real SI line is fact_stock_ledger.document_no = source_document_no AND doc_row = source_doc_row.
+
+Columns:
+- `order_no` VARCHAR(20) (primary key): Order number: 'PO-TP-0001' (finished product), 'PO-TP-0001-SA' (its pump head), 'PO-TP-0001-CS' / -RT / -SH / -CV (its machined casing, rotor set, shaft, cover plate).
+- `order_level` VARCHAR(20): 'Finished product', 'Subassembly' or 'Machined component'.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the item made.
+- `parent_order_no` VARCHAR(20): -> sim_production_orders.order_no of the order this one feeds; NULL for a finished-product order.
+- `top_order_no` VARCHAR(20): The finished-product order of the tree (itself for a finished-product order).
+- `bom_id` VARCHAR(60): -> sim_bom_headers.bom_id: the MBOM revision effective on order_date.
+- `routing_id` VARCHAR(60): -> sim_routings.routing_id: the route revision effective on order_date.
+- `planned_qty` INT: Quantity to make (finished product: the real SI quantity).
+- `started_qty` INT: Units started at the first operation (machined part: the raw kit incl. machining scrap; replacements of scrapped units included).
+- `good_qty` INT: Good units out of the last operation = quantity received.
+- `scrap_qty` INT: Units scrapped over all operations (started = good + scrap).
+- `rework_qty` INT: Units reworked (they passed afterwards and are in good_qty).
+- `order_date` DATE: The date its BOM and route revisions are taken at: the date of the tree's finished-product order (its real SI posting date), the same for every order of the tree.
+- `released_at` DATETIME: When the order was released (event time of the row).
+- `planned_start` DATETIME: Planned start (backwards from the planned finish with planned times).
+- `planned_finish` DATETIME: Planned finish (due).
+- `actual_start` DATETIME: Setup start of the first operation.
+- `actual_finish` DATETIME: Run end of the last operation.
+- `status` VARCHAR(12): 'Closed' (received and settled) or 'Completed' (received in the last 30 days before the stock date or an NC still open).
+- `source_document_no` VARCHAR(50): Finished-product order: the real fact_stock_ledger document_no of the SI line, e.g. 'SI 7'; NULL for other orders.
+- `source_doc_row` INT: Finished-product order: the real doc_row of that SI line; NULL for other orders.
+- `planned_material_cost_inr` DECIMAL(15,2): Good output x gross MBOM quantity x sim_items.std_cost_inr, over the order's BOM lines (material only).
+- `actual_material_cost_inr` DECIMAL(15,2): Sum of the order's issues at their lot prices (material only; a made component at its order's material cost per unit).
+- `planned_operation_cost_inr` DECIMAL(15,2): Sum over the route of (setup + run minutes per unit x good output) / 60 x hourly rate.
+- `actual_operation_cost_inr` DECIMAL(15,2): Sum of the order's operation logs: (setup + run + downtime minutes) / 60 x hourly rate.
+- `scrap_material_cost_inr` DECIMAL(15,2): Material in the scrapped units at actual lot prices.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_production_receipts - SIMULATED production receipts: one finished lot per production order
+
+Table `sim_production_receipts` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `finished_lot_no`.
+What one row is: Simulated production receipts: one row per order = one finished lot. For a finished-product order the quantity, date and document equal the real SI line of fact_stock_ledger. Use it to go from a finished lot (FL-TP-0001) to its order and back.
+
+Columns:
+- `finished_lot_no` VARCHAR(24) (primary key): Finished lot 'FL-' + the order number without 'PO-', e.g. 'FL-TP-0001', 'FL-TP-0001-SA'.
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `item_code` VARCHAR(40): -> sim_items.item_code received.
+- `order_level` VARCHAR(20): 'Finished product', 'Subassembly' or 'Machined component'.
+- `qty_received` INT: Units received = good output of the order's last operation.
+- `received_at` DATETIME: When it was received (event time of the row); a finished product: on the real SI posting date.
+- `receipt_doc_no` VARCHAR(50): Receipt document: the real SI document_no (finished product) or 'SIM-GR-00001' (internal receipt).
+- `receipt_doc_row` INT: Row of the receipt document (the real doc_row for a finished product).
+- `warehouse_code` VARCHAR(10): Store received into: the SI line's warehouse_code, or 'WIP' (made parts).
+- `unit_material_cost_inr` DECIMAL(15,2): Actual material cost per unit received.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_operation_logs - SIMULATED operation logs: planned vs actual setup and run time, downtime, scrap and rework per operation
+
+Table `sim_operation_logs` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `log_id`.
+What one row is: Simulated operation logs (as built): one row per order and route operation with its times, quantities, scrap, rework, downtime and cost. Only CNC turning has a machine. Use it for 'planned vs actual operation time', 'slowest operations', 'scrap / rework per operation', 'downtime per work centre'. Planned minutes = planned_setup_min + planned_run_min; actual = actual_setup_min + actual_run_min + downtime_min.
+
+Columns:
+- `log_id` VARCHAR(12) (primary key): Log id 'OL-000001' (in time order).
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `routing_id` VARCHAR(60): -> sim_routing_operations.routing_id.
+- `op_no` SMALLINT: -> sim_routing_operations.op_no.
+- `work_centre_code` VARCHAR(12): -> sim_work_centres.work_centre_code where it ran.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id (CNC turning only); NULL for other operations.
+- `operator_code` VARCHAR(10): Operator or inspector code (synthetic, e.g. 'OPR-03', 'QC-02').
+- `setup_start` DATETIME: Setup start.
+- `setup_end` DATETIME: Setup end.
+- `run_start` DATETIME: Run start.
+- `run_end` DATETIME: Run end: the operation is confirmed (event time of the row).
+- `planned_setup_min` DECIMAL(8,2): Planned setup minutes (route).
+- `actual_setup_min` DECIMAL(8,2): Actual setup minutes.
+- `planned_run_min` DECIMAL(10,2): Planned run minutes for the units it started (input_qty x run_min_per_unit).
+- `actual_run_min` DECIMAL(10,2): Actual run minutes (rework included, downtime not).
+- `downtime_min` DECIMAL(8,2): Minutes stopped during the run.
+- `downtime_reason` VARCHAR(60): Why it stopped; NULL without downtime.
+- `input_qty` INT: Units that reached the operation.
+- `good_qty` INT: Units passed on (input - scrap; reworked units included).
+- `scrap_qty` INT: Units scrapped here.
+- `rework_qty` INT: Units reworked here (then passed).
+- `scrap_reason` VARCHAR(80): The most frequent scrap defect here, 'code - description'; NULL without scrap (all reasons: sim_nonconformances).
+- `planned_cost_inr` DECIMAL(15,2): (planned setup + planned run minutes) / 60 x hourly rate.
+- `actual_cost_inr` DECIMAL(15,2): (actual setup + actual run + downtime minutes) / 60 x hourly rate.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_material_issues - SIMULATED material issues: which material lot went into which production order (material variance)
+
+Table `sim_material_issues` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `issue_id`.
+What one row is: Simulated material issues (as built): one row per issue of one lot to one order and MBOM line. Per order and line: Normal + Replacement for scrap = units that reached the consuming operation x qty_per; Assembly loss and Rework replacement come on top. Material variance = issued - good output x gross_qty_per. Use it for material variance per order or component (sum qty per order_no, bom_line_no against sim_mbom_lines.gross_qty_per x sim_production_orders.good_qty) and to trace which lots went into an order.
+
+Columns:
+- `issue_id` VARCHAR(12) (primary key): Issue id 'MI-000001' (in time order).
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `bom_id` VARCHAR(60): -> sim_mbom_lines.bom_id: the order's MBOM revision.
+- `bom_line_no` SMALLINT: -> sim_mbom_lines.line_no: the MBOM line the issue fulfils.
+- `item_code` VARCHAR(40): -> sim_items.item_code issued (the line's component, or its substitute).
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no issued from (first in, first out).
+- `qty` DECIMAL(15,4): Quantity issued, in the item's unit.
+- `uom` VARCHAR(5): Unit of qty.
+- `issued_at` DATETIME: When it was issued (event time of the row).
+- `op_no` SMALLINT: The route operation that uses the material.
+- `reason` VARCHAR(24): 'Normal' (the kit), 'Replacement for scrap' (parts for units that replace scrapped ones), 'Assembly loss' (lost or wasted in use) or 'Rework replacement' (a part replaced in rework, nc_no says which).
+- `substitute_used` CHAR(1): 'Y' = the substitute of sim_mbom_substitutes was issued instead of the line's component.
+- `nc_no` VARCHAR(12): -> sim_nonconformances.nc_no of a 'Rework replacement'; NULL otherwise.
+- `std_unit_cost_inr` DECIMAL(15,2): sim_items.std_cost_inr of the item issued (planned price).
+- `unit_cost_inr` DECIMAL(15,2): Actual price per unit = the lot's unit_price_inr.
+- `cost_inr` DECIMAL(15,2): qty x unit_cost_inr.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_material_lots - SIMULATED material lots: supplier deliveries and lots made in the plant (traceability)
+
+Table `sim_material_lots` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `lot_no`.
+What one row is: Simulated material lots production issues from: one row per supplier delivery of a bought item, and one per lot made in the plant (a subassembly or machined-component order's receipt, lot_no = its finished_lot_no). Use it for 'where was lot LOT-RM0008-003 used' (join sim_material_issues on lot_no) and the supplier of a lot (supplier_id).
+
+Columns:
+- `lot_no` VARCHAR(40) (primary key): Lot number: supplier delivery 'LOT-<item_code>-<NNN>' (e.g. 'LOT-RM0008-003'); made lot 'FL-TP-0001-RT' (= sim_production_receipts.finished_lot_no).
+- `item_code` VARCHAR(40): -> sim_items.item_code.
+- `lot_kind` VARCHAR(20): 'Supplier delivery' or 'Production receipt'.
+- `supplier_id` VARCHAR(8): -> sim_suppliers.supplier_id (fictional) of a supplier delivery; NULL for a made lot.
+- `source_order_no` VARCHAR(20): -> sim_production_orders.order_no that made the lot; NULL for a supplier delivery.
+- `received_at` DATETIME: When the lot was received (event time of the row).
+- `received_qty` DECIMAL(15,4): Quantity received, in the item's unit.
+- `unit_price_inr` DECIMAL(15,2): Actual price per unit, INR: supplier lot = its price; made lot = its order's actual material cost per good unit.
+- `supplier_batch` VARCHAR(20): The supplier's batch / heat number (synthetic); NULL for a made lot.
+- `certificate_doc` VARCHAR(60): Document number of its material certificate in the registry, 'MTC-<lot_no>' (raw stock and seals); NULL otherwise.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_inspection_results - SIMULATED inspection results: every measured value, pass or fail (first-pass acceptance)
+
+Table `sim_inspection_results` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `result_id`.
+What one row is: Simulated inspection results: one row per order, characteristic (plan), unit or sample and attempt. Every failure is on a non-conformance. First-pass acceptance = results with attempt = 1 and result = 'Pass' / results with attempt = 1. Join sim_inspection_plans on plan_id for the characteristic and limits.
+
+Columns:
+- `result_id` VARCHAR(12) (primary key): Result id 'IR-000001'.
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `plan_id` VARCHAR(80): -> sim_inspection_plans.plan_id: what was measured, with its limits.
+- `op_no` SMALLINT: The operation that measured it.
+- `sample_no` INT: Unit number in the order (every-unit tests) or sample number (1 - sample size).
+- `attempt` TINYINT: 1 = first test; 2 = test again after rework.
+- `measured_value` DECIMAL(14,4): The measured value, in the plan's unit.
+- `result` VARCHAR(4): 'Pass' (inside the plan's limits) or 'Fail'.
+- `measured_at` DATETIME: When it was measured (event time of the row).
+- `nc_no` VARCHAR(12): -> sim_nonconformances.nc_no of a failure; NULL for a pass.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_nonconformances - SIMULATED non-conformances (NCs): defect codes, scrap / rework / use as is, open and closed
+
+Table `sim_nonconformances` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `nc_no`.
+What one row is: Simulated non-conformances: one row per order, operation, defect code and disposition, with the units affected. Use it for 'top scrap reasons', 'recurring defect codes', 'open NCs' (status = 'Open').
+
+Columns:
+- `nc_no` VARCHAR(12) (primary key): Non-conformance number 'NC-00001' (in time order).
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `op_no` SMALLINT: The route operation where it was found.
+- `item_code` VARCHAR(40): -> sim_items.item_code of the order.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no of the material the defect points at (e.g. the raw lot of a casting defect, the seal lot of a seal leak); NULL when none.
+- `defect_code` VARCHAR(8): Defect code, e.g. 'TRN-01', 'LKT-01', 'RUN-02'.
+- `defect_description` VARCHAR(120): What the defect is.
+- `qty_affected` INT: Units affected.
+- `disposition` VARCHAR(12): 'Scrap', 'Rework' or 'Use as is' (accepted by concession).
+- `detected_at` DATETIME: When it was found (event time of the row).
+- `closed_at` DATETIME: When it was closed; NULL = still open.
+- `status` VARCHAR(8): 'Open' or 'Closed'.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_routings - SIMULATED routes (routings): the route revision of each made item
+
+Table `sim_routings` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `routing_id`.
+What one row is: Simulated routes (as planned) of the production demo: one row per made item and route revision, keyed like a BOM (item + revision + effective dates). Operations in sim_routing_operations.
+
+Columns:
+- `routing_id` VARCHAR(60) (primary key): Route id 'RT-<item_code>-<revision>', e.g. 'RT-MC-TPRT-RM0008-A'.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the made item the route makes.
+- `revision` VARCHAR(4): Route revision letter, 'A'.
+- `effective_from` DATE: First day the revision is valid (event time of the row).
+- `effective_to` DATE: Last day it is valid; NULL = still valid.
+- `status` VARCHAR(12): 'Approved'.
+- `description` VARCHAR(160): The route in words.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_routing_operations - SIMULATED route operations: operation sequence, work centre, planned setup and run minutes, planned scrap
+
+Table `sim_routing_operations` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `routing_id`, `op_no`.
+What one row is: Simulated route operations (as planned): one row per route and operation number with its work centre, planned setup and run time and planned scrap.
+
+Columns:
+- `routing_id` VARCHAR(60): -> sim_routings.routing_id.
+- `op_no` SMALLINT: Operation number: 10, 20, 30, 40 (the order the operations run in).
+- `work_centre_code` VARCHAR(12): -> sim_work_centres.work_centre_code: where it is planned.
+- `alternate_work_centre_code` VARCHAR(12): -> sim_work_centres: another work centre that may do it (CNC turning: the other lathe); NULL = none.
+- `description` VARCHAR(120): What the operation does, e.g. 'CNC turning', 'Leak test'.
+- `setup_min` DECIMAL(8,2): Planned setup minutes, once per order.
+- `run_min_per_unit` DECIMAL(8,3): Planned run minutes per unit.
+- `planned_scrap_pct` DECIMAL(5,2): Planned scrap at this operation, % of the units it starts (machined parts: a share of the MBOM's machining scrap).
+- `defect_codes` VARCHAR(255): The defect codes this operation books (scrap and rework), with their meaning.
+- `effective_from` DATE: First day valid (the route revision's effective_from; event time of the row).
+- `work_instruction_doc` VARCHAR(80): Document number of its work instruction in the document registry: 'WI-<routing_id without RT->-<op_no 3 digits>'.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_work_centres - SIMULATED work centres: CNC lathes, assembly benches, test rigs, inspection, with hourly rates
+
+Table `sim_work_centres` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `work_centre_code`.
+What one row is: Simulated work centres of the production demo: one row per work centre (machine, manual bench, test rig, inspection) with its hourly rate.
+
+Columns:
+- `work_centre_code` VARCHAR(12) (primary key): Work centre code, e.g. 'CNC-MC01', 'ASSY-PH', 'TEST-LEAK'.
+- `work_centre_name` VARCHAR(80): What it is.
+- `kind` VARCHAR(12): 'machine' (a CNC lathe of sim_machines), 'manual', 'test' or 'inspection'.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id for a machine work centre (MC01 / MC02); NULL otherwise.
+- `hourly_rate_inr` DECIMAL(10,2): Cost of one hour of the work centre, INR (operation cost = minutes / 60 x this rate).
+- `hours_per_day` DECIMAL(5,2): Hours available per working day (two shifts, Monday - Saturday).
+- `rate_source` VARCHAR(160): Where the rate comes from: the Cost Estimator's demo rate or an assumption.
+- `valid_from` DATE: First day the work centre and its rate are valid (event time of the row).
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_inspection_plans - SIMULATED inspection plans: the characteristics measured at each operation with their limits
+
+Table `sim_inspection_plans` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `plan_id`.
+What one row is: Simulated inspection plans: one row per item, operation and characteristic measured, with its limits and sampling.
+
+Columns:
+- `plan_id` VARCHAR(80) (primary key): Plan id 'IP-<item_code>-<op_no 3 digits>-<n>', e.g. 'IP-FG00849-020-1'.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the item inspected.
+- `routing_id` VARCHAR(60): -> sim_routings.routing_id.
+- `op_no` SMALLINT: -> sim_routing_operations.op_no: the operation that measures it.
+- `characteristic` VARCHAR(80): What is measured, e.g. 'Rotor bore diameter', 'Leak rate at 10 bar', 'Flow at rated speed'.
+- `unit` VARCHAR(12): Unit of the measured value: 'mm', 'ml/min', 'L/min', 'bar', 'mm/s'.
+- `nominal` DECIMAL(14,4): Target value.
+- `lower_limit` DECIMAL(14,4): Lowest value that passes.
+- `upper_limit` DECIMAL(14,4): Highest value that passes.
+- `sampling` VARCHAR(12): 'Every unit' (each unit tested) or 'Sample' (sample_size pieces per order).
+- `sample_size` SMALLINT: Pieces measured per order when sampling = 'Sample'; NULL for 'Every unit'.
+- `effective_from` DATE: First day the plan is valid (event time of the row).
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.

@@ -14,10 +14,15 @@
 //   /maintenance[?machine=MC01|?product=FG01484|?run=R0001]  09-Dec: Machine Health (Predictive Maintenance, every user):
 //                          the machines and products, a machine's / product's runs, or one run
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
-//   /materials[?item=RM-0001][&scenario=low|high]  10-Dec: Material planning (every user): the plan, or one component
+//   /production[?tab=material|yield|time|quality|cost|trace|materials][&product=FG00849&level=machined&from=..&to=..]
+//              [&lot=FL-TP-0001][&item=RM-0001&scenario=low|high]  14-Dec: Production (every user): the production
+//                          digital thread of the pilot - the analytics tabs, Traceability (?lot=) and the Material plan
+//   /materials[?item=RM-0001][&scenario=low|high]  10-Dec: Material planning - 14-Dec: now the Production page's Material
+//                          plan tab (/production?tab=materials ...): the old address goes on there
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
 //   /system                the System page: the connections, the main tables and how it works (staff)
 // The old Django addresses (/ask/, /ask/new/, /ask/c/<id>/, /ask/<id>/, /app/...) still open the same screens.
+import { type ProductionTab, tabOf } from './components/productionData'
 import {
   type AnchorHTMLAttributes, type MouseEvent, type ReactNode, createContext, useCallback, useContext, useEffect,
   useMemo, useState,
@@ -41,7 +46,13 @@ export type Route =
   | { kind: 'mldashboard' }
   | { kind: 'maintenance'; machine: string; product: string; run: string } // 09-Dec: Machine Health
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
-  | { kind: 'materials'; item: string; scenario: 'expected' | 'low' | 'high' } // 10-Dec: Material planning
+  // 10-Dec: Material planning - 14-Dec: an old address, it goes on to the Production page's Material plan tab
+  | { kind: 'materials'; item: string; scenario: 'expected' | 'low' | 'high' }
+  // 14-Dec: Production - the tab, the filters of the analytics tabs, the lot traced, the material plan's component
+  | {
+    kind: 'production'; tab: ProductionTab; product: string; level: string; from: string; to: string; lot: string
+    item: string; scenario: 'expected' | 'low' | 'high'
+  }
   | { kind: 'audit'; page: number; user: string; action: string; from: string; to: string; q: string }
   | { kind: 'system' }
   | { kind: 'login' }
@@ -78,6 +89,15 @@ export function parseRoute(pathname: string, search = ''): Route {
     return { kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run') }
   }
   if (rest === '/cost') return { kind: 'cost' }
+  if (rest === '/production') {
+    const pick = (name: string) => (params.get(name) ?? '').trim()
+    const scenario = pick('scenario').toLowerCase()
+    return {
+      kind: 'production', tab: tabOf(params.get('tab')), product: pick('product').toUpperCase(), level: pick('level').toLowerCase(),
+      from: pick('from'), to: pick('to'), lot: pick('lot').toUpperCase(), item: pick('item'),
+      scenario: scenario === 'low' || scenario === 'high' ? scenario : 'expected',
+    }
+  }
   if (rest === '/materials') {
     const scenario = (params.get('scenario') ?? '').trim().toLowerCase()
     return { kind: 'materials', item: (params.get('item') ?? '').trim(), scenario: scenario === 'low' || scenario === 'high' ? scenario : 'expected' }

@@ -232,6 +232,13 @@ class AuditLog(models.Model):
         ("sql_saved_changed", "SQL page: saved query changed"),
         ("sql_saved_shared", "SQL page: saved query shared / made private"),
         ("sql_saved_deleted", "SQL page: saved query deleted"),
+        # 14-Dec: the production document registry (registry_api.py)
+        ("registry_uploaded", "Registry: document added"),
+        ("registry_version_added", "Registry: new version added"),
+        ("registry_approved", "Registry: version approved"),
+        ("registry_linked", "Registry: link added"),
+        ("registry_unlinked", "Registry: link removed"),
+        ("registry_downloaded", "Registry: file downloaded"),
     ]
     USER_AGENT_CHARS = 200
 
@@ -419,3 +426,101 @@ class DailySuggestions(models.Model):
 
     def __str__(self):
         return f"Suggestions {self.day}"
+
+
+# ---------- 14-Dec: the production document registry (stage 3 of the production digital thread) ----------
+# Not the /documents page (the company PDFs the chat reads): these are the production documents - drawings, STEP
+# models, specifications, work instructions, material certificates, inspection reports - with their versions and
+# links. The files are in the app's data folder (registry.py: <data>/documents/<document id>/v<no>/<safe name>), never
+# overwritten; what a document belongs to is ALWAYS a DocumentLink row, never its file name or its doc_no.
+
+class Document(models.Model):
+    """One registry document. status: 'approved' when one of its versions is approved, else 'draft'; 'superseded' is
+    kept for a document replaced by another one (not set by this stage's API)."""
+    TYPES = [
+        ("drawing", "Drawing"),
+        ("step", "STEP model"),
+        ("specification", "Specification"),
+        ("work_instruction", "Work instruction"),
+        ("material_certificate", "Material certificate"),
+        ("inspection_report", "Inspection report"),
+    ]
+    STATUSES = [("draft", "Draft"), ("approved", "Approved"), ("superseded", "Superseded")]
+
+    doc_no = models.CharField(max_length=60, unique=True)   # the document number people quote (DRG-..., WI-..., DOC-000012)
+    doc_type = models.CharField(max_length=30, choices=TYPES)
+    title = models.CharField(max_length=200)
+    status = models.CharField(max_length=20, choices=STATUSES, default="draft")
+    synthetic = models.BooleanField(default=False)          # a generated demo placeholder / a simulated POC file
+    source = models.CharField(max_length=200, blank=True)   # 'upload', or what the seed command made it from
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["doc_no"]
+
+    def __str__(self):
+        return f"{self.doc_no} {self.title}"
+
+
+class DocumentVersion(models.Model):
+    """One stored file of a document. Never overwritten or deleted: a new file is a new version. status: draft, then
+    approved; approving a version marks the older approved (and older draft) versions superseded."""
+    STATUSES = [("draft", "Draft"), ("approved", "Approved"), ("superseded", "Superseded")]
+
+    document = models.ForeignKey(Document, on_delete=models.PROTECT, related_name="versions")
+    version_no = models.PositiveIntegerField()
+    status = models.CharField(max_length=20, choices=STATUSES, default="draft")
+    file_path = models.CharField(max_length=300)        # relative to the app's data folder: documents/<id>/v<no>/<name>
+    file_name = models.CharField(max_length=120)        # the safe stored name (shown and used for the download)
+    content_type = models.CharField(max_length=120)
+    size_bytes = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    note = models.CharField(max_length=300, blank=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name="+")
+    uploaded_at = models.DateTimeField(default=timezone.now)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name="+")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    superseded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["document", "version_no"]
+        constraints = [models.UniqueConstraint(fields=["document", "version_no"], name="registry_version_no_once")]
+
+    def __str__(self):
+        return f"{self.document.doc_no} v{self.version_no}"
+
+
+class DocumentLink(models.Model):
+    """What a document belongs to: an item code, a BOM revision (bom_id), a route operation (routing_id + op_no; no
+    op_no = the whole route), a production order, a material lot or a finished lot. version empty = 'the latest
+    approved version'; a version = pinned to that one (e.g. the drawing version an order was made to)."""
+    KINDS = [
+        ("item", "Item"),
+        ("bom_revision", "BOM revision"),
+        ("route_operation", "Route operation"),
+        ("production_order", "Production order"),
+        ("material_lot", "Material lot"),
+        ("finished_lot", "Finished lot"),
+    ]
+
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="links")
+    version = models.ForeignKey(DocumentVersion, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    target_kind = models.CharField(max_length=30, choices=KINDS)
+    target_key = models.CharField(max_length=60)
+    op_no = models.PositiveIntegerField(null=True, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["target_kind", "target_key", "op_no", "pk"]
+        indexes = [models.Index(fields=["target_kind", "target_key"], name="registry_link_target")]
+
+    def __str__(self):
+        op = f" op {self.op_no}" if self.op_no is not None else ""
+        return f"{self.document.doc_no} -> {self.target_kind} {self.target_key}{op}"

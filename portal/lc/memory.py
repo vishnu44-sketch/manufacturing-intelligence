@@ -282,9 +282,18 @@ def data_dictionary(path=None):
     return found
 
 
+# 14-Dec: the SIMULATED production records (ml/production_demo.py) have one-word columns that are everyday words
+# (result, unit, source, description, kind, qty ...): "explain the previous result" names no column. Their columns
+# with _ still count (the [a-z0-9]_[a-z0-9] check below)
+_EVERYDAY_WORD_TABLES = re.compile(r"^sim_(?:production_orders|production_receipts|operation_logs|material_issues|"
+                                   r"material_lots|inspection_results|inspection_plans|nonconformances|routings|"
+                                   r"routing_operations|work_centres)$")
+
+
 def _dictionary_columns():
-    """Every column name of the data dictionary (any table)."""
-    return {column for columns in data_dictionary().values() for column in columns}
+    """Every column name of the data dictionary (any table; one-word columns of the production records left out)."""
+    return {column for table, columns in data_dictionary().items() for column in columns
+            if "_" in column or not _EVERYDAY_WORD_TABLES.match(table)}
 
 
 def may_name_column(text):

@@ -1,0 +1,1793 @@
+"""production_demo.py - the SYNTHETIC production records of the production digital thread (stage 2, 14-Dec).
+
+SS Manufacturing's data has finished-goods receipts from production ('SI' documents of fact_stock_ledger) but no
+production orders, routes, operations, inspections, non-conformances or lots. This command makes them for the pilot -
+the TP trochoid pumps FG00849 and FG01241 of the BOM demo - and writes them into ss_gold as sim_* tables (the prefix
+says: simulated). Every row has synthetic = 'Y'. The design: docs_design/production_thread_data_model.md (sections 4,
+5, 7 and 10 - the key formats).
+
+    venv\\Scripts\\python.exe ml\\production_demo.py --dry-run     build and check, write nothing
+    venv\\Scripts\\python.exe ml\\production_demo.py               the pilot, written into ss_gold
+    docker compose --profile load run --rm --entrypoint python loader ml/production_demo.py      (office Docker)
+
+It needs the BOM demo (ml/bom_demo.py: sim_items, sim_bom_headers, sim_mbom_lines, sim_mbom_substitutes,
+sim_item_planning, sim_suppliers) and the machines of the Machine Health demo (ml/run_ml.py step maintenance:
+sim_machines, sim_production_runs); it reads them and never changes them. It writes ONLY its own 11 tables (TABLES)
+- dropped, created and filled again on every run - and nothing into ml_run_log. Fixed seed: the same input gives
+exactly the same rows.
+
+How the records are made (every number is a project assumption, not measured)
+- Anchor: one finished-product order per real 'SI' receipt line of a pilot product in fact_stock_ledger (movement
+  type 'Production', quantity > 0): its quantity and its date are the real ones, its source_document_no /
+  source_doc_row name the line. Orders PO-TP-0001 ... in the order of the lines (date, document number, row).
+- The tree: the finished-product order needs the pump head subassembly of its manufacturing BOM; a subassembly
+  order (PO-TP-0001-SA) makes the units it starts, minus free stock of that subassembly; that order needs its four
+  machined components, each made by an order (PO-TP-0001-CS / -RT / -SH / -CV) for the units the subassembly order
+  starts, minus free stock. The BOM revision is the one effective on the order date, picked with
+  material_plan.effective_bom; routes the same way (one revision 'A' each). order_date = the date of the tree's
+  finished-product order (its real SI date) for every order of the tree - not the release date: the first SI line
+  (8-Apr-2024) is a week after the BOM demo's first revision date, so its feeding orders start before it.
+- Routes (ROUTE_OPS): machined component: 10 saw / cut blank, 20 CNC turning (MC01 / MC02 of sim_machines - the only
+  machine operations), 30 deburr and wash, 40 dimensional inspection; pump head: 10 kit, 20 assemble, 30 leak test;
+  finished pump: 10 mount pump head and motor with the coupling, 20 run test, 30 final inspection, 40 pack. Times
+  scale with the size class (L / S).
+- Quantities: per operation every unit is scrapped with a probability = the planned scrap % x a factor drawn per
+  order (most orders near plan, some much worse); each scrapped unit gets a defect code of the operation. A
+  machined-component order starts its whole raw kit = planned qty x the BOM's gross quantity (machining scrap
+  included), rounded up; it may end a few pieces over plan (they stay in its lot and the next order uses them
+  first). An assembly order (pump head, pump) ends exactly on its planned quantity: each scrapped unit is replaced
+  by a new unit (new parts issued, reason 'Replacement for scrap'). Test operations also find units that are
+  reworked (seal replaced, coupling realigned ...) and then pass.
+- Times (working time Mon - Sat 06:00 - 22:00): actual = planned x a factor (mostly 0.9 - 1.2, some long tails),
+  setup once per order and operation, rework adds run time, some downtime. Orders are scheduled BACKWARDS: the
+  finished-product order ends on its real receipt date; each child order is received before its parent starts; a
+  CNC operation takes the latest free slot on MC01 or MC02 (never two orders at once, never inside a Machine Health
+  run of sim_production_runs).
+- Materials: bought items are issued from supplier lots, first in first out; a lot is a delivery of the item's
+  supplier (sim_item_planning.supplier_id), received 2 - 6 days before the issue that needs it, sized by the item's
+  lot rule (minimum order, multiple) for 45 days of use. Lot price = sim_items.std_cost_inr x a price level (about
+  3 % a year lower before the stock date) x noise. A made lot's price = its order's actual material cost per good
+  unit (material only, like sim_items.std_cost_inr of a made item).
+- Inspection: the characteristics of INSPECTION (bores, diameters, leak rate, flow, pressure, vibration, run-out)
+  are measured - every unit at the leak and run tests, a sample of 5 (machined parts) or 3 (final inspection) per
+  order. Failing units have values out of limits; each failure is on a non-conformance (NC) with its defect code and
+  disposition (Scrap / Rework / Use as is). NCs of the last weeks before the stock date may still be open.
+- Costs: planned material = good output x gross BOM quantity x sim_items.std_cost_inr; actual = issued qty x lot
+  price. Operation cost = minutes x the work centre's hourly rate (planned: setup + run per unit x good output;
+  actual: setup + run + downtime as booked). Hourly rates: WORK_CENTRES (saw and CNC turning = the Cost Estimator's
+  demo rates of portal/cost_demo.py; the rest are assumptions).
+- verify() checks the six reconciliation rules of the design (section 5) before anything is written; one problem
+  stops the run.
+"""
+import argparse
+import math
+import random
+import sys
+import time as clock
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+if __package__ in (None, ""):            # run as a file (python ml/production_demo.py): make "import ml" work
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sqlalchemy import text  # noqa: E402
+
+from ml import material_plan  # noqa: E402
+from ml.db import GOLD_DB, MlTable, check_target, gold_engine, insert_rows, read_frame, run_ddl  # noqa: E402
+
+SEED = 20261214
+FAMILY = "TP"
+PILOT_CODES = ("FG00849", "FG01241")          # the TP pilot of the BOM demo: 7.5 kW (L) and 0.75 kW (S)
+RECEIPT_PREFIX = "SI"                          # real finished-goods receipts from production
+FINISHED, SUBASSEMBLY, MACHINED = "Finished product", "Subassembly", "Machined component"
+LEVELS = (FINISHED, SUBASSEMBLY, MACHINED)
+MADE_TYPES = (SUBASSEMBLY, MACHINED)
+ROLE_TAG = {"Casing": "CS", "Rotor set": "RT", "Shaft": "SH", "Cover plate": "CV"}   # child order suffix
+DAY_START, DAY_END = time(6), time(22)          # two shifts, Monday - Saturday
+HOURS_PER_DAY = 16
+RECEIPT_TIME = time(18)                         # a finished-product receipt is booked at about 18:00
+LOT_COVER_DAYS = 45                             # a supplier lot covers about 45 days of use
+PRICE_TREND = 0.03                              # lot prices about 3 % a year lower before the stock date
+OPEN_NC_DAYS = 35                               # an NC detected this close to the stock date may still be open
+CLOSE_AFTER_DAYS = 30                           # an order received earlier than this before the stock date is Closed
+SUBSTITUTE_SHARE = 0.12                         # share of finished-product orders that use the tape substitute
+WIP_STORE = "WIP"                               # the (synthetic) store of made subassemblies and components
+EPS = 1e-6
+
+# work centre: (name, kind, machine_id, INR per hour, where the rate comes from)
+COST_ESTIMATOR = "Cost Estimator demo rate (portal/cost_demo.py ROUTES)"
+WORK_CENTRES = {
+    "SAW-01": ("Bandsaw - cut blanks and risers", "manual", None, 450.0, COST_ESTIMATOR + ": Bar sawing, Bandsaw BS-1"),
+    "CNC-MC01": ("CNC turning on CNC Lathe L-01 (MC01)", "machine", "MC01", 700.0,
+                 COST_ESTIMATOR + ": CNC turning, CNC lathe L-1 / L-2"),
+    "CNC-MC02": ("CNC turning on CNC Lathe L-02 (MC02)", "machine", "MC02", 700.0,
+                 COST_ESTIMATOR + ": CNC turning, CNC lathe L-1 / L-2"),
+    "DEBURR-01": ("Deburr and wash bench", "manual", None, 350.0, "Assumption (no Cost Estimator operation)"),
+    "INSP-DIM": ("Dimensional inspection (gauges)", "inspection", None, 500.0, "Assumption (no Cost Estimator operation)"),
+    "ASSY-KIT": ("Kitting area", "manual", None, 300.0, "Assumption (no Cost Estimator operation)"),
+    "ASSY-PH": ("Pump head assembly bench", "manual", None, 450.0, "Assumption (no Cost Estimator operation)"),
+    "TEST-LEAK": ("Leak test rig", "test", None, 550.0, "Assumption (no Cost Estimator operation)"),
+    "ASSY-FIN": ("Final assembly bench (pump head, motor, coupling)", "manual", None, 450.0,
+                 "Assumption (no Cost Estimator operation)"),
+    "TEST-RUN": ("Run test rig (flow, pressure, vibration)", "test", None, 600.0,
+                 "Assumption (no Cost Estimator operation)"),
+    "INSP-FIN": ("Final inspection", "inspection", None, 500.0, "Assumption (no Cost Estimator operation)"),
+    "PACK-01": ("Packing", "manual", None, 300.0, "Assumption (no Cost Estimator operation)"),
+}
+OPERATORS = {"manual": [f"OPR-{n:02d}" for n in range(5, 13)], "machine": [f"OPR-{n:02d}" for n in range(1, 5)],
+             "test": ["QC-01", "QC-02", "QC-03"], "inspection": ["QC-01", "QC-02", "QC-03", "QC-04"]}
+DOWNTIME = {"machine": (0.20, 10, 120, ("Tool change", "Waiting for material", "Program correction",
+                                        "Minor machine fault")),
+            "other": (0.06, 5, 45, ("Waiting for parts", "Rig calibration", "Operator called away"))}
+
+# defect code: (description, disposition, the BOM role whose lot the NC names: 'RAW' = the raw stock line, or None)
+DEFECTS = {
+    "SAW-01": ("Blank cut short", "Scrap", "RAW"),
+    "CST-01": ("Material defect found at cut (blow hole, inclusion)", "Scrap", "RAW"),
+    "TRN-01": ("Oversize bore", "Scrap", "RAW"),
+    "TRN-02": ("Chatter marks", "Scrap", "RAW"),
+    "TRN-03": ("Undersize diameter", "Scrap", "RAW"),
+    "DIM-01": ("Out of tolerance: first characteristic", "Scrap", "RAW"),
+    "DIM-02": ("Out of tolerance: second characteristic", "Scrap", "RAW"),
+    "DIM-09": ("Marginally out of tolerance, accepted by concession", "Use as is", "RAW"),
+    "ASM-01": ("Part damaged in assembly", "Scrap", None),
+    "LKT-01": ("Seal leak - seal replaced", "Rework", "Seal"),
+    "LKT-02": ("Leak through casing porosity", "Scrap", "Casing"),
+    "LKT-03": ("Leak at cover joint - bolts torqued again", "Rework", "Cover plate"),
+    "MNT-01": ("Coupling misaligned - realigned", "Rework", "Coupling"),
+    "RUN-01": ("Low flow - pump head adjusted", "Rework", "Pump head"),
+    "RUN-02": ("High vibration - coupling realigned", "Rework", "Coupling"),
+    "RUN-03": ("Low pressure - relief setting corrected", "Rework", "Pump head"),
+    "RUN-04": ("Seized rotor", "Scrap", "Pump head"),
+    "FIN-01": ("Damaged in handling (dent, paint)", "Scrap", None),
+    "FIN-09": ("Coupling run-out marginally out, accepted by concession", "Use as is", "Coupling"),
+}
+# the rework that needs a new part: defect code -> BOM role of the part replaced (one per unit reworked)
+REWORK_PART = {"LKT-01": "Seal"}
+
+# route templates. op: (op_no, work centre, alternate work centre, description, setup min, run min per unit (L, S),
+#                       planned scrap % (None = the share MC_SCRAP_SHARE of the MBOM's machining scrap),
+#                       scrap defects [(code, weight)], rework % (not planned), rework defects [(code, weight)])
+MC_SCRAP_SHARE = {10: 0.15, 20: 0.60, 30: 0.0, 40: 0.25}
+MC_RUN = {   # role -> run minutes per unit (L, S) for ops 10, 20, 30, 40; setup minutes per op
+    "Casing": ((4.0, 2.5), (14.0, 8.0), (3.0, 2.0), (2.5, 2.0)),
+    "Rotor set": ((2.0, 1.5), (7.0, 4.5), (2.0, 1.5), (2.0, 1.5)),
+    "Shaft": ((3.0, 2.0), (8.0, 5.0), (1.5, 1.0), (2.0, 1.5)),
+    "Cover plate": ((3.0, 2.0), (7.0, 4.0), (2.0, 1.5), (2.0, 1.5)),
+}
+MC_SETUP = {"Casing": (15, 45, 5, 5), "Rotor set": (15, 40, 5, 5), "Shaft": (15, 45, 5, 5),
+            "Cover plate": (15, 40, 5, 5)}       # CNC turning setup / run of shaft and rotor = the Cost Estimator's
+MC_OPS = ((10, "SAW-01", None, "Saw / cut blank", [("SAW-01", 1), ("CST-01", 2)], 0, []),
+          (20, "CNC-MC01", "CNC-MC02", "CNC turning", [("TRN-01", 3), ("TRN-02", 2), ("TRN-03", 2)], 0, []),
+          (30, "DEBURR-01", None, "Deburr and wash", [], 0, []),
+          (40, "INSP-DIM", None, "Dimensional inspection", [("DIM-01", 2), ("DIM-02", 1)], 0, []))
+SA_OPS = ((10, "ASSY-KIT", None, "Kit the parts", 10, (3.0, 2.0), 0.0, [], 0, []),
+          (20, "ASSY-PH", None, "Assemble pump head", 20, (18.0, 12.0), 0.3, [("ASM-01", 1)], 0, []),
+          (30, "TEST-LEAK", None, "Leak test", 15, (6.0, 4.0), 0.5, [("LKT-02", 1)], 3.0,
+           [("LKT-01", 3), ("LKT-03", 1)]))
+FG_OPS = ((10, "ASSY-FIN", None, "Mount pump head and motor with the coupling", 20, (22.0, 12.0), 0.0, [], 0.8,
+           [("MNT-01", 1)]),
+          (20, "TEST-RUN", None, "Run test (flow, pressure, vibration)", 15, (10.0, 7.0), 0.3, [("RUN-04", 1)], 3.0,
+           [("RUN-01", 3), ("RUN-02", 2), ("RUN-03", 2)]),
+          (30, "INSP-FIN", None, "Final inspection", 5, (4.0, 3.0), 0.2, [("FIN-01", 1)], 0, []),
+          (40, "PACK-01", None, "Pack", 10, (6.0, 4.0), 0.0, [], 0, []))
+LATE_LINE_ROLES = {"Carton": 40, "Packing tape": 40}   # finished product lines used at packing; all others at op 10
+
+# inspection characteristics. role -> [(op_no, characteristic, unit, {size: (lower, upper)}, sample size or None
+# (= every unit), the defect codes that fail it)]
+INSPECTION = {
+    "Casing": [(40, "Rotor bore diameter", "mm", {"L": (120.000, 120.035), "S": (70.000, 70.030)}, 5, ("DIM-01",)),
+               (40, "Bore depth", "mm", {"L": (30.020, 30.050), "S": (20.020, 20.045)}, 5, ("DIM-02", "DIM-09"))],
+    "Rotor set": [(40, "Rotor outer diameter", "mm", {"L": (119.920, 119.960), "S": (69.925, 69.960)}, 5,
+                   ("DIM-01",)),
+                  (40, "Rotor thickness", "mm", {"L": (29.980, 30.000), "S": (19.985, 20.000)}, 5,
+                   ("DIM-02", "DIM-09"))],
+    "Shaft": [(40, "Bearing journal diameter", "mm", {"L": (24.987, 25.000), "S": (14.989, 15.000)}, 5, ("DIM-01",)),
+              (40, "Overall length", "mm", {"L": (249.900, 250.100), "S": (159.900, 160.100)}, 5,
+               ("DIM-02", "DIM-09"))],
+    "Cover plate": [(40, "Face flatness", "mm", {"L": (0.0, 0.020), "S": (0.0, 0.015)}, 5, ("DIM-01",)),
+                    (40, "Plate thickness", "mm", {"L": (14.950, 15.050), "S": (11.950, 12.050)}, 5,
+                     ("DIM-02", "DIM-09"))],
+    "Pump head": [(30, "Leak rate at 10 bar", "ml/min", {"L": (0.0, 2.0), "S": (0.0, 1.5)}, None,
+                   ("LKT-01", "LKT-02", "LKT-03"))],
+    "Finished product": [(20, "Flow at rated speed", "L/min", {"L": (114.0, 132.0), "S": (11.4, 13.2)}, None,
+                          ("RUN-01", "RUN-04")),
+                         (20, "Discharge pressure", "bar", {"L": (6.5, 7.8), "S": (2.7, 3.4)}, None,
+                          ("RUN-03", "RUN-04")),
+                         (20, "Vibration velocity", "mm/s", {"L": (0.0, 4.5), "S": (0.0, 2.8)}, None, ("RUN-02",)),
+                         (30, "Coupling run-out", "mm", {"L": (0.0, 0.050), "S": (0.0, 0.040)}, 3, ("FIN-09",))],
+}
+BELOW = {"Flow at rated speed", "Discharge pressure"}        # these fail low; every other one fails high (or both)
+CONCESSION_SHARE = 0.02          # a sampled good piece measured marginally out (Use as is), per piece
+
+# ---------- the tables ----------
+
+SYNTHETIC = ("synthetic", "CHAR(1) NOT NULL", "'Y' = this row was generated for the demonstration (simulated "
+             "production record, not real data of any company), always.")
+SOURCE = ("source", "VARCHAR(160) NOT NULL", "Where the row comes from: the real fact_stock_ledger SI line it is "
+          "anchored on, or the generator rule of ml/production_demo.py that made it.")
+MADE_BY = ("SYNTHETIC demonstration data made by ml/production_demo.py (simulated production records, not real data "
+           "of any company).")
+
+WORK_CENTRES_TABLE = MlTable("sim_work_centres", (
+    "SYNTHETIC work centres of the production demo: one row per work centre (machine, manual bench, test rig, "
+    "inspection) with its hourly rate. " + MADE_BY), [
+    ("work_centre_code", "VARCHAR(12) NOT NULL", "Work centre code, e.g. 'CNC-MC01', 'ASSY-PH', 'TEST-LEAK'."),
+    ("work_centre_name", "VARCHAR(80) NOT NULL", "What it is."),
+    ("kind", "VARCHAR(12) NOT NULL", "'machine' (a CNC lathe of sim_machines), 'manual', 'test' or 'inspection'."),
+    ("machine_id", "VARCHAR(10)", "-> sim_machines.machine_id for a machine work centre (MC01 / MC02); NULL otherwise."),
+    ("hourly_rate_inr", "DECIMAL(10,2) NOT NULL", "Cost of one hour of the work centre, INR (operation cost = minutes / 60 x this rate)."),
+    ("hours_per_day", "DECIMAL(5,2) NOT NULL", "Hours available per working day (two shifts, Monday - Saturday)."),
+    ("rate_source", "VARCHAR(160) NOT NULL", "Where the rate comes from: the Cost Estimator's demo rate or an assumption."),
+    ("valid_from", "DATE NOT NULL", "First day the work centre and its rate are valid (event time of the row)."),
+    SOURCE, SYNTHETIC,
+], primary_key=["work_centre_code"])
+
+ROUTINGS_TABLE = MlTable("sim_routings", (
+    "SYNTHETIC routes (as planned) of the production demo: one row per made item and route revision, keyed like a "
+    "BOM (item + revision + effective dates). Operations in sim_routing_operations. " + MADE_BY), [
+    ("routing_id", "VARCHAR(60) NOT NULL", "Route id 'RT-<item_code>-<revision>', e.g. 'RT-MC-TPRT-RM0008-A'."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the made item the route makes."),
+    ("revision", "VARCHAR(4) NOT NULL", "Route revision letter, 'A'."),
+    ("effective_from", "DATE NOT NULL", "First day the revision is valid (event time of the row)."),
+    ("effective_to", "DATE", "Last day it is valid; NULL = still valid."),
+    ("status", "VARCHAR(12) NOT NULL", "'Approved'."),
+    ("description", "VARCHAR(160) NOT NULL", "The route in words."),
+    SOURCE, SYNTHETIC,
+], primary_key=["routing_id"], indexes=["item_code"])
+
+ROUTING_OPS_TABLE = MlTable("sim_routing_operations", (
+    "SYNTHETIC route operations (as planned): one row per route and operation number with its work centre, planned "
+    "setup and run time and planned scrap. " + MADE_BY), [
+    ("routing_id", "VARCHAR(60) NOT NULL", "-> sim_routings.routing_id."),
+    ("op_no", "SMALLINT NOT NULL", "Operation number: 10, 20, 30, 40 (the order the operations run in)."),
+    ("work_centre_code", "VARCHAR(12) NOT NULL", "-> sim_work_centres.work_centre_code: where it is planned."),
+    ("alternate_work_centre_code", "VARCHAR(12)", "-> sim_work_centres: another work centre that may do it (CNC turning: the other lathe); NULL = none."),
+    ("description", "VARCHAR(120) NOT NULL", "What the operation does, e.g. 'CNC turning', 'Leak test'."),
+    ("setup_min", "DECIMAL(8,2) NOT NULL", "Planned setup minutes, once per order."),
+    ("run_min_per_unit", "DECIMAL(8,3) NOT NULL", "Planned run minutes per unit."),
+    ("planned_scrap_pct", "DECIMAL(5,2) NOT NULL", "Planned scrap at this operation, % of the units it starts (machined parts: a share of the MBOM's machining scrap)."),
+    ("defect_codes", "VARCHAR(255)", "The defect codes this operation books (scrap and rework), with their meaning."),
+    ("effective_from", "DATE NOT NULL", "First day valid (the route revision's effective_from; event time of the row)."),
+    ("work_instruction_doc", "VARCHAR(80)", "Document number of its work instruction in the document registry: 'WI-<routing_id without RT->-<op_no 3 digits>'."),
+    SOURCE, SYNTHETIC,
+], primary_key=["routing_id", "op_no"], indexes=["work_centre_code"])
+
+INSPECTION_PLANS_TABLE = MlTable("sim_inspection_plans", (
+    "SYNTHETIC inspection plans: one row per item, operation and characteristic measured, with its limits and "
+    "sampling. " + MADE_BY), [
+    ("plan_id", "VARCHAR(80) NOT NULL", "Plan id 'IP-<item_code>-<op_no 3 digits>-<n>', e.g. 'IP-FG00849-020-1'."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the item inspected."),
+    ("routing_id", "VARCHAR(60) NOT NULL", "-> sim_routings.routing_id."),
+    ("op_no", "SMALLINT NOT NULL", "-> sim_routing_operations.op_no: the operation that measures it."),
+    ("characteristic", "VARCHAR(80) NOT NULL", "What is measured, e.g. 'Rotor bore diameter', 'Leak rate at 10 bar', 'Flow at rated speed'."),
+    ("unit", "VARCHAR(12) NOT NULL", "Unit of the measured value: 'mm', 'ml/min', 'L/min', 'bar', 'mm/s'."),
+    ("nominal", "DECIMAL(14,4) NOT NULL", "Target value."),
+    ("lower_limit", "DECIMAL(14,4) NOT NULL", "Lowest value that passes."),
+    ("upper_limit", "DECIMAL(14,4) NOT NULL", "Highest value that passes."),
+    ("sampling", "VARCHAR(12) NOT NULL", "'Every unit' (each unit tested) or 'Sample' (sample_size pieces per order)."),
+    ("sample_size", "SMALLINT", "Pieces measured per order when sampling = 'Sample'; NULL for 'Every unit'."),
+    ("effective_from", "DATE NOT NULL", "First day the plan is valid (event time of the row)."),
+    SOURCE, SYNTHETIC,
+], primary_key=["plan_id"], indexes=["item_code"])
+
+ORDERS_TABLE = MlTable("sim_production_orders", (
+    "SYNTHETIC production orders (order view): one row per order. A finished-product order is anchored on one real "
+    "'SI' receipt line of fact_stock_ledger (same quantity and date); its subassembly and machined-component orders "
+    "feed it (parent_order_no). " + MADE_BY), [
+    ("order_no", "VARCHAR(20) NOT NULL", "Order number: 'PO-TP-0001' (finished product), 'PO-TP-0001-SA' (its pump head), 'PO-TP-0001-CS' / -RT / -SH / -CV (its machined casing, rotor set, shaft, cover plate)."),
+    ("order_level", "VARCHAR(20) NOT NULL", "'Finished product', 'Subassembly' or 'Machined component'."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the item made."),
+    ("parent_order_no", "VARCHAR(20)", "-> sim_production_orders.order_no of the order this one feeds; NULL for a finished-product order."),
+    ("top_order_no", "VARCHAR(20) NOT NULL", "The finished-product order of the tree (itself for a finished-product order)."),
+    ("bom_id", "VARCHAR(60) NOT NULL", "-> sim_bom_headers.bom_id: the MBOM revision effective on order_date."),
+    ("routing_id", "VARCHAR(60) NOT NULL", "-> sim_routings.routing_id: the route revision effective on order_date."),
+    ("planned_qty", "INT NOT NULL", "Quantity to make (finished product: the real SI quantity)."),
+    ("started_qty", "INT NOT NULL", "Units started at the first operation (machined part: the raw kit incl. machining scrap; replacements of scrapped units included)."),
+    ("good_qty", "INT NOT NULL", "Good units out of the last operation = quantity received."),
+    ("scrap_qty", "INT NOT NULL", "Units scrapped over all operations (started = good + scrap)."),
+    ("rework_qty", "INT NOT NULL", "Units reworked (they passed afterwards and are in good_qty)."),
+    ("order_date", "DATE NOT NULL", "The date its BOM and route revisions are taken at: the date of the tree's finished-product order (its real SI posting date), the same for every order of the tree."),
+    ("released_at", "DATETIME NOT NULL", "When the order was released (event time of the row)."),
+    ("planned_start", "DATETIME NOT NULL", "Planned start (backwards from the planned finish with planned times)."),
+    ("planned_finish", "DATETIME NOT NULL", "Planned finish (due)."),
+    ("actual_start", "DATETIME NOT NULL", "Setup start of the first operation."),
+    ("actual_finish", "DATETIME NOT NULL", "Run end of the last operation."),
+    ("status", "VARCHAR(12) NOT NULL", "'Closed' (received and settled) or 'Completed' (received in the last 30 days before the stock date or an NC still open)."),
+    ("source_document_no", "VARCHAR(50)", "Finished-product order: the real fact_stock_ledger document_no of the SI line, e.g. 'SI 7'; NULL for other orders."),
+    ("source_doc_row", "INT", "Finished-product order: the real doc_row of that SI line; NULL for other orders."),
+    ("planned_material_cost_inr", "DECIMAL(15,2) NOT NULL", "Good output x gross MBOM quantity x sim_items.std_cost_inr, over the order's BOM lines (material only)."),
+    ("actual_material_cost_inr", "DECIMAL(15,2) NOT NULL", "Sum of the order's issues at their lot prices (material only; a made component at its order's material cost per unit)."),
+    ("planned_operation_cost_inr", "DECIMAL(15,2) NOT NULL", "Sum over the route of (setup + run minutes per unit x good output) / 60 x hourly rate."),
+    ("actual_operation_cost_inr", "DECIMAL(15,2) NOT NULL", "Sum of the order's operation logs: (setup + run + downtime minutes) / 60 x hourly rate."),
+    ("scrap_material_cost_inr", "DECIMAL(15,2) NOT NULL", "Material in the scrapped units at actual lot prices."),
+    SOURCE, SYNTHETIC,
+], primary_key=["order_no"], indexes=["item_code", "parent_order_no", "top_order_no"])
+
+LOTS_TABLE = MlTable("sim_material_lots", (
+    "SYNTHETIC material lots production issues from: one row per supplier delivery of a bought item, and one per "
+    "lot made in the plant (a subassembly or machined-component order's receipt, lot_no = its finished_lot_no). "
+    + MADE_BY), [
+    ("lot_no", "VARCHAR(40) NOT NULL", "Lot number: supplier delivery 'LOT-<item_code>-<NNN>' (e.g. 'LOT-RM0008-003'); made lot 'FL-TP-0001-RT' (= sim_production_receipts.finished_lot_no)."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code."),
+    ("lot_kind", "VARCHAR(20) NOT NULL", "'Supplier delivery' or 'Production receipt'."),
+    ("supplier_id", "VARCHAR(8)", "-> sim_suppliers.supplier_id (fictional) of a supplier delivery; NULL for a made lot."),
+    ("source_order_no", "VARCHAR(20)", "-> sim_production_orders.order_no that made the lot; NULL for a supplier delivery."),
+    ("received_at", "DATETIME NOT NULL", "When the lot was received (event time of the row)."),
+    ("received_qty", "DECIMAL(15,4) NOT NULL", "Quantity received, in the item's unit."),
+    ("unit_price_inr", "DECIMAL(15,2) NOT NULL", "Actual price per unit, INR: supplier lot = its price; made lot = its order's actual material cost per good unit."),
+    ("supplier_batch", "VARCHAR(20)", "The supplier's batch / heat number (synthetic); NULL for a made lot."),
+    ("certificate_doc", "VARCHAR(60)", "Document number of its material certificate in the registry, 'MTC-<lot_no>' (raw stock and seals); NULL otherwise."),
+    SOURCE, SYNTHETIC,
+], primary_key=["lot_no"], indexes=["item_code", "source_order_no"])
+
+ISSUES_TABLE = MlTable("sim_material_issues", (
+    "SYNTHETIC material issues (as built): one row per issue of one lot to one order and MBOM line. Per order and "
+    "line: Normal + Replacement for scrap = units that reached the consuming operation x qty_per; Assembly loss "
+    "and Rework replacement come on top. Material variance = issued - good output x gross_qty_per. " + MADE_BY), [
+    ("issue_id", "VARCHAR(12) NOT NULL", "Issue id 'MI-000001' (in time order)."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("bom_id", "VARCHAR(60) NOT NULL", "-> sim_mbom_lines.bom_id: the order's MBOM revision."),
+    ("bom_line_no", "SMALLINT NOT NULL", "-> sim_mbom_lines.line_no: the MBOM line the issue fulfils."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code issued (the line's component, or its substitute)."),
+    ("lot_no", "VARCHAR(40) NOT NULL", "-> sim_material_lots.lot_no issued from (first in, first out)."),
+    ("qty", "DECIMAL(15,4) NOT NULL", "Quantity issued, in the item's unit."),
+    ("uom", "VARCHAR(5) NOT NULL", "Unit of qty."),
+    ("issued_at", "DATETIME NOT NULL", "When it was issued (event time of the row)."),
+    ("op_no", "SMALLINT NOT NULL", "The route operation that uses the material."),
+    ("reason", "VARCHAR(24) NOT NULL", "'Normal' (the kit), 'Replacement for scrap' (parts for units that replace scrapped ones), 'Assembly loss' (lost or wasted in use) or 'Rework replacement' (a part replaced in rework, nc_no says which)."),
+    ("substitute_used", "CHAR(1) NOT NULL", "'Y' = the substitute of sim_mbom_substitutes was issued instead of the line's component."),
+    ("nc_no", "VARCHAR(12)", "-> sim_nonconformances.nc_no of a 'Rework replacement'; NULL otherwise."),
+    ("std_unit_cost_inr", "DECIMAL(15,2)", "sim_items.std_cost_inr of the item issued (planned price)."),
+    ("unit_cost_inr", "DECIMAL(15,2) NOT NULL", "Actual price per unit = the lot's unit_price_inr."),
+    ("cost_inr", "DECIMAL(15,2) NOT NULL", "qty x unit_cost_inr."),
+    SOURCE, SYNTHETIC,
+], primary_key=["issue_id"], indexes=["order_no", "lot_no", "item_code"])
+
+OPLOG_TABLE = MlTable("sim_operation_logs", (
+    "SYNTHETIC operation logs (as built): one row per order and route operation with its times, quantities, "
+    "scrap, rework, downtime and cost. Only CNC turning has a machine. " + MADE_BY), [
+    ("log_id", "VARCHAR(12) NOT NULL", "Log id 'OL-000001' (in time order)."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("routing_id", "VARCHAR(60) NOT NULL", "-> sim_routing_operations.routing_id."),
+    ("op_no", "SMALLINT NOT NULL", "-> sim_routing_operations.op_no."),
+    ("work_centre_code", "VARCHAR(12) NOT NULL", "-> sim_work_centres.work_centre_code where it ran."),
+    ("machine_id", "VARCHAR(10)", "-> sim_machines.machine_id (CNC turning only); NULL for other operations."),
+    ("operator_code", "VARCHAR(10) NOT NULL", "Operator or inspector code (synthetic, e.g. 'OPR-03', 'QC-02')."),
+    ("setup_start", "DATETIME NOT NULL", "Setup start."),
+    ("setup_end", "DATETIME NOT NULL", "Setup end."),
+    ("run_start", "DATETIME NOT NULL", "Run start."),
+    ("run_end", "DATETIME NOT NULL", "Run end: the operation is confirmed (event time of the row)."),
+    ("planned_setup_min", "DECIMAL(8,2) NOT NULL", "Planned setup minutes (route)."),
+    ("actual_setup_min", "DECIMAL(8,2) NOT NULL", "Actual setup minutes."),
+    ("planned_run_min", "DECIMAL(10,2) NOT NULL", "Planned run minutes for the units it started (input_qty x run_min_per_unit)."),
+    ("actual_run_min", "DECIMAL(10,2) NOT NULL", "Actual run minutes (rework included, downtime not)."),
+    ("downtime_min", "DECIMAL(8,2) NOT NULL", "Minutes stopped during the run."),
+    ("downtime_reason", "VARCHAR(60)", "Why it stopped; NULL without downtime."),
+    ("input_qty", "INT NOT NULL", "Units that reached the operation."),
+    ("good_qty", "INT NOT NULL", "Units passed on (input - scrap; reworked units included)."),
+    ("scrap_qty", "INT NOT NULL", "Units scrapped here."),
+    ("rework_qty", "INT NOT NULL", "Units reworked here (then passed)."),
+    ("scrap_reason", "VARCHAR(80)", "The most frequent scrap defect here, 'code - description'; NULL without scrap (all reasons: sim_nonconformances)."),
+    ("planned_cost_inr", "DECIMAL(15,2) NOT NULL", "(planned setup + planned run minutes) / 60 x hourly rate."),
+    ("actual_cost_inr", "DECIMAL(15,2) NOT NULL", "(actual setup + actual run + downtime minutes) / 60 x hourly rate."),
+    SOURCE, SYNTHETIC,
+], primary_key=["log_id"], indexes=["order_no", "work_centre_code", "machine_id"])
+
+RESULTS_TABLE = MlTable("sim_inspection_results", (
+    "SYNTHETIC inspection results: one row per order, characteristic (plan), unit or sample and attempt. Every "
+    "failure is on a non-conformance. " + MADE_BY), [
+    ("result_id", "VARCHAR(12) NOT NULL", "Result id 'IR-000001'."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("plan_id", "VARCHAR(80) NOT NULL", "-> sim_inspection_plans.plan_id: what was measured, with its limits."),
+    ("op_no", "SMALLINT NOT NULL", "The operation that measured it."),
+    ("sample_no", "INT NOT NULL", "Unit number in the order (every-unit tests) or sample number (1 - sample size)."),
+    ("attempt", "TINYINT NOT NULL", "1 = first test; 2 = test again after rework."),
+    ("measured_value", "DECIMAL(14,4) NOT NULL", "The measured value, in the plan's unit."),
+    ("result", "VARCHAR(4) NOT NULL", "'Pass' (inside the plan's limits) or 'Fail'."),
+    ("measured_at", "DATETIME NOT NULL", "When it was measured (event time of the row)."),
+    ("nc_no", "VARCHAR(12)", "-> sim_nonconformances.nc_no of a failure; NULL for a pass."),
+    SOURCE, SYNTHETIC,
+], primary_key=["result_id"], indexes=["order_no", "plan_id"])
+
+NC_TABLE = MlTable("sim_nonconformances", (
+    "SYNTHETIC non-conformances: one row per order, operation, defect code and disposition, with the units "
+    "affected. " + MADE_BY), [
+    ("nc_no", "VARCHAR(12) NOT NULL", "Non-conformance number 'NC-00001' (in time order)."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("op_no", "SMALLINT NOT NULL", "The route operation where it was found."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code of the order."),
+    ("lot_no", "VARCHAR(40)", "-> sim_material_lots.lot_no of the material the defect points at (e.g. the raw lot of a casting defect, the seal lot of a seal leak); NULL when none."),
+    ("defect_code", "VARCHAR(8) NOT NULL", "Defect code, e.g. 'TRN-01', 'LKT-01', 'RUN-02'."),
+    ("defect_description", "VARCHAR(120) NOT NULL", "What the defect is."),
+    ("qty_affected", "INT NOT NULL", "Units affected."),
+    ("disposition", "VARCHAR(12) NOT NULL", "'Scrap', 'Rework' or 'Use as is' (accepted by concession)."),
+    ("detected_at", "DATETIME NOT NULL", "When it was found (event time of the row)."),
+    ("closed_at", "DATETIME", "When it was closed; NULL = still open."),
+    ("status", "VARCHAR(8) NOT NULL", "'Open' or 'Closed'."),
+    SOURCE, SYNTHETIC,
+], primary_key=["nc_no"], indexes=["order_no", "lot_no", "defect_code"])
+
+RECEIPTS_TABLE = MlTable("sim_production_receipts", (
+    "SYNTHETIC production receipts: one row per order = one finished lot. For a finished-product order the "
+    "quantity, date and document equal the real SI line of fact_stock_ledger. " + MADE_BY), [
+    ("finished_lot_no", "VARCHAR(24) NOT NULL", "Finished lot 'FL-' + the order number without 'PO-', e.g. 'FL-TP-0001', 'FL-TP-0001-SA'."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code received."),
+    ("order_level", "VARCHAR(20) NOT NULL", "'Finished product', 'Subassembly' or 'Machined component'."),
+    ("qty_received", "INT NOT NULL", "Units received = good output of the order's last operation."),
+    ("received_at", "DATETIME NOT NULL", "When it was received (event time of the row); a finished product: on the real SI posting date."),
+    ("receipt_doc_no", "VARCHAR(50) NOT NULL", "Receipt document: the real SI document_no (finished product) or 'SIM-GR-00001' (internal receipt)."),
+    ("receipt_doc_row", "INT NOT NULL", "Row of the receipt document (the real doc_row for a finished product)."),
+    ("warehouse_code", "VARCHAR(10) NOT NULL", "Store received into: the SI line's warehouse_code, or 'WIP' (made parts)."),
+    ("unit_material_cost_inr", "DECIMAL(15,2) NOT NULL", "Actual material cost per unit received."),
+    SOURCE, SYNTHETIC,
+], primary_key=["finished_lot_no"], indexes=["order_no", "item_code"])
+
+TABLES = [WORK_CENTRES_TABLE, ROUTINGS_TABLE, ROUTING_OPS_TABLE, INSPECTION_PLANS_TABLE, ORDERS_TABLE, LOTS_TABLE,
+          ISSUES_TABLE, OPLOG_TABLE, RESULTS_TABLE, NC_TABLE, RECEIPTS_TABLE]
+EVENT_TIME = {"sim_work_centres": "valid_from", "sim_routings": "effective_from",
+              "sim_routing_operations": "effective_from", "sim_inspection_plans": "effective_from",
+              "sim_production_orders": "released_at", "sim_material_lots": "received_at",
+              "sim_material_issues": "issued_at", "sim_operation_logs": "run_end",
+              "sim_inspection_results": "measured_at", "sim_nonconformances": "detected_at",
+              "sim_production_receipts": "received_at"}
+READS = ("sim_items", "sim_bom_headers", "sim_mbom_lines", "sim_mbom_substitutes", "sim_item_planning", "sim_suppliers")
+
+
+def table_definitions():
+    """The definitions of this command's tables for documentation (stage 4: data dictionary, chat registration):
+    [{"name", "comment", "columns": [(name, MySQL type, comment)], "primary_key", "event_time"}]."""
+    return [{"name": t.name, "comment": t.comment, "columns": list(t.columns), "primary_key": list(t.primary_key),
+             "event_time": EVENT_TIME[t.name]} for t in TABLES]
+
+
+# ---------- small helpers ----------
+
+def _rng(*key):
+    """A random generator that depends only on SEED and the key: the same numbers on every run."""
+    return random.Random(f"{SEED}:" + ":".join(str(k) for k in key))
+
+
+def _binomial(rng, n, p):
+    return sum(1 for _ in range(int(n)) if rng.random() < p)
+
+
+def _workday(day):
+    return day.weekday() < 6                     # Monday - Saturday
+
+
+def add_work(t, minutes):
+    """t + minutes of WORKING time (Monday - Saturday, DAY_START - DAY_END)."""
+    left = float(minutes)
+    while True:
+        start, end = datetime.combine(t.date(), DAY_START), datetime.combine(t.date(), DAY_END)
+        if not _workday(t.date()) or t >= end:
+            t = datetime.combine(t.date() + timedelta(days=1), DAY_START)
+            continue
+        t = max(t, start)
+        room = (end - t).total_seconds() / 60
+        if left <= room:
+            return t + timedelta(minutes=left)
+        left -= room
+        t = datetime.combine(t.date() + timedelta(days=1), DAY_START)
+
+
+def sub_work(t, minutes):
+    """t - minutes of WORKING time (the inverse of add_work)."""
+    left = float(minutes)
+    while True:
+        start, end = datetime.combine(t.date(), DAY_START), datetime.combine(t.date(), DAY_END)
+        if not _workday(t.date()) or t <= start:
+            t = datetime.combine(t.date() - timedelta(days=1), DAY_END)
+            continue
+        t = min(t, end)
+        room = (t - start).total_seconds() / 60
+        if left <= room:
+            return t - timedelta(minutes=left)
+        left -= room
+        t = datetime.combine(t.date() - timedelta(days=1), DAY_END)
+
+
+def _overlaps(a_start, a_end, b_start, b_end):
+    return a_start < b_end and b_start < a_end
+
+
+def _place(latest_end, minutes, busy=()):
+    """The latest working-time window of `minutes` that ends by latest_end and overlaps no busy (start, end)."""
+    end = latest_end
+    while True:
+        start = add_work(sub_work(end, minutes), 0)
+        finish = add_work(start, minutes)
+        clash = [b for b in busy if _overlaps(start, finish, b[0], b[1])]
+        if not clash:
+            return start, finish
+        end = min(b[0] for b in clash)
+
+
+def _time_factor(rng):
+    """actual / planned time: mostly 0.9 - 1.2, sometimes a long tail."""
+    return rng.uniform(1.25, 2.0) if rng.random() < 0.08 else rng.uniform(0.9, 1.2)
+
+
+def _num(value):
+    return None if value is None else float(value)
+
+
+def _lot_size(need, minimum, multiple):
+    return material_plan.lot_size(max(float(need), EPS), float(minimum or 0), float(multiple or 1) or 1.0)
+
+
+# ---------- master data: work centres, routes, inspection plans ----------
+
+def _bom_maps(bom):
+    """{parent: [MBOM revisions]} (material_plan format, plus bom_id and the raw lines) from the BOM demo rows."""
+    lines = {}
+    for line in bom["sim_mbom_lines"]:
+        lines.setdefault(line["bom_id"], []).append(line)
+    out = {}
+    for h in sorted(bom["sim_bom_headers"], key=lambda h: (h["parent_item_code"], h["effective_from"])):
+        if h["bom_type"] != "MBOM":
+            continue
+        rows = sorted(lines.get(h["bom_id"], []), key=lambda r: r["line_no"])
+        out.setdefault(h["parent_item_code"], []).append({
+            "bom_id": h["bom_id"], "revision": h["revision"], "effective_from": h["effective_from"],
+            "effective_to": h.get("effective_to"), "rows": rows,
+            "lines": [{"component": r["component_item_code"], "qty": float(r["qty_per"]),
+                       "scrap_pct": float(r["scrap_pct"] or 0), "uom": r["uom"]} for r in rows]})
+    return out
+
+
+def _route_ops(level, role, size, mbom_scrap):
+    """The planned operations of a route: [{op_no, work_centre, alternate, description, setup, run, scrap_pct,
+    scrap_codes, rework_pct, rework_codes}]."""
+    k = 0 if size == "L" else 1
+    ops = []
+    if level == MACHINED:
+        for i, (op_no, wc, alt, text_, scrap_codes, rework_pct, rework_codes) in enumerate(MC_OPS):
+            ops.append({"op_no": op_no, "work_centre": wc, "alternate": alt, "description": text_,
+                        "setup": float(MC_SETUP[role][i]), "run": float(MC_RUN[role][i][k]),
+                        "scrap_pct": round(mbom_scrap * MC_SCRAP_SHARE[op_no], 2), "scrap_codes": scrap_codes,
+                        "rework_pct": rework_pct, "rework_codes": rework_codes})
+    else:
+        for op_no, wc, alt, text_, setup, run, scrap, scrap_codes, rework_pct, rework_codes in (
+                SA_OPS if level == SUBASSEMBLY else FG_OPS):
+            ops.append({"op_no": op_no, "work_centre": wc, "alternate": alt, "description": text_,
+                        "setup": float(setup), "run": float(run[k]), "scrap_pct": float(scrap),
+                        "scrap_codes": scrap_codes, "rework_pct": float(rework_pct), "rework_codes": rework_codes})
+    return ops
+
+
+def _plan_values(lower, upper):
+    """(nominal, spread) of a characteristic: two-sided limits -> the middle; a 'not above' limit (lower 0) -> 35 %
+    of the upper limit."""
+    if lower == 0:
+        return upper * 0.35, upper * 0.12
+    return (lower + upper) / 2, (upper - lower) / 8
+
+
+def master_data(bom, start):
+    """The pilot's work centres, routes, route operations and inspection plans, and what the orders need:
+    returns (tables, routes) where routes = {item_code: {"routing_id", "level", "role", "size", "ops"}}."""
+    items = {i["item_code"]: i for i in bom["sim_items"]}
+    boms = _bom_maps(bom)
+    routes, order = {}, []
+
+    def add(item, level, role, size, mbom_scrap=0.0):
+        if item in routes:
+            return
+        routes[item] = {"routing_id": f"RT-{item}-A", "item_code": item, "level": level, "role": role,
+                        "size": size, "ops": _route_ops(level, role, size, mbom_scrap),
+                        "effective_from": min((b["effective_from"] for b in boms.get(item, [])), default=start)}
+        order.append(item)
+
+    for product in PILOT_CODES:
+        if product not in items or product not in boms:
+            raise SystemExit(f"{product} has no item or MBOM in the BOM demo - run ml/bom_demo.py first.")
+        size = items[product]["size_class"]
+        add(product, FINISHED, "Finished product", size)
+        for revision in boms[product]:
+            for line in revision["rows"]:
+                sa = items.get(line["component_item_code"])
+                if not sa or sa["item_type"] != SUBASSEMBLY:
+                    continue
+                add(sa["item_code"], SUBASSEMBLY, "Pump head", size)
+                for sa_rev in boms.get(sa["item_code"], []):
+                    for mc_line in sa_rev["rows"]:
+                        mc = items.get(mc_line["component_item_code"])
+                        if mc and mc["item_type"] == MACHINED:
+                            raw = boms[mc["item_code"]][0]["rows"][0]
+                            add(mc["item_code"], MACHINED, mc_line["role"], size, float(raw["scrap_pct"] or 0))
+    work_centres = [{"work_centre_code": code, "work_centre_name": name, "kind": kind, "machine_id": machine,
+                     "hourly_rate_inr": rate, "hours_per_day": float(HOURS_PER_DAY), "rate_source": why,
+                     "valid_from": start, "source": "production_demo: WORK_CENTRES", "synthetic": "Y"}
+                    for code, (name, kind, machine, rate, why) in WORK_CENTRES.items()]
+    routing_rows, op_rows, plan_rows = [], [], []
+    words = {MACHINED: "saw, CNC turning, deburr and wash, dimensional inspection",
+             SUBASSEMBLY: "kit, assemble, leak test",
+             FINISHED: "mount pump head and motor, run test, final inspection, pack"}
+    for item in order:
+        r = routes[item]
+        routing_rows.append({"routing_id": r["routing_id"], "item_code": item, "revision": "A",
+                             "effective_from": r["effective_from"], "effective_to": None, "status": "Approved",
+                             "description": f"{r['level']} route ({r['role'].lower()}, size {r['size']}): "
+                                            f"{words[r['level']]}",
+                             "source": "production_demo: route template (project assumption)", "synthetic": "Y"})
+        for op in r["ops"]:
+            codes = [c for c, _ in op["scrap_codes"]] + [c for c, _ in op["rework_codes"]]
+            if r["level"] == MACHINED and op["op_no"] == 40:
+                codes.append("DIM-09")
+            if r["level"] == FINISHED and op["op_no"] == 30:
+                codes.append("FIN-09")
+            op_rows.append({"routing_id": r["routing_id"], "op_no": op["op_no"], "work_centre_code": op["work_centre"],
+                            "alternate_work_centre_code": op["alternate"], "description": op["description"],
+                            "setup_min": op["setup"], "run_min_per_unit": op["run"],
+                            "planned_scrap_pct": op["scrap_pct"],
+                            "defect_codes": "; ".join(f"{c} {DEFECTS[c][0]}" for c in codes)[:255] or None,
+                            "effective_from": r["effective_from"],
+                            "work_instruction_doc": f"WI-{r['routing_id'][3:]}-{op['op_no']:03d}",
+                            "source": "production_demo: route template (project assumption)", "synthetic": "Y"})
+        for n, (op_no, name, unit, limits, sample, _) in enumerate(INSPECTION[r["role"]], start=1):
+            lower, upper = limits[r["size"]]
+            nominal, _ = _plan_values(lower, upper)
+            plan_rows.append({"plan_id": f"IP-{item}-{op_no:03d}-{n}", "item_code": item,
+                              "routing_id": r["routing_id"], "op_no": op_no, "characteristic": name, "unit": unit,
+                              "nominal": round(nominal, 4), "lower_limit": lower, "upper_limit": upper,
+                              "sampling": "Sample" if sample else "Every unit", "sample_size": sample,
+                              "effective_from": r["effective_from"],
+                              "source": "production_demo: INSPECTION (project assumption)", "synthetic": "Y"})
+    return ({WORK_CENTRES_TABLE.name: work_centres, ROUTINGS_TABLE.name: routing_rows,
+             ROUTING_OPS_TABLE.name: op_rows, INSPECTION_PLANS_TABLE.name: plan_rows}, routes)
+
+
+# ---------- the simulation of one order ----------
+
+def _simulate_counts(rng, ops, first_batch, need_good):
+    """Push units through the operations. Returns (per op {"input", "good", "scrap", "rework", "scrap_by",
+    "rework_by"}, started, good). Assembly: first_batch = need_good, each scrapped unit is replaced (good ends on
+    need_good); machined part: first_batch = the raw kit, replaced only when the good output falls short."""
+    factor = min(4.0, max(0.15, rng.lognormvariate(0.0, 0.55)))
+    if rng.random() < 0.08:
+        factor *= rng.uniform(2.0, 3.5)                              # a bad order
+    rework_factor = min(4.0, max(0.2, rng.lognormvariate(0.0, 0.5)))
+    totals = {op["op_no"]: {"input": 0, "good": 0, "scrap": 0, "rework": 0, "scrap_by": {}, "rework_by": {}}
+              for op in ops}
+    batch, started, good, rounds = first_batch, 0, 0, 0
+    while batch > 0:
+        started += batch
+        n = batch
+        for op in ops:
+            t = totals[op["op_no"]]
+            t["input"] += n
+            scrap = _binomial(rng, n, op["scrap_pct"] / 100 * factor) if op["scrap_codes"] else 0
+            for _ in range(scrap):
+                code = rng.choices([c for c, _ in op["scrap_codes"]], [w for _, w in op["scrap_codes"]])[0]
+                t["scrap_by"][code] = t["scrap_by"].get(code, 0) + 1
+            n -= scrap
+            t["scrap"] += scrap
+            t["good"] += n
+            if op["rework_pct"] and n:
+                rework = min(n, _binomial(rng, n, op["rework_pct"] / 100 * rework_factor))
+                for _ in range(rework):
+                    code = rng.choices([c for c, _ in op["rework_codes"]], [w for _, w in op["rework_codes"]])[0]
+                    t["rework_by"][code] = t["rework_by"].get(code, 0) + 1
+                t["rework"] += rework
+        good += n
+        batch = max(0, need_good - good)
+        rounds += 1
+        if rounds > 50:
+            raise RuntimeError("an order could not reach its quantity")
+    return totals, started, good
+
+
+def _schedule(rng, ops, counts, latest_end, machine_busy, machine_runs):
+    """Times of the order's operations, placed backwards from latest_end. Returns {op_no: times and minutes}."""
+    out = {}
+    end = latest_end
+    for op in reversed(ops):
+        c = counts[op["op_no"]]
+        kind = WORK_CENTRES[op["work_centre"]][1]
+        planned_run = round(op["run"] * c["input"], 1)
+        setup = max(1, round(op["setup"] * _time_factor(rng)))
+        run = max(1, round(planned_run * _time_factor(rng) + c["rework"] * op["run"] * 1.5))
+        chance, low, high, reasons = DOWNTIME["machine" if kind == "machine" else "other"]
+        downtime, why = 0, None
+        if rng.random() < chance:
+            downtime, why = rng.randint(low, high), rng.choice(reasons)
+        total = setup + run + downtime
+        if kind == "machine":
+            options = []
+            for wc in (op["work_centre"], op["alternate"]):
+                machine = WORK_CENTRES[wc][2]
+                busy = machine_busy.setdefault(machine, []) + machine_runs.get(machine, [])
+                start, finish = _place(end, total, busy)
+                options.append((finish, wc == op["work_centre"], wc, machine, start))
+            finish, _, wc, machine, start = max(options)
+            machine_busy[machine].append((start, finish))
+        else:
+            wc, machine = op["work_centre"], None
+            start, finish = _place(end, total)
+        setup_end = add_work(start, setup)
+        run_start = add_work(setup_end, 0)
+        out[op["op_no"]] = {"work_centre": wc, "machine": machine, "setup_start": start, "setup_end": setup_end,
+                            "run_start": run_start, "run_end": finish, "planned_setup": op["setup"],
+                            "actual_setup": setup, "planned_run": planned_run, "actual_run": run,
+                            "downtime": downtime, "downtime_reason": why,
+                            "operator": rng.choice(OPERATORS[kind])}
+        end = sub_work(start, rng.randint(0, 90))              # waiting time before the next operation
+    return out
+
+
+def _planned_window(ops, qty, planned_finish):
+    total = sum(op["setup"] + op["run"] * qty for op in ops) + 60 * (len(ops) - 1)
+    return sub_work(planned_finish, total), planned_finish
+
+
+class _Stock:
+    """The lots of the items, first in first out."""
+
+    def __init__(self):
+        self.lots = {}
+
+    def add(self, lot):
+        self.lots.setdefault(lot["item_code"], []).append(lot)
+
+    def free(self, item, at):
+        return sum(lot["left"] for lot in self.lots.get(item, ()) if lot["received_at"] <= at)
+
+    def take(self, item, qty, at):
+        """[(lot, qty)] covering qty from the oldest lots received by `at`; raises when they do not cover it."""
+        out, left = [], qty
+        for lot in sorted(self.lots.get(item, ()), key=lambda lot: (lot["received_at"], lot["lot_no"])):
+            if left <= EPS:
+                break
+            if lot["received_at"] > at or lot["left"] <= EPS:
+                continue
+            q = min(left, lot["left"])
+            lot["left"] -= q
+            left -= q
+            out.append((lot, q))
+        if left > 1e-4:
+            raise RuntimeError(f"{item}: {left:.4f} short at {at}")
+        return out
+
+
+class _Build:
+    """Everything the run makes, shared by the orders."""
+
+    def __init__(self, bom, routes, machine_runs, stock_date):
+        self.items = {i["item_code"]: i for i in bom["sim_items"]}
+        self.boms = _bom_maps(bom)
+        self.substitutes = {(s["bom_id"], s["line_no"]): s for s in bom["sim_mbom_substitutes"]}
+        self.planning = {p["item_code"]: p for p in bom["sim_item_planning"]}
+        self.routes = routes
+        self.machine_runs = machine_runs
+        self.machine_busy = {}
+        self.stock_date = stock_date
+        self.stock = _Stock()
+        self.orders, self.logs, self.results, self.ncs, self.receipts = [], [], [], [], []
+        self.made_issues, self.demands = [], []      # issues of made items (lot known) / of bought items (lot later)
+        self.lots = []
+
+    def route(self, item):
+        if item not in self.routes:
+            raise SystemExit(f"{item}: no route - is it a made item of the pilot?")
+        return self.routes[item]
+
+
+def _issue(build, order, row, item, qty, at, op_no, reason, substitute=False, nc_no=None):
+    """One issue (or several, one per lot) of a made item now, of a bought item later (after all orders)."""
+    if qty <= EPS:
+        return
+    issue = {"order_no": order["order_no"], "bom_id": row["bom_id"], "bom_line_no": row["line_no"],
+             "item_code": item, "qty": round(qty, 4), "uom": build.items[item]["uom"], "issued_at": at,
+             "op_no": op_no, "reason": reason, "substitute_used": "Y" if substitute else "N", "nc_no": nc_no}
+    if build.items[item]["item_type"] in MADE_TYPES:
+        for lot, q in build.stock.take(item, issue["qty"], at):
+            build.made_issues.append({**issue, "qty": round(q, 4), "lot_no": lot["lot_no"]})
+    else:
+        build.demands.append(issue)
+
+
+def _measure(rng, name, lower, upper, fail=None):
+    """A measured value: inside the limits (around the nominal), out of them (fail 'out') or just over the upper
+    limit (fail 'marginal', a concession)."""
+    span = upper - lower
+    if fail == "marginal":
+        return round((lower - span * rng.uniform(0.02, 0.05)) if name in BELOW
+                     else (upper + span * rng.uniform(0.02, 0.05)), 4)
+    if fail:
+        low_side = name in BELOW or (lower > 0 and rng.random() < 0.5)
+        return round(lower - span * rng.uniform(0.05, 0.6) if low_side else upper + span * rng.uniform(0.05, 0.6), 4)
+    nominal, spread = _plan_values(lower, upper)
+    low = lower + span * 0.02 if lower > 0 else 0.0
+    return round(min(upper - span * 0.02, max(low, rng.gauss(nominal, spread))), 4)
+
+
+def _results_for(order, route, counts, times):
+    """Inspection results of an order: every unit at the test operations (the units that failed are exactly the
+    scrap + rework of the operation; reworked ones are tested again and pass), a sample of pieces elsewhere (a
+    scrapped piece in the sample measures out of limits; a good one is sometimes just out and accepted by concession).
+    Each result has "_nc" = (op_no, defect code) of its NC when it failed, else None."""
+    rng = _rng(order["order_no"], "inspection")
+    plans = [(n, *spec) for n, spec in enumerate(INSPECTION[route["role"]], start=1)]
+    out = []
+    for op_no in sorted({p[1] for p in plans}):
+        here = [p for p in plans if p[1] == op_no]
+        c, t = counts[op_no], times[op_no]
+        seconds = (t["run_end"] - t["run_start"]).total_seconds()
+
+        def at(i, of):
+            return (t["run_start"] + timedelta(seconds=seconds * i / max(1, of))).replace(second=0, microsecond=0)
+
+        def row(n, unit, attempt, value, fail_key, when):
+            return {"order_no": order["order_no"], "plan_id": f"IP-{order['item_code']}-{op_no:03d}-{n}",
+                    "op_no": op_no, "sample_no": unit, "attempt": attempt, "measured_value": value,
+                    "result": "Fail" if fail_key else "Pass", "measured_at": when, "nc_no": None, "_nc": fail_key}
+
+        if here[0][5] is None:                         # every unit
+            failures = [code for code, k in sorted({**c["scrap_by"], **c["rework_by"]}.items()) for _ in range(k)]
+            units = list(range(1, c["input"] + 1))
+            chosen = sorted(rng.sample(units, len(failures)))
+            rng.shuffle(failures)
+            failed = dict(zip(chosen, failures))
+            for unit in units:
+                code = failed.get(unit)
+                for n, _, name, _, limits, _, fail_codes in here:
+                    lower, upper = limits[route["size"]]
+                    fails = code in fail_codes
+                    out.append(row(n, unit, 1, _measure(rng, name, lower, upper, "out" if fails else None),
+                                   (op_no, code) if fails else None, at(unit, c["input"] + 1)))
+                if code and DEFECTS[code][1] == "Rework":
+                    for n, _, name, _, limits, _, _ in here:
+                        lower, upper = limits[route["size"]]
+                        out.append(row(n, unit, 2, _measure(rng, name, lower, upper), None, t["run_end"]))
+        else:                                          # a sample of the pieces that reached the operation
+            known = {code for p in here for code in p[6]}
+            rejects = [code for code, k in sorted(c["scrap_by"].items()) if code in known for _ in range(k)]
+            pool = rejects + [None] * c["good"]
+            picked = rng.sample(pool, min(here[0][5], len(pool)))
+            for i, code in enumerate(picked, start=1):
+                for n, _, name, _, limits, _, fail_codes in here:
+                    lower, upper = limits[route["size"]]
+                    concession = next((f for f in fail_codes if DEFECTS[f][1] == "Use as is"), None)
+                    if code in fail_codes:
+                        fail, key = "out", (op_no, code)
+                    elif code is None and concession and rng.random() < CONCESSION_SHARE:
+                        fail, key = "marginal", (op_no, concession)
+                    else:
+                        fail, key = None, None
+                    out.append(row(n, i, 1, _measure(rng, name, lower, upper, fail), key, at(i, len(picked) + 1)))
+    return out
+
+
+def _make_order(build, order_no, item, planned, latest_end, parent, top, size, order_date, fg_line=None):
+    """Simulate one order (and, first, the orders that feed it). Returns the order dict."""
+    route = build.route(item)
+    level, ops = route["level"], route["ops"]
+    rng = _rng(order_no)
+    # quantities
+    kit = planned
+    mc_raw = None
+    if level == MACHINED:
+        mc_rev = material_plan.effective_bom(build.boms, item, order_date)
+        mc_raw = mc_rev["rows"][0]
+        kit = math.ceil(planned * float(mc_raw["gross_qty_per"]) - 1e-9)
+    counts, started, good = _simulate_counts(rng, ops, kit, planned)
+    # times, backwards
+    times = _schedule(rng, ops, counts, latest_end, build.machine_busy, build.machine_runs)
+    first, last = ops[0]["op_no"], ops[-1]["op_no"]
+    actual_start, actual_finish = times[first]["setup_start"], times[last]["run_end"]
+    released = sub_work(actual_start, rng.randint(8, 24) * 60).replace(second=0, microsecond=0)
+    if fg_line:
+        received_at = latest_end + timedelta(minutes=15)
+        late = rng.choices([0, 1, 2, 3, -1, -2], [60, 12, 8, 5, 10, 5])[0]
+        planned_finish = datetime.combine(fg_line["posting_date"] - timedelta(days=late), RECEIPT_TIME)
+    else:
+        received_at = add_work(actual_finish, 15)
+        planned_finish = sub_work(parent["planned_start"], 120)
+    planned_start, planned_finish = _planned_window(ops, planned, planned_finish)
+    revision = material_plan.effective_bom(build.boms, item, order_date)
+    if revision is None:
+        raise SystemExit(f"{item}: no MBOM revision effective on {order_date}")
+    order = {"order_no": order_no, "order_level": level, "item_code": item,
+             "parent_order_no": parent["order_no"] if parent else None, "top_order_no": top or order_no,
+             "bom_id": revision["bom_id"], "routing_id": route["routing_id"], "order_date": order_date,
+             "planned_qty": planned,
+             "started_qty": started, "good_qty": good, "scrap_qty": sum(c["scrap"] for c in counts.values()),
+             "rework_qty": sum(c["rework"] for c in counts.values()), "released_at": released,
+             "planned_start": planned_start, "planned_finish": planned_finish, "actual_start": actual_start,
+             "actual_finish": actual_finish, "received_at": received_at,
+             "source_document_no": fg_line["document_no"] if fg_line else None,
+             "source_doc_row": fg_line["doc_row"] if fg_line else None,
+             "source": (f"Anchored on the real fact_stock_ledger line {fg_line['document_no']} row {fg_line['doc_row']} "
+                        f"({fg_line['posting_date']:%d-%b-%Y}, {planned} units); the order itself is simulated"
+                        if fg_line else f"production_demo: {level.lower()} order feeding {parent['order_no']}"),
+             "_counts": counts, "_times": times, "_route": route, "_rows": revision["rows"]}
+    # non-conformances (numbered later): one per operation, defect code and disposition - the scrap and rework of
+    # the operation, and the concessions (sampled pieces just out of limits, used as they are)
+    results = _results_for(order, route, counts, times)
+    found = {}
+    for op in ops:
+        c = counts[op["op_no"]]
+        for code, qty in {**c["scrap_by"], **c["rework_by"]}.items():
+            found[(op["op_no"], code)] = qty
+    for r in results:
+        if r["_nc"] and DEFECTS[r["_nc"][1]][1] == "Use as is":
+            found[r["_nc"]] = found.get(r["_nc"], 0) + 1
+    ncs_by_code = {}
+    for (op_no, code), qty in sorted(found.items()):
+        nc = {"order_no": order_no, "op_no": op_no, "item_code": item, "defect_code": code,
+              "defect_description": DEFECTS[code][0], "qty_affected": qty, "disposition": DEFECTS[code][1],
+              "detected_at": times[op_no]["run_end"]}
+        build.ncs.append(nc)
+        ncs_by_code[(op_no, code)] = nc
+    for r in results:
+        r["nc_no"] = ncs_by_code[r.pop("_nc")] if r["_nc"] else r.pop("_nc")
+    build.results += results
+    # materials: the made components first (their orders are made now), then the bought ones (lots later)
+    rows = revision["rows"]
+    for row in rows:
+        component = build.items.get(row["component_item_code"])
+        if component is None:
+            raise SystemExit(f"{row['component_item_code']} of {row['bom_id']} is not in sim_items")
+        role = row["role"]
+        use_op = LATE_LINE_ROLES.get(role, first) if level == FINISHED else first
+        qty_per = float(row["qty_per"])
+        reached = counts[use_op]["input"]
+        kit_time = times[use_op]["setup_start"]
+        if component["item_type"] in MADE_TYPES:
+            need = reached * qty_per
+            free = build.stock.free(row["component_item_code"], kit_time)
+            child_qty = int(math.ceil(need - free - 1e-9))
+            if child_qty > 0:
+                suffix = "SA" if component["item_type"] == SUBASSEMBLY else ROLE_TAG[role]
+                child_no = f"{top or order_no}-{suffix}"
+                child_end = sub_work(kit_time, rng.randint(60, 480) + 15)
+                _make_order(build, child_no, row["component_item_code"], child_qty, child_end, order,
+                            top or order_no, size, order_date)
+        item_code, substitute = row["component_item_code"], False
+        sub = build.substitutes.get((row["bom_id"], row["line_no"]))
+        if sub and level == FINISHED and role == "Packing tape" and _rng(order_no, "substitute").random() < SUBSTITUTE_SHARE:
+            item_code, substitute = sub["substitute_item_code"], True
+        ratio = float(sub["ratio"]) if substitute else 1.0
+        # Normal: the kit of the first batch at the first operation, or of every unit reaching a later one
+        if use_op == first:
+            normal_units = kit
+            _issue(build, order, row, item_code, normal_units * qty_per * ratio, kit_time, use_op, "Normal",
+                   substitute)
+            if level == MACHINED:
+                extra = reached - kit
+                t = times[first]
+                mid = (t["run_start"] + (t["run_end"] - t["run_start"]) / 2).replace(second=0, microsecond=0)
+                _issue(build, order, row, item_code, extra * qty_per * ratio, mid, use_op, "Replacement for scrap",
+                       substitute)
+            else:
+                for op in ops:                       # parts for the units that replace the scrapped ones
+                    scrapped = counts[op["op_no"]]["scrap"]
+                    _issue(build, order, row, item_code, scrapped * qty_per * ratio, times[op["op_no"]]["run_end"],
+                           use_op, "Replacement for scrap", substitute)
+        else:
+            _issue(build, order, row, item_code, reached * qty_per * ratio, kit_time, use_op, "Normal", substitute)
+        # losses in use (assembly scrap % of the MBOM line), counted parts lost one by one, consumables wasted
+        if level != MACHINED and float(row["scrap_pct"] or 0) > 0:
+            loss_rng = _rng(order_no, "loss", row["line_no"])
+            p = float(row["scrap_pct"]) / 100 * min(3.0, max(0.2, loss_rng.lognormvariate(0.0, 0.5)))
+            if qty_per >= 1 and float(qty_per).is_integer():
+                lost = _binomial(loss_rng, reached * int(qty_per), p)
+            else:
+                lost = round(reached * qty_per * p, 4)
+            _issue(build, order, row, item_code, lost * ratio, times[use_op]["run_end"], use_op, "Assembly loss",
+                   substitute)
+        # a part replaced in rework (a seal for a seal leak)
+        for op in ops:
+            for code, units in counts[op["op_no"]]["rework_by"].items():
+                if REWORK_PART.get(code) == role:
+                    _issue(build, order, row, item_code, units * qty_per, times[op["op_no"]]["run_end"],
+                           op["op_no"], "Rework replacement", False, nc_no=ncs_by_code[(op["op_no"], code)])
+    # the receipt: one finished lot; a made part becomes a lot the next level issues from
+    lot_no = "FL-" + order_no[3:]
+    order["finished_lot_no"] = lot_no
+    build.receipts.append(order)
+    if level != FINISHED:
+        build.stock.add({"lot_no": lot_no, "item_code": item, "received_at": received_at, "left": float(good),
+                         "received_qty": float(good), "_order": order})
+    build.orders.append(order)
+    return order
+
+
+# ---------- after all orders: supplier lots, costs, numbering ----------
+
+def _supplier_lots(build):
+    """Supplier deliveries for the bought items, made when the stock runs out, and the FIFO split of the issues."""
+    by_item = {}
+    for d in build.demands:
+        by_item.setdefault(d["item_code"], []).append(d)
+    issues = []
+    for item in sorted(by_item):
+        demands = sorted(by_item[item], key=lambda d: (d["issued_at"], d["order_no"], d["bom_line_no"], d["reason"]))
+        plan = build.planning.get(item)
+        if plan is None or not plan.get("supplier_id"):
+            raise SystemExit(f"{item}: no supplier in sim_item_planning - run ml/bom_demo.py again")
+        std = _num(build.items[item]["std_cost_inr"]) or 0.0
+        raw = build.items[item]["item_type"] == "Raw stock"
+        certified = raw or build.items[item].get("role") == "Seal"
+        rng = _rng(item, "lots")
+        lots, last_received = [], None
+        for d in demands:
+            left = d["qty"]
+            while left > EPS:
+                lot = next((lot for lot in lots if lot["left"] > EPS), None)
+                if lot is None:
+                    horizon = d["issued_at"] + timedelta(days=LOT_COVER_DAYS)
+                    need = sum(x["qty"] for x in demands if d["issued_at"] <= x["issued_at"] <= horizon)
+                    qty = _lot_size(max(need, left), plan["min_order_qty"], plan["order_multiple"])
+                    day = d["issued_at"].date() - timedelta(days=rng.randint(2, 6))
+                    if not _workday(day):
+                        day -= timedelta(days=1)
+                    received = datetime.combine(day, time(10)) + timedelta(minutes=rng.randint(0, 300))
+                    if last_received and received <= last_received:
+                        received = last_received + timedelta(minutes=30)
+                    last_received = received
+                    years = (received.date() - build.stock_date).days / 365.25
+                    price = round(std * (1 + PRICE_TREND * years) * rng.uniform(0.97, 1.04), 2)
+                    lot_no = f"LOT-{item}-{len(lots) + 1:03d}"
+                    lot = {"lot_no": lot_no, "item_code": item, "lot_kind": "Supplier delivery",
+                           "supplier_id": plan["supplier_id"], "source_order_no": None, "received_at": received,
+                           "received_qty": float(qty), "unit_price_inr": price,
+                           "supplier_batch": f"{'HT' if raw else 'SB'}{rng.randint(10000, 99999)}",
+                           "certificate_doc": f"MTC-{lot_no}" if certified else None,
+                           "source": f"production_demo: supplier delivery ({LOT_COVER_DAYS} days of use, lot rule of "
+                                     "sim_item_planning)", "left": float(qty)}
+                    lots.append(lot)
+                q = min(left, lot["left"])
+                lot["left"] -= q
+                left -= q
+                issues.append({**d, "qty": round(q, 4), "lot_no": lot["lot_no"], "_lot": lot})
+        build.lots += lots
+    return issues
+
+
+def _costs(build, issues):
+    """Prices, costs per issue and order, made-lot prices (bottom-up: machined parts, pump heads, pumps)."""
+    lot_price = {lot["lot_no"]: lot["unit_price_inr"] for lot in build.lots}
+    by_order = {}
+    for issue in issues:
+        by_order.setdefault(issue["order_no"], []).append(issue)
+    rank = {MACHINED: 0, SUBASSEMBLY: 1, FINISHED: 2}
+    for order in sorted(build.orders, key=lambda o: (rank[o["order_level"]], o["order_no"])):
+        material = 0.0
+        avg = {}
+        for issue in by_order.get(order["order_no"], []):
+            price = lot_price[issue["lot_no"]]
+            issue["unit_cost_inr"] = price
+            issue["cost_inr"] = round(issue["qty"] * price, 2)
+            issue["std_unit_cost_inr"] = _num(build.items[issue["item_code"]]["std_cost_inr"])
+            material += issue["cost_inr"]
+            a = avg.setdefault(issue["bom_line_no"], [0.0, 0.0])
+            a[0] += issue["cost_inr"]
+            a[1] += issue["qty"]
+        planned_material = sum(order["good_qty"] * float(row["gross_qty_per"])
+                               * (_num(build.items[row["component_item_code"]]["std_cost_inr"]) or 0.0)
+                               for row in order["_rows"])
+        # material in the scrapped units: the lines used at or before the operation that scrapped them
+        first = order["_route"]["ops"][0]["op_no"]
+        scrap_cost = 0.0
+        for op in order["_route"]["ops"]:
+            scrapped = order["_counts"][op["op_no"]]["scrap"]
+            if not scrapped:
+                continue
+            for row in order["_rows"]:
+                use_op = LATE_LINE_ROLES.get(row["role"], first) if order["order_level"] == FINISHED else first
+                cost, qty = avg.get(row["line_no"], (0.0, 0.0))
+                if use_op <= op["op_no"] and qty:
+                    scrap_cost += scrapped * float(row["qty_per"]) * cost / qty
+        rate = {code: wc[3] for code, wc in WORK_CENTRES.items()}
+        planned_ops = sum((op["setup"] + op["run"] * order["good_qty"]) * rate[op["work_centre"]] / 60
+                          for op in order["_route"]["ops"])
+        actual_ops = 0.0
+        for op in order["_route"]["ops"]:
+            t = order["_times"][op["op_no"]]
+            t["planned_cost"] = round((t["planned_setup"] + t["planned_run"]) * rate[t["work_centre"]] / 60, 2)
+            t["actual_cost"] = round((t["actual_setup"] + t["actual_run"] + t["downtime"]) * rate[t["work_centre"]]
+                                     / 60, 2)
+            actual_ops += t["actual_cost"]
+        order.update({"planned_material_cost_inr": round(planned_material, 2),
+                      "actual_material_cost_inr": round(material, 2),
+                      "planned_operation_cost_inr": round(planned_ops, 2),
+                      "actual_operation_cost_inr": round(actual_ops, 2),
+                      "scrap_material_cost_inr": round(scrap_cost, 2)})
+        unit = round(material / order["good_qty"], 2) if order["good_qty"] else 0.0
+        order["unit_material_cost_inr"] = unit
+        if order["order_level"] != FINISHED:
+            lot_price[order["finished_lot_no"]] = unit
+
+
+def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None):
+    """The whole dataset as {table name: rows} (+ "_summary": text lines).
+
+    bom           the BOM demo's rows: {"sim_items", "sim_bom_headers", "sim_mbom_lines", "sim_mbom_substitutes",
+                  "sim_item_planning", "sim_suppliers": [dict, ...]}
+    si_lines      the real SI receipt lines of the pilot products: dicts with product_code, document_no, doc_row,
+                  posting_date (date), quantity, warehouse_code
+    machine_runs  the Machine Health runs on the machines ({machine_id, run_start, run_end}): busy time
+    stock_date    the newest stock report date (open / closed, the price level)
+    machines      the machine ids of sim_machines (only for the summary; verify() checks them)
+    """
+    started = clock.time()
+    lines = sorted((dict(line) for line in si_lines if line["product_code"] in PILOT_CODES),
+                   key=lambda line: (line["posting_date"], _doc_number(line["document_no"]), line["doc_row"],
+                                     line["product_code"]))
+    if not lines:
+        raise SystemExit("No real SI receipt line of the pilot products - load the stock ledger first.")
+    stock_date = stock_date or max(line["posting_date"] for line in lines)
+    first_day = min(line["posting_date"] for line in lines) - timedelta(days=120)
+    start = min([h["effective_from"] for h in bom["sim_bom_headers"]] + [first_day])
+    tables, routes = master_data(bom, start)
+    runs = {}
+    for run in machine_runs:
+        runs.setdefault(run["machine_id"], []).append((run["run_start"], run["run_end"]))
+    b = _Build(bom, routes, runs, stock_date)
+    for n, line in enumerate(lines, start=1):
+        qty = float(line["quantity"])
+        if not qty.is_integer() or qty <= 0:
+            raise SystemExit(f"{line['document_no']} row {line['doc_row']}: quantity {qty} is not a whole number of units")
+        end = datetime.combine(line["posting_date"], RECEIPT_TIME) - timedelta(minutes=15)
+        size = b.items[line["product_code"]]["size_class"]
+        _make_order(b, f"PO-{FAMILY}-{n:04d}", line["product_code"], int(qty), end, None, None, size,
+                    line["posting_date"], fg_line=line)
+    issues = _supplier_lots(b) + b.made_issues
+    for order in b.orders:                      # made lots become rows of sim_material_lots too
+        if order["order_level"] != FINISHED:
+            b.lots.append({"lot_no": order["finished_lot_no"], "item_code": order["item_code"],
+                           "lot_kind": "Production receipt", "supplier_id": None,
+                           "source_order_no": order["order_no"], "received_at": order["received_at"],
+                           "received_qty": float(order["good_qty"]), "unit_price_inr": 0.0, "supplier_batch": None,
+                           "certificate_doc": None, "source": f"production_demo: receipt of {order['order_no']}"})
+    made_lots = {lot["lot_no"]: lot for lot in b.lots if lot["lot_kind"] == "Production receipt"}
+    _costs(b, issues)
+    for order in b.orders:
+        if order["finished_lot_no"] in made_lots:
+            made_lots[order["finished_lot_no"]]["unit_price_inr"] = order["unit_material_cost_inr"]
+    # numbering in time order, NC lot links, open / closed
+    issues.sort(key=lambda i: (i["issued_at"], i["order_no"], i["bom_line_no"], i["reason"], i["lot_no"]))
+    first_lot = {}
+    for issue in issues:
+        first_lot.setdefault((issue["order_no"], issue["bom_line_no"]), issue["lot_no"])
+    b.ncs.sort(key=lambda nc: (nc["detected_at"], nc["order_no"], nc["op_no"], nc["defect_code"]))
+    orders = {o["order_no"]: o for o in b.orders}
+    for n, nc in enumerate(b.ncs, start=1):
+        nc["nc_no"] = f"NC-{n:05d}"
+    for nc in b.ncs:
+        order = orders[nc["order_no"]]
+        role = DEFECTS[nc["defect_code"]][2]
+        row = None
+        if role == "RAW":
+            row = order["_rows"][0]
+        elif role:
+            row = next((r for r in order["_rows"] if r["role"] == role), None)
+        nc["lot_no"] = first_lot.get((nc["order_no"], row["line_no"])) if row else None
+        rng = _rng(nc["nc_no"], "close")
+        recent = b.stock_date - nc["detected_at"].date() <= timedelta(days=OPEN_NC_DAYS)
+        if recent and nc["disposition"] != "Rework" and rng.random() < 0.6:
+            nc["closed_at"], nc["status"] = None, "Open"
+        else:
+            days = 0 if nc["disposition"] == "Rework" else rng.randint(1, 10)
+            nc["closed_at"] = nc["detected_at"] + timedelta(days=days, hours=rng.randint(1, 6))
+            if nc["closed_at"].date() > b.stock_date:
+                nc["closed_at"], nc["status"] = None, "Open"
+            else:
+                nc["status"] = "Closed"
+        nc["source"] = f"production_demo: {nc['disposition'].lower()} found at op {nc['op_no']} of {nc['order_no']}"
+        nc["synthetic"] = "Y"
+    for issue in issues:
+        if isinstance(issue.get("nc_no"), dict):
+            issue["nc_no"] = issue["nc_no"]["nc_no"]
+    for r in b.results:
+        if isinstance(r["nc_no"], dict):
+            r["nc_no"] = r["nc_no"]["nc_no"]
+    for n, issue in enumerate(issues, start=1):
+        issue["issue_id"] = f"MI-{n:06d}"
+        issue["source"] = ("production_demo: FIFO issue from a supplier lot" if not issue["lot_no"].startswith("FL-")
+                           else "production_demo: issue of a made lot")
+        issue["synthetic"] = "Y"
+    b.results.sort(key=lambda r: (r["measured_at"], r["order_no"], r["plan_id"], r["sample_no"], r["attempt"]))
+    for n, r in enumerate(b.results, start=1):
+        r["result_id"] = f"IR-{n:06d}"
+        r["source"] = "production_demo: measured around the nominal; failures out of limits"
+        r["synthetic"] = "Y"
+    log_rows = []
+    for order in b.orders:
+        for op in order["_route"]["ops"]:
+            t, c = order["_times"][op["op_no"]], order["_counts"][op["op_no"]]
+            top = max(c["scrap_by"].items(), key=lambda kv: (kv[1], kv[0]))[0] if c["scrap_by"] else None
+            log_rows.append({
+                "order_no": order["order_no"], "routing_id": order["routing_id"], "op_no": op["op_no"],
+                "work_centre_code": t["work_centre"], "machine_id": t["machine"], "operator_code": t["operator"],
+                "setup_start": t["setup_start"], "setup_end": t["setup_end"], "run_start": t["run_start"],
+                "run_end": t["run_end"], "planned_setup_min": t["planned_setup"],
+                "actual_setup_min": float(t["actual_setup"]), "planned_run_min": t["planned_run"],
+                "actual_run_min": float(t["actual_run"]), "downtime_min": float(t["downtime"]),
+                "downtime_reason": t["downtime_reason"], "input_qty": c["input"], "good_qty": c["good"],
+                "scrap_qty": c["scrap"], "rework_qty": c["rework"],
+                "scrap_reason": f"{top} - {DEFECTS[top][0]}" if top else None,
+                "planned_cost_inr": t["planned_cost"], "actual_cost_inr": t["actual_cost"],
+                "source": "production_demo: planned time x drawn factor, scrap and rework drawn per unit",
+                "synthetic": "Y"})
+    log_rows.sort(key=lambda r: (r["setup_start"], r["order_no"], r["op_no"]))
+    for n, row in enumerate(log_rows, start=1):
+        row["log_id"] = f"OL-{n:06d}"
+    open_orders = {nc["order_no"] for nc in b.ncs if nc["status"] == "Open"}
+    order_rows, receipt_rows = [], []
+    internal = sorted((o for o in b.orders if o["order_level"] != FINISHED), key=lambda o: (o["received_at"], o["order_no"]))
+    gr_no = {o["order_no"]: f"SIM-GR-{n:05d}" for n, o in enumerate(internal, start=1)}
+    line_of = {f"PO-{FAMILY}-{n:04d}": line for n, line in enumerate(lines, start=1)}
+    for order in sorted(b.orders, key=lambda o: o["order_no"]):
+        recent = b.stock_date - order["received_at"].date() < timedelta(days=CLOSE_AFTER_DAYS)
+        status = "Completed" if recent or order["order_no"] in open_orders else "Closed"
+        order_rows.append({k: order[k] for k in ORDERS_TABLE.column_names if k not in ("status", "synthetic")}
+                          | {"status": status, "synthetic": "Y"})
+        fg = order["order_level"] == FINISHED
+        line = line_of.get(order["order_no"])
+        receipt_rows.append({
+            "finished_lot_no": order["finished_lot_no"], "order_no": order["order_no"], "item_code": order["item_code"],
+            "order_level": order["order_level"], "qty_received": order["good_qty"], "received_at": order["received_at"],
+            "receipt_doc_no": line["document_no"] if fg else gr_no[order["order_no"]],
+            "receipt_doc_row": int(line["doc_row"]) if fg else 1,
+            "warehouse_code": (line.get("warehouse_code") or WIP_STORE) if fg else WIP_STORE,
+            "unit_material_cost_inr": order["unit_material_cost_inr"],
+            "source": (f"Real fact_stock_ledger line {line['document_no']} row {line['doc_row']} (quantity and date)"
+                       if fg else f"production_demo: receipt of {order['order_no']}"), "synthetic": "Y"})
+    lot_rows = []
+    for lot in sorted(b.lots, key=lambda lot: (lot["item_code"], lot["received_at"], lot["lot_no"])):
+        lot_rows.append({k: lot[k] for k in LOTS_TABLE.column_names if k != "synthetic"} | {"synthetic": "Y"})
+    nc_rows = [{k: nc[k] for k in NC_TABLE.column_names} for nc in b.ncs]
+    issue_rows = [{k: i.get(k) for k in ISSUES_TABLE.column_names} for i in issues]
+    result_rows = [{k: r[k] for k in RESULTS_TABLE.column_names} for r in b.results]
+    tables.update({ORDERS_TABLE.name: order_rows, LOTS_TABLE.name: lot_rows, ISSUES_TABLE.name: issue_rows,
+                   OPLOG_TABLE.name: log_rows, RESULTS_TABLE.name: result_rows, NC_TABLE.name: nc_rows,
+                   RECEIPTS_TABLE.name: receipt_rows})
+    tables["_summary"] = summary(tables, bom, clock.time() - started)
+    return tables
+
+
+def _doc_number(document_no):
+    """'SI 243' -> 243 (the order of the documents), else a large number."""
+    digits = "".join(ch for ch in str(document_no) if ch.isdigit())
+    return int(digits) if digits else 10 ** 9
+
+
+# ---------- the summary ----------
+
+def _pct(part, whole):
+    return round(100.0 * part / whole, 2) if whole else 0.0
+
+
+def summary(tables, bom, seconds):
+    """The run's numbers as text lines."""
+    orders = tables[ORDERS_TABLE.name]
+    logs = tables[OPLOG_TABLE.name]
+    lots = tables[LOTS_TABLE.name]
+    out = []
+    for level in LEVELS:
+        mine = [o for o in orders if o["order_level"] == level]
+        started = sum(o["started_qty"] for o in mine)
+        scrap = sum(o["scrap_qty"] for o in mine)
+        rework = sum(o["rework_qty"] for o in mine)
+        good = sum(o["good_qty"] for o in mine)
+        out.append(f"{level} orders: {len(mine)}; planned {sum(o['planned_qty'] for o in mine):,}, started "
+                   f"{started:,}, good {good:,}, scrap {scrap:,} ({_pct(scrap, started)} %), reworked {rework:,}; "
+                   f"yield {_pct(good, started)} %, first-pass yield {_pct(good - rework, started)} %")
+    supplier = [lot for lot in lots if lot["lot_kind"] == "Supplier delivery"]
+    out.append(f"lots: {len(supplier)} supplier deliveries, {len(lots) - len(supplier)} made lots; issues: "
+               f"{len(tables[ISSUES_TABLE.name]):,} ("
+               + ", ".join(f"{reason} {sum(1 for i in tables[ISSUES_TABLE.name] if i['reason'] == reason)}"
+                           for reason in ("Normal", "Replacement for scrap", "Assembly loss", "Rework replacement"))
+               + f"; {sum(1 for i in tables[ISSUES_TABLE.name] if i['substitute_used'] == 'Y')} with a substitute)")
+    cnc = [log for log in logs if log["machine_id"]]
+    out.append(f"operation logs: {len(logs):,} ({len(cnc)} CNC turning: "
+               + ", ".join(f"{m} {sum(1 for log in cnc if log['machine_id'] == m)}" for m in sorted({log['machine_id'] for log in cnc}))
+               + f"); planned {sum(log['planned_setup_min'] + log['planned_run_min'] for log in logs) / 60:,.0f} h, "
+               f"actual {sum(log['actual_setup_min'] + log['actual_run_min'] + log['downtime_min'] for log in logs) / 60:,.0f} h")
+    results = tables[RESULTS_TABLE.name]
+    ncs = tables[NC_TABLE.name]
+    out.append(f"inspection: {len(tables[INSPECTION_PLANS_TABLE.name])} plans, {len(results):,} results "
+               f"({sum(1 for r in results if r['result'] == 'Fail')} failed); non-conformances: {len(ncs)} ("
+               + ", ".join(f"{d} {sum(1 for nc in ncs if nc['disposition'] == d)}" for d in ("Scrap", "Rework", "Use as is"))
+               + f"; {sum(1 for nc in ncs if nc['status'] == 'Open')} open)")
+    std = {i["item_code"]: _num(i["std_cost_inr"]) or 0.0 for i in bom["sim_items"]}
+    lines = {(r["bom_id"], r["line_no"]): r for r in bom["sim_mbom_lines"]}
+    subs = {(s["bom_id"], s["line_no"]): s for s in bom["sim_mbom_substitutes"]}
+    issued = {}
+    for i in tables[ISSUES_TABLE.name]:
+        ratio = float(subs[(i["bom_id"], i["bom_line_no"])]["ratio"]) if i["substitute_used"] == "Y" else 1.0
+        key = (i["order_no"], i["bom_id"], i["bom_line_no"])
+        issued[key] = issued.get(key, 0.0) + float(i["qty"]) / ratio
+    for level in LEVELS:
+        mine = [o for o in orders if o["order_level"] == level]
+        qty_var = 0.0          # (issued - good x gross BOM quantity) at the standard price of the line's component
+        for o in mine:
+            for (bom_id, line_no), line in lines.items():
+                if bom_id == o["bom_id"]:
+                    extra = issued.get((o["order_no"], bom_id, line_no), 0.0) - o["good_qty"] * float(line["gross_qty_per"])
+                    qty_var += extra * std[line["component_item_code"]]
+        pm = sum(o["planned_material_cost_inr"] for o in mine)
+        am = sum(o["actual_material_cost_inr"] for o in mine)
+        po = sum(o["planned_operation_cost_inr"] for o in mine)
+        ao = sum(o["actual_operation_cost_inr"] for o in mine)
+        out.append(f"{level} cost (INR): material planned {pm:,.0f} actual {am:,.0f} (variance {am - pm:+,.0f}, "
+                   f"{_pct(am - pm, pm):+.2f} %: quantity {qty_var:+,.0f}, price {am - pm - qty_var:+,.0f}); "
+                   f"operations planned {po:,.0f} actual {ao:,.0f} (variance "
+                   f"{ao - po:+,.0f}); scrap material {sum(o['scrap_material_cost_inr'] for o in mine):,.0f}")
+    for product in PILOT_CODES:       # whole cost per pump: its order's material + the operations of its whole tree
+        tops = [o for o in orders if o["item_code"] == product]
+        if not tops:
+            continue
+        names = {o["order_no"] for o in tops}
+        tree = [o for o in orders if o["top_order_no"] in names]
+        units = sum(o["good_qty"] for o in tops)
+        planned = (sum(o["planned_material_cost_inr"] for o in tops)
+                   + sum(o["planned_operation_cost_inr"] for o in tree)) / units
+        actual = (sum(o["actual_material_cost_inr"] for o in tops)
+                  + sum(o["actual_operation_cost_inr"] for o in tree)) / units
+        out.append(f"{product}: {len(tops)} orders, {units:,} pumps; cost per pump planned {planned:,.0f} INR, actual "
+                   f"{actual:,.0f} INR ({_pct(actual - planned, planned):+.2f} %)")
+    out.append(f"built in {seconds:.1f} s")
+    return out
+
+
+# ---------- the checks (reconciliation rules of the design, section 5) ----------
+
+def verify(tables, bom, si_lines, machines, machine_runs=()):
+    """The problems of a dataset as text lines ([] = sound). Each line starts with its rule:
+    rule 0  every row of the 11 tables is marked synthetic, has only known columns and a unique key
+    rule 1  per order: good output of the last operation = qty received; received + scrap = started; each
+            operation's input = the good output of the one before, input = good + scrap; the NCs explain the scrap and
+            the rework; every unit is tested at an every-unit test and the failures are the scrap + rework there
+    rule 2  per order and MBOM line: Normal + Replacement for scrap = units that reached the consuming operation x
+            qty_per (a substitute / its ratio); a Rework replacement names a rework NC; nothing issued outside the
+            order's BOM; the order's material costs = its issues
+    rule 3  per lot: issued <= received; no issue before the lot was received; a made lot = its order's receipt
+    rule 4  per order: operation times inside the order's start and finish, in operation order, before the
+            receipt; a CNC operation overlaps no other order (and no Machine Health run) on the same machine
+    rule 5  every key resolves: order -> MBOM revision and route revision effective on the order date, items,
+            parent order; lots, issues, logs, work centres, machines, inspection plans, results, NCs, receipts
+    rule 6  finished-product orders: one per real SI line, quantity and date equal the line exactly
+    """
+    problems = []
+
+    def bad(rule, message):
+        problems.append(f"rule {rule}: {message}")
+
+    for table in TABLES:
+        rows = tables.get(table.name, [])
+        keys = set()
+        for row in rows:
+            extra = set(row) - set(table.column_names)
+            if extra:
+                bad(0, f"{table.name}: values for columns not in the table: {sorted(extra)}")
+                break
+            if row.get("synthetic") != "Y":
+                bad(0, f"{table.name}: a row is not marked synthetic")
+                break
+            key = tuple(row.get(c) for c in table.primary_key)
+            if key in keys:
+                bad(0, f"{table.name}: the key {key} twice")
+            keys.add(key)
+    items = {i["item_code"]: i for i in bom["sim_items"]}
+    boms = _bom_maps(bom)
+    mbom = {(r["bom_id"], r["line_no"]): r for r in bom["sim_mbom_lines"]}
+    subs = {(s["bom_id"], s["line_no"]): s for s in bom["sim_mbom_substitutes"]}
+    suppliers = {s["supplier_id"] for s in bom["sim_suppliers"]}
+    orders = {o["order_no"]: o for o in tables[ORDERS_TABLE.name]}
+    routings = {r["routing_id"]: r for r in tables[ROUTINGS_TABLE.name]}
+    route_ops = {}
+    for op in tables[ROUTING_OPS_TABLE.name]:
+        route_ops.setdefault(op["routing_id"], {})[op["op_no"]] = op
+    centres = {w["work_centre_code"]: w for w in tables[WORK_CENTRES_TABLE.name]}
+    plans = {p["plan_id"]: p for p in tables[INSPECTION_PLANS_TABLE.name]}
+    lots = {lot["lot_no"]: lot for lot in tables[LOTS_TABLE.name]}
+    ncs = {nc["nc_no"]: nc for nc in tables[NC_TABLE.name]}
+    receipts = {}
+    for r in tables[RECEIPTS_TABLE.name]:
+        receipts.setdefault(r["order_no"], []).append(r)
+    logs = {}
+    for log in tables[OPLOG_TABLE.name]:
+        logs.setdefault(log["order_no"], []).append(log)
+    issues = {}
+    for issue in tables[ISSUES_TABLE.name]:
+        issues.setdefault(issue["order_no"], []).append(issue)
+    machine_ids = {m["machine_id"] if isinstance(m, dict) else m for m in machines}
+
+    # ----- rule 5: keys -----
+    for code, w in centres.items():
+        if w["kind"] == "machine" and w["machine_id"] not in machine_ids:
+            bad(5, f"work centre {code}: machine {w['machine_id']} is not in sim_machines")
+    for rid, r in routings.items():
+        if r["item_code"] not in items:
+            bad(5, f"route {rid}: item {r['item_code']} is not in sim_items")
+        for op in route_ops.get(rid, {}).values():
+            for wc in (op["work_centre_code"], op["alternate_work_centre_code"]):
+                if wc is not None and wc not in centres:
+                    bad(5, f"route {rid} op {op['op_no']}: work centre {wc} is unknown")
+        if not route_ops.get(rid):
+            bad(5, f"route {rid} has no operations")
+    for p in plans.values():
+        if p["op_no"] not in route_ops.get(p["routing_id"], {}) or routings.get(p["routing_id"], {}).get("item_code") != p["item_code"]:
+            bad(5, f"inspection plan {p['plan_id']}: no such route operation for its item")
+    level_of_type = {FINISHED: FINISHED, SUBASSEMBLY: SUBASSEMBLY, MACHINED: MACHINED}
+    for no, o in orders.items():
+        item = items.get(o["item_code"])
+        if item is None or level_of_type.get(item["item_type"]) != o["order_level"]:
+            bad(5, f"{no}: item {o['item_code']} is not a {o['order_level']} of sim_items")
+            continue
+        day = o["order_date"]
+        top = orders.get(o["top_order_no"])
+        if top is None or top["order_date"] != day:
+            bad(5, f"{no}: order date {day} is not the date of its finished-product order {o['top_order_no']}")
+        revision = material_plan.effective_bom(boms, o["item_code"], day)
+        if revision is None or revision["bom_id"] != o["bom_id"]:
+            bad(5, f"{no}: BOM {o['bom_id']} is not the MBOM revision effective on {day}")
+        route = routings.get(o["routing_id"])
+        if (route is None or route["item_code"] != o["item_code"] or route["effective_from"] > day
+                or (route["effective_to"] is not None and day > route["effective_to"])):
+            bad(5, f"{no}: route {o['routing_id']} is not the route revision effective on {day}")
+        if o["order_level"] == FINISHED:
+            if o["parent_order_no"] is not None or o["top_order_no"] != no:
+                bad(5, f"{no}: a finished-product order has a parent")
+        else:
+            parent = orders.get(o["parent_order_no"])
+            want = SUBASSEMBLY if o["order_level"] == MACHINED else FINISHED
+            if parent is None or parent["order_level"] != want:
+                bad(5, f"{no}: parent order {o['parent_order_no']} is missing or not a {want} order")
+            elif not any(r["component_item_code"] == o["item_code"] for (bid, _), r in mbom.items()
+                         if bid == parent["bom_id"]):
+                bad(5, f"{no}: {o['item_code']} is not in the BOM {parent['bom_id']} of its parent")
+            elif parent["top_order_no"] != o["top_order_no"]:
+                bad(5, f"{no}: top order differs from its parent's")
+        if len(receipts.get(no, [])) != 1:
+            bad(5, f"{no}: {len(receipts.get(no, []))} receipts instead of 1")
+    for lot in lots.values():
+        if lot["item_code"] not in items:
+            bad(5, f"lot {lot['lot_no']}: item {lot['item_code']} is unknown")
+        if lot["lot_kind"] == "Supplier delivery":
+            if lot["supplier_id"] not in suppliers:
+                bad(5, f"lot {lot['lot_no']}: supplier {lot['supplier_id']} is not in sim_suppliers")
+        elif lot["source_order_no"] not in orders or orders[lot["source_order_no"]]["item_code"] != lot["item_code"]:
+            bad(5, f"lot {lot['lot_no']}: the order that made it is missing")
+    for no, rows in issues.items():
+        for i in rows:
+            if no not in orders:
+                bad(5, f"issue {i['issue_id']}: order {no} is unknown")
+                break
+            if i["lot_no"] not in lots or lots[i["lot_no"]]["item_code"] != i["item_code"]:
+                bad(5, f"issue {i['issue_id']}: lot {i['lot_no']} is missing or of another item")
+            if i["item_code"] not in items:
+                bad(5, f"issue {i['issue_id']}: item {i['item_code']} is unknown")
+            if i["nc_no"] is not None and i["nc_no"] not in ncs:
+                bad(5, f"issue {i['issue_id']}: NC {i['nc_no']} is unknown")
+    for no, rows in logs.items():
+        for log in rows:
+            o = orders.get(no)
+            op = route_ops.get(log["routing_id"], {}).get(log["op_no"])
+            if o is None or op is None or log["routing_id"] != o["routing_id"]:
+                bad(5, f"log {log['log_id']}: order or route operation unknown")
+                continue
+            if log["work_centre_code"] not in (op["work_centre_code"], op["alternate_work_centre_code"]):
+                bad(5, f"log {log['log_id']}: work centre {log['work_centre_code']} is not the route's")
+            centre = centres.get(log["work_centre_code"])
+            if centre is None or centre["machine_id"] != log["machine_id"] or (
+                    log["machine_id"] is not None and log["machine_id"] not in machine_ids):
+                bad(5, f"log {log['log_id']}: machine {log['machine_id']} does not fit work centre "
+                       f"{log['work_centre_code']}")
+    for r in tables[RESULTS_TABLE.name]:
+        o, p = orders.get(r["order_no"]), plans.get(r["plan_id"])
+        if o is None or p is None or p["item_code"] != o["item_code"] or p["op_no"] != r["op_no"]:
+            bad(5, f"result {r['result_id']}: order or plan unknown, or a plan of another item")
+            continue
+        outside = not (float(p["lower_limit"]) <= float(r["measured_value"]) <= float(p["upper_limit"]))
+        if outside != (r["result"] == "Fail"):
+            bad(5, f"result {r['result_id']}: {r['result']} does not fit the value and the limits")
+        if (r["result"] == "Fail") != (r["nc_no"] is not None) or (r["nc_no"] and (
+                r["nc_no"] not in ncs or ncs[r["nc_no"]]["order_no"] != r["order_no"])):
+            bad(5, f"result {r['result_id']}: a failure needs an NC of its order (and a pass none)")
+    for nc in ncs.values():
+        o = orders.get(nc["order_no"])
+        if o is None or nc["op_no"] not in route_ops.get(o["routing_id"], {}) or nc["item_code"] != o["item_code"]:
+            bad(5, f"{nc['nc_no']}: order, operation or item unknown")
+        if nc["lot_no"] is not None and nc["lot_no"] not in lots:
+            bad(5, f"{nc['nc_no']}: lot {nc['lot_no']} is unknown")
+        if nc["disposition"] not in ("Scrap", "Rework", "Use as is") or nc["qty_affected"] <= 0:
+            bad(5, f"{nc['nc_no']}: wrong disposition or quantity")
+    for no, rows in receipts.items():
+        for r in rows:
+            if no not in orders or orders[no]["item_code"] != r["item_code"]:
+                bad(5, f"receipt {r['finished_lot_no']}: order {no} unknown or another item")
+
+    # ----- rule 1: quantities -----
+    nc_sum = {}
+    for nc in ncs.values():
+        key = (nc["order_no"], nc["op_no"], nc["disposition"])
+        nc_sum[key] = nc_sum.get(key, 0) + nc["qty_affected"]
+    first_tests = {}
+    for r in tables[RESULTS_TABLE.name]:
+        p = plans.get(r["plan_id"])
+        if p and p["sampling"] == "Every unit" and r["attempt"] == 1:
+            first_tests.setdefault((r["order_no"], r["op_no"]), {}).setdefault(r["sample_no"], []).append(r["result"])
+    for no, o in orders.items():
+        rows = sorted(logs.get(no, []), key=lambda log: log["op_no"])
+        planned_ops = sorted(route_ops.get(o["routing_id"], {}))
+        if [log["op_no"] for log in rows] != planned_ops:
+            bad(1, f"{no}: operation logs {[log['op_no'] for log in rows]} are not the route's {planned_ops}")
+            continue
+        received = sum(r["qty_received"] for r in receipts.get(no, []))
+        if rows[-1]["good_qty"] != received or o["good_qty"] != received:
+            bad(1, f"{no}: good output of the last operation {rows[-1]['good_qty']} != received {received}")
+        scrap = sum(log["scrap_qty"] for log in rows)
+        if received + scrap != o["started_qty"] or rows[0]["input_qty"] != o["started_qty"] or scrap != o["scrap_qty"]:
+            bad(1, f"{no}: received {received} + scrap {scrap} != started {o['started_qty']}")
+        if sum(log["rework_qty"] for log in rows) != o["rework_qty"]:
+            bad(1, f"{no}: rework of the logs != the order's")
+        for a, b in zip(rows, rows[1:]):
+            if b["input_qty"] != a["good_qty"]:
+                bad(1, f"{no}: op {b['op_no']} starts {b['input_qty']} but op {a['op_no']} passed {a['good_qty']}")
+        for log in rows:
+            if log["input_qty"] != log["good_qty"] + log["scrap_qty"] or log["rework_qty"] > log["good_qty"]:
+                bad(1, f"{no} op {log['op_no']}: input != good + scrap (or more rework than good)")
+            if nc_sum.get((no, log["op_no"], "Scrap"), 0) != log["scrap_qty"]:
+                bad(1, f"{no} op {log['op_no']}: scrap {log['scrap_qty']} != the scrap NCs "
+                       f"{nc_sum.get((no, log['op_no'], 'Scrap'), 0)}")
+            if nc_sum.get((no, log["op_no"], "Rework"), 0) != log["rework_qty"]:
+                bad(1, f"{no} op {log['op_no']}: rework {log['rework_qty']} != the rework NCs")
+            tested = first_tests.get((no, log["op_no"]))
+            if tested is not None:
+                failed = sum(1 for results in tested.values() if "Fail" in results)
+                if len(tested) != log["input_qty"] or failed != log["scrap_qty"] + log["rework_qty"]:
+                    bad(1, f"{no} op {log['op_no']}: {len(tested)} units tested, {failed} failed - the log says "
+                           f"{log['input_qty']} units, {log['scrap_qty'] + log['rework_qty']} scrapped or reworked")
+        if o["order_level"] != MACHINED and o["good_qty"] != o["planned_qty"]:
+            bad(1, f"{no}: an assembly order ends on {o['good_qty']}, not its planned {o['planned_qty']}")
+        if o["good_qty"] < o["planned_qty"]:
+            bad(1, f"{no}: good output {o['good_qty']} under the planned {o['planned_qty']}")
+
+    # ----- rule 2: material -----
+    for no, o in orders.items():
+        rows = issues.get(no, [])
+        lines = [r for (bid, _), r in mbom.items() if bid == o["bom_id"]]
+        line_nos = {r["line_no"] for r in lines}
+        log_by_op = {log["op_no"]: log for log in logs.get(no, [])}
+        for i in rows:
+            if i["bom_id"] != o["bom_id"] or i["bom_line_no"] not in line_nos:
+                bad(2, f"issue {i['issue_id']}: {i['bom_id']} line {i['bom_line_no']} is not in the order's BOM")
+        for line in lines:
+            mine = [i for i in rows if i["bom_line_no"] == line["line_no"] and i["bom_id"] == o["bom_id"]]
+            sub = subs.get((line["bom_id"], line["line_no"]))
+            ops_used = {i["op_no"] for i in mine if i["reason"] in ("Normal", "Replacement for scrap")}
+            if len(ops_used) != 1:
+                bad(2, f"{no} line {line['line_no']}: issued at operations {sorted(ops_used)} (one expected)")
+                continue
+            op_no = ops_used.pop()
+            reached = log_by_op.get(op_no, {}).get("input_qty", 0)
+            issued = 0.0
+            for i in mine:
+                if i["item_code"] == line["component_item_code"] and i["substitute_used"] == "N":
+                    factor = 1.0
+                elif sub and i["item_code"] == sub["substitute_item_code"] and i["substitute_used"] == "Y":
+                    factor = 1.0 / float(sub["ratio"])
+                else:
+                    bad(2, f"issue {i['issue_id']}: {i['item_code']} is not the component of line {line['line_no']} "
+                           "nor its substitute")
+                    continue
+                if i["qty"] <= 0:
+                    bad(2, f"issue {i['issue_id']}: quantity not positive")
+                if i["reason"] in ("Normal", "Replacement for scrap"):
+                    issued += float(i["qty"]) * factor
+                elif i["reason"] == "Rework replacement":
+                    nc = ncs.get(i["nc_no"])
+                    if nc is None or nc["order_no"] != no or nc["disposition"] != "Rework":
+                        bad(2, f"issue {i['issue_id']}: a rework replacement without a rework NC of {no}")
+                elif i["reason"] != "Assembly loss":
+                    bad(2, f"issue {i['issue_id']}: unknown reason {i['reason']}")
+            expected = reached * float(line["qty_per"])
+            if abs(issued - expected) > 1e-3 * max(1.0, expected):
+                bad(2, f"{no} line {line['line_no']} ({line['component_item_code']}): issued {issued:.4f} for "
+                       f"{reached} units x {float(line['qty_per'])} = {expected:.4f}")
+        cost = sum(float(i["cost_inr"]) for i in rows)
+        if abs(cost - float(o["actual_material_cost_inr"])) > 0.01 * max(1, len(rows)):
+            bad(2, f"{no}: actual material cost {o['actual_material_cost_inr']} != its issues {cost:.2f}")
+        planned = sum(o["good_qty"] * float(r["gross_qty_per"]) * (_num(items[r["component_item_code"]]["std_cost_inr"]) or 0)
+                      for r in lines if r["component_item_code"] in items)
+        if abs(planned - float(o["planned_material_cost_inr"])) > 0.05:
+            bad(2, f"{no}: planned material cost {o['planned_material_cost_inr']} != good x gross BOM x standard cost "
+                   f"{planned:.2f}")
+
+    # ----- rule 3: lots -----
+    used = {}
+    for rows in issues.values():
+        for i in rows:
+            lot = lots.get(i["lot_no"])
+            if lot is None:
+                continue
+            used[i["lot_no"]] = used.get(i["lot_no"], 0.0) + float(i["qty"])
+            if i["issued_at"] < lot["received_at"]:
+                bad(3, f"issue {i['issue_id']}: issued {i['issued_at']} before lot {i['lot_no']} was received "
+                       f"{lot['received_at']}")
+            if abs(float(i["cost_inr"]) - round(float(i["qty"]) * float(lot["unit_price_inr"]), 2)) > 0.011:
+                bad(3, f"issue {i['issue_id']}: not priced at its lot's price")
+    for lot_no, qty in used.items():
+        if qty > float(lots[lot_no]["received_qty"]) + 1e-4:
+            bad(3, f"lot {lot_no}: issued {qty:.4f} > received {lots[lot_no]['received_qty']}")
+    for lot in lots.values():
+        if lot["lot_kind"] == "Production receipt":
+            r = receipts.get(lot["source_order_no"], [None])[0]
+            if (r is None or r["finished_lot_no"] != lot["lot_no"] or float(r["qty_received"]) != float(lot["received_qty"])
+                    or r["received_at"] != lot["received_at"]):
+                bad(3, f"lot {lot['lot_no']}: not the receipt of its order")
+
+    # ----- rule 4: times -----
+    busy = {}
+    for no, o in orders.items():
+        rows = sorted(logs.get(no, []), key=lambda log: log["op_no"])
+        before = o["actual_start"]
+        for log in rows:
+            if not (log["setup_start"] <= log["setup_end"] <= log["run_start"] <= log["run_end"]):
+                bad(4, f"{no} op {log['op_no']}: setup and run times out of order")
+            if log["setup_start"] < before:
+                bad(4, f"{no} op {log['op_no']}: starts before the operation before it ended (or before the order)")
+            before = log["run_end"]
+            if log["machine_id"]:
+                busy.setdefault(log["machine_id"], []).append((log["setup_start"], log["run_end"], no))
+        if rows and (rows[0]["setup_start"] != o["actual_start"] or rows[-1]["run_end"] != o["actual_finish"]):
+            bad(4, f"{no}: actual start / finish are not its first / last operation")
+        if o["released_at"] > o["actual_start"]:
+            bad(4, f"{no}: released after it started")
+        for r in receipts.get(no, []):
+            if r["received_at"] < o["actual_finish"]:
+                bad(4, f"{no}: received before its last operation ended")
+    for machine, spans in busy.items():
+        spans.sort()
+        for a, b in zip(spans, spans[1:]):
+            if a[1] > b[0]:
+                bad(4, f"machine {machine}: {a[2]} and {b[2]} overlap")
+        for run in machine_runs:
+            if run["machine_id"] == machine:
+                for s in spans:
+                    if _overlaps(s[0], s[1], run["run_start"], run["run_end"]):
+                        bad(4, f"machine {machine}: {s[2]} overlaps the Machine Health run {run.get('run_id')}")
+
+    # ----- rule 6: anchored on the real SI lines -----
+    real = {(line["document_no"], int(line["doc_row"])): line for line in si_lines
+            if line["product_code"] in PILOT_CODES}
+    finished = [o for o in orders.values() if o["order_level"] == FINISHED]
+    seen = set()
+    for o in finished:
+        key = (o["source_document_no"], o["source_doc_row"])
+        line = real.get(key)
+        if line is None:
+            bad(6, f"{o['order_no']}: {key} is not a real SI line of a pilot product")
+            continue
+        if key in seen:
+            bad(6, f"{o['order_no']}: the SI line {key} has two orders")
+        seen.add(key)
+        r = (receipts.get(o["order_no"]) or [None])[0]
+        if (o["item_code"] != line["product_code"] or o["planned_qty"] != float(line["quantity"])
+                or r is None or float(r["qty_received"]) != float(line["quantity"])):
+            bad(6, f"{o['order_no']}: quantity / product does not equal the SI line {key}")
+        elif (r["received_at"].date() != line["posting_date"] or o["order_date"] != line["posting_date"]
+              or (r["receipt_doc_no"], r["receipt_doc_row"]) != key):
+            bad(6, f"{o['order_no']}: receipt date / document does not equal the SI line {key}")
+    missing = set(real) - seen
+    if missing:
+        bad(6, f"{len(missing)} real SI line(s) without an order, e.g. {sorted(missing)[0]}")
+    return problems
+
+
+# ---------- reading and writing ----------
+
+def _records(frame):
+    return frame.astype(object).where(frame.notna(), None).to_dict("records")
+
+
+def _plain_dates(rows, columns):
+    for row in rows:
+        for c in columns:
+            v = row.get(c)
+            if v is not None and hasattr(v, "to_pydatetime"):
+                v = v.to_pydatetime()
+            if isinstance(v, datetime) and c in ("effective_from", "effective_to", "posting_date"):
+                v = v.date()
+            row[c] = v
+    return rows
+
+
+def read_inputs(engine):
+    """(bom, si_lines, machines, machine_runs, stock_date) from ss_gold - read only."""
+    have = set(read_frame(engine, "SELECT TABLE_NAME AS t FROM information_schema.TABLES "
+                                  "WHERE TABLE_SCHEMA = :db", {"db": GOLD_DB})["t"])
+    missing = [t for t in READS if t not in have]
+    if missing:
+        raise SystemExit(f"The BOM demo tables are missing ({', '.join(missing)}) - run ml/bom_demo.py first.")
+    if "sim_machines" not in have:
+        raise SystemExit("sim_machines is missing - run the Machine Health step first (ml/run_ml.py --only maintenance).")
+    bom = {t: _records(read_frame(engine, f"SELECT * FROM `{t}`")) for t in READS}
+    _plain_dates(bom["sim_bom_headers"], ("effective_from", "effective_to"))
+    machines = _records(read_frame(engine, "SELECT machine_id, machine_name, machine_type FROM sim_machines"))
+    runs = []
+    if "sim_production_runs" in have:
+        runs = _plain_dates(_records(read_frame(engine, "SELECT run_id, machine_id, run_start, run_end "
+                                                         "FROM sim_production_runs")), ("run_start", "run_end"))
+    names = ", ".join(f":p{i}" for i in range(len(PILOT_CODES)))
+    si = _records(read_frame(engine, f"""
+        SELECT DISTINCT p.product_code, sl.document_no, sl.doc_row, sl.posting_date, sl.quantity, sl.warehouse_code
+        FROM fact_stock_ledger sl
+        JOIN dim_products p ON p.product_id = sl.product_id
+        JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
+        WHERE m.movement_type = 'Production' AND sl.document_no LIKE :prefix AND sl.quantity > 0
+          AND p.product_code IN ({names}) AND sl.report_date <= CURDATE()""",
+        {"prefix": RECEIPT_PREFIX + " %", **{f"p{i}": c for i, c in enumerate(PILOT_CODES)}}))
+    for line in si:
+        line["doc_row"] = int(line["doc_row"])
+        line["quantity"] = float(line["quantity"])
+    _plain_dates(si, ("posting_date",))
+    stock_date = read_frame(engine, "SELECT MAX(report_date) AS d FROM fact_stock_ledger "
+                                    "WHERE report_date <= CURDATE()")["d"].iloc[0]
+    stock_date = stock_date.date() if hasattr(stock_date, "date") and isinstance(stock_date, datetime) else stock_date
+    return bom, si, machines, runs, stock_date
+
+
+def write_tables(tables, engine):
+    """DROP + CREATE + INSERT of this command's own sim_* tables (TABLES), only inside ss_gold: every table name
+    passes db.check_target first and the connection must really be on ss_gold. Nothing else is touched (not the BOM
+    demo's or the Machine Health tables, not ml_run_log). Returns {table name: rows in the table}."""
+    for table in TABLES:
+        check_target(GOLD_DB, table.name)
+    with engine.begin() as conn:
+        check_target(conn.execute(text("SELECT DATABASE()")).scalar(), TABLES[0].name)
+        for table in TABLES:
+            run_ddl(conn, f"DROP TABLE IF EXISTS `{GOLD_DB}`.`{table.name}`")
+            run_ddl(conn, table.create_sql())
+            insert_rows(conn, table, tables[table.name])
+        return {table.name: conn.execute(text(f"SELECT COUNT(*) FROM `{GOLD_DB}`.`{table.name}`")).scalar()
+                for table in TABLES}
+
+
+def run(dry_run=False, out=print):
+    """Read ss_gold, build the dataset, check it and (unless dry_run) write it. Returns the tables."""
+    started = clock.time()
+    engine = gold_engine()
+    try:
+        bom, si, machines, runs, stock_date = read_inputs(engine)
+        out(f"Read ss_gold: {len(si)} real SI receipt lines of {', '.join(PILOT_CODES)}, stock date {stock_date}, "
+            f"{len(runs)} Machine Health runs")
+        tables = build(bom, si, runs, stock_date, machines)
+        for line in tables.pop("_summary"):
+            out(line)
+        problems = verify(tables, bom, si, machines, runs)
+        if problems:
+            for problem in problems[:25]:
+                out(f"  PROBLEM: {problem}")
+            raise SystemExit(f"The reconciliation found {len(problems)} problem(s) - nothing written.")
+        out("Reconciliation: rules 1-6 hold (quantities, material, lots, times, keys, the real SI lines).")
+        if dry_run:
+            out("--dry-run: checked, nothing written to MySQL. Rows: "
+                + ", ".join(f"{t.name} {len(tables[t.name])}" for t in TABLES))
+        else:
+            counts = write_tables(tables, engine)
+            out(f"Wrote into {GOLD_DB} (SYNTHETIC demonstration data): "
+                + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        out(f"Run time {clock.time() - started:.1f} s")
+        return tables
+    finally:
+        engine.dispose()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Make the SYNTHETIC production records of the pilot (sim_* tables in ss_gold).")
+    parser.add_argument("--dry-run", action="store_true", help="build and check, write nothing into MySQL")
+    args = parser.parse_args()
+    run(dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    main()

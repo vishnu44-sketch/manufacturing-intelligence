@@ -254,11 +254,13 @@ describe('Material planning: the helpers', () => {
     expect(parseRoute('/materials/', '?scenario=high')).toEqual({ kind: 'materials', item: '', scenario: 'high' })
     expect(parseRoute('/materials', '?item=RM-0001&scenario=LOW')).toEqual({ kind: 'materials', item: 'RM-0001', scenario: 'low' })
     expect(parseRoute('/materials', '?scenario=worst')).toEqual({ kind: 'materials', item: '', scenario: 'expected' })
-    expect(materialsPath()).toBe('/materials')
-    expect(materialsPath({ scenario: 'expected' })).toBe('/materials')
-    expect(materialsPath({ scenario: 'high' })).toBe('/materials?scenario=high')
-    expect(materialsPath({ item: 'RM-0001' })).toBe('/materials?item=RM-0001')
-    expect(materialsPath({ item: 'RM-0001', scenario: 'low' })).toBe('/materials?item=RM-0001&scenario=low')
+    // 14-Dec: the plan is the Production page's Material plan tab
+    expect(materialsPath()).toBe('/production?tab=materials')
+    expect(materialsPath({ scenario: 'expected' })).toBe('/production?tab=materials')
+    expect(materialsPath({ scenario: 'high' })).toBe('/production?tab=materials&scenario=high')
+    expect(materialsPath({ item: 'RM-0001' })).toBe('/production?tab=materials&item=RM-0001')
+    expect(materialsPath({ item: 'RM-0001', scenario: 'low' })).toBe('/production?tab=materials&item=RM-0001&scenario=low')
+    expect(parseRoute('/production', '?tab=materials&item=RM-0001&scenario=LOW')).toMatchObject({ kind: 'production', tab: 'materials', item: 'RM-0001', scenario: 'low' })
     expect(scenarioOf('HIGH')).toBe('high')
     expect(scenarioOf(null)).toBe('expected')
     expect(qty(1250.5, 'kg')).toBe('1,250.5 kg')
@@ -441,7 +443,7 @@ describe('Material planning: the plan', () => {
     expect(row('PP-0002').querySelector('[data-overdue]')).toBeNull()
     const rotor = [...row('MC-0021').querySelectorAll('td')].map((td) => td.textContent)
     expect(rotor.slice(1)).toEqual(['OK', 'Make', '10 pcs', '-', '0 pcs', '1,440 pcs', '-', 'Make 1,430 pcs', '-', '-', '-'])
-    expect(within(row('RM-0001')).getByRole('link', { name: 'RM-0001 Steel bar 40 mm' })).toHaveAttribute('href', '/materials?item=RM-0001')
+    expect(within(row('RM-0001')).getByRole('link', { name: 'RM-0001 Steel bar 40 mm' })).toHaveAttribute('href', '/production?tab=materials&item=RM-0001')
   })
 
   it('marks the generated items "Synthetic", not the existing stock items', async () => {
@@ -515,7 +517,7 @@ describe('Material planning: the demand switch', () => {
     const fetch = openApp('/materials')
     await screen.findByRole('table', { name: 'Components' })
     fireEvent.click(screen.getByRole('button', { name: 'Higher demand' }))
-    expect(where()).toBe('/materials?scenario=high')
+    expect(where()).toBe('/production?tab=materials&scenario=high')
     await waitFor(() => expect(tile('Shortages')).toHaveTextContent('2'))
     expect(callsTo(fetch, '/api/materials?scenario=expected', 'GET')).toHaveLength(1)
     expect(callsTo(fetch, '/api/materials?scenario=high', 'GET')).toHaveLength(1)
@@ -531,7 +533,7 @@ describe('Material planning: the demand switch', () => {
     // the notes stay, and a component's link keeps the scenario
     expect(notice()).toBeInTheDocument()
     expect(document.querySelector('[data-materials-scenario-note]')).toHaveTextContent("They are not an 80 % range of a component's requirement")
-    expect(within(row('RM-0001')).getByRole('link', { name: /RM-0001/ })).toHaveAttribute('href', '/materials?item=RM-0001&scenario=high')
+    expect(within(row('RM-0001')).getByRole('link', { name: /RM-0001/ })).toHaveAttribute('href', '/production?tab=materials&item=RM-0001&scenario=high')
   })
 
   it('opens on the scenario of the address; Lower demand with nothing short says so', async () => {
@@ -543,7 +545,7 @@ describe('Material planning: the demand switch', () => {
     expect(tile('Shortages')).toHaveTextContent('0')
     expect(rows().map((r) => r.querySelector('[data-status]')?.textContent)).toEqual(['OK', 'OK', 'OK', 'OK'])
     fireEvent.click(screen.getByRole('button', { name: 'Expected' }))
-    expect(where()).toBe('/materials')
+    expect(where()).toBe('/production?tab=materials')
     await waitFor(() => expect(tile('Shortages')).toHaveTextContent('1'))
     expect(screen.queryByText(/No shortages in the/)).not.toBeInTheDocument()
   })
@@ -553,7 +555,7 @@ describe('Material planning: one component', () => {
   it('a click opens its numbers, with reserved and usable stock and the overdue order', async () => {
     const fetch = openApp('/materials')
     fireEvent.click(await screen.findByRole('link', { name: 'RM-0001 Steel bar 40 mm' }))
-    expect(where()).toBe('/materials?item=RM-0001')
+    expect(where()).toBe('/production?tab=materials&item=RM-0001')
     const item = await screen.findByRole('region', { name: 'Component' })
     expect(callsTo(fetch, '/api/materials?item=RM-0001&scenario=expected', 'GET')).toHaveLength(1)
     expect(notice()).toBeInTheDocument()
@@ -591,7 +593,7 @@ describe('Material planning: one component', () => {
     const subs = screen.getByRole('table', { name: 'Substitutes' })
     expect(cellsOf(subs)).toEqual([['RM-0009Steel bar 42 mm', '300 kg', '1', '180 kg', '180 kg']])
     expect(screen.getByRole('region', { name: 'Substitutes' })).toHaveTextContent('The plan does not switch to a substitute by itself - that is a decision for a person.')
-    expect(within(subs).getByRole('link', { name: 'RM-0009' })).toHaveAttribute('href', '/materials?item=RM-0009')
+    expect(within(subs).getByRole('link', { name: 'RM-0009' })).toHaveAttribute('href', '/production?tab=materials&item=RM-0009')
 
     const used = within(screen.getByRole('table', { name: 'Used in' })).getAllByRole('row').slice(1)
     expect(headsOf(screen.getByRole('table', { name: 'Used in' }))).toEqual(['Finished product', 'Qty per unit', 'Demand planned', 'Planned production', 'Requirement', 'BOM path'])
@@ -607,16 +609,16 @@ describe('Material planning: one component', () => {
 
     // the switch works here too; "Components" goes back to the list, keeping the scenario
     fireEvent.click(screen.getByRole('button', { name: 'Higher demand' }))
-    expect(where()).toBe('/materials?item=RM-0001&scenario=high')
+    expect(where()).toBe('/production?tab=materials&item=RM-0001&scenario=high')
     await waitFor(() => expect(document.querySelector('[data-fact="Requirement"] dd')).toHaveTextContent('1,625 kg'))
     expect(callsTo(fetch, '/api/materials?item=RM-0001&scenario=high', 'GET')).toHaveLength(1)
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Material planning path' })).getByRole('link', { name: 'Components' }))
-    expect(where()).toBe('/materials?scenario=high')
+    expect(where()).toBe('/production?tab=materials&scenario=high')
     expect(await screen.findByRole('table', { name: 'Components' })).toBeInTheDocument()
   })
 
   it('explains the recommendation step by step: demand, finished stock, production, BOM, stock, net requirement, orders', async () => {
-    openApp('/materials?item=RM-0001')
+    openApp('/production?tab=materials&item=RM-0001')
     const steps = await screen.findByRole('region', { name: 'Step by step' })
     expect(within(steps).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
       '1. Product demand, finished stock and planned production',
@@ -918,15 +920,28 @@ describe('Material planning: failures', () => {
   })
 })
 
-describe('Material planning: the menu', () => {
-  it('is in the menu (Tools) for every user, lit on its page, with its title', async () => {
-    openApp('/materials')
-    const link = await screen.findByRole('link', { name: 'Material planning' }, { timeout: 4000 })
-    expect(link).toHaveAttribute('href', '/materials')
+// 14-Dec: Material planning is the Production page's Material plan tab - no menu item of its own; the old address
+// goes on there (in place of it: Back does not come back to /materials)
+describe('Material planning: the Production page', () => {
+  it('has no menu item of its own: /materials opens the Material plan tab of Production, lit in the menu', async () => {
+    openApp('/materials?item=RM-0001&scenario=high')
+    await waitFor(() => expect(where()).toBe('/production?tab=materials&item=RM-0001&scenario=high'))
+    const link = await screen.findByRole('link', { name: 'Production' }, { timeout: 4000 })
+    expect(link).toHaveAttribute('href', '/production')
     expect(link).toHaveAttribute('aria-current', 'page')
-    expect(within(screen.getByRole('group', { name: 'Tools' })).getByRole('link', { name: 'Material planning' })).toBe(link)
-    expect(screen.getByRole('heading', { level: 1, name: 'Material planning' })).toBeInTheDocument()
-    await waitFor(() => expect(document.title).toBe('Material planning · SS Manufacturing'))
+    expect(screen.queryByRole('link', { name: 'Material planning' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'Intelligence' })).getByRole('link', { name: 'Production' })).toBe(link)
+    expect(screen.getByRole('heading', { level: 1, name: 'Production' })).toBeInTheDocument()
+    await waitFor(() => expect(document.title).toBe('Production · SS Manufacturing'))
+    expect(screen.getByRole('link', { name: 'Material plan' })).toHaveAttribute('aria-current', 'page')
+    expect(await screen.findByRole('region', { name: 'Component' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Higher demand' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('/materials alone opens the plan', async () => {
+    openApp('/materials')
+    await waitFor(() => expect(where()).toBe('/production?tab=materials'))
     expect(await screen.findByRole('table', { name: 'Components' })).toBeInTheDocument()
+    expect(notice()).toBeInTheDocument()
   })
 })

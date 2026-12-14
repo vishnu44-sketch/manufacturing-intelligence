@@ -292,6 +292,25 @@ command is unchanged: after pulling, `docker compose build`, then
 the step again (`... loader ml/run_ml.py --only maintenance`) and `ingest_docs`; until then the page shows the older
 run's two fault types.
 
+Production records (14-Dec, stage 2 of the production digital thread, `docs_design/production_thread_data_model.md`):
+`ml/production_demo.py` makes SIMULATED production records of the TP pilot pumps FG00849 and FG01241 - one
+finished-product order per real `SI` receipt line (48), their pump head and machined-part orders, routes, work
+centres, lots, issues, operation logs, inspections, non-conformances and receipts - and writes them as 11 `sim_`
+tables (`sim_work_centres`, `sim_routings`, `sim_routing_operations`, `sim_inspection_plans`,
+`sim_production_orders`, `sim_material_lots`, `sim_material_issues`, `sim_operation_logs`,
+`sim_inspection_results`, `sim_nonconformances`, `sim_production_receipts`; every row `synthetic = 'Y'`; the same
+rows on every run). It is not a step of run_ml and writes nothing into `ml_run_log`. Run it AFTER `ml/bom_demo.py`
+and the run_ml step `maintenance` (it reads their tables, never changes them), and again after a data load (new
+`SI` lines give new orders). It checks the six reconciliation rules first and writes nothing when one fails; add
+`--dry-run` to check without writing. About 1 s.
+
+    venv\Scripts\python.exe ml\production_demo.py --dry-run
+    venv\Scripts\python.exe ml\production_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/production_demo.py
+
+The chat and the data dictionary do not know these tables yet (stage 4), so no restart or `ingest_docs` is needed
+for them now.
+
 ## 8. Before a demo: test each model
 
 The golden questions (`portal/evals/questions.py`) are asked with ONE model of the chain - as an admin's model
@@ -355,3 +374,23 @@ On the laptop:
   rates or routes change. The demo STEP files (simple POC solids) are in `portal/cost_samples/`.
 - Only this service is added to the shared Docker: one more container, no port on the office PC, no change to
   the other apps.
+
+## 10. Production document registry (14-Dec)
+
+Records in the History database (migration 0024_document_registry); files in the app data folder under documents/
+(Docker: /app/data/documents on the app_data volume; laptop: data/documents). This is not the Documents page (the
+chat's company PDFs).
+
+Office PC (after `ml/production_demo.py` has written its sim_ tables):
+
+    docker compose exec mi-web python manage.py migrate
+    docker compose exec mi-web python manage.py seed_production_documents
+
+Laptop:
+
+    venv\Scripts\python.exe manage.py migrate
+    venv\Scripts\python.exe manage.py seed_production_documents
+
+Run seed_cost_demo first, so the STEP files exist to copy in. Run the seed again after ml/production_demo.py has
+written its sim_ tables, to add the work instructions, material certificates and the order and lot links. It is safe
+to repeat. --no-warehouse registers only the STEP files. Uploads are limited to 25 MB per file.

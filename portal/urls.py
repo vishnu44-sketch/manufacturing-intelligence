@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, cost_api, maintenance_api, materials_api, views
+from . import api, cost_api, maintenance_api, materials_api, production_api, registry_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -55,12 +55,33 @@ urlpatterns = [
     path("api/maintenance/run", maintenance_api.run, name="api_maintenance_run"),
     # 10-Dec: the Material planning page (SYNTHETIC bill-of-materials demo, every user, read-only) - materials_api.py
     path("api/materials", materials_api.plan, name="api_materials"),
+    # 14-Dec: the Production page (SIMULATED production records of the pilot + one real-data check, every user,
+    # read-only) - production_api.py
+    path("api/production", production_api.overview, name="api_production"),
+    path("api/production/material-variance", production_api.material_variance, name="api_production_material"),
+    path("api/production/yield", production_api.yields, name="api_production_yield"),
+    path("api/production/time", production_api.times, name="api_production_time"),
+    path("api/production/quality", production_api.quality, name="api_production_quality"),
+    path("api/production/cost", production_api.cost, name="api_production_cost"),
+    path("api/production/lots", production_api.lots, name="api_production_lots"),
+    path("api/production/trace", production_api.trace, name="api_production_trace"),
     # 09-Dec: the Cost Estimator page (CAD cost estimation, every signed-in user) - see cost_api.py
     path("api/cost/parts", cost_api.parts, name="api_cost_parts"),
     path("api/cost/options", cost_api.options, name="api_cost_options"),
     path("api/cost/estimate", cost_api.estimate, name="api_cost_estimate"),
     path("api/cost/step", cost_api.step, name="api_cost_step"),  # a STEP file -> geometry (the mi-cad service)
     path("api/cost/history", cost_api.history, name="api_cost_history"),
+    # 14-Dec: the production document registry (read: every user; add / approve / link: staff) - registry_api.py.
+    # Not /api/documents (the company PDFs the chat reads).
+    path("api/registry/documents", registry_api.documents, name="api_registry_documents"),
+    path("api/registry/documents/<int:document_id>", registry_api.document_detail, name="api_registry_document"),
+    path("api/registry/documents/<int:document_id>/versions", registry_api.add_version,
+         name="api_registry_add_version"),
+    path("api/registry/documents/<int:document_id>/links", registry_api.add_link, name="api_registry_add_link"),
+    path("api/registry/links/<int:link_id>/delete", registry_api.remove_link, name="api_registry_remove_link"),
+    path("api/registry/versions/<int:version_id>/approve", registry_api.approve, name="api_registry_approve"),
+    path("api/registry/versions/<int:version_id>/download", registry_api.download, name="api_registry_download"),
+    path("api/registry/for-targets", registry_api.for_targets, name="api_registry_for_targets"),
     re_path(r"^api(?:/(?P<rest>.*))?$", api.not_found),  # any other API address: JSON 404
     # every other address (not the admin, not a static file) is a page of the React app
     path("", views.react_app, name="react_app"),
