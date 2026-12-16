@@ -3,8 +3,8 @@
 // server's message (problemText shows it). The filters go as ?product= &from= &to= &level= (the server checks them).
 import { query, request } from './api'
 import type {
-  LotKind, ProductionCost, ProductionLots, ProductionMaterial, ProductionOverview, ProductionQuality, ProductionTime,
-  ProductionTrace, ProductionYield,
+  LotKind, ProductionAffected, ProductionCost, ProductionLots, ProductionMaterial, ProductionOrderBom, ProductionOverview,
+  ProductionQuality, ProductionSerial, ProductionSerials, ProductionTime, ProductionTrace, ProductionYield,
 } from './productionTypes'
 
 /** The filters of the address, as the API takes them ('' = not set). */
@@ -13,6 +13,14 @@ export interface ProductionQuery {
   from?: string
   to?: string
   level?: string
+}
+
+/** 15-Dec: the filters of the serials list ('' = not set). */
+export interface SerialQuery {
+  product?: string
+  order?: string
+  status?: string
+  q?: string
 }
 
 const filtered = (path: string, f: ProductionQuery = {}) =>
@@ -30,4 +38,10 @@ export const productionApi = {
   lots: (kind: LotKind | '' = '', q = '') => request<ProductionLots>('GET', `/api/production/lots${query({ kind, q })}`),
   // one lot's thread: a finished / made lot down its order tree, a supplier lot up to where it was used
   trace: (lot: string) => request<ProductionTrace>('GET', `/api/production/trace${query({ lot })}`),
+  // 15-Dec: one order's frozen BOM against its issues; the pumps (serials); one pump; a lot forwards to the pumps
+  order: (order: string) => request<ProductionOrderBom>('GET', `/api/production/order${query({ order })}`),
+  serials: (f: SerialQuery = {}) =>
+    request<ProductionSerials>('GET', `/api/production/serials${query({ product: f.product, order: f.order, status: f.status, q: f.q })}`),
+  serial: (serial: string) => request<ProductionSerial>('GET', `/api/production/serial${query({ serial })}`),
+  affected: (lot: string) => request<ProductionAffected>('GET', `/api/production/affected${query({ lot })}`),
 }

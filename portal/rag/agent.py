@@ -196,14 +196,15 @@ SIMULATED_NOTE = ("the machines, runs, readings and events are SIMULATED demo da
 _SIMULATED_TABLE = re.compile(r"\b(?:sim_(?:machines|production_runs|machine_readings|machine_events)|"
                               r"ml_maintenance_[a-z_]+)\b", re.I)
 # 14-Dec: the answer step of a query on the production records (the sim_ tables of ml/production_demo.py)
-PRODUCTION_SIMULATED_NOTE = ("the production orders, routes, operations, lots, material issues, inspections and "
-                             "non-conformances are SIMULATED demo records (synthetic data made from a demo bill of "
+PRODUCTION_SIMULATED_NOTE = ("the production orders, routes, operations, lots, material issues, inspections, pump "
+                             "serial numbers, deviations, instruments and non-conformances are SIMULATED demo records (synthetic data made from a demo bill of "
                              "materials), not real production data - say so once in the answer. Only each finished "
                              "product order's quantity and date come from a real 'SI' production receipt line of the "
                              "stock ledger.")
 _PRODUCTION_TABLE = re.compile(r"\bsim_(?:production_orders|operation_logs|material_issues|material_lots|"
                                r"inspection_results|inspection_plans|nonconformances|production_receipts|routings|"
-                               r"routing_operations|work_centres)\b", re.I)
+                               r"routing_operations|work_centres|order_requirements|serials|as_built_lines|deviations|"
+                               r"instruments|instrument_calibrations)\b", re.I)
 FAILED_ANSWER = ("Sorry, I could not write a working query for this question (3 tries). "
                  "Try asking it in a different or simpler way.")
 SQL_CUT_OFF = ("The query for this question was too long for the AI to finish this time. Please ask a narrower "
@@ -334,6 +335,11 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
                              r"break[\s-]*downs?\b|\bmc\d{2}\b|sensors?\b|\btorque\b|\brpm\b|rotational speed|"
                              r"cooling service|drive service|feed reduction|tool (?:change|replacement)|downtime|"
                              r"\bsim_(?:machine|production_runs)",
+    # 15-Dec: the Isolation Forest (unusual readings, alarms of 3 in a row, the alarm levels) - same group as above
+    "ml_maintenance_anomaly_scores": r"anomal\w*\s+(?:detection|scores?|readings?)|(?:machines?|readings?|sensors?)\W+anomal|"
+                                     r"unusual (?:readings?|machines?|behaviou?r|values?)|isolation[\s-]*forest|"
+                                     r"\balarms?\b|false[\s-]*alarms?|bearing (?:wear|faults?|failures?)|"
+                                     r"spindle bearing|unknown (?:faults?|problems?)",
     # 14-Dec: the production digital thread - SIMULATED production records of 77 trochoid pumps (ml/production_demo.py,
     # docs/business_rules.md 'Production records'). Kept narrow: "which products did we produce most", "production
     # value of SI receipts", "raw material issues", "a lot of customers" and the sales / forecast / stock questions
@@ -364,6 +370,15 @@ TABLE_WORDS = {  # words in the question -> a table the SQL will likely need
     "sim_routing_operations": r"\brout(?:ing|ings)\b|operation (?:sequence|steps?|list)|work instructions?|\bwi-[a-z0-9]|"
                               r"standard (?:times?|minutes)|(?:slowest|slow|longest) operations?",
     "sim_work_centres": r"work[\s-]*cent(?:re|er)s?|hourly rates?|machine[\s-]*hour rates?|test rigs?",
+    # 15-Dec: the production-order BOM, the pumps' serial numbers and as-built, deviations, instruments
+    "sim_order_requirements": r"(?:production[\s-]*|work[\s-]*)?order bom|frozen (?:bom|requirements?)|"
+                              r"requirement lines?|required (?:qty|quantity|quantities)",
+    "sim_serials": r"serial[\s-]*(?:no|nos|numbers?)\b|\bserials?\b|\bsn-tp-|release (?:gate|status|checklist)|"
+                   r"(?:released|held) pumps?|pumps? (?:on hold|held)",
+    "sim_as_built_lines": r"as[\s-]*built|motor serials?|\bsn-tp-",
+    "sim_deviations": r"(?<!standard )\bdeviations?\b|concessions?|\bdev-\d",
+    "sim_instruments": r"(?:measuring|test) instruments?|\binstruments?\b|gauges?\b|micrometers?|calibrat",
+    "sim_instrument_calibrations": r"calibrat",
 }
 # 25-Nov: the 3 tables of ml/reorder_plan.py are one ML result - a question that picks one is shown all three (the use
 # forecast's value is at the plan's unit_cost, the plan's accuracy is the models' WAPE: docs/sql_examples.md)
@@ -372,7 +387,9 @@ RAW_MATERIAL_ML_TABLES = ("ml_reorder_plan", "ml_material_forecast", "ml_materia
 CROSS_SELL_ML_TABLES = ("ml_cross_sell", "ml_cross_sell_backtest")
 # 09-Dec: Predictive Maintenance - the model's tables and the SIMULATED machine data they are made from, one result
 MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_machines", "sim_production_runs",
-                      "sim_machine_readings", "sim_machine_events")
+                      "sim_machine_readings", "sim_machine_events",
+                      # 15-Dec: the Isolation Forest's scores, alarms and alarm levels (ml/maintenance.py)
+                      "ml_maintenance_anomaly_scores", "ml_maintenance_alarms", "ml_maintenance_alarm_levels")
 # 10-Dec: the product demand forecast (calendar months), the methods compared for it and how its ranges held
 DEMAND_ML_TABLES = ("ml_demand_forecast", "ml_demand_models", "ml_demand_coverage")
 ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES, DEMAND_ML_TABLES)
@@ -380,7 +397,10 @@ ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TAB
 # would cost ~1,500 tokens a question): the words pick the tables, plus the hub every production table joins to
 PRODUCTION_TABLES = ("sim_production_orders", "sim_operation_logs", "sim_material_issues", "sim_material_lots",
                      "sim_inspection_results", "sim_nonconformances", "sim_production_receipts", "sim_routings",
-                     "sim_routing_operations", "sim_work_centres", "sim_inspection_plans")
+                     "sim_routing_operations", "sim_work_centres", "sim_inspection_plans",
+                     # 15-Dec: frozen requirements, serials and as-built, deviations, instruments
+                     "sim_order_requirements", "sim_serials", "sim_as_built_lines", "sim_deviations",
+                     "sim_instruments", "sim_instrument_calibrations")
 PRODUCTION_HUB = "sim_production_orders"
 MAIN_TABLES = {"fact_invoice_lines", "fact_sales_order_lines", "fact_stock_ledger", "load_log", "ml_sales_forecast",
                "ml_forecast_coverage",
@@ -1070,7 +1090,7 @@ ML_TOPICS = {"forecast": "sales forecast", "risk": "customers at risk", "segment
 # (the removed product pairs) is now 'cross-sell' - an old "ML_QUESTION: pairs" still finds it
 # 09-Dec: 'maintenance' first - "what was the machine producing" is no sales forecast ('produc')
 _ML_TOPIC_WORDS = (("maintenance", r"mainten|machine(?![\s-]*learning)|tool\s*wear|heat|fault|break\W*down|failure|"
-                                   r"over\W*strain|overload"),
+                                   r"over\W*strain|overload|anomal|alarm|bearing"),
                    ("reorder", r"re-?order|run\W*out|stock|days\s+left|material"),
                    ("cross-sell", r"cross|pair|together|basket|bundl|suggest|up-?sell"),
                    ("risk", r"risk|churn|stop"), ("segments", r"segment|group|cluster"),
@@ -1148,7 +1168,8 @@ ML_QUESTION_WORDS = re.compile(
     r"\b(ml|machine learning|models?|algorithms?|forecast\w*|predict\w*|accura\w*|mape|backtest\w*|"
     r"train(s|ed|ing)?|csv|input (data|files?)|datasets?|data science|holt|winters|arima|sarimax|k-?means|"
     r"cluster\w*|segment\w*|risk\w*|churn\w*|horizon|run-?out|bought together|market.basket|cross[- ]?sell\w*|"
-    r"hit[- ]?rate|re-?order\w*|safety stock|wape|maintenance|tool wear|machine health)\b", re.I)
+    r"hit[- ]?rate|re-?order\w*|safety stock|wape|maintenance|tool wear|machine health|"
+    r"isolation forest|anomaly detection)\b", re.I)
 # one read-only query: the latest run of each scenario (with the data it was trained on), then the forecast's
 # model, months, backtest error, training months (18-Nov: "is that trained for 12 months?" - the training period is
 # DATA in ml_sales_forecast, written by ml/forecast.py) and its product months / products

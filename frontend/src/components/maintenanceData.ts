@@ -2,7 +2,11 @@
 // addresses, the times as the app writes them, the model's result and the simulated condition in plain words,
 // whether the model caught / missed a reading, and the spans of readings the model flags (shaded on the charts).
 // 10-Dec: 4 fault types (Power Failure and Overstrain Failure added) - the 5 conditions a run list can be filtered by.
-import type { FailureType, MaintenanceFlagType, MaintenanceReading, MaintenanceRun } from '../maintenanceTypes'
+// 15-Dec: the Isolation Forest's parts in words: a reading's status, the input furthest from normal ('Torque 40.2 %
+// above normal'), the alarm stretches (shaded on the charts), a share 'x of y' and a review in plain words.
+import type {
+  AnomalyStatus, FailureType, MaintenanceAlarmReview, MaintenanceFlagType, MaintenanceReading, MaintenanceRun,
+} from '../maintenanceTypes'
 
 export const MAINTENANCE_PATH = '/maintenance'
 
@@ -173,3 +177,77 @@ export function nearestReading(times: string[], at: string): number {
 export function crossesDays(times: string[]): boolean {
   return times.length > 1 && dayOf(times[0]) !== dayOf(times[times.length - 1])
 }
+
+
+// ------------------------------------------------------------------------------------------------ 15-Dec: anomalies
+
+export const STATUS_NORMAL = 'Normal'
+export const STATUS_KNOWN = 'Known fault'
+export const STATUS_UNKNOWN = 'Unknown problem'
+/** The 3 statuses of a reading, in the order the page lists them. */
+export const STATUSES: AnomalyStatus[] = [STATUS_NORMAL, STATUS_KNOWN, STATUS_UNKNOWN]
+
+/** The badge colour of a status. */
+export function statusVariant(status: AnomalyStatus | null | undefined): 'success' | 'warning' | 'destructive' | 'secondary' {
+  if (status === STATUS_NORMAL) return 'success'
+  if (status === STATUS_KNOWN) return 'warning'
+  if (status === STATUS_UNKNOWN) return 'destructive'
+  return 'secondary'
+}
+
+/** A status in plain words: 'Normal', 'Known fault: tool wear', 'Unknown problem'. */
+export function statusText(status: AnomalyStatus | null | undefined, named?: FailureType | null): string {
+  if (!status) return '-'
+  if (status === STATUS_KNOWN && named && isFault(named)) return `${STATUS_KNOWN}: ${faultName(named).toLowerCase()}`
+  return String(status)
+}
+
+const decimal1 = (n: number) => Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+
+/** The input furthest from normal in words: 'Torque 40.2 % above normal', 'Speed 3.0 % below normal'
+ *  ('Torque is furthest from normal' without a deviation; '' without an input). */
+export function deviationText(label: string | null | undefined, deviation: number | null | undefined): string {
+  const name = (label ?? '').trim()
+  if (!name) return ''
+  if (!Number.isFinite(deviation)) return `${name} is furthest from normal`
+  const d = deviation as number
+  if (d === 0) return `${name} at its normal value`
+  return `${name} ${decimal1(d)} % ${d > 0 ? 'above' : 'below'} normal`
+}
+
+/** Does a run's reply carry the Isolation Forest's results (an older ML run: no)? */
+export function hasAnomaly(readings: Pick<MaintenanceReading, 'status' | 'unusual'>[]): boolean {
+  return readings.some((r) => (r.status !== undefined && r.status !== null) || typeof r.unusual === 'boolean')
+}
+
+export interface AlarmSpan { from: number; to: number }
+
+/** The stretches of consecutive readings that are part of an alarm (index from..to, both included). */
+export function alarmSpans(readings: Pick<MaintenanceReading, 'alarm'>[]): AlarmSpan[] {
+  const spans: AlarmSpan[] = []
+  readings.forEach((r, i) => {
+    if (!r.alarm) return
+    const last = spans[spans.length - 1]
+    if (last && last.to === i - 1) last.to = i
+    else spans.push({ from: i, to: i })
+  })
+  return spans
+}
+
+const isCount = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n)
+
+/** 'x of y (z%)' - '12 of 40 (30%)'; '-' when either is missing; no share when y is 0. */
+export function shareText(part: number | null | undefined, whole: number | null | undefined): string {
+  if (!isCount(part) || !isCount(whole)) return '-'
+  const text = `${part.toLocaleString('en-IN')} of ${whole.toLocaleString('en-IN')}`
+  if (whole <= 0) return text
+  return `${text} (${Math.round((part / whole) * 1000) / 10}%)`
+}
+
+/** A review in words: 'Confirmed: Bearing wear' or 'False alarm'. */
+export function reviewText(review: Pick<MaintenanceAlarmReview, 'verdict' | 'cause'>): string {
+  return review.verdict === 'confirmed' ? `Confirmed: ${review.cause || 'cause not given'}` : 'False alarm'
+}
+
+/** The longest cause the server takes. */
+export const CAUSE_MAX = 80

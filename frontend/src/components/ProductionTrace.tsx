@@ -8,7 +8,9 @@
 //   a material lot, backwards: where it was used - each order up the chain to the finished lot it ended in.
 // At every step the documents the registry links to it (drawings, work instructions, material certificates ...): open
 // (the browser shows a PDF) or download. The records are simulated; a finished lot's receipt line (SI) is real.
-import { ArrowRight, Download, ExternalLink, FileText, GitBranch, PackageOpen, Search, Truck } from 'lucide-react'
+// 15-Dec: a material lot also shows "Affected serials" (GET /api/production/affected: forwards to the made lots, the
+// finished lots and the pumps it reached); every order number opens the Orders tab (that order's BOM).
+import { ArrowRight, Download, ExternalLink, FileText, GitBranch, PackageOpen, Search, ShieldAlert, Truck } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,25 +21,39 @@ import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { productionApi } from '../productionApi'
 import type {
-  LotKind, ProductionLots, TraceDocuments, TraceLot, TraceMaterial, TraceNc, TraceOrder, WhereUsed,
+  AffectedCounts, LotKind, ProductionLots, TraceDocuments, TraceLot, TraceMaterial, TraceNc, TraceOrder, WhereUsed,
 } from '../productionTypes'
 import { registryApi } from '../registryApi'
 import type { RegistryTargetDocument, RegistryTargetKind } from '../registryTypes'
 import { Link, useRouter } from '../router'
 import { CAPTION, ErrorBox, NOTE, num } from './costShared'
 import { stampText } from './materialsData'
-import { LOT_PATTERN, documentIndex, minutes, percent, productionPath, versionOf } from './productionData'
-import { Nothing, Panel, RealMark, ReplyState, RowsTable, SimulatedMark, useReply } from './productionParts'
+import {
+  LOT_PATTERN, documentIndex, minutes, orderPath, percent, productionPath, serialPath, serialVariant, versionOf,
+} from './productionData'
+import { Nothing, Panel, RealMark, ReplyState, RowsTable, SimulatedMark, TILES, Tile, useReply } from './productionParts'
 
 type Docs = ReturnType<typeof documentIndex>
 const count = (n: number | null | undefined) => num(n, 0)
-const LINK = 'rounded-md font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring'
+export const LINK = 'rounded-md font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring'
 const traceLink = (lot: string) => productionPath({ tab: 'trace', lot })
 
 /** A lot number that opens that lot's thread. */
-function LotLink({ lot }: { lot: string | null | undefined }) {
+export function LotLink({ lot }: { lot: string | null | undefined }) {
   if (!lot) return <span className="text-muted-foreground">-</span>
   return <Link to={traceLink(lot)} className={LINK}>{lot}</Link>
+}
+
+/** 15-Dec: an order number that opens that order's BOM (the Orders tab). */
+export function OrderLink({ order }: { order: string | null | undefined }) {
+  if (!order) return <span className="text-muted-foreground">-</span>
+  return <Link to={orderPath(order)} className={LINK}>{order}</Link>
+}
+
+/** 15-Dec: a serial number that opens that pump (the Serials tab). */
+export function SerialLink({ serial }: { serial: string | null | undefined }) {
+  if (!serial) return <span className="text-muted-foreground">-</span>
+  return <Link to={serialPath(serial)} className={LINK}>{serial}</Link>
 }
 
 // ------------------------------------------------------------------------------------------------ documents
@@ -78,7 +94,7 @@ function DocumentRow({ link }: { link: RegistryTargetDocument }) {
 }
 
 /** The documents of one step (nothing when it has none). */
-function DocumentList({ label, links }: { label: string; links: RegistryTargetDocument[] }) {
+export function DocumentList({ label, links }: { label: string; links: RegistryTargetDocument[] }) {
   if (!links.length) return null
   return (
     <ul className="m-0 flex list-none flex-col gap-1.5 p-0" aria-label={`Documents of ${label}`}>
@@ -171,7 +187,7 @@ function LotPicker({ current }: { current: string }) {
 
 // ------------------------------------------------------------------------------------------------ one order of the tree
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className={CAPTION}>{label}</dt>
@@ -199,7 +215,7 @@ function Materials({ materials, docs }: { materials: TraceMaterial[]; docs: Docs
   )
 }
 
-function NcList({ ncs }: { ncs: TraceNc[] }) {
+export function NcList({ ncs }: { ncs: TraceNc[] }) {
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[12.5px]" aria-label="Non-conformances">
       {ncs.map((n) => (
@@ -229,6 +245,9 @@ function OrderNode({ order, docs, depth }: { order: TraceOrder; docs: Docs; dept
           <Badge variant="outline">{order.status}</Badge>
         </summary>
         <div className="flex min-w-0 flex-col gap-3 pt-1 pb-3">
+          <p className="m-0 text-[12.5px]">
+            <Link to={orderPath(order.order_no)} className={LINK} aria-label={`BOM of order ${order.order_no}`}>Planned against issued (order BOM)</Link>
+          </p>
           <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 @min-[760px]:grid-cols-4">
             <Fact label="Planned">{count(order.planned_qty)} units, {stampText(order.planned_start)} – {stampText(order.planned_finish)}</Fact>
             <Fact label="Actual">{stampText(order.actual_start)} – {stampText(order.actual_finish)}</Fact>
@@ -386,7 +405,7 @@ function WhereUsedList({ uses }: { uses: WhereUsed[] }) {
       {uses.map((u) => (
         <li key={u.issue_id} className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-card px-3 py-2 text-[12.5px]" data-use={u.issue_id}>
           <span className="text-foreground">
-            {num(u.qty, 3)} {u.uom} issued to <span className="font-semibold text-heading">{u.order_no}</span> ({u.item_code}, op {u.op_no}, {u.reason.toLowerCase()}) on {stampText(u.issued_at)}
+            {num(u.qty, 3)} {u.uom} issued to <Link to={orderPath(u.order_no)} className={cn(LINK, 'font-semibold')}>{u.order_no}</Link> ({u.item_code}, op {u.op_no}, {u.reason.toLowerCase()}) on {stampText(u.issued_at)}
           </span>
           <span className="flex flex-wrap items-center gap-1 text-muted-foreground" aria-label="Chain to the finished lot">
             {u.chain.map((c, i) => (
@@ -404,6 +423,86 @@ function WhereUsedList({ uses }: { uses: WhereUsed[] }) {
         </li>
       ))}
     </ul>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ 15-Dec: forwards
+
+/** The counts of the pumps a lot reached (the trace reply has them; the affected reply too). */
+function AffectedTiles({ counts }: { counts: AffectedCounts }) {
+  return (
+    <ul className={TILES} aria-label="Affected counts">
+      <Tile label="Pumps reached" value={count(counts.serials)} sub={`${count(counts.products)} products`} />
+      <Tile label="Released" value={count(counts.released)} />
+      <Tile label="Held" value={count(counts.held)} tone={counts.held ? 'over' : undefined} />
+      <Tile label="Scrapped" value={count(counts.scrapped)} />
+      <Tile label="Finished-product orders" value={count(counts.finished_orders)} />
+      <Tile label="Lots made from it" value={count(counts.made_lots)} />
+    </ul>
+  )
+}
+
+/** A material (or made) lot forwards: the made lots, the finished lots and the pumps it reached. */
+function AffectedPanel({ lot }: { lot: string }) {
+  const state = useReply(() => productionApi.affected(lot), `affected|${lot}`, "The pumps this lot reached can't be read right now.")
+  return (
+    <Panel id="affected" icon={ShieldAlert} title="Affected serials" aside={<SimulatedMark />}
+      note="Forwards: every lot made from this lot, the finished lots it reached and the pumps (serial numbers) that contain it - the list to check if this lot turns out to be bad.">
+      <ReplyState state={state} label={`the pumps lot ${lot} reached`}>
+        {(r) => (
+          <>
+            {r.counts && <AffectedTiles counts={r.counts} />}
+            {r.note && <p className={NOTE}>{r.note}</p>}
+            {!!r.made_lots?.length && (
+              <div className="flex flex-col gap-1.5">
+                <h3 className={CAPTION}>Lots made from it</h3>
+                <RowsTable label="Lots made from it" rows={r.made_lots} rowKey={(m) => m.lot_no} limit={10}
+                  columns={[
+                    { head: 'Lot', cell: (m) => <LotLink lot={m.lot_no} /> },
+                    { head: 'Item', cell: (m) => <span>{m.item_code}<span className="block text-[11.5px] text-muted-foreground">{m.description}</span></span> },
+                    { head: 'Order', cell: (m) => <OrderLink order={m.order_no} /> },
+                    { head: 'Made from', cell: (m) => m.via_lot_no },
+                    { head: 'Step', num: true, cell: (m) => m.depth },
+                  ]} />
+              </div>
+            )}
+            {r.finished_lots?.length ? (
+              <div className="flex flex-col gap-1.5">
+                <h3 className={CAPTION}>Finished lots reached</h3>
+                <RowsTable label="Finished lots reached" rows={r.finished_lots} rowKey={(f) => f.order_no} limit={10}
+                  columns={[
+                    { head: 'Finished lot', cell: (f) => <LotLink lot={f.finished_lot_no} /> },
+                    { head: 'Order', cell: (f) => <OrderLink order={f.order_no} /> },
+                    { head: 'Product', cell: (f) => <span>{f.item_code}<span className="block text-[11.5px] text-muted-foreground">{f.description}</span></span> },
+                    { head: 'Received', cell: (f) => stampText(f.received_at) },
+                    { head: 'Pumps', num: true, cell: (f) => count(f.serials) },
+                    { head: 'Released', num: true, cell: (f) => count(f.released) },
+                    { head: 'Held', num: true, cell: (f) => count(f.held) },
+                    { head: 'Scrapped', num: true, cell: (f) => count(f.scrapped) },
+                  ]} />
+              </div>
+            ) : <Nothing>This lot did not reach any finished product.</Nothing>}
+            {!!r.serials?.length && (
+              <div className="flex flex-col gap-1.5">
+                <h3 className={CAPTION}>Pumps that contain it</h3>
+                <RowsTable label="Affected serials" rows={r.serials} rowKey={(s) => s.serial_no} limit={15}
+                  columns={[
+                    { head: 'Serial', cell: (s) => <SerialLink serial={s.serial_no} /> },
+                    { head: 'Status', cell: (s) => <Badge variant={serialVariant(s.status)}>{s.status}</Badge> },
+                    { head: 'Product', cell: (s) => s.item_code },
+                    { head: 'Order', cell: (s) => <OrderLink order={s.order_no} /> },
+                    { head: 'Finished lot', cell: (s) => <LotLink lot={s.finished_lot_no} /> },
+                    { head: 'Through', cell: (s) => `${s.via_lot_no}${s.via_role ? ` (${s.via_role.toLowerCase()})` : ''}` },
+                  ]} />
+                {r.truncated && (
+                  <p className={NOTE}>Only the first {count(r.limit)} pumps are listed; the counts above are of all {count(r.counts?.serials)}.</p>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </ReplyState>
+    </Panel>
   )
 }
 
@@ -431,6 +530,7 @@ function TraceView({ lot }: { lot: string }) {
                 {r.where_used?.length ? <WhereUsedList uses={r.where_used} /> : <Nothing>This lot was not issued to any order.</Nothing>}
               </Panel>
             )}
+            {(r.direction === 'backwards' || !!r.affected) && <AffectedPanel lot={r.lot.lot_no} />}
             {!!r.lot_ncs?.length && (
               <Panel id="lot-ncs" icon={FileText} title="Non-conformances that name this lot">
                 <NcList ncs={r.lot_ncs} />

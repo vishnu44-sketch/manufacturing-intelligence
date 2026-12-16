@@ -36,6 +36,8 @@ TODAY = datetime.date(2026, 11, 17)  # sales month Nov 2026 (21-Oct-2026 to 20-N
 ML_TABLES = {"ml_run_log", "ml_sales_forecast", "ml_forecast_coverage", "ml_customer_risk", "ml_customer_segments", "ml_cross_sell",
              "ml_cross_sell_backtest", "ml_reorder_plan", "ml_material_forecast", "ml_material_models",
              "ml_maintenance_scores", "ml_maintenance_models",
+             # 15-Dec: the Isolation Forest's unusual readings, alarms and alarm levels (ml/maintenance.py)
+             "ml_maintenance_anomaly_scores", "ml_maintenance_alarms", "ml_maintenance_alarm_levels",
              # 10-Dec: + the product demand forecast in calendar months, its methods and its ranges (ml/demand_forecast.py)
              "ml_demand_forecast", "ml_demand_models", "ml_demand_coverage"}
 SIM_TABLES = {"sim_machines", "sim_production_runs", "sim_machine_readings", "sim_machine_events"}

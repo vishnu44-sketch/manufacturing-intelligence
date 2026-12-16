@@ -76,12 +76,48 @@ no product, machine or time. WHOLE runs are held
 out: TEST_SHARE of the runs of each scenario (so every scenario is in the test part). The model trained on the other
 runs scores every reading (in_test 'Y' = a held-out run the model never saw); ml_maintenance_models has its result on
 the held-out readings: per fault type caught / missed / recall %, normal readings flagged (false_flag_pct), accuracy.
+
+15-Dec - unusual readings, a fault nobody taught the model, and the technicians' reviews:
+- Added runs: after the original runs (which stay exactly the same: own random numbers EXTRA_SEED, ids R0088 ... after
+  them, reading and event ids after theirs) EXTRA_RUNS = 10 'bearing' runs and 4 more 'normal' runs, each on a run day
+  of its product on a machine and shift still free that day. Per scenario the earlier half (in time) is the REVIEW
+  POOL (in_test 'N': no model trains on it - the technician reviews its alarms), the later half is held out ('Y').
+  * bearing (failure_type 'Bearing Fault', spindle bearing / lubrication wear): from reading 12-36 over 3-5 readings
+    (labelled normal) friction heats the spindle - the process-air gap rises to 12.5-15 K (normal 9.2-10.8; the heat
+    dissipation fault is the opposite, a gap under 8.6 K) and the torque by 3-6 Nm at the same speed, with a small
+    speed wobble; then 5-8 readings are labelled 'Bearing Fault'; 'Fault flagged' 3 minutes after the first, 'Bearing
+    service' 5 minutes after the last; then normal again. It breaks none of the 4 rules (verify checks the margins).
+- The base Random Forest is trained, tested and stored exactly as before on the ORIGINAL runs only (its
+  ml_maintenance_models row does not change); it also scores the added runs (ml_maintenance_scores) - it can only
+  call a bearing reading 'No Failure' or a fault it knows.
+- Isolation Forest (ISOLATION_NAME, unsupervised): learns from the readings the log calls normal ('No Failure') of
+  the Random Forest's training runs (+ readings reviewed as false alarms), the 8 FEATURES standardised; 500 trees,
+  each on all those readings and ONE input (max_features=1), random_state fixed. One input per tree because a far
+  reading on one input (the bearing's temperature gap) is otherwise averaged away by the 7 normal ones; the setting
+  was picked on the known faults of the TRAINING runs (all readings + 1 input caught the most of them at the same
+  false alarm rate), never on the bearing runs. anomaly_score = -score_samples (higher = more unusual). An Isolation
+  Forest cannot rank a value beyond the training range above the most extreme normal reading, so a bearing reading is
+  only as unusual as the edge of the normal data - its numbers on the bearing fault are modest (the summary says).
+  * Alarm levels (ALARM_LEVELS): thresholds = the 95 / 97.5 / 99 / 99.5 / 99.9th percentile of the normal training
+    readings' scores; unusual = score above it; 'Balanced' (99) is the chosen one. Per level its held-out result.
+  * Limit 1 (cause): top_input = the FEATURE furthest from the normal training median in interquartile ranges;
+    deviation_pct = (value - median) / median x 100.
+  * Limit 2 (false alarms): an alarm = REPEAT_NEEDED (3) or more unusual readings in a row in one run.
+  * Combined status: a named fault -> 'Known fault'; else unusual -> 'Unknown problem'; else 'Normal'.
+- Limit 3 (reviews, inputs['maintenance_reviews'], from the app database through run_ml): a 'confirmed' review gives
+  its readings (run, first..last reading id) the cause as label; a cause with MIN_CAUSE_READINGS (8)+ readings is
+  learned by a second model 'Random Forest + reviews' (the base training readings + those readings, same settings),
+  tested on ALL held-out runs (a held-out bearing reading named with a learned cause counts as right) - an extra
+  ml_maintenance_models row, chosen 'N'; its learned cause names readings the base model calls 'No Failure'
+  (named_fault). A 'false_alarm' review adds its readings to the Isolation Forest's normal readings. Reviews on
+  held-out runs are not learned (the test stays fair).
 """
 import math
+from collections import Counter
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import IsolationForest, RandomForestClassifier
 
 from .db import MlTable, day_text
 
@@ -121,6 +157,22 @@ READING_COLUMNS = ["air_temp_k", "process_temp_k", "rotational_speed_rpm", "torq
 DERIVED = ["temp_gap_k", "power_w", "strain_minnm"]   # 10-Dec: computed from the same reading (model_inputs)
 FEATURES = READING_COLUMNS + DERIVED
 MODEL_NAME = "Random Forest"
+# 15-Dec: a fault the Random Forest is never taught, the added runs, the Isolation Forest and the reviews (module text)
+BEARING = "Bearing Fault"
+UNKNOWN_FAILURE_OF = {"bearing": BEARING}          # NOT in FAILURE_OF: the Random Forest never learns it
+ALL_FAILURE_OF = {**FAILURE_OF, **UNKNOWN_FAILURE_OF}
+EXTRA_SEED = SEED + 1                              # the added runs' own random numbers (the 87 runs stay the same)
+EXTRA_RUNS = (("bearing", 10), ("normal", 4))      # added after the original runs, half review pool / half held out
+ISOLATION_NAME = "Isolation Forest"
+REVIEWS_MODEL_NAME = "Random Forest + reviews"
+REPEAT_NEEDED = 3                                  # an alarm = this many unusual readings in a row in one run
+ALARM_LEVELS = (("Very sensitive", 95.0), ("Sensitive", 97.5), ("Balanced", 99.0), ("Strict", 99.5),
+                ("Very strict", 99.9))             # percentiles of the training-normal anomaly scores
+CHOSEN_LEVEL = "Balanced"
+MIN_CAUSE_READINGS = 8                             # a confirmed cause with this many readings is learned
+FEATURE_LABELS = {"air_temp_k": "Air temperature", "process_temp_k": "Process temperature",
+                  "rotational_speed_rpm": "Speed", "torque_nm": "Torque", "tool_wear_min": "Tool wear",
+                  "temp_gap_k": "Temperature gap", "power_w": "Power", "strain_minnm": "Strain"}
 
 MACHINES_TABLE = MlTable("sim_machines", (
     "SIMULATED machines (demo data, not real): one row per fictional machine of the Predictive Maintenance demo. "
@@ -141,7 +193,7 @@ RUNS_TABLE = MlTable("sim_production_runs", (
     ("product_description", "VARCHAR(255)", "Its item description from dim_products, e.g. 'GCI TX-675-3A 0.4kW (415V 50Hz)'."),
     ("run_start", "DATETIME NOT NULL", "Start of the run (local time; 06:00 or 14:00)."),
     ("run_end", "DATETIME NOT NULL", "End of the run (run_start + 8 hours)."),
-    ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement), 'heat_dissipation' (a heat dissipation fault, then a cooling service), 'power' (a power fault, then a drive service) or 'overstrain' (an overstrain fault, then a feed reduction)."),
+    ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement), 'heat_dissipation' (a heat dissipation fault, then a cooling service), 'power' (a power fault, then a drive service), 'overstrain' (an overstrain fault, then a feed reduction) or, 15-Dec, 'bearing' (a spindle bearing fault the model was never taught, then a bearing service; runs R0088 ... added after the original runs)."),
     ("simulated", "CHAR(1) NOT NULL", "'Y' = simulated demo data, always."),
 ], primary_key=["run_id"], indexes=["machine_id", "product_code"])
 
@@ -159,7 +211,7 @@ READINGS_TABLE = MlTable("sim_machine_readings", (
     ("torque_nm", "DECIMAL(5,1)", "Torque in newton metres; tool_wear_min x torque_nm above 11,000 minNm = an overstrain failure."),
     ("tool_wear_min", "INT", "Tool wear in minutes of cutting since the last tool change (a tool wear failure from about 200 min)."),
     ("target", "TINYINT NOT NULL", "1 = the simulation put a fault in this reading, 0 = normal."),
-    ("failure_type", "VARCHAR(30) NOT NULL", "The simulated condition: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'."),
+    ("failure_type", "VARCHAR(30) NOT NULL", "The simulated condition: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure' or (15-Dec) 'Bearing Fault' (spindle bearing wear: temperature gap 12.5 - 15 K and torque up, breaking none of the 4 rules - the Random Forest is never taught it)."),
 ], primary_key=["reading_id"], indexes=["run_id", "machine_id", "reading_time"])
 
 EVENTS_TABLE = MlTable("sim_machine_events", (
@@ -169,7 +221,7 @@ EVENTS_TABLE = MlTable("sim_machine_events", (
     ("run_id", "VARCHAR(10) NOT NULL", "-> sim_production_runs.run_id."),
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
     ("event_time", "DATETIME NOT NULL", "When it happened (local time)."),
-    ("event_type", "VARCHAR(30) NOT NULL", "'Fault flagged' (operator alarm), then the service: 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power) or 'Feed reduction' (overstrain)."),
+    ("event_type", "VARCHAR(30) NOT NULL", "'Fault flagged' (operator alarm), then the service: 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power), 'Feed reduction' (overstrain) or 'Bearing service' (bearing fault, 15-Dec)."),
     ("outcome", "VARCHAR(255)", "What was seen or done, e.g. 'Tool replaced; tool wear reset, readings back to normal'."),
 ], primary_key=["event_id"], indexes=["run_id", "machine_id"])
 
@@ -185,8 +237,8 @@ SCORES_TABLE = MlTable("ml_maintenance_scores", (
     ("predicted_failure_type", "VARCHAR(30) NOT NULL", "The model's judgement of the reading: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'."),
     ("fault_probability", "DECIMAL(5,4)", "1 - the model's probability of 'No Failure': 0 = surely normal, 1 = surely a fault (0.8123 = 81.23 %)."),
     ("flagged", "CHAR(1) NOT NULL", "'Y' = the model sees a fault (predicted_failure_type is not 'No Failure'); 'N' = normal."),
-    ("actual_failure_type", "VARCHAR(30) NOT NULL", "The simulated actual condition (sim_machine_readings.failure_type)."),
-    ("in_test", "CHAR(1) NOT NULL", "'Y' = the reading's run was held out (the model never saw it in training); 'N' = a training run."),
+    ("actual_failure_type", "VARCHAR(30) NOT NULL", "The simulated actual condition (sim_machine_readings.failure_type); 'Bearing Fault' = a fault the model was never taught, so it can only call it 'No Failure' or another fault."),
+    ("in_test", "CHAR(1) NOT NULL", "'Y' = the reading's run was held out (the model never saw it in training); 'N' = a training run or (15-Dec) a review-pool run of the added runs (not trained on either)."),
     ("model", "VARCHAR(40)", "The model that judged it, e.g. 'Random Forest'."),
     ("run_at", "DATETIME", "When ml/run_ml.py made this row."),
 ], primary_key=["reading_id"], indexes=["run_id", "machine_id", "reading_time"])
@@ -194,7 +246,9 @@ SCORES_TABLE = MlTable("ml_maintenance_scores", (
 MODELS_TABLE = MlTable("ml_maintenance_models", (
     "How accurate the predictive maintenance model is (ML on SIMULATED readings): its result on the readings of "
     "whole runs held out from training - per fault type caught / missed / recall %, normal readings wrongly flagged "
-    "and accuracy. chosen = 'Y' for the model used in ml_maintenance_scores. Made by ml/run_ml.py."), [
+    "and accuracy. chosen = 'Y' for the model used in ml_maintenance_scores (its row never changes with reviews); "
+    "15-Dec: an extra row 'Random Forest + reviews' (chosen 'N') when technicians confirmed causes on alarms - "
+    "tested on ALL held-out runs (the original ones and the added ones). Made by ml/run_ml.py."), [
     ("model", "VARCHAR(40) NOT NULL", "Model name, e.g. 'Random Forest'."),
     ("chosen", "CHAR(1) NOT NULL", "'Y' = the model used for ml_maintenance_scores."),
     ("features", "VARCHAR(120)", "What it learns from: the 5 readings (air and process temperature, speed, torque, tool wear) and, computed from the same reading, temperature gap (K), power (W) and strain (minNm)."),
@@ -224,12 +278,94 @@ MODELS_TABLE = MlTable("ml_maintenance_models", (
     ("fault_recall_pct", "DECIMAL(6,2)", "All fault readings caught with the right type / all fault readings, % (ml_run_log's metric)."),
     ("fault_runs", "INT", "Held-out runs with a simulated fault."),
     ("fault_runs_caught", "INT", "Of those, the runs where the model judged at least one fault reading with the right type."),
+    ("learned_causes", "TEXT", "Only the 'Random Forest + reviews' row (15-Dec): the causes technicians confirmed on alarms that it learned (comma list, e.g. 'Bearing wear'); NULL for the base model."),
+    ("unknown_named_pct", "DECIMAL(6,2)", "Only the 'Random Forest + reviews' row: % of the held-out readings with the never-taught 'Bearing Fault' it names with a learned cause; NULL for the base model."),
     ("run_at", "DATETIME", "When ml/run_ml.py made this row."),
 ], primary_key=["model"])
 
+_LEVEL_TEXT = "'Very sensitive' (95th percentile), 'Sensitive' (97.5), 'Balanced' (99), 'Strict' (99.5) or 'Very strict' (99.9)"
+
+ANOMALY_SCORES_TABLE = MlTable("ml_maintenance_anomaly_scores", (
+    "Unusual machine readings (Isolation Forest, ML on SIMULATED readings, 15-Dec): one row per reading of "
+    "sim_machine_readings - how unusual it is compared with the readings the maintenance log calls normal, whether "
+    "it is part of an alarm (3 or more unusual readings in a row), the combined status with the Random Forest and "
+    "the input furthest from normal. Made by ml/run_ml.py (ml/maintenance.py)."), [
+    ("reading_id", "INT NOT NULL", "-> sim_machine_readings.reading_id."),
+    ("run_id", "VARCHAR(10) NOT NULL", "-> sim_production_runs.run_id."),
+    ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
+    ("reading_time", "DATETIME NOT NULL", "When the reading was taken (local time)."),
+    ("anomaly_score", "DECIMAL(8,4)", "Isolation Forest anomaly score between 0 and 1 (most readings about 0.4 - 0.6): higher = more unusual than the normal training readings."),
+    ("unusual", "CHAR(1) NOT NULL", "'Y' = anomaly_score above the threshold of the chosen alarm level (ml_maintenance_alarm_levels.chosen = 'Y'); 'N' = within normal."),
+    ("alarm", "CHAR(1) NOT NULL", "'Y' = part of an alarm: 3 or more unusual readings in a row in the run (ml_maintenance_alarms); 'N' = not."),
+    ("status", "VARCHAR(20) NOT NULL", "Combined status: 'Known fault' (a model names a fault), 'Unknown problem' (no named fault but unusual) or 'Normal'."),
+    ("named_fault", "VARCHAR(80) NOT NULL", "The fault the Random Forest names (or, after reviews, a cause the 'Random Forest + reviews' model learned), else 'No Failure'."),
+    ("top_input", "VARCHAR(30)", "The input furthest from normal (largest distance from the training-normal median in interquartile ranges): a model input column, e.g. 'temp_gap_k', 'torque_nm'."),
+    ("top_input_label", "VARCHAR(40)", "top_input in plain words, e.g. 'Temperature gap', 'Torque', 'Power', 'Strain'."),
+    ("top_input_value", "DECIMAL(12,2)", "The reading's value of top_input (K, rpm, Nm, min, W or minNm)."),
+    ("normal_value", "DECIMAL(12,2)", "The median of top_input over the normal training readings."),
+    ("deviation_pct", "DECIMAL(8,1)", "(top_input_value - normal_value) / normal_value x 100, signed: +30.0 = 30 % above normal (ALREADY a percent)."),
+    ("in_test", "CHAR(1) NOT NULL", "'Y' = a held-out run (neither model saw it); 'N' = a training run or a review-pool run."),
+    ("model", "VARCHAR(40)", "'Isolation Forest'."),
+    ("run_at", "DATETIME", "When ml/run_ml.py made this row."),
+], primary_key=["reading_id"], indexes=["run_id", "machine_id", "reading_time"])
+
+ALARMS_TABLE = MlTable("ml_maintenance_alarms", (
+    "Machine alarms (Isolation Forest, ML on SIMULATED readings, 15-Dec): one row per alarm = 3 or more unusual "
+    "readings in a row in one run at the chosen alarm level - what was furthest from normal, the fault a model "
+    "names and the simulated truth. A technician can review an 'Unknown problem' alarm in the app. "
+    "Made by ml/run_ml.py (ml/maintenance.py)."), [
+    ("alarm_id", "VARCHAR(40) NOT NULL", "Alarm id: 'A-' + run id + '-' + first reading id, e.g. 'A-R0090-4321'."),
+    ("run_id", "VARCHAR(10) NOT NULL", "-> sim_production_runs.run_id."),
+    ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
+    ("first_reading_id", "INT NOT NULL", "-> sim_machine_readings.reading_id of the first reading of the alarm."),
+    ("last_reading_id", "INT NOT NULL", "-> sim_machine_readings.reading_id of the last reading of the alarm."),
+    ("start_time", "DATETIME NOT NULL", "Time of the first reading of the alarm."),
+    ("end_time", "DATETIME NOT NULL", "Time of the last reading of the alarm."),
+    ("readings", "INT NOT NULL", "Unusual readings in a row (3 or more)."),
+    ("top_input", "VARCHAR(30)", "The input furthest from normal at the alarm's most unusual reading, e.g. 'temp_gap_k'."),
+    ("top_input_label", "VARCHAR(40)", "top_input in plain words, e.g. 'Temperature gap'."),
+    ("deviation_pct", "DECIMAL(8,1)", "How far top_input was from normal at that reading, signed % (ALREADY a percent)."),
+    ("max_anomaly_score", "DECIMAL(8,4)", "The highest anomaly score of the alarm's readings."),
+    ("named_fault", "VARCHAR(80) NOT NULL", "The fault named most often on the alarm's readings ('No Failure' = no model names one)."),
+    ("status", "VARCHAR(20) NOT NULL", "'Known fault' (named_fault is a fault) or 'Unknown problem' (unusual, but no model names it - a technician should review it)."),
+    ("actual_failure_type", "VARCHAR(30) NOT NULL", "The simulated actual condition seen most on the alarm's readings (a fault before 'No Failure'): the truth of the demo, not known to a real plant."),
+    ("in_test", "CHAR(1) NOT NULL", "'Y' = a held-out run; 'N' = a training run or a review-pool run."),
+    ("run_at", "DATETIME", "When ml/run_ml.py made this row."),
+], primary_key=["alarm_id"], indexes=["run_id", "machine_id"])
+
+ALARM_LEVELS_TABLE = MlTable("ml_maintenance_alarm_levels", (
+    "Alarm levels of the Isolation Forest (ML on SIMULATED readings, 15-Dec): one row per level - its threshold "
+    "(a percentile of the normal training readings' anomaly scores) and its result on the held-out runs: readings "
+    "flagged unusual (known faults, the never-taught 'Bearing Fault', normal readings = false alarms) and runs with "
+    "an alarm (3 unusual readings in a row). chosen = 'Y' for the level used in ml_maintenance_anomaly_scores and "
+    "ml_maintenance_alarms. Made by ml/run_ml.py (ml/maintenance.py)."), [
+    ("level", "VARCHAR(20) NOT NULL", "Level name: " + _LEVEL_TEXT + "."),
+    ("percentile", "DECIMAL(5,2) NOT NULL", "Percentile of the normal training readings' anomaly scores used as threshold, e.g. 99.00."),
+    ("threshold", "DECIMAL(8,4) NOT NULL", "Anomaly score above which a reading is unusual."),
+    ("chosen", "CHAR(1) NOT NULL", "'Y' = the level used for the unusual / alarm columns ('Balanced'); 'N' = another level, for comparison."),
+    ("trained_on_readings", "INT", "Readings the Isolation Forest learned from: the normal readings ('No Failure') of the Random Forest's training runs plus readings technicians reviewed as false alarms."),
+    ("repeat_needed", "INT", "Unusual readings in a row that make an alarm (3)."),
+    ("fault_readings", "INT", "Held-out readings with one of the 4 known faults."),
+    ("fault_readings_unusual", "INT", "Of those, flagged unusual."),
+    ("unknown_readings", "INT", "Held-out readings with the never-taught 'Bearing Fault'."),
+    ("unknown_readings_unusual", "INT", "Of those, flagged unusual."),
+    ("normal_readings", "INT", "Held-out normal readings ('No Failure')."),
+    ("normal_readings_unusual", "INT", "Of those, flagged unusual (false alarms)."),
+    ("false_alarm_pct", "DECIMAL(6,2)", "normal_readings_unusual / normal_readings, %: how often a normal reading is flagged (ALREADY a percent)."),
+    ("unusual_caught_pct", "DECIMAL(6,2)", "fault_readings_unusual / fault_readings, %: known fault readings flagged (the 4 known faults only; the Bearing Fault is unknown_readings_unusual)."),
+    ("fault_runs", "INT", "Held-out runs with a known fault."),
+    ("fault_runs_alarmed", "INT", "Of those, runs with an alarm on at least one fault reading."),
+    ("unknown_runs", "INT", "Held-out runs with a 'Bearing Fault'."),
+    ("unknown_runs_alarmed", "INT", "Of those, runs with an alarm on at least one fault reading."),
+    ("normal_runs", "INT", "Held-out runs without a fault (scenario 'normal')."),
+    ("normal_runs_alarmed", "INT", "Of those, runs with an alarm (a false alarm)."),
+    ("run_at", "DATETIME", "When ml/run_ml.py made this row."),
+], primary_key=["level"])
+
 TABLE = SCORES_TABLE      # the scenario's main table (ml_run_log.result_table)
 SIM_TABLES = [MACHINES_TABLE, RUNS_TABLE, READINGS_TABLE, EVENTS_TABLE]
-TABLES = [SCORES_TABLE, MODELS_TABLE, *SIM_TABLES]
+ANOMALY_TABLES = [ANOMALY_SCORES_TABLE, ALARMS_TABLE, ALARM_LEVELS_TABLE]
+TABLES = [SCORES_TABLE, MODELS_TABLE, *ANOMALY_TABLES, *SIM_TABLES]
 
 
 # ---------- the run days ----------
@@ -364,7 +500,9 @@ SERVICE = {"tool_wear": ("Tool replacement", "Tool replaced; tool wear reset, re
            "heat_dissipation": ("Cooling service", "Coolant flow restored and fan cleaned; temperature gap back to "
                                 "normal"),
            "power": ("Drive service", "Spindle drive and power supply checked; power back in the 3.5 - 9 kW range"),
-           "overstrain": ("Feed reduction", "Tool replaced and feed rate reduced; strain back under the limit")}
+           "overstrain": ("Feed reduction", "Tool replaced and feed rate reduced; strain back under the limit"),
+           "bearing": ("Bearing service", "Spindle bearing replaced and re-lubricated; temperature gap and torque "
+                       "back to normal")}
 
 
 def _alarm(scenario, reading):
@@ -380,6 +518,10 @@ def _alarm(scenario, reading):
         if kw * 1000 > POWER_MAX_W:
             return f"Operator alarm: spindle power {kw:.1f} kW, over the 9 kW limit (drive overload)"
         return f"Operator alarm: spindle power {kw:.1f} kW, under the 3.5 kW minimum (the drive does not deliver)"
+    if scenario == "bearing":
+        gap = reading["process_temp_k"] - reading["air_temp_k"]
+        return (f"Operator alarm: spindle running hot and noisy - temperature gap {gap:.1f} K, torque {torque} Nm "
+                f"at {speed} rpm (no limit broken)")
     return (f"Operator alarm: strain {float(strain(wear, torque)):,.0f} minNm (tool wear x torque), over the "
             f"{OVERSTRAIN_LIMIT:,} minNm limit")
 
@@ -462,11 +604,24 @@ def _simulate_run(run, rng):
         fault_omega = speed[start:end + 1] * 2 * math.pi / 60
         target = rng.uniform(11700, 12600) + rng.normal(0, 100, length)
         torque[start:end + 1] = np.minimum(target / wear[start:end + 1], 8650 / fault_omega)
+    elif scenario == "bearing":   # 15-Dec: spindle bearing wear - friction heats the spindle, the torque rises
+        start, length, ramp = int(rng.integers(12, 37)), int(rng.integers(5, 9)), int(rng.integers(3, 6))
+        end = start + length - 1
+        gap_fault, torque_up = rng.uniform(12.5, 15.0), rng.uniform(3.0, 6.0)
+        gap_base = float(np.median(gap))
+        torque = _torque(power, speed, rng)
+        for k, share in _ramp(start, ramp):   # the gap and the torque creep up (still labelled normal)
+            gap[k] = gap_base + (gap_fault - gap_base) * share + rng.normal(0, 0.1)
+            torque[k] += torque_up * share
+        gap[start:end + 1] = gap_fault + rng.normal(0, 0.25, length)
+        torque[start:end + 1] += torque_up + rng.normal(0, 0.5, length)
+        span = slice(start - ramp, end + 1)
+        speed[span] += rng.uniform(20, 40) * np.sin(np.arange(end - start + ramp + 1) * 1.7)   # a small wobble
     if torque is None:
         torque = _torque(power, speed, rng)
     failure = np.array([NORMAL] * n, dtype=object)
     if start is not None:
-        failure[start:end + 1] = FAILURE_OF[scenario]
+        failure[start:end + 1] = ALL_FAILURE_OF[scenario]
     # every reading of another condition keeps clear of the heat, power and overstrain rules (module text)
     wear = np.clip(wear, 0, 253)
     omega = speed * 2 * math.pi / 60
@@ -488,36 +643,138 @@ def _simulate_run(run, rng):
     return readings, events
 
 
-def simulate(days):
-    """The simulated tables {machines, runs, readings, events} (DataFrames) for the run days of production_days -
-    the same every time for the same days (SEED)."""
-    rng = np.random.default_rng(SEED)
-    machines = pd.DataFrame(MACHINES, columns=["machine_id", "machine_name", "machine_type"]).assign(simulated="Y")
-    if days.empty:
-        empty = {"runs": RUNS_TABLE, "readings": READINGS_TABLE, "events": EVENTS_TABLE}
-        return {"machines": machines, **{k: pd.DataFrame(columns=t.column_names) for k, t in empty.items()}}
-    runs = _plan_runs(days, rng)
-    runs["scenario"] = _scenarios(runs, rng)
-    runs["simulated"] = "Y"
-    power_runs = np.flatnonzero(runs["scenario"].to_numpy() == "power")
-    runs["overload"] = False                     # not a table column: which power runs are an overload (module text)
-    runs.loc[power_runs[::2], "overload"] = True
+def _plan_extra_runs(days, runs, rng):
+    """15-Dec: the added runs (EXTRA_RUNS) on the products' run days, on a machine and shift still free that day: the
+    products and machines take turns per scenario so each gets some; ids after the original runs, in time order; per
+    scenario the earlier half (in time) is the review pool (batch 'review_pool'), the later half held out."""
+    machine_ids = [m[0] for m in MACHINES]
+    codes = list(dict.fromkeys(days["product_code"]))
+    taken = set(zip(runs["machine_id"], runs["run_start"]))
+    used_days = set()
+    rows = []
+    for scenario, count in EXTRA_RUNS:
+        machine_turn, product_turn = list(rng.permutation(machine_ids)), list(rng.permutation(codes))
+        for i in range(count):
+            code = product_turn[i % len(product_turn)]
+            mine = days[days["product_code"] == code].reset_index(drop=True)
+            order = [k for k in rng.permutation(len(mine)) if (code, mine.loc[k, "day"]) not in used_days]
+            order += [k for k in range(len(mine)) if k not in order]   # every day used once: a day again
+            wanted = machine_turn[i % len(machine_turn)]
+            machines = [wanted] + [m for m in machine_ids if m != wanted]
+            for k in order:
+                p = mine.loc[k]
+                shifts = list(rng.permutation(SHIFT_STARTS))
+                slot = next(((m, pd.Timestamp(p["day"]) + pd.Timedelta(hours=int(h))) for m in machines for h in shifts
+                             if (m, pd.Timestamp(p["day"]) + pd.Timedelta(hours=int(h))) not in taken), None)
+                if slot is None:
+                    continue
+                taken.add(slot)
+                used_days.add((code, p["day"]))
+                rows.append({"machine_id": str(slot[0]), "product_code": code,
+                             "product_description": p["product_description"], "run_start": slot[1],
+                             "run_end": slot[1] + pd.Timedelta(hours=RUN_HOURS), "scenario": scenario})
+                break
+    columns = ["machine_id", "product_code", "product_description", "run_start", "run_end", "scenario"]
+    extra = pd.DataFrame(rows, columns=columns).sort_values(["run_start", "machine_id"]).reset_index(drop=True)
+    extra.insert(0, "run_id", [f"R{len(runs) + i + 1:04d}" for i in range(len(extra))])
+    extra["simulated"], extra["overload"], extra["batch"] = "Y", False, "held_out"
+    for scenario, _ in EXTRA_RUNS:
+        mine = extra.index[extra["scenario"] == scenario]
+        extra.loc[mine[:len(mine) // 2], "batch"] = "review_pool"
+    return extra
+
+
+def _simulate_runs(runs, rng):
     readings, events = [], []
     for run in runs.itertuples():
         frame, run_events = _simulate_run(run, rng)
         readings.append(frame)
         events += [{"run_id": run.run_id, "machine_id": run.machine_id, "event_time": when, "event_type": kind,
                     "outcome": outcome} for when, kind, outcome in run_events]
-    readings = pd.concat(readings, ignore_index=True)
-    readings.insert(0, "reading_id", np.arange(1, len(readings) + 1))
     events = pd.DataFrame(events, columns=["run_id", "machine_id", "event_time", "event_type", "outcome"])
-    events = events.sort_values(["event_time", "run_id"]).reset_index(drop=True)
+    return pd.concat(readings, ignore_index=True), events.sort_values(["event_time", "run_id"]).reset_index(drop=True)
+
+
+def simulate(days):
+    """The simulated tables {machines, runs, readings, events} (DataFrames) for the run days of production_days -
+    the same every time for the same days (SEED). 15-Dec: the added runs (EXTRA_RUNS, own seed EXTRA_SEED) come
+    after the original runs - their ids, readings and events follow the original ones, which do not change.
+    runs has 2 columns that are not table columns: overload (power runs) and batch ('original', 'review_pool' or
+    'held_out')."""
+    rng = np.random.default_rng(SEED)
+    machines = pd.DataFrame(MACHINES, columns=["machine_id", "machine_name", "machine_type"]).assign(simulated="Y")
+    if days.empty:
+        empty = {"runs": RUNS_TABLE, "readings": READINGS_TABLE, "events": EVENTS_TABLE}
+        sim = {"machines": machines, **{k: pd.DataFrame(columns=t.column_names) for k, t in empty.items()}}
+        sim["runs"]["batch"] = pd.Series(dtype=object)
+        return sim
+    runs = _plan_runs(days, rng)
+    runs["scenario"] = _scenarios(runs, rng)
+    runs["simulated"] = "Y"
+    power_runs = np.flatnonzero(runs["scenario"].to_numpy() == "power")
+    runs["overload"] = False                     # not a table column: which power runs are an overload (module text)
+    runs.loc[power_runs[::2], "overload"] = True
+    runs["batch"] = "original"
+    readings, events = _simulate_runs(runs, rng)
+    rng_extra = np.random.default_rng(EXTRA_SEED)   # 15-Dec: the added runs (the original ones stay the same)
+    extra = _plan_extra_runs(days, runs, rng_extra)
+    if len(extra):
+        extra_readings, extra_events = _simulate_runs(extra, rng_extra)
+        runs = pd.concat([runs, extra[runs.columns]], ignore_index=True)
+        readings = pd.concat([readings, extra_readings], ignore_index=True)
+    else:
+        extra_events = events.iloc[0:0]
+    readings.insert(0, "reading_id", np.arange(1, len(readings) + 1))
+    events = pd.concat([events, extra_events], ignore_index=True)
     events.insert(0, "event_id", np.arange(1, len(events) + 1))
     return {"machines": machines, "runs": runs, "readings": readings, "events": events}
 
 
-def verify(sim, product_codes):
-    """The dataset checks of the plan; returns the problems found ([] = all fine)."""
+def _verify_added(runs, readings, days):
+    """The 15-Dec checks of verify (the added runs and the never-taught fault)."""
+    problems = []
+    if "batch" in runs and len(runs):
+        original = runs[runs["batch"] == "original"]
+        added = runs[runs["batch"] != "original"]
+        n = len(original)
+        if original["run_id"].tolist() != [f"R{i + 1:04d}" for i in range(n)] or not original["run_start"].is_monotonic_increasing:
+            problems.append("the original runs are not R0001 ... in time order")
+        if added["run_id"].tolist() != [f"R{n + i + 1:04d}" for i in range(len(added))]:
+            problems.append("the added runs do not follow the original runs")
+        if days is not None:
+            pairs = set(zip(days["product_code"], pd.to_datetime(days["day"]).dt.date))
+            if n != len(days) or set(zip(original["product_code"], original["run_start"].dt.date)) != pairs:
+                problems.append("the original runs changed: not one run per product and run day")
+            if not set(zip(added["product_code"], added["run_start"].dt.date)) <= pairs:
+                problems.append("an added run is not on a run day of its product")
+        if runs.duplicated(["machine_id", "run_start"]).any():
+            problems.append("a machine has two runs at the same time")
+    if len(readings):
+        scenario = runs.set_index("run_id").loc[readings["run_id"], "scenario"].to_numpy()
+        expected = np.array([ALL_FAILURE_OF.get(x) for x in scenario], dtype=object)
+        faults = (readings["failure_type"] != NORMAL).to_numpy()
+        if (faults & (readings["failure_type"].to_numpy() != expected)).any():
+            problems.append("a fault reading is in a run of another scenario")
+        bearing = (readings["failure_type"] == BEARING).to_numpy()
+        if bearing.any():
+            r = readings[bearing]
+            power = power_w(r["torque_nm"], r["rotational_speed_rpm"])
+            slack_w = power_w(0.05, r["rotational_speed_rpm"])          # the torque is stored to 0.1 Nm
+            slack_strain = strain(r["tool_wear_min"], 0.05)
+            gap = np.round(r["process_temp_k"].to_numpy(dtype=float) - r["air_temp_k"].to_numpy(dtype=float), 1)
+            safe = ((power >= SAFE_POWER_W[0] - slack_w) & (power <= SAFE_POWER_W[1] + slack_w)
+                    & (strain(r["tool_wear_min"], r["torque_nm"]) <= SAFE_STRAIN + slack_strain)
+                    & ((gap >= SAFE_GAP_K) | (r["rotational_speed_rpm"].to_numpy() >= HEAT_SPEED_RPM))
+                    & (r["tool_wear_min"].to_numpy() < 195))
+            if not safe.all():
+                problems.append(f"a '{BEARING}' reading comes too close to one of the 4 fault rules")
+    return problems
+
+
+def verify(sim, product_codes, days=None):
+    """The dataset checks of the plan; returns the problems found ([] = all fine). 15-Dec: with days (production_days)
+    also: one original run per product and day, the added runs after them on those product days, and every reading
+    of an added fault ('Bearing Fault') keeps clear of all 4 rules with the margins of the module text."""
     problems = []
     runs, readings, events = sim["runs"], sim["readings"], sim["events"]
     machines = set(sim["machines"]["machine_id"])
@@ -553,6 +810,7 @@ def verify(sim, product_codes):
                 problems.append(f"a '{failure}' reading does not break its rule")
             if (broken & ~labelled).any():
                 problems.append(f"a reading breaks the '{failure}' rule without that label")
+    problems += _verify_added(runs, readings, days)
     by_run_readings = dict(tuple(readings.groupby("run_id"))) if len(events) else {}
     for event in events.itertuples():
         run_readings = by_run_readings.get(event.run_id, readings.iloc[0:0])
@@ -570,7 +828,8 @@ def verify(sim, product_codes):
 # ---------- the model ----------
 
 def split_runs(runs):
-    """The held-out run ids: TEST_SHARE of each scenario's runs (at least one), picked with the fixed seed."""
+    """The held-out run ids: TEST_SHARE of each scenario's runs (at least one), picked with the fixed seed.
+    15-Dec: give it the ORIGINAL runs only (held_out_runs adds the added runs' split)."""
     rng = np.random.default_rng(SEED + 1)
     test = set()
     for _, group in runs.groupby("scenario", sort=True):
@@ -578,6 +837,13 @@ def split_runs(runs):
         take = max(1, int(round(len(ids) * TEST_SHARE)))
         test |= set(rng.permutation(ids)[:take])
     return test
+
+
+def held_out_runs(runs):
+    """15-Dec: every held-out run id - split_runs of the original runs plus the added runs of batch 'held_out'
+    (runs as simulate gives them, with the batch column)."""
+    batch = runs["batch"]
+    return split_runs(runs[batch == "original"]) | set(runs.loc[batch == "held_out", "run_id"])
 
 
 def model_inputs(readings):
@@ -591,9 +857,12 @@ def model_inputs(readings):
 def train(readings, test_ids):
     """The Random Forest trained on the readings of the runs NOT in test_ids."""
     fit = readings[~readings["run_id"].isin(test_ids)]
-    model = RandomForestClassifier(n_estimators=150, min_samples_leaf=2, class_weight="balanced_subsample",
-                                   random_state=RANDOM_STATE, n_jobs=2)   # the same trees with any n_jobs
-    return model.fit(model_inputs(fit), fit["failure_type"].to_numpy())
+    return _forest().fit(model_inputs(fit), fit["failure_type"].to_numpy())
+
+
+def _forest():
+    return RandomForestClassifier(n_estimators=150, min_samples_leaf=2, class_weight="balanced_subsample",
+                                  random_state=RANDOM_STATE, n_jobs=2)   # the same trees with any n_jobs
 
 
 def score(model, readings):
@@ -634,6 +903,216 @@ def evaluate(actual, predicted, run_ids=None):
     return out
 
 
+# ---------- 15-Dec: unusual readings (Isolation Forest), alarms and the technicians' reviews ----------
+
+def review_labels(readings, reviews, allowed):
+    """(labels, false_alarm) of the technicians' reviews: labels = the confirmed cause per reading ('' = none) and
+    false_alarm = the readings reviewed as a false alarm - each review covers its run's readings first_reading_id ..
+    last_reading_id; only readings where allowed is True count (never a held-out run: it stays a fair test).
+    A reading confirmed and also called a false alarm keeps the cause."""
+    labels = np.full(len(readings), "", dtype=object)
+    false_alarm = np.zeros(len(readings), dtype=bool)
+    run_ids, ids = readings["run_id"].to_numpy(), readings["reading_id"].to_numpy()
+    for review in reviews or []:
+        try:
+            first, last = int(review["first_reading_id"]), int(review["last_reading_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rows = (run_ids == str(review.get("run_id") or "")) & (ids >= first) & (ids <= last) & allowed
+        cause = str(review.get("cause") or "").strip()
+        if review.get("verdict") == "confirmed" and cause and cause != NORMAL:
+            labels[rows] = cause
+        elif review.get("verdict") == "false_alarm":
+            false_alarm |= rows
+    return labels, false_alarm & (labels == "")
+
+
+def learned_causes(labels):
+    """The confirmed causes with at least MIN_CAUSE_READINGS readings (sorted)."""
+    counts = Counter(label for label in labels if label)
+    return sorted(cause for cause, n in counts.items() if n >= MIN_CAUSE_READINGS)
+
+
+def train_with_reviews(readings, base_fit, labels, causes):
+    """The 'Random Forest + reviews': the base model's training readings (base_fit) + the readings labelled with a
+    learned cause (their label = the cause), the same settings as the base Random Forest."""
+    labelled = np.isin(labels, causes)
+    fit = pd.concat([readings[base_fit & ~labelled],
+                     readings[labelled].assign(failure_type=labels[labelled].astype(str))])
+    return _forest().fit(model_inputs(fit), fit["failure_type"].to_numpy())
+
+
+def normal_profile(inputs):
+    """(median, spread) per FEATURE of the normal training readings' inputs: the spread is the interquartile range
+    (the standard deviation if that is 0, else 1)."""
+    median = np.median(inputs, axis=0)
+    q75, q25 = np.percentile(inputs, [75, 25], axis=0)
+    std = inputs.std(axis=0)
+    return median, np.where(q75 - q25 > 0, q75 - q25, np.where(std > 0, std, 1.0))
+
+
+def top_inputs(inputs, median, spread):
+    """Limit 1 - the cause: per reading the FEATURE furthest from normal (largest |value - median| / spread), its
+    value, the normal median and deviation % = (value - median) / median x 100 (1 decimal; NaN for a 0 median)."""
+    distance = np.abs((inputs - median) / spread)
+    top = distance.argmax(axis=1)
+    value, normal = inputs[np.arange(len(inputs)), top], median[top]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        deviation = np.where(normal != 0, (value - normal) / normal * 100, np.nan)
+    return top, value, normal, np.round(deviation, 1)
+
+
+def train_isolation(inputs):
+    """The Isolation Forest on the standardised inputs of the normal training readings: (forest, mean, std).
+    Settings (module text): 500 trees, each on ALL the normal training readings and ONE input (max_features=1)."""
+    mean, std = inputs.mean(axis=0), inputs.std(axis=0)
+    std = np.where(std > 0, std, 1.0)
+    forest = IsolationForest(n_estimators=500, max_samples=1.0, max_features=1, random_state=RANDOM_STATE)
+    forest.fit((inputs - mean) / std)
+    return forest, mean, std
+
+
+def anomaly_scores(forest, mean, std, inputs):
+    """The anomaly score of each reading (4 decimals, like the table): higher = more unusual."""
+    return np.round(-forest.score_samples((inputs - mean) / std), 4)
+
+
+def alarm_spans(run_ids, unusual, repeat=REPEAT_NEEDED):
+    """Limit 2 - the alarms: [(first, last)] row positions (inclusive) of `repeat` or more unusual readings in a row
+    of ONE run (the rows in run and time order, like sim_machine_readings)."""
+    spans, i, n = [], 0, len(unusual)
+    while i < n:
+        if not unusual[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and unusual[j + 1] and run_ids[j + 1] == run_ids[i]:
+            j += 1
+        if j - i + 1 >= repeat:
+            spans.append((i, j))
+        i = j + 1
+    return spans
+
+
+def level_result(frame, unusual, spans):
+    """One alarm level's result on the held-out readings and runs (ml_maintenance_alarm_levels). frame: the
+    readings with run_id, failure_type, scenario and in_test, in run and time order."""
+    test = frame["in_test"].to_numpy() == "Y"
+    actual = frame["failure_type"].to_numpy()
+    kinds = {"fault": np.isin(actual, list(FAILURE_OF.values())),
+             "unknown": np.isin(actual, list(UNKNOWN_FAILURE_OF.values())), "normal": actual == NORMAL}
+    out = {}
+    for key, rows in kinds.items():
+        out[f"{key}_readings"] = int((test & rows).sum())
+        out[f"{key}_readings_unusual"] = int((test & rows & unusual).sum())
+    out["false_alarm_pct"] = _pct(out["normal_readings_unusual"], out["normal_readings"])
+    out["unusual_caught_pct"] = _pct(out["fault_readings_unusual"], out["fault_readings"])   # the 4 known faults
+    run_ids = frame["run_id"].to_numpy()
+    alarmed, alarmed_fault = set(), set()
+    for first, last in spans:
+        alarmed.add(run_ids[first])
+        if not kinds["normal"][first:last + 1].all():
+            alarmed_fault.add(run_ids[first])
+    scenario = dict(zip(run_ids[test], frame["scenario"].to_numpy()[test]))
+    for key, names, hit in (("fault", FAILURE_OF, alarmed_fault), ("unknown", UNKNOWN_FAILURE_OF, alarmed_fault),
+                            ("normal", ("normal",), alarmed)):
+        ids = {r for r, s in scenario.items() if s in names}
+        out[f"{key}_runs"], out[f"{key}_runs_alarmed"] = len(ids), len(ids & hit)
+    return out
+
+
+def _most(values, normal=NORMAL):
+    """The value seen most (ties: the first one seen); a fault before normal when both are seen as often."""
+    counts = Counter(values)
+    best = max(counts.values())
+    tops = [v for v in dict.fromkeys(values) if counts[v] == best]
+    return next((v for v in tops if v != normal), tops[0])
+
+
+def detect(readings, runs, predicted, base_fit, in_test, reviews, run_at):
+    """The Isolation Forest part of run(): {table: rows} of the 3 anomaly tables, the 'Random Forest + reviews'
+    row (None without learned causes), its predictions and the facts of the summary."""
+    inputs = model_inputs(readings)
+    labels, false_alarm = review_labels(readings, reviews, ~in_test)
+    causes = learned_causes(labels)
+    reviews_row, reviews_predicted = None, None
+    named = predicted.astype(object)
+    if causes:
+        reviews_model = train_with_reviews(readings, base_fit, labels, causes)
+        reviews_predicted = score(reviews_model, readings)[0]
+        named = np.where((predicted == NORMAL) & np.isin(reviews_predicted, causes), reviews_predicted, predicted)
+        actual = readings["failure_type"].to_numpy()[in_test]
+        guess = reviews_predicted[in_test]
+        unknown = np.isin(actual, list(UNKNOWN_FAILURE_OF.values()))
+        right = unknown & np.isin(guess, causes)   # the plant's name for the never-taught fault counts as right
+        result = evaluate(np.where(right, guess, actual), guess, readings["run_id"].to_numpy()[in_test])
+        trained_runs = set(readings.loc[base_fit, "run_id"]) | set(readings.loc[np.isin(labels, causes), "run_id"])
+        reviews_row = {"model": REVIEWS_MODEL_NAME, "chosen": "N", "features": ", ".join(FEATURES),
+                       "train_runs": len(trained_runs), "test_runs": int(readings.loc[in_test, "run_id"].nunique()),
+                       **result, "learned_causes": ", ".join(causes),
+                       "unknown_named_pct": _pct(int(right.sum()), int(unknown.sum())), "run_at": run_at}
+    normal_fit = (base_fit & (readings["failure_type"].to_numpy() == NORMAL) & (labels == "")) | false_alarm
+    forest, mean, std = train_isolation(inputs[normal_fit])
+    scores = anomaly_scores(forest, mean, std, inputs)
+    median, spread = normal_profile(inputs[normal_fit])
+    top, top_value, normal_value, deviation = top_inputs(inputs, median, spread)
+    frame = readings[["reading_id", "run_id", "machine_id", "reading_time", "failure_type"]].copy()
+    frame["scenario"] = runs.set_index("run_id").loc[frame["run_id"], "scenario"].to_numpy()
+    frame["in_test"] = np.where(in_test, "Y", "N")
+    run_ids = frame["run_id"].to_numpy()
+    levels, chosen = [], None
+    for level, percentile in ALARM_LEVELS:
+        threshold = round(float(np.percentile(scores[normal_fit], percentile)), 4)
+        unusual = scores > threshold
+        spans = alarm_spans(run_ids, unusual)
+        levels.append({"level": level, "percentile": percentile, "threshold": threshold,
+                       "chosen": "Y" if level == CHOSEN_LEVEL else "N", "trained_on_readings": int(normal_fit.sum()),
+                       "repeat_needed": REPEAT_NEEDED, **level_result(frame, unusual, spans), "run_at": run_at})
+        if level == CHOSEN_LEVEL:
+            chosen = (unusual, spans)
+    unusual, spans = chosen
+    alarm = np.zeros(len(frame), dtype=bool)
+    for first, last in spans:
+        alarm[first:last + 1] = True
+    status = np.where(named != NORMAL, "Known fault", np.where(unusual, "Unknown problem", "Normal"))
+    features = np.array(FEATURES, dtype=object)
+    rows = frame[["reading_id", "run_id", "machine_id", "reading_time"]].copy()
+    rows["anomaly_score"] = scores
+    rows["unusual"] = np.where(unusual, "Y", "N")
+    rows["alarm"] = np.where(alarm, "Y", "N")
+    rows["status"] = status
+    rows["named_fault"] = named.astype(str)
+    rows["top_input"] = features[top]
+    rows["top_input_label"] = [FEATURE_LABELS[f] for f in features[top]]
+    rows["top_input_value"] = np.round(top_value, 2)
+    rows["normal_value"] = np.round(normal_value, 2)
+    rows["deviation_pct"] = [None if np.isnan(d) else float(d) for d in deviation]
+    rows["in_test"] = frame["in_test"]
+    rows["model"] = ISOLATION_NAME
+    rows["run_at"] = run_at
+    alarms = []
+    for first, last in spans:
+        part = rows.iloc[first:last + 1]
+        peak = part.iloc[int(np.argmax(part["anomaly_score"].to_numpy()))]
+        name = _most(part["named_fault"].tolist())
+        alarms.append({"alarm_id": f"A-{peak['run_id']}-{int(part['reading_id'].iloc[0])}", "run_id": peak["run_id"],
+                       "machine_id": peak["machine_id"], "first_reading_id": int(part["reading_id"].iloc[0]),
+                       "last_reading_id": int(part["reading_id"].iloc[-1]),
+                       "start_time": part["reading_time"].iloc[0], "end_time": part["reading_time"].iloc[-1],
+                       "readings": int(len(part)), "top_input": peak["top_input"],
+                       "top_input_label": peak["top_input_label"], "deviation_pct": peak["deviation_pct"],
+                       "max_anomaly_score": float(peak["anomaly_score"]), "named_fault": name,
+                       "status": "Known fault" if name != NORMAL else "Unknown problem",
+                       "actual_failure_type": _most(frame["failure_type"].iloc[first:last + 1].tolist()),
+                       "in_test": peak["in_test"], "run_at": run_at})
+    tables = {ANOMALY_SCORES_TABLE: _records(rows, ANOMALY_SCORES_TABLE), ALARMS_TABLE: alarms,
+              ALARM_LEVELS_TABLE: levels}
+    facts = {"level": next(lv for lv in levels if lv["chosen"] == "Y"), "causes": causes,
+             "reviews": len(reviews or []), "labelled": int(np.isin(labels, causes).sum()),
+             "false_alarm_readings": int(false_alarm.sum()), "alarms": alarms}
+    return tables, reviews_row, reviews_predicted, facts
+
+
 # ---------- the scenario ----------
 
 def _period(sim):
@@ -652,8 +1131,10 @@ def trained_on(inputs, data_to, rows):
     first, last = min(row["reading_time"] for row in rows), max(row["reading_time"] for row in rows)
     fallback = production_days(inputs)[2]
     days = "on evenly spread working days" if fallback else "on their production days"
+    unknown = {row["run_id"] for row in rows if row["actual_failure_type"] in UNKNOWN_FAILURE_OF.values()}
     return (f"SIMULATED: {len(runs)} runs ({len(rows):,} readings) of {len({r['machine_id'] for r in rows})} machines "
-            f"making {codes} {days} {day_text(first)} - {day_text(last)}; {len(held_out)} runs held out")
+            f"making {codes} {days} {day_text(first)} - {day_text(last)}; {len(held_out)} runs held out"
+            + (f"; {len(unknown)} with a never-taught {BEARING}" if unknown else ""))
 
 
 def _records(frame, table):
@@ -667,16 +1148,21 @@ def run(inputs, data_to, run_at, save_csv):
         return {t: [] for t in TABLES}, (metric, None), ["none of the products " + ", ".join(PRODUCT_CODES)
                                                          + " is in dim_products - nothing simulated"]
     sim = simulate(days)
-    problems = verify(sim, set(products["product_code"]))
+    problems = verify(sim, set(products["product_code"]), days)
     if problems:
         raise ValueError("The simulated maintenance data failed its checks: " + "; ".join(problems))
     runs, readings = sim["runs"], sim["readings"]
-    test_ids = split_runs(runs)
-    model = train(readings, test_ids)
+    # the base Random Forest: the original runs only, exactly as before the added runs (15-Dec)
+    original = runs[runs["batch"] == "original"]
+    in_original = readings["run_id"].isin(original["run_id"]).to_numpy()
+    test_ids = split_runs(original)
+    model = train(readings[in_original], test_ids)
+    base_fit = in_original & ~readings["run_id"].isin(test_ids).to_numpy()
     predicted, probability = score(model, readings)
     held_out = readings["run_id"].isin(test_ids).to_numpy()
     result = evaluate(readings["failure_type"].to_numpy()[held_out], predicted[held_out],
                       readings["run_id"].to_numpy()[held_out])
+    in_test = readings["run_id"].isin(held_out_runs(runs)).to_numpy()   # + the added held-out runs
     save_csv(readings.drop(columns=["reading_id"]), "maintenance_readings.csv")
 
     scores = readings[["reading_id", "run_id", "machine_id", "product_code", "reading_time"]].copy()
@@ -684,28 +1170,71 @@ def run(inputs, data_to, run_at, save_csv):
     scores["fault_probability"] = probability
     scores["flagged"] = np.where(predicted != NORMAL, "Y", "N")
     scores["actual_failure_type"] = readings["failure_type"]
-    scores["in_test"] = np.where(held_out, "Y", "N")
+    scores["in_test"] = np.where(in_test, "Y", "N")
     scores["model"] = MODEL_NAME
     scores["run_at"] = run_at
     model_row = {"model": MODEL_NAME, "chosen": "Y", "features": ", ".join(FEATURES),
-                 "train_runs": int(len(runs) - len(test_ids)), "test_runs": len(test_ids), **result, "run_at": run_at}
+                 "train_runs": int(len(original) - len(test_ids)), "test_runs": len(test_ids), **result,
+                 "learned_causes": None, "unknown_named_pct": None, "run_at": run_at}
     save_csv(pd.DataFrame([model_row]).drop(columns=["run_at"]), "maintenance_model.csv")
+    anomaly, reviews_row, _, facts = detect(readings, runs, predicted, base_fit, in_test,
+                                            inputs.get("maintenance_reviews") or [], run_at)
 
-    results = {SCORES_TABLE: _records(scores, SCORES_TABLE), MODELS_TABLE: [model_row],
+    results = {SCORES_TABLE: _records(scores, SCORES_TABLE),
+               MODELS_TABLE: [model_row] + ([reviews_row] if reviews_row else []), **anomaly,
                MACHINES_TABLE: _records(sim["machines"], MACHINES_TABLE), RUNS_TABLE: _records(runs, RUNS_TABLE),
                READINGS_TABLE: _records(readings, READINGS_TABLE), EVENTS_TABLE: _records(sim["events"], EVENTS_TABLE)}
     counts = runs["scenario"].value_counts()
+    added = runs[runs["batch"] != "original"]
     summary = [
         f"SIMULATED: {len(sim['machines'])} machines, {len(runs)} runs ({_period(sim)}; "
-        + ", ".join(f"{s.replace('_', ' ')} {counts.get(s, 0)}" for s in SCENARIOS)
+        + ", ".join(f"{s.replace('_', ' ')} {counts.get(s, 0)}" for s in (*SCENARIOS, *UNKNOWN_FAILURE_OF))
         + f"), {len(readings):,} readings, {len(sim['events'])} events"
         + (f"; fallback days (no production days) for {', '.join(fallback)}" if fallback else
-           "; run days = the products' Production receipt days in the stock ledger"),
-        f"{MODEL_NAME} on {len(runs) - len(test_ids)} runs, {len(test_ids)} whole runs held out "
+           "; run days = the products' Production receipt days in the stock ledger")
+        + f"; 15-Dec: {len(added)} runs added after the {len(original)} original runs "
+        f"({', '.join(f'{n} {s}' for s, n in added['scenario'].value_counts(sort=False).items())}; "
+        f"{int((added['batch'] == 'review_pool').sum())} review pool, {int((added['batch'] == 'held_out').sum())} "
+        "held out)",
+        f"{MODEL_NAME} on {len(original) - len(test_ids)} runs, {len(test_ids)} whole runs held out "
         f"({result['test_readings']} readings): accuracy {result['accuracy_pct']} %, "
         + ", ".join(f"{key.replace('_', ' ')} {result[f'{key}_caught']}/{result[f'{key}_readings']} caught"
                     for key, _ in FAULT_KEYS)
         + f", normal readings flagged {result['false_flags']}/{result['normal_readings']} "
         f"({result['false_flag_pct']} %); fault runs caught {result['fault_runs_caught']}/{result['fault_runs']}",
+        *_anomaly_summary(readings, predicted, in_test, facts, reviews_row),
     ]
     return results, (metric, result["fault_recall_pct"]), summary
+
+
+def _anomaly_summary(readings, predicted, in_test, facts, reviews_row):
+    """The summary lines of the Isolation Forest, the Random Forest on the unknown fault and the reviews."""
+    unknown = in_test & np.isin(readings["failure_type"].to_numpy(), list(UNKNOWN_FAILURE_OF.values()))
+    called_normal = int((predicted[unknown] == NORMAL).sum())
+    lv = facts["level"]
+    lines = [
+        f"{MODEL_NAME} on the never-taught '{BEARING}' (held-out runs): {called_normal}/{int(unknown.sum())} "
+        f"readings called '{NORMAL}'",
+        f"{ISOLATION_NAME} on {lv['trained_on_readings']:,} normal training readings, level '{lv['level']}' "
+        f"({lv['percentile']} percentile, threshold {lv['threshold']}), held out: unknown fault readings unusual "
+        f"{lv['unknown_readings_unusual']}/{lv['unknown_readings']}, known fault readings unusual "
+        f"{lv['fault_readings_unusual']}/{lv['fault_readings']}, normal readings unusual "
+        f"{lv['normal_readings_unusual']}/{lv['normal_readings']} (false alarm {lv['false_alarm_pct']} %); "
+        f"alarms ({REPEAT_NEEDED} in a row): unknown fault runs {lv['unknown_runs_alarmed']}/{lv['unknown_runs']}, "
+        f"known fault runs {lv['fault_runs_alarmed']}/{lv['fault_runs']}, normal runs with an alarm "
+        f"{lv['normal_runs_alarmed']}/{lv['normal_runs']}; {len(facts['alarms'])} alarms in all, "
+        f"{sum(a['status'] == 'Unknown problem' for a in facts['alarms'])} 'Unknown problem'"]
+    if not facts["reviews"]:
+        lines.append(f"no technician reviews yet - no '{REVIEWS_MODEL_NAME}' model")
+    elif reviews_row is None:
+        lines.append(f"{facts['reviews']} technician reviews, {facts['false_alarm_readings']} false-alarm readings "
+                     f"added to the normal data; no cause with {MIN_CAUSE_READINGS}+ readings yet - no "
+                     f"'{REVIEWS_MODEL_NAME}' model")
+    else:
+        lines.append(f"{facts['reviews']} technician reviews, {facts['false_alarm_readings']} false-alarm readings "
+                     f"added to the normal data; '{REVIEWS_MODEL_NAME}' learned {reviews_row['learned_causes']} "
+                     f"({facts['labelled']} readings), held out ({reviews_row['test_runs']} runs): unknown fault "
+                     f"named {reviews_row['unknown_named_pct']} %, normal readings flagged "
+                     f"{reviews_row['false_flags']}/{reviews_row['normal_readings']} ({reviews_row['false_flag_pct']} "
+                     f"%), known fault recall {reviews_row['fault_recall_pct']} %")
+    return lines

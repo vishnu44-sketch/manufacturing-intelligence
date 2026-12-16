@@ -276,8 +276,8 @@ ITEMS_SQL = ("SELECT i.item_code, i.description, i.item_type, i.make_or_buy, i.u
              "p.lead_time_days, p.safety_stock, p.min_order_qty, p.order_multiple, p.unit_cost_inr, s.supplier_name "
              "FROM sim_items i LEFT JOIN sim_item_planning p ON p.item_code = i.item_code "
              "LEFT JOIN sim_suppliers s ON s.supplier_id = p.supplier_id")
-HEADERS_SQL = ("SELECT bom_id, parent_item_code, revision, effective_from, effective_to FROM sim_bom_headers "
-               "WHERE bom_type = 'MBOM'")       # the plan uses the MANUFACTURING BOM only
+# the plan uses the MANUFACTURING BOM only; * so that approval_status is read when the table has it (15-Dec)
+HEADERS_SQL = "SELECT * FROM sim_bom_headers WHERE bom_type = 'MBOM'"
 LINES_SQL = ("SELECT bom_id, component_item_code, qty_per, scrap_pct, uom FROM sim_mbom_lines "
              "ORDER BY bom_id, line_no")
 SUBSTITUTES_SQL = ("SELECT component_item_code, substitute_item_code, MAX(ratio) AS ratio "
@@ -386,6 +386,8 @@ def _read():
             "scrap_pct": _num(row["scrap_pct"]), "uom": row["uom"] or "?"})     # no unit on a line is an error
     boms = {}
     for row in _rows(HEADERS_SQL):
+        if not material_plan.is_approved(row):      # a proposed revision is never planned (15-Dec)
+            continue
         boms.setdefault(row["parent_item_code"], []).append({
             "revision": row["revision"], "effective_from": _day(row["effective_from"]),
             "effective_to": _day(row["effective_to"]), "lines": lines.get(row["bom_id"], [])})

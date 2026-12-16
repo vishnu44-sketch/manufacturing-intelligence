@@ -21,9 +21,15 @@
 // The address keeps where the user is, so Back / Forward and a shared link work. Not linked to the Knowledge graph:
 // the graph page has no address that opens a product node (the SAP code is shown as text). Drawn with Tailwind +
 // shadcn/ui in the theme's colour names only, so the page follows the light and the dark theme; ECharts loads lazily.
+// 15-Dec: the Isolation Forest (learns normal, flags unusual - no labels needed), only when the reply carries it (an
+// older ML run: the page as before). The start page shows "Two models, side by side" (MaintenanceAnomaly.tsx), the
+// machines' readings by status and their alarms, "Limits and how we handle them" (MaintenanceLimits.tsx) and an
+// Alarms tab with the technician's review (MaintenanceAlarms.tsx). A run: its unusual readings (ringed dots) and alarm
+// stretches on the charts, the selected reading's status and the input furthest from normal, and its alarms with the
+// review buttons. The shared small parts are in maintenanceParts.tsx.
 import {
-  Activity, ArrowRight, ChevronLeft, ChevronRight, ChevronsRight, CircleAlert, CircleCheck, Cog, FlaskConical, Info, Package,
-  Search, TriangleAlert, Wrench,
+  Activity, ArrowRight, ChevronLeft, ChevronRight, ChevronsRight, CircleCheck, Cog, FlaskConical, Info, Package,
+  Search, Siren, TriangleAlert, Wrench,
 } from 'lucide-react'
 import { type ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -31,9 +37,14 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { ICON_POP, MotionCard } from './MotionCard'
+import { AlarmsView, RunAlarms } from './MaintenanceAlarms'
+import { MachineAnomalyCounts, ReadingAnomaly, TwoModels } from './MaintenanceAnomaly'
+import { LimitsSection } from './MaintenanceLimits'
+import { CAPTION, Empty, ErrorBox, GRID, NOTE, PATH_LINK, Panel, count, pct } from './maintenanceParts'
 import { AuthError, problemText } from '../api'
 import { readColours } from '../charts/chartOption'
 import { READING_CHARTS, faultColour } from '../charts/maintenanceOption'
@@ -45,28 +56,18 @@ import type {
 } from '../maintenanceTypes'
 import { Link } from '../router'
 import {
-  CONDITIONS, FAULT_TYPES, VERDICT_TEXT, type Verdict, clockOf, conditionText, faultName, flaggedSpans, flaggedTypesText,
-  isFault, maintenancePath, nearestReading, periodText, powerKw, probabilityText, resultText, runShows, strainOf, timeText,
-  verdictOf,
+  CONDITIONS, FAULT_TYPES, VERDICT_TEXT, type Verdict, alarmSpans, clockOf, conditionText, faultName, flaggedSpans,
+  flaggedTypesText, hasAnomaly, isFault, maintenancePath, nearestReading, periodText, powerKw, probabilityText, resultText,
+  runShows, strainOf, timeText, verdictOf,
 } from './maintenanceData'
 
 const MaintenanceChart = lazy(() => import('../charts/MaintenanceChart'))
 
-// the small type styles the page repeats
-const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
-const NOTE = 'text-[13px] leading-relaxed text-muted-foreground'
-const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-danger-soft px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
-const GRID = 'm-0 grid list-none grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3 p-0 max-[520px]:grid-cols-1'
 // a card that is a link (as the Knowledge graph's Browse cards): a coloured strip on its left
 const CARD_LINK = 'mi-shell-link group flex h-full min-w-0 items-start gap-3 rounded-xl border border-border border-l-4 bg-card p-4 '
   + 'text-left text-card-foreground no-underline shadow-[0_6px_18px_-14px_rgba(17,16,16,.35)] transition-[box-shadow,transform] '
   + 'outline-none hover:-translate-y-px hover:shadow-[0_12px_26px_-16px_rgba(17,16,16,.45)] focus-visible:ring-3 '
   + 'focus-visible:ring-ring/40 dark:shadow-none dark:hover:bg-accent'
-const PATH_LINK = 'rounded-md font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring'
-
-const count = (n: number | null | undefined) => (Number.isFinite(n) ? (n as number).toLocaleString('en-IN') : '-')
-const pct = (n: number | null | undefined) =>
-  (Number.isFinite(n) ? `${(n as number).toLocaleString('en-IN', { maximumFractionDigits: 1 })}%` : '-')
 
 // ------------------------------------------------------------------------------------------------ small parts
 
@@ -88,20 +89,6 @@ function SimulatedBanner() {
   )
 }
 
-function ErrorBox({ children, onRetry }: { children: ReactNode; onRetry?: () => void }) {
-  return (
-    <div className={ERROR_BOX} role="alert">
-      <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
-      <span className="flex-1">{children}</span>
-      {onRetry && <Button type="button" variant="outline" size="xs" onClick={onRetry}>Try again</Button>}
-    </div>
-  )
-}
-
-function Empty({ children }: { children: ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">{children}</div>
-}
-
 /** The path above a list or a run: Machine Health › Machine › Run. */
 function Path({ children }: { children: ReactNode }) {
   return (
@@ -114,31 +101,12 @@ function Path({ children }: { children: ReactNode }) {
 
 const Sep = () => <ChevronRight aria-hidden="true" className="size-3.5 text-faint" />
 
-/** A titled card of the page. */
-function Panel({ title, note, label, action, children, className }:
-  { title: string; note?: ReactNode; label?: string; action?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <Card className={cn('flex min-w-0 flex-col gap-4 px-5 py-4.5 max-[760px]:px-3.5', className)}>
-      <section aria-label={label ?? title} className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-          <div className="min-w-0 flex-1">
-            <h2 className="m-0 text-[15px] leading-snug font-semibold text-heading">{title}</h2>
-            {note && <p className={cn(NOTE, 'm-0 mt-0.5')}>{note}</p>}
-          </div>
-          {action}
-        </div>
-        {children}
-      </section>
-    </Card>
-  )
-}
-
 // ------------------------------------------------------------------------------------------------ the start page
 
 /** How well the model does on the runs held out of the training, in plain words. */
-function ModelCard({ model, runAt }: { model: MaintenanceModel | null; runAt: string | null }) {
+function ModelCard({ model, runAt, side = false }: { model: MaintenanceModel | null; runAt: string | null; side?: boolean }) {
   return (
-    <Panel title="The model" label="The model"
+    <Panel title={side ? 'Random Forest: names the 4 known faults' : 'The model'} label="The model"
       note={model ? `Checked on ${count(model.test_runs)} whole runs held out of the training - the model never saw them.${runAt ? ` Last run ${timeText(runAt)}.` : ''}` : undefined}>
       {!model ? <Empty>No model results yet.</Empty> : (
         <>
@@ -160,7 +128,7 @@ function ModelCard({ model, runAt }: { model: MaintenanceModel | null; runAt: st
             </li>
           </ul>
           {model.faults.length > 0 && (
-            <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @min-[720px]:grid-cols-2 @min-[1180px]:grid-cols-4" aria-label="Fault types">
+            <ul className={cn('m-0 grid list-none grid-cols-1 gap-3 p-0 @min-[720px]:grid-cols-2', !side && '@min-[1180px]:grid-cols-4')} aria-label="Fault types">
               {model.faults.map((f) => {
                 const total = f.caught + f.missed
                 return (
@@ -185,7 +153,7 @@ function ModelCard({ model, runAt }: { model: MaintenanceModel | null; runAt: st
   )
 }
 
-function MachineCards({ machines }: { machines: MaintenanceMachine[] }) {
+function MachineCards({ machines, anomaly = false }: { machines: MaintenanceMachine[]; anomaly?: boolean }) {
   return (
     <Panel title="Machines" note="Pick a machine to see its simulated production runs.">
       {!machines.length ? <Empty>No machines yet.</Empty> : (
@@ -210,6 +178,7 @@ function MachineCards({ machines }: { machines: MaintenanceMachine[] }) {
                     </Badge>
                   </span>
                   {m.last_run_end && <span className="mt-1.5 block text-[11.5px] text-muted-foreground">Last run ended {timeText(m.last_run_end)}</span>}
+                  {anomaly && <MachineAnomalyCounts machine={m} />}
                 </span>
                 <ChevronRight aria-hidden="true" className="mt-1 size-4 flex-none text-faint transition-transform duration-300 group-hover/mc:translate-x-1" />
               </Link>
@@ -288,6 +257,14 @@ function RunCard({ run }: { run: MaintenanceRun }) {
             {faultName(t.failure_type)} {count(t.readings)}
           </Badge>
         ))}
+        {typeof run.unusual_readings === 'number' && run.unusual_readings > 0 && (
+          <Badge variant="outline" className="tabular-nums" data-run-unusual="">{count(run.unusual_readings)} unusual</Badge>
+        )}
+        {typeof run.alarms === 'number' && run.alarms > 0 && (
+          <Badge variant="destructive" className="tabular-nums" data-run-alarms="">
+            <Siren aria-hidden="true" />{count(run.alarms)} alarm{run.alarms === 1 ? '' : 's'}
+          </Badge>
+        )}
       </span>
     </Link>
   )
@@ -396,6 +373,8 @@ function ReadingPanel({ readings, selected, onSelect }:
   const r = readings[selected]
   const flagged = useMemo(() => readings.map((x, i) => (isFault(x.predicted_failure_type) ? i : -1)).filter((i) => i >= 0), [readings])
   const nextFlag = flagged.find((i) => i > selected) ?? flagged[0]
+  const unusual = useMemo(() => readings.map((x, i) => (x.unusual ? i : -1)).filter((i) => i >= 0), [readings])
+  const nextUnusual = unusual.find((i) => i > selected) ?? unusual[0]
   const last = readings.length - 1
   if (!r) return null
   const fault = isFault(r.predicted_failure_type)
@@ -427,6 +406,11 @@ function ReadingPanel({ readings, selected, onSelect }:
                 <ChevronsRight aria-hidden="true" />Next flagged
               </Button>
             )}
+            {unusual.length > 0 && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => onSelect(nextUnusual)} disabled={unusual.length === 1 && nextUnusual === selected}>
+                <ChevronsRight aria-hidden="true" />Next unusual
+              </Button>
+            )}
           </div>
         </div>
 
@@ -451,6 +435,7 @@ function ReadingPanel({ readings, selected, onSelect }:
               <Badge variant={VERDICT_VARIANT[verdict]} className="mt-1.5 whitespace-normal" data-verdict={verdict}>{VERDICT_TEXT[verdict]}</Badge>
             </div>
           </div>
+          <ReadingAnomaly reading={r} />
         </div>
 
         <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5" aria-label="Readings">
@@ -471,6 +456,8 @@ function ReadingPanel({ readings, selected, onSelect }:
 function ChartsCard({ detail, selected, onSelect }:
   { detail: MaintenanceRunDetail; selected: number; onSelect: (index: number) => void }) {
   const spans = flaggedSpans(detail.readings)
+  const anomaly = hasAnomaly(detail.readings)
+  const alarms = anomaly ? alarmSpans(detail.readings).length : 0
   const theme = useThemeName()
   const colours = useMemo(() => readColours(theme), [theme])
   const [first, ...rest] = READING_CHARTS
@@ -487,6 +474,7 @@ function ChartsCard({ detail, selected, onSelect }:
       note={<>
         Shaded: the model flags a fault ({spans.length ? `${spans.length} span${spans.length === 1 ? '' : 's'}` : 'none in this run'})
         · dashed line: a simulated event · solid line: the selected reading. Click a chart to pick the reading there.
+        {anomaly && <> Ringed dot: a reading the Isolation Forest finds unusual · dashed box: an alarm ({alarms ? `${alarms} in this run` : 'none in this run'}).</>}
       </>}>
       <ul aria-label="Shading" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-[12px] text-muted-foreground">
         <li className="flex items-center gap-1.5" data-legend="No Failure">
@@ -497,6 +485,16 @@ function ChartsCard({ detail, selected, onSelect }:
             <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: faultColour(t, colours) }} />{faultName(t)}
           </li>
         ))}
+        {anomaly && (
+          <>
+            <li className="flex items-center gap-1.5" data-legend="unusual">
+              <span aria-hidden="true" className="size-2.5 rounded-full border-2 border-foreground bg-card" />Unusual reading
+            </li>
+            <li className="flex items-center gap-1.5" data-legend="alarm">
+              <span aria-hidden="true" className="size-2.5 rounded-sm border border-dashed border-foreground/60 bg-foreground/5" />Alarm
+            </li>
+          </>
+        )}
       </ul>
       {chart(first, 200)}
       <div className="grid grid-cols-1 gap-4 @min-[700px]:grid-cols-2">{rest.map((c) => chart(c))}</div>
@@ -534,21 +532,25 @@ function EventsCard({ events, readings, onSelect }:
   )
 }
 
-function RunView({ id }: { id: string }) {
+function RunView({ id, causes = [], onReviewed }: { id: string; causes?: string[]; onReviewed?: () => void }) {
   const [reply, setReply] = useState<{ id: string; detail: MaintenanceRunDetail } | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
+  const [reload, setReload] = useState(0) // 15-Dec: read again after a review (the selected reading stays)
   const [selected, setSelected] = useState(0)
+
+  useEffect(() => {
+    setSelected(0) // a new run starts at its first reading (the demo: an early, normal one)
+  }, [id, tries])
 
   useEffect(() => {
     let gone = false
     setError('')
-    setSelected(0) // a new run starts at its first reading (the demo: an early, normal one)
     maintenanceApi.run(id)
       .then((detail) => { if (!gone) setReply({ id, detail }) })
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, 'The run could not be read - please try again.')) })
     return () => { gone = true }
-  }, [id, tries])
+  }, [id, tries, reload])
 
   const detail = reply?.id === id ? reply.detail : null
   const run = detail?.run
@@ -600,6 +602,12 @@ function RunView({ id }: { id: string }) {
                       {flaggedTypesText(run.flagged_types) ? ` (${flaggedTypesText(run.flagged_types)})` : ''}
                       {run.first_flag_time ? ` · first flag ${clockOf(run.first_flag_time) || timeText(run.first_flag_time)}` : ''}
                     </dd>
+                    {(typeof run.unusual_readings === 'number' || typeof run.alarms === 'number') && (
+                      <dd className="m-0 text-[12.5px] text-muted-foreground tabular-nums" data-run-anomaly="">
+                        Isolation Forest: {count(run.unusual_readings ?? 0)} unusual · {count(run.alarms ?? 0)} alarm{run.alarms === 1 ? '' : 's'}
+                        {typeof run.unknown_problem_readings === 'number' ? ` · ${count(run.unknown_problem_readings)} unknown problem` : ''}
+                      </dd>
+                    )}
                   </div>
                 </dl>
               </section>
@@ -608,6 +616,9 @@ function RunView({ id }: { id: string }) {
               <div className="grid grid-cols-1 gap-4 @min-[1100px]:grid-cols-[minmax(0,1fr)_340px]">
                 <div className="flex min-w-0 flex-col gap-4 @min-[1100px]:order-1">
                   <ChartsCard detail={detail} selected={selected} onSelect={select} />
+                  {Array.isArray(detail.alarms) && (
+                    <RunAlarms alarms={detail.alarms} causes={causes} onSaved={() => { setReload((n) => n + 1); onReviewed?.() }} />
+                  )}
                   <EventsCard events={detail.events} readings={readings} onSelect={select} />
                 </div>
                 <div className="min-w-0 @min-[1100px]:sticky @min-[1100px]:top-4 @min-[1100px]:order-2 @min-[1100px]:self-start">
@@ -641,10 +652,45 @@ function NotReady({ message }: { message: string | null }) {
   )
 }
 
+/** 15-Dec: the start page with the Isolation Forest: the two models, the machines, the products and the limits - or
+ *  the alarms (a tab; the overview's open alarms on its label). */
+function AnomalyStart({ overview, onReviewed }: { overview: MaintenanceOverview; onReviewed: () => void }) {
+  const [tab, setTab] = useState<'overview' | 'alarms'>('overview')
+  const anomaly = overview.anomaly!
+  const open = overview.reviews?.open_alarms
+  return (
+    <>
+      <Segmented aria-label="Machine Health view" className="self-start">
+        <SegmentedItem pressed={tab === 'overview'} onClick={() => setTab('overview')} data-tab="overview">
+          <Activity aria-hidden="true" />Models and machines
+        </SegmentedItem>
+        <SegmentedItem pressed={tab === 'alarms'} onClick={() => setTab('alarms')} data-tab="alarms">
+          <Siren aria-hidden="true" />Alarms{typeof open === 'number' ? ` (${count(open)} open)` : ''}
+        </SegmentedItem>
+      </Segmented>
+      {tab === 'alarms' ? <AlarmsView machines={overview.machines} onReviewed={onReviewed} /> : (
+        <>
+          <TwoModels anomaly={anomaly}>
+            <ModelCard model={overview.model} runAt={overview.run_at} side />
+          </TwoModels>
+          <MachineCards machines={overview.machines} anomaly />
+          <ProductCards products={overview.products} />
+          <LimitsSection anomaly={anomaly} levels={overview.alarm_levels ?? []} reviews={overview.reviews} />
+        </>
+      )}
+    </>
+  )
+}
+
 export default function MaintenancePage({ machine = '', product = '', run = '' }: { machine?: string; product?: string; run?: string }) {
   const [overview, setOverview] = useState<MaintenanceOverview | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
+
+  /** 15-Dec: after a review the overview's counts are read again, quietly (a failure keeps the old ones). */
+  function refreshOverview() {
+    maintenanceApi.overview().then(setOverview).catch(() => undefined)
+  }
 
   useEffect(() => {
     let gone = false
@@ -672,8 +718,10 @@ export default function MaintenancePage({ machine = '', product = '', run = '' }
             {overview.error && (
               <p className="m-0 flex items-start gap-2 text-[13px] text-muted-foreground"><Info aria-hidden="true" className="mt-0.5 size-4 flex-none" />{overview.error}</p>
             )}
-            {run ? <RunView key={run} id={run} />
-              : machine || product ? <RunsView key={`${machine}|${product}`} machine={machine} product={product} overview={overview} />
+            {run ? (
+              <RunView key={run} id={run} causes={(overview.reviews?.causes ?? []).map((c) => c.cause)} onReviewed={refreshOverview} />
+            ) : machine || product ? <RunsView key={`${machine}|${product}`} machine={machine} product={product} overview={overview} />
+              : overview.anomaly ? <AnomalyStart overview={overview} onReviewed={refreshOverview} />
               : (
                 <>
                   <ModelCard model={overview.model} runAt={overview.run_at} />

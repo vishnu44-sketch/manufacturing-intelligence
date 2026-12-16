@@ -202,7 +202,11 @@ def test_the_design_bom_and_the_production_bom_are_kept_apart(dataset):
 def test_a_revision_has_effective_dates_and_changes_only_what_it_says(dataset):
     headers = [h for h in dataset["sim_bom_headers"] if h["parent_item_code"] == "FG00849"]
     by_id = _by(headers, "bom_id")
-    assert set(by_id) == {"EBOM-FG00849-A", "EBOM-FG00849-B", "MBOM-FG00849-A", "MBOM-FG00849-B"}
+    # 15-Dec: revision C is a PROPOSED change of this product only (never used; test_bom_control.py has the rest)
+    assert set(by_id) == {"EBOM-FG00849-A", "EBOM-FG00849-B", "MBOM-FG00849-A", "MBOM-FG00849-B",
+                          "EBOM-FG00849-C", "MBOM-FG00849-C"}
+    assert {h["approval_status"] for h in headers if h["revision"] != "C"} == {"Approved"}
+    assert {h["approval_status"] for h in headers if h["revision"] == "C"} == {"Proposed"}
     a, b = by_id["MBOM-FG00849-A"], by_id["MBOM-FG00849-B"]
     assert (a["effective_from"], a["effective_to"], a["status"]) == (bom_demo.BASE_DATE, D(2026, 12, 31), "Superseded")
     assert (b["effective_from"], b["effective_to"], b["status"]) == (D(2027, 1, 1), None, "Released")

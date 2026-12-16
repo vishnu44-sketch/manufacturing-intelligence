@@ -6,7 +6,7 @@ import type { ProductionLevel, TraceDocuments } from '../productionTypes'
 import type { RegistryTargetDocument, RegistryTargetKind, RegistryVersion } from '../registryTypes'
 import { num } from './costShared'
 
-export type ProductionTab = 'overview' | 'material' | 'yield' | 'time' | 'quality' | 'cost' | 'trace' | 'materials'
+export type ProductionTab = 'overview' | 'material' | 'yield' | 'time' | 'quality' | 'cost' | 'orders' | 'serials' | 'trace' | 'materials'
 
 /** The tabs in their order. filtered: the product / level / date filters apply. */
 export const TABS: { value: ProductionTab; name: string; filtered: boolean }[] = [
@@ -16,6 +16,9 @@ export const TABS: { value: ProductionTab; name: string; filtered: boolean }[] =
   { value: 'time', name: 'Production time', filtered: true },
   { value: 'quality', name: 'Quality', filtered: true },
   { value: 'cost', name: 'Cost variance', filtered: true },
+  // 15-Dec: one order's BOM (?order=PO-..) and the pumps (?serial=SN-.., the list: ?product= &order= &status= &q=)
+  { value: 'orders', name: 'Orders', filtered: false },
+  { value: 'serials', name: 'Serials', filtered: false },
   { value: 'trace', name: 'Traceability', filtered: false },
   { value: 'materials', name: 'Material plan', filtered: false },
 ]
@@ -39,14 +42,18 @@ export interface ProductionTo extends ProductionQuery {
   lot?: string
   item?: string
   scenario?: MaterialScenario
+  order?: string // 15-Dec: the Orders tab's order; the Serials tab's order filter
+  serial?: string // 15-Dec: one pump of the Serials tab
+  status?: string // 15-Dec: the Serials tab's status filter (released | held | scrapped)
+  q?: string // 15-Dec: the Serials tab's search
 }
 
-/** The page's address: /production[?tab=..][&product=..&level=..&from=..&to=..][&lot=..][&item=..&scenario=..]. The
- *  overview tab and the expected demand are not written. */
+/** The page's address: /production[?tab=..][&product=..&level=..&from=..&to=..][&lot=..][&item=..&scenario=..]
+ *  [&order=..][&serial=..][&status=..&q=..]. The overview tab and the expected demand are not written. */
 export function productionPath(to: ProductionTo = {}): string {
   const search = new URLSearchParams()
   if (to.tab && to.tab !== 'overview') search.set('tab', to.tab)
-  for (const key of ['product', 'level', 'from', 'to', 'lot', 'item'] as const) {
+  for (const key of ['product', 'level', 'from', 'to', 'lot', 'item', 'order', 'serial', 'status', 'q'] as const) {
     const value = (to[key] ?? '').trim()
     if (value) search.set(key, value)
   }
@@ -127,3 +134,16 @@ export function versionOf(d: RegistryTargetDocument): RegistryVersion | null {
 
 /** 'Finished lot FL-TP-0001' | 'Material lot LOT-RM0008-003' from what was typed: the lot kinds the server traces. */
 export const LOT_PATTERN = /^(?:FL|LOT)-[A-Z0-9][A-Z0-9._-]{0,39}$/
+/** 15-Dec: a production order number (PO-TP-0015, PO-TP-0015-SA) and a pump's serial number (SN-TP-0015-001). */
+export const ORDER_PATTERN = /^PO-[A-Z0-9][A-Z0-9._-]{0,39}$/
+export const SERIAL_PATTERN = /^SN-[A-Z0-9][A-Z0-9._-]{0,39}$/
+
+/** 15-Dec: the addresses of one order's BOM, of one pump and of the trace of a lot. */
+export const orderPath = (order: string) => productionPath({ tab: 'orders', order })
+export const serialPath = (serial: string) => productionPath({ tab: 'serials', serial })
+export const tracePath = (lot: string) => productionPath({ tab: 'trace', lot })
+
+/** 15-Dec: the badge colour of a pump's status. */
+export function serialVariant(status: string | null | undefined): 'success' | 'warning' | 'destructive' | 'outline' {
+  return status === 'Released' ? 'success' : status === 'Held' ? 'warning' : status === 'Scrapped' ? 'destructive' : 'outline'
+}

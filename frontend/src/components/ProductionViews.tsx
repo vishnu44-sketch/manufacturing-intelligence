@@ -21,7 +21,7 @@ import { Link } from '../router'
 import { NOTE, num } from './costShared'
 import { maintenancePath } from './maintenanceData'
 import { stampText } from './materialsData'
-import { inr, levelName, minutes, percent, productionPath, signed, toneOf } from './productionData'
+import { inr, levelName, minutes, orderPath, percent, signed, toneOf } from './productionData'
 import {
   Bars, type Column, Nothing, Panel, RealMark, ReplyState, RowsTable, Signed, SimulatedMark, TILES, Tile, useReply,
 } from './productionParts'
@@ -31,8 +31,9 @@ const LINK = 'rounded-md font-medium text-primary hover:underline focus-visible:
 const keyOf = (f: ProductionQuery) => JSON.stringify([f.product, f.from, f.to, f.level])
 
 /** An order number that opens the order's finished lot in Traceability (FL- + the number without PO-). */
+// 15-Dec: an order number opens that order's BOM (the Orders tab; it links on to the order's finished lot)
 function OrderLink({ order }: { order: string }) {
-  return <Link to={productionPath({ tab: 'trace', lot: `FL-${order.replace(/^PO-/, '')}` })} className={LINK}>{order}</Link>
+  return <Link to={orderPath(order)} className={LINK}>{order}</Link>
 }
 
 function ItemCell({ code, description }: { code: string; description?: string | null }) {

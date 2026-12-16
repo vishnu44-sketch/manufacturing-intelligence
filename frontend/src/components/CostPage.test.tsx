@@ -347,7 +347,7 @@ describe('Cost Estimator (09-Dec)', () => {
     const link = await screen.findByRole('link', { name: 'Cost Estimator' }, { timeout: 4000 })
     expect(link).toHaveAttribute('href', '/cost')
     expect(link).toHaveAttribute('aria-current', 'page')
-    expect(within(screen.getByRole('group', { name: 'Tools' })).getByRole('link', { name: 'Cost Estimator' })).toBe(link)
+    expect(within(screen.getByRole('group', { name: 'Intelligence' })).getByRole('link', { name: 'Cost Estimator' })).toBe(link)
     expect(screen.getByRole('heading', { level: 1, name: 'Cost Estimator' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('Cost Estimator · SS Manufacturing'))
     expect(await screen.findByRole('list', { name: 'Parts' })).toBeInTheDocument()

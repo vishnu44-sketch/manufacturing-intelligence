@@ -248,7 +248,12 @@ describe('App', () => {
     expect(parseRoute('/new', '?q=Open%20orders')).toEqual({ kind: 'new', q: 'Open orders', ask: '' })
     // 09-Dec: a question to ask once (the ML Dashboard's "Ask about this"), and the old ML Insights addresses
     expect(parseRoute('/new', '?ask=%20Which%20customers%20might%20stop%20buying%3F%20')).toEqual({ kind: 'new', q: '', ask: 'Which customers might stop buying?' })
-    expect(parseRoute('/insights')).toEqual({ kind: 'insights', chat: null, fresh: false })
+    // 16-Dec: /insights alone (or with ?tab=) is Manufacturing insights; only ?chat= / ?new=1 go on to the Assistant
+    expect(parseRoute('/insights')).toEqual({
+      kind: 'mfginsights', tab: 'metrics', product: '', from: '', to: '', order: '', serial: '', item: '', area: '', status: '', module: '', q: '',
+    })
+    expect(parseRoute('/insights', '?tab=Make-or-buy&item=mc1&product=fg1')).toMatchObject({ kind: 'mfginsights', tab: 'make-or-buy', item: 'MC1', product: 'FG1' })
+    expect(parseRoute('/insights', '?tab=nothing&serial=sn-1-001')).toMatchObject({ kind: 'mfginsights', tab: 'metrics', serial: 'SN-1-001' })
     expect(parseRoute('/insights', '?chat=12')).toEqual({ kind: 'insights', chat: 12, fresh: false })
     expect(parseRoute('/insights', '?new=1&ask=x')).toEqual({ kind: 'insights', chat: null, fresh: true })
     expect(parseRoute('/c/12')).toEqual({ kind: 'chat', id: 12 })
@@ -267,11 +272,28 @@ describe('App', () => {
     expect(parseRoute('/materials')).toEqual({ kind: 'materials', item: '', scenario: 'expected' }) // 10-Dec: Material planning (14-Dec: goes on to Production)
     expect(parseRoute('/production')).toEqual({ // 14-Dec: Production
       kind: 'production', tab: 'overview', product: '', level: '', from: '', to: '', lot: '', item: '', scenario: 'expected',
+      order: '', serial: '', status: '', q: '', // 15-Dec: the Orders and Serials tabs
     })
+    expect(parseRoute('/production', '?tab=orders&order=po-tp-0001')).toMatchObject({ kind: 'production', tab: 'orders', order: 'PO-TP-0001' })
+    expect(parseRoute('/production', '?tab=serials&serial=sn-tp-0001-002&status=HELD&q=0001'))
+      .toMatchObject({ kind: 'production', tab: 'serials', serial: 'SN-TP-0001-002', status: 'held', q: '0001' })
+    expect(parseRoute('/registry')).toEqual({ kind: 'registry', doc: 0, q: '', type: '', status: '', link: '' }) // 15-Dec
+    expect(parseRoute('/registry/', '?doc=12&type=drawing&kind=item&q=pump')).toEqual(
+      { kind: 'registry', doc: 12, q: 'pump', type: 'drawing', status: '', link: 'item' })
+    expect(parseRoute('/registry', '?doc=x')).toMatchObject({ doc: 0 })
+    expect(parseRoute('/order-to-sale')).toEqual({ // 16-Dec: Order to sale
+      kind: 'ordertosale', tab: 'overview', product: '', customer: '', from: '', to: '', status: '', q: '', line: '', so: '',
+      fy: '', invoice: '', example: false, machine: '', month: '', workCentre: '',
+    })
+    expect(parseRoute('/order-to-sale/', '?tab=ORDERS&product=fg00849&status=Late&line=11&example=1'))
+      .toMatchObject({ kind: 'ordertosale', tab: 'orders', product: 'FG00849', status: 'late', line: '11', example: true })
+    expect(parseRoute('/order-to-sale', '?tab=capacity&month=2024-05&work_centre=assy-fin'))
+      .toMatchObject({ tab: 'capacity', month: '2024-05', workCentre: 'ASSY-FIN' })
+    expect(parseRoute('/order-to-sale', '?tab=nothing&machine=mc01')).toMatchObject({ tab: 'overview', machine: 'MC01' })
     expect(parseRoute('/production/', '?tab=trace&lot=fl-tp-0001')).toMatchObject({ kind: 'production', tab: 'trace', lot: 'FL-TP-0001' })
     expect(parseRoute('/production', '?tab=nothing&product=fg00849&level=Machined&from=2024-05-01&to=2024-06-30')).toEqual({
       kind: 'production', tab: 'overview', product: 'FG00849', level: 'machined', from: '2024-05-01', to: '2024-06-30', lot: '', item: '',
-      scenario: 'expected',
+      scenario: 'expected', order: '', serial: '', status: '', q: '',
     })
   })
 })
@@ -314,11 +336,11 @@ describe('App: the old ML Insights addresses', () => {
     expect(window.location.pathname).toBe('/c/5')                                        // stays on the Assistant
   })
 
-  it('/insights alone opens the latest chat on the Assistant (an old ML one too)', async () => {
+  it('/insights alone is Manufacturing insights now (16-Dec), not the Assistant', async () => {
     fakeFetch(replies())
     open('/insights')
-    await waitFor(() => expect(window.location.pathname).toBe('/c/5'))
-    expect(await screen.findByText('About INR 41 Cr in the next 3 months.')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Manufacturing insights' })).toBeInTheDocument()
+    expect(window.location.pathname + window.location.search).toBe('/insights')
   })
 
   it('/insights?new=1 opens the empty new-chat screen of the Assistant', async () => {

@@ -6,9 +6,13 @@
 // solid one at the reading selected now.
 // No animation: the option is set again at each move of the reading selector. Colours come from readColours
 // (light / dark), never written here.
+// 15-Dec: with the Isolation Forest's results (an older ML run has none: the option is then as before), one more
+// series 'Unusual readings': a ringed dot on each unusual reading and a hatched-grey stretch with the word 'Alarm' where 3
+// or more unusual readings in a row make an alarm. The tooltip adds the reading's status.
 import type { MaintenanceEvent, MaintenanceReading } from '../maintenanceTypes'
 import {
-  axisTime, crossesDays, faultName, flaggedSpans, nearestReading, probabilityPct, resultText,
+  alarmSpans, axisTime, crossesDays, deviationText, faultName, flaggedSpans, hasAnomaly, nearestReading, probabilityPct,
+  resultText, statusText,
 } from '../components/maintenanceData'
 import type { EChartsCoreOption } from './echarts'
 import { type Colours, FONT, escapeHtml, fade } from './chartOption'
@@ -95,6 +99,7 @@ export function readingOption({ chart, readings, events, selected, colours, narr
     ? [{ xAxis: selected, name: 'Selected reading', lineStyle: { color: colours.ink, type: 'solid', width: 1.5 }, label: { show: false } }]
     : []
   const many = chart.lines.length > 1
+  const anomaly = hasAnomaly(readings) ? [anomalySeries(chart, readings, colours, labelled)] : []
   return {
     animation: false,
     textStyle: { fontFamily: FONT },
@@ -118,7 +123,13 @@ export function readingOption({ chart, readings, events, selected, colours, narr
           html += `<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><span style="width:8px;height:8px;border-radius:2px;background:${line.colour(colours)}"></span>`
             + `<span>${escapeHtml(line.name)}</span><b style="margin-left:auto;padding-left:12px">${escapeHtml(valueText(line.value(r), chart.unit))}</b></div>`
         }
-        return `${html}<div style="margin-top:4px;color:${colours.muted}">Model: ${escapeHtml(resultText(r.predicted_failure_type))}</div>`
+        html += `<div style="margin-top:4px;color:${colours.muted}">Model: ${escapeHtml(resultText(r.predicted_failure_type))}</div>`
+        if (r.status) {
+          const why = r.unusual ? deviationText(r.top_input_label, r.deviation_pct) : ''
+          html += `<div style="color:${colours.muted}">Status: ${escapeHtml(statusText(r.status, r.named_fault))}`
+            + `${r.alarm ? ' (alarm)' : ''}${why ? ` - ${escapeHtml(why)}` : ''}</div>`
+        }
+        return html
       },
     },
     xAxis: {
@@ -134,7 +145,7 @@ export function readingOption({ chart, readings, events, selected, colours, narr
       splitLine: { lineStyle: { color: colours.line } }, axisLine: { show: false }, axisTick: { show: false },
       splitNumber: 3,
     },
-    series: chart.lines.map((line, i) => ({
+    series: [...chart.lines.map((line, i) => ({
       name: line.name, type: 'line', data: readings.map(line.value),
       symbol: 'circle', symbolSize: narrow ? 4 : 5, showSymbol: readings.length <= 120,
       itemStyle: { color: line.colour(colours) }, lineStyle: { width: 2, color: line.colour(colours) },
@@ -144,7 +155,33 @@ export function readingOption({ chart, readings, events, selected, colours, narr
         markArea: { silent: true, data: areas, label: { show: labelled, color: colours.muted, fontSize: 10.5, position: 'insideTop' } },
         markLine: { silent: true, symbol: ['none', 'none'], animation: false, data: [...eventLines, ...selectedLine] },
       } : {}),
-    })),
+    })), ...anomaly],
+  }
+}
+
+export const UNUSUAL_SERIES = 'Unusual readings'
+
+/** 15-Dec: the Isolation Forest's marks: a ringed dot on each unusual reading (on the chart's first line) and the alarm
+ *  stretches (a reading stands for the time up to the next one, as the flagged spans). */
+function anomalySeries(chart: ReadingChart, readings: MaintenanceReading[], colours: Colours, labelled: boolean) {
+  const last = readings.length - 1
+  const line = chart.lines[0]
+  const areas = alarmSpans(readings).map((span) => {
+    const to = Math.min(span.to + 1, last)
+    const from = span.from === to ? Math.max(0, to - 1) : span.from
+    return [
+      { xAxis: from, name: 'Alarm', itemStyle: { color: fade(colours.ink, colours.dark ? 0.1 : 0.06), borderColor: fade(colours.ink, 0.45), borderWidth: 1, borderType: 'dashed' } },
+      { xAxis: to },
+    ]
+  })
+  return {
+    name: UNUSUAL_SERIES, type: 'scatter', z: 5,
+    data: readings.map((r) => (r.unusual ? line.value(r) : null)),
+    symbol: 'circle', symbolSize: 9,
+    itemStyle: { color: colours.surface, borderColor: colours.ink, borderWidth: 2 },
+    emphasis: { scale: 1.4 },
+    tooltip: { show: false },
+    markArea: { silent: true, data: areas, label: { show: labelled, color: colours.ink, fontSize: 10.5, position: 'insideBottom' } },
   }
 }
 

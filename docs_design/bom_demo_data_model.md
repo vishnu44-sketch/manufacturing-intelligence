@@ -20,7 +20,7 @@ the project GENERATES a connected demonstration dataset.
 - Every generated table is named `sim_...`, its table comment starts with "SYNTHETIC", and every row has
   `synthetic = 'Y'`. The API replies say `"synthetic": true`.
 - The loaded tables (`dim_*`, `fact_*`) and the ML result tables (`ml_*`) are never changed. The generator only
-  drops and creates its own 12 `sim_` tables.
+  drops and creates its own `sim_` tables (12; 14 since 15-Dec, section 9).
 - BOM quantities, scrap rates, units, item types, suppliers, lead times of new items and synthetic stock are
   ASSUMPTIONS (section 6 lists every one). The forecast range (low / expected / high) is a different thing: it is
   forecast uncertainty. A scenario changes the demand only; the BOM stays the same in all three.
@@ -421,7 +421,109 @@ Planning
 
 The plan needs the product DEMAND forecast (`ml_demand_forecast`: `python ml/run_ml.py`, or only that step with
 `--only demand_forecast`); without it the page says the input is missing. The generator itself does not read the
-forecast. It is safe to run again: its 12 tables are dropped, created and filled again, and the
+forecast. It is safe to run again: its 14 tables (12 before 15-Dec) are dropped, created and filled again, and the
 same input gives the same rows. It writes with the admin login of `.env` through the same guard as the ML step
 (`ml/db.py check_target`: only `ml_*` / `sim_*` tables, only inside `ss_gold`); it writes no line into
 `ml_run_log`. `verify()` checks the whole dataset first and nothing is written when it finds a problem.
+
+## 9. 15-Dec: approval, engineering changes, EBOM -> MBOM map, supply policy
+
+Two new tables (14 in all now) and new columns. Everything is still SYNTHETIC: every row has `synthetic = 'Y'`,
+every table comment starts with "SYNTHETIC", every column has a MySQL COMMENT (in `ml/bom_demo.py`).
+
+A correction to the text above: revision B of the trochoid pumps starts on **2027-01-01** (`TP_REVISION_B_FROM`),
+not on 2026-12-21 as sections 4 and 6 say. The code and the tests have used 2027-01-01 since 14-Dec.
+
+### Approval of a BOM revision (new columns of sim_bom_headers)
+
+- `approval_status`: `Approved` or `Proposed`. Only an approved revision is ever used.
+- `approved_by`: a synthetic ROLE, not a person: `Design engineer (synthetic)` for an EBOM, `Manufacturing engineer
+  (synthetic)` for an MBOM. NULL while proposed.
+- `approved_at`: the day it was approved (on or before `effective_from`). NULL while proposed.
+- `change_no`: -> `sim_engineering_changes.change_no`, the change that released (or proposes) the revision.
+- `status` keeps its meaning for approved revisions (`Released` = the newest approved one, `Superseded` = older)
+  and is `Proposed` for a revision that is not approved yet.
+
+Every revision that existed before 15-Dec is approved.
+
+### sim_engineering_changes (primary key change_no)
+
+`change_no`, `title`, `reason`, `change_type` (`Initial release`, `Quantity change`, `Part replacement`),
+`affected_bom_count`, `affected_bom_ids` (comma-separated bom_ids, the same rows as `sim_bom_headers.change_no`),
+`approval_status`, `approved_by` (`Engineering manager (synthetic)`, NULL while proposed), `approved_at`,
+`effective_from`, `source` (`Project assumption`). The changes (`ENGINEERING_CHANGES` in the code):
+
+- **ECN-0001** - initial release: every revision A (all families, EBOM and MBOM, subassemblies and machined
+  components too). Approved 2024-03-25, effective 2024-04-01.
+- **ECN-0002** - the trochoid pumps' revision B (2 mounting fastener kits instead of 1). Approved 2026-11-20,
+  effective 2027-01-01.
+- **ECN-0003** - a PROPOSED change of one product only, `FG00849 Trochoid pump PR-123-2C 7.5kW`: revision C of its
+  EBOM and MBOM, effective from 2027-04-01 if it is approved. It replaces the plain shaft coupling `PP-CPL-L` by a
+  new spacer coupling `PP-CPS-L` ("Spacer shaft coupling, large frame", an invented part). The reason given: a
+  spacer coupling lets the motor be taken off for service without moving the pump head. Everything else is the same
+  as revision B (also the 2 mounting fastener kits). Approved by and approved at are empty.
+
+Why a coupling: it sits directly in the finished product, so the change touches one product and nothing shared
+(a seal change would sit in the pump head subassembly, which other variants share).
+
+The new coupling `PP-CPS-L` is in the item master with an assumed price, but no approved BOM uses it: its nominal
+use is 0, so it has 0 synthetic stock and no open order.
+
+### A proposed revision is never used
+
+- `material_plan.effective_bom` skips every revision whose `approval_status` is not `Approved`, whatever its dates
+  (`material_plan.is_approved`). A revision WITHOUT the key (older data, small test BOMs) counts as approved.
+  So FG00849 keeps using revision B in April 2027 and later; the plan never needs `PP-CPS-L`.
+- `bom_demo.boms_of` passes `approval_status` on. The generator's own sums (nominal use, the material cost of made
+  items) use the newest APPROVED revision.
+- A reader that builds the revisions itself must select `approval_status` and pass it in the revision dict
+  (or leave proposed revisions out); otherwise a proposed revision looks approved.
+- `verify()` rules: approved revisions of one parent and BOM type never overlap (a proposed one may overlap - here C
+  overlaps the open-ended B); revision letters are unique; `Released` is the newest approved revision and only it;
+  an approved revision has its approver and a date on or before its start, a proposed one has neither; every header
+  names a change that lists it, with the same approval and start date; no loops (the old check, over every revision).
+
+### sim_ebom_mbom_map (primary key mbom_bom_id, mbom_line_no)
+
+One row per manufacturing BOM line: `mbom_bom_id`, `mbom_line_no`, `ebom_bom_id`, `ebom_line_no`,
+`parent_item_code`, `revision`, `component_item_code`, `relation`, `note`.
+
+- `Same item`: the line is the same component, with the same quantity, as one design BOM line of the same parent
+  and revision; production only adds its scrap (the note says how much).
+- `Manufacturing only`: production needs it, the design does not have it; the EBOM side is NULL. The note says
+  what it is: "Raw stock the machined part is made from", "Consumable used in production" or "Packaging".
+- `verify()`: every MBOM line is in the map once; every EBOM line maps to exactly one MBOM line of the same parent,
+  revision and component; a `Manufacturing only` line is not a component of the design BOM.
+
+### Supply policy (new column sim_items.supply_policy)
+
+`make_or_buy` stays as it was. The supply policy says more about HOW the item comes in:
+
+- `Assemble` - finished product, subassembly.
+- `Make` - machined component.
+- `Buy` - purchased part, consumable and most raw stock (rotor and cover plate blanks).
+- `Buy + outside process` - raw stock whose material type is `Casing FC200`, `Casing ADC12` or `Cast iron housing
+  blank`: bought, then sent to a vendor for stress relieving before it is machined.
+- `Buy, direct to subcontractor` - raw stock of material type `Shaft FC200`: the bar supplier delivers it straight
+  to a heat-treat subcontractor, who anneals it and delivers it to the plant.
+
+In the code: `SUPPLY_POLICY_BY_MATERIAL` (material type -> policy, raw stock only), `OUTSIDE_PROCESS_BY_MATERIAL`
+(material type -> 'Stress relieving' / 'Annealing'), `SUPPLY_POLICY_BY_TYPE` and the function
+`supply_policy(item_row_or_type, material=None)`. The material rule is for raw stock only: a casing machined from
+`Casing FC200` is still `Make`.
+
+### The assumptions list
+
+`ASSUMPTIONS` in `ml/bom_demo.py`: one entry per assumption, `{"id": "BOM-01", "area", "statement", "source",
+"approval_status": "Unverified"}`. BOM-01 - BOM-28 are the 28 assumptions of section 6 (same numbers; BOM-17 with
+the 2027-01-01 date); BOM-29 - BOM-38 are new: approval roles, the three changes, a proposed revision is never used,
+the item only a proposed revision uses, the EBOM -> MBOM map rule and the supply policies. `source` is `Project
+assumption`, or `Item master` / `Sales history` where the rule is applied to loaded data. A later step writes the
+assumptions of every module into one register table; this generator does not write them.
+
+### Numbers of a dry run on 15-Dec (all 1,101 products)
+
+2,947 items (one more: `PP-CPS-L`), 5,314 BOM headers (2,524 EBOM, 2,790 MBOM; two more: revision C), 18,010 MBOM
+lines, 3 engineering changes (ECN-0001: 4,546 BOMs, ECN-0002: 766, ECN-0003: 2, proposed), 18,010 map rows
+(13,711 `Same item`, 4,299 `Manufacturing only`). Supply policy: 2,140 Assemble, 266 Make, 291 Buy,
+248 Buy + outside process, 2 Buy, direct to subcontractor.

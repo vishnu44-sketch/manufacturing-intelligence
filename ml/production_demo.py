@@ -12,9 +12,10 @@ says: simulated). Every row has synthetic = 'Y'. The design: docs_design/product
 
 It needs the BOM demo (ml/bom_demo.py: sim_items, sim_bom_headers, sim_mbom_lines, sim_mbom_substitutes,
 sim_item_planning, sim_suppliers) and the machines of the Machine Health demo (ml/run_ml.py step maintenance:
-sim_machines, sim_production_runs); it reads them and never changes them. It writes ONLY its own 11 tables (TABLES)
+sim_machines, sim_production_runs); it reads them and never changes them. It writes ONLY its own 17 tables (TABLES)
 - dropped, created and filled again on every run - and nothing into ml_run_log. Fixed seed: the same input gives
-exactly the same rows.
+exactly the same rows. A BOM revision that is not approved for production (e.g. 'Proposed', the approval_status of
+sim_bom_headers) is never used.
 
 How the records are made (every number is a project assumption, not measured)
 - Anchor: one finished-product order per real 'SI' receipt line of a pilot product in fact_stock_ledger (movement
@@ -58,12 +59,28 @@ How the records are made (every number is a project assumption, not measured)
   demo rates of portal/cost_demo.py; the rest are assumptions).
 - verify() checks the six reconciliation rules of the design (section 5) before anything is written; one problem
   stops the run.
+
+15-Dec additions (design note section 12; every rule below is in ASSUMPTIONS, all 'Unverified'):
+- sim_order_requirements: each order's MBOM lines copied when it is released (frozen); required_qty = planned x
+  gross quantity per unit, a machined part's raw stock rounded up to whole pieces. Issued is summed from the issues.
+- sim_serials: every finished pump started at final assembly has a serial 'SN-TP-0001-001' (scrapped ones too);
+  sim_as_built_lines: what each pump consumed, lot by lot, given out from its order's issues first in, first out
+  (the pump head = its made lot; a motor has the serial '<lot_no>-NNN').
+- sim_deviations: an approved deviation for every substitute issued, a concession for every 'Use as is' NC.
+- Inspection plans are labelled: limits are a project assumption, 'Unverified'; spec / test procedure documents and
+  the instrument kind. sim_instruments + sim_instrument_calibrations: every result names an instrument calibrated
+  on its date. One added check: insulation resistance of every pump at the run test (ELT-01 = a failure, reworked).
+- Release gate: a pump is 'Released' only when its run test, insulation check and final inspection passed, its pump
+  head lot passed the leak test (lot level) and no NC of its order is open; otherwise 'Held' (received, not released).
+- Lots have an owner ('SS Manufacturing') and a location ('RM-STORE' / 'WIP').
+- verify() rules 7 - 10 check all of this.
 """
 import argparse
 import math
 import random
 import sys
 import time as clock
+import zlib
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -143,6 +160,8 @@ DEFECTS = {
     "RUN-04": ("Seized rotor", "Scrap", "Pump head"),
     "FIN-01": ("Damaged in handling (dent, paint)", "Scrap", None),
     "FIN-09": ("Coupling run-out marginally out, accepted by concession", "Use as is", "Coupling"),
+    # 15-Dec: the failure of the insulation check at the run test (project assumption)
+    "ELT-01": ("Low insulation resistance - motor terminal box dried and resealed", "Rework", "Motor"),
 }
 # the rework that needs a new part: defect code -> BOM role of the part replaced (one per unit reworked)
 REWORK_PART = {"LKT-01": "Seal"}
@@ -169,14 +188,20 @@ SA_OPS = ((10, "ASSY-KIT", None, "Kit the parts", 10, (3.0, 2.0), 0.0, [], 0, []
            [("LKT-01", 3), ("LKT-03", 1)]))
 FG_OPS = ((10, "ASSY-FIN", None, "Mount pump head and motor with the coupling", 20, (22.0, 12.0), 0.0, [], 0.8,
            [("MNT-01", 1)]),
-          (20, "TEST-RUN", None, "Run test (flow, pressure, vibration)", 15, (10.0, 7.0), 0.3, [("RUN-04", 1)], 3.0,
-           [("RUN-01", 3), ("RUN-02", 2), ("RUN-03", 2)]),
+          (20, "TEST-RUN", None, "Run test (flow, pressure, vibration, insulation)", 15, (10.0, 7.0), 0.3,
+           [("RUN-04", 1)], 3.0, [("RUN-01", 3), ("RUN-02", 2), ("RUN-03", 2), ("ELT-01", 1)]),
           (30, "INSP-FIN", None, "Final inspection", 5, (4.0, 3.0), 0.2, [("FIN-01", 1)], 0, []),
           (40, "PACK-01", None, "Pack", 10, (6.0, 4.0), 0.0, [], 0, []))
 LATE_LINE_ROLES = {"Carton": 40, "Packing tape": 40}   # finished product lines used at packing; all others at op 10
 
 # inspection characteristics. role -> [(op_no, characteristic, unit, {size: (lower, upper)}, sample size or None
 # (= every unit), the defect codes that fail it)]
+# 15-Dec: EVERY limit below is an UNVERIFIED PROJECT ASSUMPTION chosen for the demonstration - not a drawing
+# tolerance, not an approved specification and not a value from any standard. The plans carry this label in their
+# columns limit_source and approval_status ('Unverified'). Only the insulation check (the last line of
+# 'Finished product') was added on 15-Dec; the other numbers are unchanged from 14-Dec.
+INSULATION = "Insulation resistance at 500 V DC"
+LIMIT_SOURCE = "Project assumption - not an approved specification"
 INSPECTION = {
     "Casing": [(40, "Rotor bore diameter", "mm", {"L": (120.000, 120.035), "S": (70.000, 70.030)}, 5, ("DIM-01",)),
                (40, "Bore depth", "mm", {"L": (30.020, 30.050), "S": (20.020, 20.045)}, 5, ("DIM-02", "DIM-09"))],
@@ -197,13 +222,106 @@ INSPECTION = {
                          (20, "Discharge pressure", "bar", {"L": (6.5, 7.8), "S": (2.7, 3.4)}, None,
                           ("RUN-03", "RUN-04")),
                          (20, "Vibration velocity", "mm/s", {"L": (0.0, 4.5), "S": (0.0, 2.8)}, None, ("RUN-02",)),
-                         (30, "Coupling run-out", "mm", {"L": (0.0, 0.050), "S": (0.0, 0.040)}, 3, ("FIN-09",))],
+                         (30, "Coupling run-out", "mm", {"L": (0.0, 0.050), "S": (0.0, 0.040)}, 3, ("FIN-09",)),
+                         # 15-Dec: every pump, at the run test; 1 MOhm = the lowest value that passes (project
+                         # assumption); 1000 MOhm = the top of the tester's range, not a requirement
+                         (20, INSULATION, "MOhm", {"L": (1.0, 1000.0), "S": (1.0, 1000.0)}, None, ("ELT-01",))],
 }
 for _chars in INSPECTION.values():       # medium frame (M, 1.5 - 2.2 kW): the middle of the large and small limits
     for _c in _chars:
         _c[3]["M"] = tuple(round((a + b) / 2, 3) for a, b in zip(_c[3]["L"], _c[3]["S"]))
-BELOW = {"Flow at rated speed", "Discharge pressure"}        # these fail low; every other one fails high (or both)
+BELOW = {"Flow at rated speed", "Discharge pressure", INSULATION}   # these fail low; every other one fails high (or both)
 CONCESSION_SHARE = 0.02          # a sampled good piece measured marginally out (Use as is), per piece
+
+# 15-Dec: the instrument each characteristic is measured with (kind), and the instruments (all synthetic):
+# instrument_id: (kind, work centre, name). A result names one instrument of the plan's kind at the operation's work
+# centre whose calibration is valid on the result date (12-monthly calibration: a project assumption).
+INSTRUMENT_KIND = {
+    "Rotor bore diameter": "Bore gauge", "Bore depth": "Depth gauge", "Rotor outer diameter": "Outside micrometer",
+    "Rotor thickness": "Outside micrometer", "Bearing journal diameter": "Outside micrometer",
+    "Overall length": "Height gauge", "Face flatness": "Dial indicator", "Plate thickness": "Outside micrometer",
+    "Leak rate at 10 bar": "Leak tester", "Flow at rated speed": "Flow meter", "Discharge pressure": "Pressure gauge",
+    "Vibration velocity": "Vibration meter", "Coupling run-out": "Dial indicator", INSULATION: "Insulation tester"}
+INSTRUMENTS = {
+    "GAU-01": ("Bore gauge", "INSP-DIM", "Dial bore gauge"),
+    "DEP-01": ("Depth gauge", "INSP-DIM", "Digital depth gauge"),
+    "MIC-01": ("Outside micrometer", "INSP-DIM", "Outside micrometer, set 1"),
+    "MIC-02": ("Outside micrometer", "INSP-DIM", "Outside micrometer, set 2"),
+    "HGT-01": ("Height gauge", "INSP-DIM", "Digital height gauge"),
+    "DIAL-01": ("Dial indicator", "INSP-DIM", "Dial indicator on surface plate"),
+    "LEAK-01": ("Leak tester", "TEST-LEAK", "Pressure-decay leak tester"),
+    "FLOW-01": ("Flow meter", "TEST-RUN", "Flow meter of the run test rig"),
+    "PRS-01": ("Pressure gauge", "TEST-RUN", "Discharge pressure gauge of the run test rig"),
+    "VIB-01": ("Vibration meter", "TEST-RUN", "Vibration meter (velocity)"),
+    "MEG-01": ("Insulation tester", "TEST-RUN", "Insulation resistance tester, 500 V DC"),
+    "DIAL-02": ("Dial indicator", "INSP-FIN", "Dial indicator for coupling run-out"),
+}
+CALIBRATION_DAYS = 365           # calibration interval (project assumption)
+TEST_CENTRES = ("TEST-LEAK", "TEST-RUN")    # operations at these work centres have a test procedure document
+OWNER = "SS Manufacturing"       # owner of every lot (no customer-owned or consigned stock in the demo)
+RM_STORE = "RM-STORE"            # location of the supplier deliveries
+SUBSTITUTE_APPROVER = "Production engineer (synthetic role)"
+CONCESSION_APPROVER = "Quality manager (synthetic role)"
+
+# 15-Dec: the production assumptions in one place (no register table): every one is a project assumption that
+# nobody at SS Manufacturing has checked yet.
+ASSUMPTIONS = [
+    {"id": "PRD-01", "area": "Routes", "statement": "Machined parts: saw, CNC turning, deburr and wash, dimensional "
+     "inspection; pump head: kit, assemble, leak test; pump: mount, run test, final inspection, pack.",
+     "source": "Typical machining and assembly steps chosen for the demo (MC_OPS, SA_OPS, FG_OPS)"},
+    {"id": "PRD-02", "area": "Operation times", "statement": "Setup and run minutes per unit of MC_RUN, MC_SETUP, "
+     "SA_OPS and FG_OPS; actual = planned x 0.9 - 1.2 (8 % of operations 1.25 - 2.0); a medium frame takes the "
+     "middle of large and small.", "source": "Project assumption; CNC turning setup and run of shaft and rotor "
+     "follow the Cost Estimator demo"},
+    {"id": "PRD-03", "area": "Working time", "statement": "Monday - Saturday 06:00 - 22:00 (two shifts); a "
+     "finished-product receipt is booked at about 18:00.", "source": "Project assumption"},
+    {"id": "PRD-04", "area": "Scrap rates", "statement": "Machined parts: the MBOM's machining scrap split saw 15 %, "
+     "turning 60 %, inspection 25 %; pump head assemble 0.3 %, leak test 0.5 %; pump run test 0.3 %, final "
+     "inspection 0.2 %; about 8 % of orders 2 - 3.5 times worse.", "source": "Project assumption"},
+    {"id": "PRD-05", "area": "Rework rates", "statement": "Leak test 3 %, run test 3 % (insulation failures are a "
+     "share of it), mounting 0.8 %; a seal leak replaces the seal.", "source": "Project assumption"},
+    {"id": "PRD-06", "area": "Work centre rates", "statement": "Saw 450 and CNC turning 700 INR/h; deburr 350, "
+     "kitting 300, assembly 450, leak test 550, run test 600, inspection 500, packing 300 INR/h.",
+     "source": "Saw and CNC turning: Cost Estimator demo rates (portal/cost_demo.py); the rest assumed"},
+    {"id": "PRD-07", "area": "Inspection limits", "statement": "Every lower / upper limit of INSPECTION (bores, "
+     "diameters, leak rate, flow, pressure, vibration, run-out, insulation).",
+     "source": LIMIT_SOURCE + "; not from a drawing, a specification or a standard"},
+    {"id": "PRD-08", "area": "Inspection sampling", "statement": "Leak test, run test and insulation every unit; "
+     "dimensional inspection 5 pieces per order on 2 characteristics; coupling run-out 3 pumps per order; 2 % of "
+     "sampled good pieces just out of limits and accepted by concession.", "source": "Project assumption"},
+    {"id": "PRD-09", "area": "Insulation check", "statement": "Every finished pump is tested at 500 V DC at the run "
+     "test; it passes from 1 MOhm (1000 MOhm is the top of the tester's range); a failure is dried, resealed and "
+     "tested again (ELT-01).", "source": "Project assumption added 15-Dec; not an approved specification"},
+    {"id": "PRD-10", "area": "Instruments", "statement": "One synthetic instrument per kind and work centre (two "
+     "outside micrometers); each is calibrated every 12 months, a few days before the previous calibration runs out.",
+     "source": "Project assumption"},
+    {"id": "PRD-11", "area": "Serial numbers", "statement": "Every finished pump started at final assembly gets a "
+     "serial 'SN-' + order number without 'PO-' + unit number (3 digits); a scrapped pump keeps its serial. Pump "
+     "heads and machined parts are traced by lot, not by serial.", "source": "Project assumption"},
+    {"id": "PRD-12", "area": "Motor serials", "statement": "A motor's serial is its supplier lot number + the "
+     "running number of the motor inside the lot, in the order the motors are used.",
+     "source": "Project assumption (the supplier's own serials are not known)"},
+    {"id": "PRD-13", "area": "As-built allocation", "statement": "The parts issued to a pump order are given to its "
+     "units first in, first out: units in unit-number order, issues in issue order; replacement units have the "
+     "highest unit numbers. Assembly losses are in no unit.", "source": "Project assumption"},
+    {"id": "PRD-14", "area": "Release gate", "statement": "A pump is released only when its run test and insulation "
+     "check finally passed, it passed final inspection (a sampled run-out out of limits only with an approved "
+     "concession), the leak test of its pump head lot passed (lot level) and no NC of its order is open.",
+     "source": "Project assumption"},
+    {"id": "PRD-15", "area": "Deviations", "statement": "A substitute needs a deviation approved by the production "
+     "engineer before the first issue; a 'Use as is' NC needs a concession approved by the quality manager when "
+     "the NC is closed.", "source": "Project assumption (synthetic roles)"},
+    {"id": "PRD-16", "area": "Supplier lots", "statement": "A lot is a delivery of the item's supplier 2 - 6 days "
+     "before it is needed, sized for 45 days of use by the item's lot rule; price = standard cost x about 3 % a "
+     "year lower before the stock date x 0.97 - 1.04.", "source": "Project assumption"},
+    {"id": "PRD-17", "area": "Substitutes", "statement": "12 % of pump orders use the packing tape substitute of "
+     "the MBOM.", "source": "Project assumption"},
+    {"id": "PRD-18", "area": "Open non-conformances", "statement": "A scrap or concession NC found in the last 35 "
+     "days before the stock date may still be open (about 60 %); rework NCs close the same day.",
+     "source": "Project assumption"},
+]
+for _a in ASSUMPTIONS:
+    _a["approval_status"] = "Unverified"
 
 # ---------- the tables ----------
 
@@ -273,6 +391,11 @@ INSPECTION_PLANS_TABLE = MlTable("sim_inspection_plans", (
     ("sampling", "VARCHAR(12) NOT NULL", "'Every unit' (each unit tested) or 'Sample' (sample_size pieces per order)."),
     ("sample_size", "SMALLINT", "Pieces measured per order when sampling = 'Sample'; NULL for 'Every unit'."),
     ("effective_from", "DATE NOT NULL", "First day the plan is valid (event time of the row)."),
+    ("limit_source", "VARCHAR(80) NOT NULL", "Where the limits come from: 'Project assumption - not an approved specification' (every plan: the limits are not from a drawing, a specification or a standard)."),
+    ("approval_status", "VARCHAR(12) NOT NULL", "'Unverified' = nobody has approved the limits (every plan)."),
+    ("spec_doc", "VARCHAR(80) NOT NULL", "Document number of the specification the limits should come from: 'SPEC-<item_code>-<op_no 3 digits>'."),
+    ("test_procedure_doc", "VARCHAR(80)", "Test operations (leak test, run test): document number of the test procedure, 'TPR-<item_code>-<op_no 3 digits>'; NULL for inspections."),
+    ("instrument_kind", "VARCHAR(30) NOT NULL", "Kind of instrument it is measured with, e.g. 'Bore gauge', 'Leak tester', 'Insulation tester' (-> sim_instruments.kind)."),
     SOURCE, SYNTHETIC,
 ], primary_key=["plan_id"], indexes=["item_code"])
 
@@ -323,6 +446,8 @@ LOTS_TABLE = MlTable("sim_material_lots", (
     ("unit_price_inr", "DECIMAL(15,2) NOT NULL", "Actual price per unit, INR: supplier lot = its price; made lot = its order's actual material cost per good unit."),
     ("supplier_batch", "VARCHAR(20)", "The supplier's batch / heat number (synthetic); NULL for a made lot."),
     ("certificate_doc", "VARCHAR(60)", "Document number of its material certificate in the registry, 'MTC-<lot_no>' (raw stock and seals); NULL otherwise."),
+    ("owner", "VARCHAR(40) NOT NULL", "Who owns the stock of the lot: 'SS Manufacturing' (every lot)."),
+    ("location_code", "VARCHAR(10) NOT NULL", "Where the lot is kept: 'RM-STORE' (supplier deliveries) or 'WIP' (made subassemblies and machined parts). Finished lots: sim_production_receipts.warehouse_code."),
     SOURCE, SYNTHETIC,
 ], primary_key=["lot_no"], indexes=["item_code", "source_order_no"])
 
@@ -346,6 +471,7 @@ ISSUES_TABLE = MlTable("sim_material_issues", (
     ("std_unit_cost_inr", "DECIMAL(15,2)", "sim_items.std_cost_inr of the item issued (planned price)."),
     ("unit_cost_inr", "DECIMAL(15,2) NOT NULL", "Actual price per unit = the lot's unit_price_inr."),
     ("cost_inr", "DECIMAL(15,2) NOT NULL", "qty x unit_cost_inr."),
+    ("deviation_no", "VARCHAR(10)", "-> sim_deviations.deviation_no: the approved deviation that allows a substitute (every issue with substitute_used 'Y'); NULL otherwise."),
     SOURCE, SYNTHETIC,
 ], primary_key=["issue_id"], indexes=["order_no", "lot_no", "item_code"])
 
@@ -392,8 +518,10 @@ RESULTS_TABLE = MlTable("sim_inspection_results", (
     ("result", "VARCHAR(4) NOT NULL", "'Pass' (inside the plan's limits) or 'Fail'."),
     ("measured_at", "DATETIME NOT NULL", "When it was measured (event time of the row)."),
     ("nc_no", "VARCHAR(12)", "-> sim_nonconformances.nc_no of a failure; NULL for a pass."),
+    ("instrument_id", "VARCHAR(10) NOT NULL", "-> sim_instruments.instrument_id it was measured with (of the plan's instrument_kind, at the operation's work centre, calibrated on the result date)."),
+    ("serial_no", "VARCHAR(24)", "-> sim_serials.serial_no of the finished pump measured (finished-product orders: every unit at the run test, the sampled pumps at final inspection); NULL for other orders."),
     SOURCE, SYNTHETIC,
-], primary_key=["result_id"], indexes=["order_no", "plan_id"])
+], primary_key=["result_id"], indexes=["order_no", "plan_id", "serial_no"])
 
 NC_TABLE = MlTable("sim_nonconformances", (
     "SYNTHETIC non-conformances: one row per order, operation, defect code and disposition, with the units "
@@ -429,14 +557,129 @@ RECEIPTS_TABLE = MlTable("sim_production_receipts", (
     SOURCE, SYNTHETIC,
 ], primary_key=["finished_lot_no"], indexes=["order_no", "item_code"])
 
+# ---------- 15-Dec: frozen requirements, serials, as-built, deviations, instruments ----------
+
+REQUIREMENTS_TABLE = MlTable("sim_order_requirements", (
+    "SYNTHETIC production-order BOM (frozen requirements): one row per order and MBOM line of the order's BOM "
+    "revision, copied when the order was released. A later BOM revision (also a proposed one) never changes these "
+    "rows. Issued quantities are summed from sim_material_issues (bom_line_no), never stored here. " + MADE_BY), [
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no."),
+    ("bom_id", "VARCHAR(60) NOT NULL", "-> sim_bom_headers.bom_id: the order's MBOM revision (= sim_production_orders.bom_id)."),
+    ("line_no", "SMALLINT NOT NULL", "-> sim_mbom_lines.line_no (= sim_material_issues.bom_line_no)."),
+    ("component_item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the component of the line."),
+    ("role", "VARCHAR(40) NOT NULL", "The role of the component, e.g. 'Pump head', 'Motor', 'Raw stock of Casing'."),
+    ("qty_per", "DECIMAL(12,4) NOT NULL", "Quantity per unit made, without scrap (copied from the MBOM line)."),
+    ("scrap_pct", "DECIMAL(5,2) NOT NULL", "Planned scrap of the line, % (copied)."),
+    ("gross_qty_per", "DECIMAL(12,6) NOT NULL", "qty_per x (1 + scrap_pct / 100) (copied)."),
+    ("uom", "VARCHAR(5) NOT NULL", "Unit of the quantities."),
+    ("planned_qty", "INT NOT NULL", "The order's planned quantity."),
+    ("required_qty", "DECIMAL(15,4) NOT NULL", "planned_qty x gross_qty_per; the raw stock of a machined part is rounded UP to whole pieces (the raw kit the order starts)."),
+    ("op_no", "SMALLINT NOT NULL", "The route operation that uses the line (finished pump: carton and packing tape at packing, op 40; every other line at the first operation)."),
+    ("substitute_allowed", "CHAR(1) NOT NULL", "'Y' = sim_mbom_substitutes allows a substitute for the line (it needs an approved deviation when used)."),
+    ("substitute_item_code", "VARCHAR(40)", "-> sim_items.item_code of the allowed substitute; NULL when none."),
+    ("frozen_at", "DATETIME NOT NULL", "When the requirement was frozen = the order's released_at (event time of the row)."),
+    SOURCE, SYNTHETIC,
+], primary_key=["order_no", "line_no"], indexes=["component_item_code"])
+
+SERIALS_TABLE = MlTable("sim_serials", (
+    "SYNTHETIC serial numbers of the finished pumps: one row per pump started at final assembly (a scrapped pump "
+    "keeps its serial), with its release decision. Released = every required check passed and no open NC of its "
+    "order; Held = in stock (received) but not released. " + MADE_BY), [
+    ("serial_no", "VARCHAR(24) NOT NULL", "Serial number 'SN-' + the order number without 'PO-' + unit number, e.g. 'SN-TP-0001-001'."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no (a finished-product order)."),
+    ("finished_lot_no", "VARCHAR(24) NOT NULL", "-> sim_production_receipts.finished_lot_no of its order."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the pump."),
+    ("unit_no", "SMALLINT NOT NULL", "Unit number in the order (= sim_inspection_results.sample_no at the run test)."),
+    ("status", "VARCHAR(10) NOT NULL", "'Released', 'Held' (received, not released) or 'Scrapped'."),
+    ("assembled_at", "DATETIME NOT NULL", "When it was assembled at final assembly (op 10; event time of the row)."),
+    ("released_at", "DATETIME", "When it was released (after the receipt and after the order's last NC was closed); NULL when Held or Scrapped."),
+    ("scrap_op_no", "SMALLINT", "The operation it was scrapped at; NULL when not scrapped."),
+    ("nc_no", "VARCHAR(12)", "-> sim_nonconformances.nc_no behind the status: the scrap NC of a Scrapped pump, the first open NC of its order for a Held one; NULL when Released."),
+    ("run_test_result", "VARCHAR(12) NOT NULL", "Its last run test result over flow, pressure and vibration: 'Pass' or 'Fail'."),
+    ("insulation_result", "VARCHAR(12) NOT NULL", "Its last insulation check result (every pump, at the run test): 'Pass' or 'Fail'."),
+    ("final_inspection_result", "VARCHAR(20) NOT NULL", "'Pass', 'Pass by concession' (sampled coupling run-out out of limits, accepted with a deviation), 'Fail' (scrapped at final inspection) or 'Not reached'."),
+    ("leak_test_result", "VARCHAR(12) NOT NULL", "Leak test of its pump head LOT (lot level: pump heads have no serial): 'Pass' = every pump head received in the lot passed its last leak test; else 'Fail'."),
+    ("release_note", "VARCHAR(255) NOT NULL", "Why it has its status, in words."),
+    ("required_documents", "TEXT", "Documents a release needs, '; '-separated: DRG-<item>, the WI- documents of its route, the MTC- certificates of the lots in its as-built (down to the raw stock, lot level) and its test report TR-<serial_no>; NULL when Scrapped."),
+    ("test_report_doc", "VARCHAR(30)", "Document number of its test report 'TR-<serial_no>'; NULL when Scrapped."),
+    ("location_code", "VARCHAR(10)", "Where the pump is: the receipt's warehouse_code (Released and Held); NULL when Scrapped."),
+    SOURCE, SYNTHETIC,
+], primary_key=["serial_no"], indexes=["order_no", "status"])
+
+AS_BUILT_TABLE = MlTable("sim_as_built_lines", (
+    "SYNTHETIC as-built BOM of every finished pump serial: one row per part (and lot) it consumed, allocated from "
+    "its order's issues first in, first out. Per order, item and lot: as-built + assembly losses = issued. " + MADE_BY), [
+    ("serial_no", "VARCHAR(24) NOT NULL", "-> sim_serials.serial_no."),
+    ("line", "SMALLINT NOT NULL", "Line number inside the serial's as-built (1, 2 ...)."),
+    ("bom_line_no", "SMALLINT NOT NULL", "-> sim_order_requirements.line_no of its order: the requirement it fulfils."),
+    ("role", "VARCHAR(40) NOT NULL", "Role of the line, e.g. 'Pump head', 'Motor', 'Coupling'."),
+    ("component_item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code consumed (the line's component or its substitute)."),
+    ("lot_no", "VARCHAR(40) NOT NULL", "-> sim_material_lots.lot_no it came from (a pump head: the made lot of its subassembly order)."),
+    ("qty", "DECIMAL(15,4) NOT NULL", "Quantity consumed by this pump from this lot, in the item's unit."),
+    ("uom", "VARCHAR(5) NOT NULL", "Unit of qty."),
+    ("issue_id", "VARCHAR(12) NOT NULL", "-> sim_material_issues.issue_id the quantity was taken from."),
+    ("component_serial", "VARCHAR(50)", "The motor's serial: '<lot_no>-<NNN>' (supplier lot + running number in the lot); NULL for other parts."),
+    ("deviation_no", "VARCHAR(10)", "-> sim_deviations.deviation_no: a substitute's deviation, or the concession on this pump's coupling run-out; NULL otherwise."),
+    ("consumed_at", "DATETIME NOT NULL", "When the pump used it (its time at the consuming operation; event time of the row)."),
+    SOURCE, SYNTHETIC,
+], primary_key=["serial_no", "line"], indexes=["lot_no", "component_serial"])
+
+DEVIATIONS_TABLE = MlTable("sim_deviations", (
+    "SYNTHETIC deviations: one row per approved (or pending) departure from the plan - a substitute issued instead "
+    "of the BOM component, or a concession to use a non-conforming item as it is ('Use as is' NC). " + MADE_BY), [
+    ("deviation_no", "VARCHAR(10) NOT NULL", "Deviation number 'DEV-00001' (in time order)."),
+    ("order_no", "VARCHAR(20) NOT NULL", "-> sim_production_orders.order_no it is for."),
+    ("kind", "VARCHAR(12) NOT NULL", "'Substitute' or 'Concession'."),
+    ("item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the substitute issued, or the item accepted by concession (the order's item)."),
+    ("bom_line_no", "SMALLINT", "Substitute: the requirement line (-> sim_order_requirements.line_no); NULL for a concession."),
+    ("lot_no", "VARCHAR(40)", "Concession: the lot the NC points at; NULL for a substitute (it covers every lot of the substitute the order issues)."),
+    ("nc_no", "VARCHAR(12)", "Concession: -> sim_nonconformances.nc_no ('Use as is'); NULL for a substitute."),
+    ("reason", "VARCHAR(255) NOT NULL", "Why, in words."),
+    ("status", "VARCHAR(10) NOT NULL", "'Approved' or 'Pending' (a concession whose NC is still open)."),
+    ("requested_at", "DATETIME NOT NULL", "When it was requested (event time of the row)."),
+    ("approved_by", "VARCHAR(60)", "Who approved it (a synthetic role, e.g. 'Quality manager (synthetic role)'); NULL when Pending."),
+    ("approved_at", "DATETIME", "When it was approved (a substitute: before its first issue; a concession: when its NC was closed); NULL when Pending."),
+    SOURCE, SYNTHETIC,
+], primary_key=["deviation_no"], indexes=["order_no", "nc_no"])
+
+INSTRUMENTS_TABLE = MlTable("sim_instruments", (
+    "SYNTHETIC measuring and test instruments of the inspection and test work centres, with their calibration "
+    "status. Calibration history: sim_instrument_calibrations. " + MADE_BY), [
+    ("instrument_id", "VARCHAR(10) NOT NULL", "Instrument id, e.g. 'GAU-01', 'MIC-02', 'LEAK-01', 'FLOW-01', 'MEG-01'."),
+    ("instrument_name", "VARCHAR(80) NOT NULL", "What it is."),
+    ("kind", "VARCHAR(30) NOT NULL", "Kind (= sim_inspection_plans.instrument_kind), e.g. 'Bore gauge', 'Insulation tester'."),
+    ("work_centre_code", "VARCHAR(12) NOT NULL", "-> sim_work_centres.work_centre_code where it is used."),
+    ("in_service_from", "DATE NOT NULL", "First day in use (event time of the row)."),
+    ("last_calibrated_on", "DATE NOT NULL", "Date of its newest calibration."),
+    ("calibration_due", "DATE NOT NULL", "Its newest calibration is valid until this date."),
+    ("calibration_interval_days", "SMALLINT NOT NULL", "Days between calibrations (project assumption: 365)."),
+    ("status", "VARCHAR(20) NOT NULL", "'In use' (calibration valid on the stock date) or 'Calibration overdue'."),
+    SOURCE, SYNTHETIC,
+], primary_key=["instrument_id"], indexes=["work_centre_code"])
+
+CALIBRATIONS_TABLE = MlTable("sim_instrument_calibrations", (
+    "SYNTHETIC calibrations of the instruments: one row per calibration and its validity. A result's instrument "
+    "must have a calibration valid on the result date. " + MADE_BY), [
+    ("calibration_id", "VARCHAR(20) NOT NULL", "Calibration id 'CAL-<instrument_id>-<NN>', e.g. 'CAL-GAU-01-03'."),
+    ("instrument_id", "VARCHAR(10) NOT NULL", "-> sim_instruments.instrument_id."),
+    ("calibrated_on", "DATE NOT NULL", "Date of the calibration (event time of the row); valid from this day."),
+    ("valid_until", "DATE NOT NULL", "Last day the calibration is valid (calibrated_on + the interval)."),
+    ("result", "VARCHAR(10) NOT NULL", "'Pass'."),
+    ("certificate_doc", "VARCHAR(30) NOT NULL", "Document number of its calibration certificate 'CC-<instrument_id>-<NN>'."),
+    SOURCE, SYNTHETIC,
+], primary_key=["calibration_id"], indexes=["instrument_id"])
+
 TABLES = [WORK_CENTRES_TABLE, ROUTINGS_TABLE, ROUTING_OPS_TABLE, INSPECTION_PLANS_TABLE, ORDERS_TABLE, LOTS_TABLE,
-          ISSUES_TABLE, OPLOG_TABLE, RESULTS_TABLE, NC_TABLE, RECEIPTS_TABLE]
+          ISSUES_TABLE, OPLOG_TABLE, RESULTS_TABLE, NC_TABLE, RECEIPTS_TABLE,
+          REQUIREMENTS_TABLE, SERIALS_TABLE, AS_BUILT_TABLE, DEVIATIONS_TABLE, INSTRUMENTS_TABLE, CALIBRATIONS_TABLE]
 EVENT_TIME = {"sim_work_centres": "valid_from", "sim_routings": "effective_from",
               "sim_routing_operations": "effective_from", "sim_inspection_plans": "effective_from",
               "sim_production_orders": "released_at", "sim_material_lots": "received_at",
               "sim_material_issues": "issued_at", "sim_operation_logs": "run_end",
               "sim_inspection_results": "measured_at", "sim_nonconformances": "detected_at",
-              "sim_production_receipts": "received_at"}
+              "sim_production_receipts": "received_at", "sim_order_requirements": "frozen_at",
+              "sim_serials": "assembled_at", "sim_as_built_lines": "consumed_at", "sim_deviations": "requested_at",
+              "sim_instruments": "in_service_from", "sim_instrument_calibrations": "calibrated_on"}
 READS = ("sim_items", "sim_bom_headers", "sim_mbom_lines", "sim_mbom_substitutes", "sim_item_planning", "sim_suppliers")
 
 
@@ -525,21 +768,34 @@ def _lot_size(need, minimum, multiple):
 
 # ---------- master data: work centres, routes, inspection plans ----------
 
+NOT_FOR_PRODUCTION = ("Proposed", "Draft", "Rejected", "Withdrawn")    # 15-Dec: BOM revisions orders never use
+
+
+def _for_production(header):
+    """False for a BOM revision that is not approved for production (e.g. a 'Proposed' revision C): orders never
+    use it. Works with and without the approval_status column of sim_bom_headers (added by the BOM demo 15-Dec)."""
+    return not any(str(header.get(k) or "") in NOT_FOR_PRODUCTION for k in ("approval_status", "status"))
+
+
 def _bom_maps(bom):
-    """{parent: [MBOM revisions]} (material_plan format, plus bom_id and the raw lines) from the BOM demo rows."""
+    """{parent: [MBOM revisions]} (material_plan format, plus bom_id and the raw lines) from the BOM demo rows.
+    Revisions not approved for production are left out (see _for_production)."""
     lines = {}
     for line in bom["sim_mbom_lines"]:
         lines.setdefault(line["bom_id"], []).append(line)
     out = {}
     for h in sorted(bom["sim_bom_headers"], key=lambda h: (h["parent_item_code"], h["effective_from"])):
-        if h["bom_type"] != "MBOM":
+        if h["bom_type"] != "MBOM" or not _for_production(h):
             continue
         rows = sorted(lines.get(h["bom_id"], []), key=lambda r: r["line_no"])
-        out.setdefault(h["parent_item_code"], []).append({
+        revision = {
             "bom_id": h["bom_id"], "revision": h["revision"], "effective_from": h["effective_from"],
             "effective_to": h.get("effective_to"), "rows": rows,
             "lines": [{"component": r["component_item_code"], "qty": float(r["qty_per"]),
-                       "scrap_pct": float(r["scrap_pct"] or 0), "uom": r["uom"]} for r in rows]})
+                       "scrap_pct": float(r["scrap_pct"] or 0), "uom": r["uom"]} for r in rows]}
+        if h.get("approval_status") is not None:      # only when the column exists (material_plan may read it)
+            revision["approval_status"] = h["approval_status"]
+        out.setdefault(h["parent_item_code"], []).append(revision)
     return out
 
 
@@ -649,6 +905,7 @@ def master_data(bom, start, products=PILOT_CODES):
                             "effective_from": r["effective_from"],
                             "work_instruction_doc": f"WI-{r['routing_id'][3:]}-{op['op_no']:03d}",
                             "source": "production_demo: route template (project assumption)", "synthetic": "Y"})
+        centre_of = {op["op_no"]: op["work_centre"] for op in r["ops"]}
         for n, (op_no, name, unit, limits, sample, _) in enumerate(INSPECTION[r["role"]], start=1):
             lower, upper = limits[r["size"]]
             nominal, _ = _plan_values(lower, upper)
@@ -656,8 +913,13 @@ def master_data(bom, start, products=PILOT_CODES):
                               "routing_id": r["routing_id"], "op_no": op_no, "characteristic": name, "unit": unit,
                               "nominal": round(nominal, 4), "lower_limit": lower, "upper_limit": upper,
                               "sampling": "Sample" if sample else "Every unit", "sample_size": sample,
-                              "effective_from": r["effective_from"],
-                              "source": "production_demo: INSPECTION (project assumption)", "synthetic": "Y"})
+                              "effective_from": r["effective_from"], "limit_source": LIMIT_SOURCE,
+                              "approval_status": "Unverified", "spec_doc": f"SPEC-{item}-{op_no:03d}",
+                              "test_procedure_doc": (f"TPR-{item}-{op_no:03d}" if centre_of[op_no] in TEST_CENTRES
+                                                     else None),
+                              "instrument_kind": INSTRUMENT_KIND[name],
+                              "source": "production_demo: INSPECTION (project assumption, limits unverified)",
+                              "synthetic": "Y"})
     return ({WORK_CENTRES_TABLE.name: work_centres, ROUTINGS_TABLE.name: routing_rows,
              ROUTING_OPS_TABLE.name: op_rows, INSPECTION_PLANS_TABLE.name: plan_rows}, routes)
 
@@ -818,6 +1080,8 @@ def _measure(rng, name, lower, upper, fail=None):
     if fail == "marginal":
         return round((lower - span * rng.uniform(0.02, 0.05)) if name in BELOW
                      else (upper + span * rng.uniform(0.02, 0.05)), 4)
+    if fail and name == INSULATION:                  # a resistance cannot go below zero: a fraction of the limit
+        return round(lower * rng.uniform(0.1, 0.8), 4)
     if fail:
         low_side = name in BELOW or (lower > 0 and rng.random() < 0.5)
         return round(lower - span * rng.uniform(0.05, 0.6) if low_side else upper + span * rng.uniform(0.05, 0.6), 4)
@@ -830,10 +1094,12 @@ def _results_for(order, route, counts, times):
     """Inspection results of an order: every unit at the test operations (the units that failed are exactly the
     scrap + rework of the operation; reworked ones are tested again and pass), a sample of pieces elsewhere (a
     scrapped piece in the sample measures out of limits; a good one is sometimes just out and accepted by concession).
-    Each result has "_nc" = (op_no, defect code) of its NC when it failed, else None."""
+    Each result has "_nc" = (op_no, defect code) of its NC when it failed, else None.
+    Returns (results, units): units = {op_no: ("every", {unit index at the op: defect code of its failure}) or
+    ("sample", [the defect code of each sample in sample order, None = a good piece])} (15-Dec: the serials)."""
     rng = _rng(order["order_no"], "inspection")
     plans = [(n, *spec) for n, spec in enumerate(INSPECTION[route["role"]], start=1)]
-    out = []
+    out, units_info = [], {}
     for op_no in sorted({p[1] for p in plans}):
         here = [p for p in plans if p[1] == op_no]
         c, t = counts[op_no], times[op_no]
@@ -853,6 +1119,7 @@ def _results_for(order, route, counts, times):
             chosen = sorted(rng.sample(units, len(failures)))
             rng.shuffle(failures)
             failed = dict(zip(chosen, failures))
+            units_info[op_no] = ("every", failed)
             for unit in units:
                 code = failed.get(unit)
                 for n, _, name, _, limits, _, fail_codes in here:
@@ -869,6 +1136,7 @@ def _results_for(order, route, counts, times):
             rejects = [code for code, k in sorted(c["scrap_by"].items()) if code in known for _ in range(k)]
             pool = rejects + [None] * c["good"]
             picked = rng.sample(pool, min(here[0][5], len(pool)))
+            units_info[op_no] = ("sample", picked)
             for i, code in enumerate(picked, start=1):
                 for n, _, name, _, limits, _, fail_codes in here:
                     lower, upper = limits[route["size"]]
@@ -880,7 +1148,62 @@ def _results_for(order, route, counts, times):
                     else:
                         fail, key = None, None
                     out.append(row(n, i, 1, _measure(rng, name, lower, upper, fail), key, at(i, len(picked) + 1)))
-    return out
+    return out, units_info
+
+
+def _serial_no(order_no, unit):
+    """'PO-TP-0001', 7 -> 'SN-TP-0001-007'."""
+    return f"SN-{order_no[3:]}-{unit:03d}"
+
+
+def _use_op(level, role, first):
+    """The operation that uses an MBOM line: a finished pump's carton and packing tape at packing, the rest first."""
+    return LATE_LINE_ROLES.get(role, first) if level == FINISHED else first
+
+
+def _unit_outcomes(order, ops, counts, units_info, results):
+    """15-Dec: follow every unit of a finished-pump order through its operations. Units are numbered 1 ... started
+    (replacement units after the first batch). At an every-unit test the k-th unit tested is the k-th unit still in
+    the order (no unit is scrapped before the run test, so unit k = result sample_no k there); the units scrapped at
+    an operation without an every-unit test are drawn; each sample at final inspection is drawn from the units that
+    passed it. Sets order["_units"] = {unit: {"scrap_op", "scrap_code", "concession": [NC]}}, order["_at_op"] =
+    {op_no: [units that reached it]} and the serial_no of each result."""
+    rng = _rng(order["order_no"], "units")
+    alive = list(range(1, counts[ops[0]["op_no"]]["input"] + 1))
+    units = {u: {"scrap_op": None, "scrap_code": None, "concession": []} for u in alive}
+    at_op, unit_of = {}, {}
+    for op in ops:
+        op_no, c = op["op_no"], counts[op["op_no"]]
+        if len(alive) != c["input"]:
+            raise RuntimeError(f"{order['order_no']} op {op_no}: {len(alive)} units, the log says {c['input']}")
+        at_op[op_no] = list(alive)
+        kind, info = units_info.get(op_no, (None, None))
+        if kind == "every":
+            for k, unit in enumerate(alive, start=1):
+                unit_of[(op_no, k)] = unit
+            scrapped = {alive[k - 1]: code for k, code in info.items() if DEFECTS[code][1] == "Scrap"}
+        else:
+            codes = [code for code, k in sorted(c["scrap_by"].items()) for _ in range(k)]
+            chosen = sorted(rng.sample(alive, len(codes)))
+            rng.shuffle(codes)
+            scrapped = dict(zip(chosen, codes))
+        for unit, code in scrapped.items():
+            units[unit]["scrap_op"], units[unit]["scrap_code"] = op_no, code
+        alive = [u for u in alive if u not in scrapped]
+        if kind == "sample":
+            pools = {None: list(alive)}
+            for unit, code in sorted(scrapped.items()):
+                pools.setdefault(code, []).append(unit)
+            for i, code in enumerate(info, start=1):
+                pool = pools[code]
+                unit_of[(op_no, i)] = pool.pop(rng.randrange(len(pool)))
+    for r in results:
+        unit = unit_of[(r["op_no"], r["sample_no"])]
+        r["serial_no"] = _serial_no(order["order_no"], unit)
+        nc = r["nc_no"]
+        if nc and nc["disposition"] == "Use as is" and nc not in units[unit]["concession"]:
+            units[unit]["concession"].append(nc)
+    order["_units"], order["_at_op"] = units, at_op
 
 
 def _make_order(build, order_no, item, planned, latest_end, parent, top, size, order_date, fg_line=None):
@@ -928,7 +1251,7 @@ def _make_order(build, order_no, item, planned, latest_end, parent, top, size, o
              "_counts": counts, "_times": times, "_route": route, "_rows": revision["rows"]}
     # non-conformances (numbered later): one per operation, defect code and disposition - the scrap and rework of
     # the operation, and the concessions (sampled pieces just out of limits, used as they are)
-    results = _results_for(order, route, counts, times)
+    results, units_info = _results_for(order, route, counts, times)
     found = {}
     for op in ops:
         c = counts[op["op_no"]]
@@ -946,6 +1269,9 @@ def _make_order(build, order_no, item, planned, latest_end, parent, top, size, o
         ncs_by_code[(op_no, code)] = nc
     for r in results:
         r["nc_no"] = ncs_by_code[r.pop("_nc")] if r["_nc"] else r.pop("_nc")
+        r["serial_no"] = None
+    if level == FINISHED:                 # 15-Dec: what happened to each unit (serials, as-built, release)
+        _unit_outcomes(order, ops, counts, units_info, results)
     build.results += results
     # materials: the made components first (their orders are made now), then the bought ones (lots later)
     rows = revision["rows"]
@@ -1125,6 +1451,310 @@ def _costs(build, issues):
             lot_price[order["finished_lot_no"]] = unit
 
 
+# ---------- 15-Dec: frozen requirements, deviations, instruments, serials and as-built ----------
+
+def _required_qty(level, planned, gross):
+    """planned x gross quantity per unit; a machined part's raw stock rounded UP to whole pieces (its raw kit)."""
+    if level == MACHINED:
+        return float(math.ceil(planned * gross - 1e-9))
+    return round(planned * gross, 4)
+
+
+def _requirements(b):
+    """sim_order_requirements: a copy of the order's MBOM lines at release (the order keeps it, whatever later BOM
+    revisions say)."""
+    rows = []
+    for order in sorted(b.orders, key=lambda o: o["order_no"]):
+        first = order["_route"]["ops"][0]["op_no"]
+        for r in order["_rows"]:
+            gross = float(r["gross_qty_per"])
+            sub = b.substitutes.get((r["bom_id"], r["line_no"]))
+            rows.append({
+                "order_no": order["order_no"], "bom_id": r["bom_id"], "line_no": r["line_no"],
+                "component_item_code": r["component_item_code"], "role": r["role"], "qty_per": float(r["qty_per"]),
+                "scrap_pct": float(r["scrap_pct"] or 0), "gross_qty_per": gross, "uom": r["uom"],
+                "planned_qty": order["planned_qty"],
+                "required_qty": _required_qty(order["order_level"], order["planned_qty"], gross),
+                "op_no": _use_op(order["order_level"], r["role"], first),
+                "substitute_allowed": "Y" if sub else "N",
+                "substitute_item_code": sub["substitute_item_code"] if sub else None,
+                "frozen_at": order["released_at"],
+                "source": f"production_demo: copy of {r['bom_id']} line {r['line_no']} when {order['order_no']} "
+                          "was released", "synthetic": "Y"})
+    return rows
+
+
+def _deviations(b, issues):
+    """sim_deviations: one Substitute deviation per order and line that issued a substitute (approved before its
+    first issue), one Concession per 'Use as is' NC (approved when the NC was closed, pending while it is open).
+    Sets issue["deviation_no"]. Returns (rows, {nc_no: deviation})."""
+    orders = {o["order_no"]: o for o in b.orders}
+    devs, used = [], {}
+    for issue in issues:
+        issue["deviation_no"] = None
+        if issue["substitute_used"] == "Y":
+            used.setdefault((issue["order_no"], issue["bom_line_no"], issue["item_code"]), []).append(issue)
+    for (order_no, line_no, item), rows in sorted(used.items()):
+        order = orders[order_no]
+        sub = b.substitutes[(order["bom_id"], line_no)]
+        first = min(rows, key=lambda i: (i["issued_at"], i["issue_id"]))
+        rng = _rng(order_no, "deviation", line_no)
+        requested = sub_work(first["issued_at"], rng.randint(120, 960)).replace(second=0, microsecond=0)
+        approved = add_work(requested, rng.randint(15, 90)).replace(second=0, microsecond=0)
+        devs.append({"order_no": order_no, "kind": "Substitute", "item_code": item, "bom_line_no": line_no,
+                     "lot_no": None, "nc_no": None,
+                     "reason": (f"Substitute {item} for {sub['component_item_code']} on line {line_no} of "
+                                f"{order['bom_id']} (ratio {float(sub['ratio']):g}), allowed by sim_mbom_substitutes; "
+                                "the component was not used for this order")[:255],
+                     "status": "Approved", "requested_at": requested, "approved_by": SUBSTITUTE_APPROVER,
+                     "approved_at": approved, "_issues": rows})
+    for nc in b.ncs:
+        if nc["disposition"] != "Use as is":
+            continue
+        closed = nc["status"] == "Closed"
+        devs.append({"order_no": nc["order_no"], "kind": "Concession", "item_code": nc["item_code"],
+                     "bom_line_no": None, "lot_no": nc["lot_no"], "nc_no": nc["nc_no"],
+                     "reason": (f"Use as is: {nc['defect_code']} {nc['defect_description']} ({nc['qty_affected']} "
+                                f"unit(s), op {nc['op_no']})")[:255],
+                     "status": "Approved" if closed else "Pending", "requested_at": nc["detected_at"],
+                     "approved_by": CONCESSION_APPROVER if closed else None,
+                     "approved_at": nc["closed_at"] if closed else None, "_issues": []})
+    devs.sort(key=lambda d: (d["requested_at"], d["order_no"], d["kind"], d["nc_no"] or "", d["bom_line_no"] or 0))
+    for n, d in enumerate(devs, start=1):
+        d["deviation_no"] = f"DEV-{n:05d}"
+        for issue in d.pop("_issues"):
+            issue["deviation_no"] = d["deviation_no"]
+        d["source"] = (f"production_demo: {d['kind'].lower()} deviation of {d['order_no']} "
+                       "(approver is a synthetic role)")
+        d["synthetic"] = "Y"
+    return devs, {d["nc_no"]: d for d in devs if d["nc_no"]}
+
+
+def _instruments(start, stock_date):
+    """sim_instruments and sim_instrument_calibrations: every instrument calibrated every CALIBRATION_DAYS from the
+    first day, the next calibration 0 - 10 days before the last one runs out, until one is valid on the stock date."""
+    instruments, calibrations = [], []
+    for iid, (kind, centre, name) in INSTRUMENTS.items():
+        rng = _rng(iid, "calibration")
+        on, n, mine = start, 1, []
+        while True:
+            until = on + timedelta(days=CALIBRATION_DAYS)
+            mine.append({"calibration_id": f"CAL-{iid}-{n:02d}", "instrument_id": iid, "calibrated_on": on,
+                         "valid_until": until, "result": "Pass", "certificate_doc": f"CC-{iid}-{n:02d}",
+                         "source": "production_demo: calibration every 12 months (project assumption)",
+                         "synthetic": "Y"})
+            if until >= stock_date:
+                break
+            on, n = until - timedelta(days=rng.randint(0, 10)), n + 1
+        calibrations += mine
+        instruments.append({"instrument_id": iid, "instrument_name": name, "kind": kind, "work_centre_code": centre,
+                            "in_service_from": start, "last_calibrated_on": mine[-1]["calibrated_on"],
+                            "calibration_due": mine[-1]["valid_until"], "calibration_interval_days": CALIBRATION_DAYS,
+                            "status": "In use" if mine[-1]["valid_until"] >= stock_date else "Calibration overdue",
+                            "source": "production_demo: INSTRUMENTS (synthetic instrument, project assumption)",
+                            "synthetic": "Y"})
+    return instruments, calibrations
+
+
+def _instrument_choices(plans, route_ops):
+    """{plan_id: [instrument ids of the plan's kind at the work centre of its operation]}."""
+    centre = {(op["routing_id"], op["op_no"]): op["work_centre_code"] for op in route_ops}
+    out = {}
+    for p in plans:
+        wc = centre[(p["routing_id"], p["op_no"])]
+        out[p["plan_id"]] = sorted(i for i, (kind, c, _) in INSTRUMENTS.items()
+                                   if kind == p["instrument_kind"] and c == wc)
+        if not out[p["plan_id"]]:
+            raise SystemExit(f"{p['plan_id']}: no {p['instrument_kind']} at {wc} in INSTRUMENTS")
+    return out
+
+
+def _unit_time(times, op_no, index, of):
+    """A unit's time inside an operation's run: its share of the run's working minutes (run + downtime)."""
+    t = times[op_no]
+    minutes = (t["actual_run"] + t["downtime"]) * (index + 1) / (of + 1)
+    return min(add_work(t["run_start"], minutes), t["run_end"]).replace(second=0, microsecond=0)
+
+
+def _serials(b, issues, results, dev_by_nc, warehouse_of):
+    """sim_serials and sim_as_built_lines of the finished pumps. Each unit's parts come from its order's 'Normal' and
+    'Replacement for scrap' issues first in, first out (units in unit order, issues in issue order); the 'Assembly
+    loss' issues are in no unit. A motor gets the serial '<lot_no>-<NNN>' (running number in its lot, in the order
+    the motors are used). The release gate: see sim_serials and the design note (15-Dec)."""
+    orders = {o["order_no"]: o for o in b.orders}
+    lots = {lot["lot_no"]: lot for lot in b.lots}
+    by_order = {}
+    for issue in sorted(issues, key=lambda i: i["issue_id"]):
+        by_order.setdefault(issue["order_no"], []).append(issue)
+    results_of = {}
+    for r in results:
+        results_of.setdefault(r["order_no"], []).append(r)
+    ncs_of = {}
+    for nc in b.ncs:
+        ncs_of.setdefault(nc["order_no"], []).append(nc)
+    every_unit = {}                       # plan_id -> characteristic, for the every-unit plans
+    for item, route in b.routes.items():
+        for n, (op_no, name, _, _, sample, _) in enumerate(INSPECTION[route["role"]], start=1):
+            if sample is None:
+                every_unit[f"IP-{item}-{op_no:03d}-{n}"] = name
+    certs_memo, leak_memo = {}, {}
+
+    def certificates(lot_no):
+        """The material certificates of a lot and, for a made lot, of every lot down its order tree."""
+        if lot_no not in certs_memo:
+            lot = lots[lot_no]
+            if lot["lot_kind"] == "Supplier delivery":
+                certs_memo[lot_no] = {lot["certificate_doc"]} if lot.get("certificate_doc") else set()
+            else:
+                found = set()
+                for i in by_order.get(lot["source_order_no"], []):
+                    found |= certificates(i["lot_no"])
+                certs_memo[lot_no] = found
+        return certs_memo[lot_no]
+
+    def leak_passed(lot_no):
+        """Lot level: every unit the lot's order received passed its last every-unit test (the leak test)."""
+        if lot_no not in leak_memo:
+            order = orders[lots[lot_no]["source_order_no"]]
+            last = {}
+            for r in results_of.get(order["order_no"], []):
+                if r["plan_id"] in every_unit:
+                    key = (r["op_no"], r["sample_no"], r["plan_id"])
+                    if key not in last or r["attempt"] > last[key][0]:
+                        last[key] = (r["attempt"], r["result"])
+            ok = True
+            for op_no in {k[0] for k in last}:
+                units = {}
+                for (o, unit, _), (_, result) in last.items():
+                    if o == op_no:
+                        units[unit] = units.get(unit, True) and result == "Pass"
+                ok = ok and sum(units.values()) == order["_counts"][op_no]["good"]
+            leak_memo[lot_no] = ok and bool(last)
+        return leak_memo[lot_no]
+
+    serials, lines, motors = [], [], {}
+    for order in sorted((o for o in b.orders if o["order_level"] == FINISHED), key=lambda o: o["order_no"]):
+        no, units, at_op, times = order["order_no"], order["_units"], order["_at_op"], order["_times"]
+        ops = order["_route"]["ops"]
+        first = ops[0]["op_no"]
+        built = {u: [] for u in units}
+        for row in order["_rows"]:
+            use_op = _use_op(FINISHED, row["role"], first)
+            sub = b.substitutes.get((row["bom_id"], row["line_no"]))
+            queue = [[i, float(i["qty"]) / (float(sub["ratio"]) if i["substitute_used"] == "Y" else 1.0)]
+                     for i in by_order.get(no, []) if i["bom_line_no"] == row["line_no"]
+                     and i["reason"] in ("Normal", "Replacement for scrap")]
+            k = 0
+            users = at_op[use_op]
+            for index, unit in enumerate(users):
+                need = float(row["qty_per"])
+                while need > 1e-9:
+                    if k >= len(queue):
+                        if need > 1e-3:
+                            raise RuntimeError(f"{no} line {row['line_no']}: the issues do not cover unit {unit}")
+                        break
+                    issue, left = queue[k]
+                    take = min(need, left)
+                    ratio = float(sub["ratio"]) if issue["substitute_used"] == "Y" else 1.0
+                    qty = round(take * ratio, 4)
+                    if qty > 0:
+                        dev = issue["deviation_no"]
+                        for nc in units[unit]["concession"]:
+                            if DEFECTS[nc["defect_code"]][2] == row["role"]:
+                                dev = dev_by_nc[nc["nc_no"]]["deviation_no"]
+                        built[unit].append({
+                            "bom_line_no": row["line_no"], "role": row["role"], "component_item_code": issue["item_code"],
+                            "lot_no": issue["lot_no"], "qty": qty, "uom": issue["uom"], "issue_id": issue["issue_id"],
+                            "component_serial": None, "deviation_no": dev,
+                            "consumed_at": _unit_time(times, use_op, index, len(users))})
+                    need -= take
+                    queue[k][1] -= take
+                    if queue[k][1] <= 1e-9:
+                        k += 1
+            if sum(left for _, left in queue[k:]) > 1e-3:
+                raise RuntimeError(f"{no} line {row['line_no']}: issued more than its units used")
+        open_ncs = sorted((nc for nc in ncs_of.get(no, []) if nc["status"] == "Open"), key=lambda nc: nc["nc_no"])
+        closed = [nc["closed_at"] for nc in ncs_of.get(no, []) if nc["closed_at"]]
+        last = {}                       # serial -> plan -> (attempt, result) of its last attempt
+        for r in results_of.get(no, []):
+            mine = last.setdefault(r["serial_no"], {})
+            if r["plan_id"] not in mine or r["attempt"] > mine[r["plan_id"]][0]:
+                mine[r["plan_id"]] = (r["attempt"], r["result"])
+        wi = [f"WI-{order['routing_id'][3:]}-{op['op_no']:03d}" for op in ops]
+        for unit in sorted(units):
+            info, serial = units[unit], _serial_no(no, unit)
+            parts = built[unit]
+            for n, line in enumerate(parts, start=1):
+                line.update({"serial_no": serial, "line": n,
+                             "source": f"production_demo: first in, first out from the issues of {no}",
+                             "synthetic": "Y"})
+                if line["role"] == "Motor":
+                    motors.setdefault(line["lot_no"], []).append(line)
+            lines += parts
+            mine = {plan: result for plan, (_, result) in last.get(serial, {}).items()}
+
+            def verdict(names):
+                got = [mine[p] for p in mine if every_unit.get(p) in names]
+                return "Not reached" if not got else ("Pass" if all(g == "Pass" for g in got) else "Fail")
+
+            run = verdict({c for c in every_unit.values() if c != INSULATION})
+            insulation = verdict({INSULATION})
+            final_op = FG_OPS[2][0]
+            concessions = [dev_by_nc[nc["nc_no"]] for nc in info["concession"]]
+            if info["scrap_op"] == final_op:
+                final = "Fail"
+            elif info["scrap_op"] is not None and info["scrap_op"] < final_op:
+                final = "Not reached"
+            else:
+                final = "Pass by concession" if concessions else "Pass"
+            heads = sorted({p["lot_no"] for p in parts if b.items[p["component_item_code"]]["item_type"] == SUBASSEMBLY})
+            leak = "Pass" if heads and all(leak_passed(h) for h in heads) else "Fail"
+            row = {"serial_no": serial, "order_no": no, "finished_lot_no": order["finished_lot_no"],
+                   "item_code": order["item_code"], "unit_no": unit,
+                   "assembled_at": _unit_time(times, first, at_op[first].index(unit), len(at_op[first])),
+                   "released_at": None, "scrap_op_no": info["scrap_op"], "run_test_result": run,
+                   "insulation_result": insulation, "final_inspection_result": final, "leak_test_result": leak,
+                   "required_documents": None, "test_report_doc": None, "location_code": None,
+                   "source": f"production_demo: unit {unit} of {no} (serial rule PRD-11)", "synthetic": "Y"}
+            if info["scrap_op"] is not None:
+                nc = next(nc for nc in ncs_of[no] if nc["op_no"] == info["scrap_op"]
+                          and nc["defect_code"] == info["scrap_code"] and nc["disposition"] == "Scrap")
+                row.update({"status": "Scrapped", "nc_no": nc["nc_no"],
+                            "release_note": f"Scrapped at op {info['scrap_op']}: {info['scrap_code']} "
+                                            f"{DEFECTS[info['scrap_code']][0]} ({nc['nc_no']})"})
+            else:
+                why = []
+                if run != "Pass":
+                    why.append(f"run test {run.lower()}")
+                if insulation != "Pass":
+                    why.append(f"insulation check {insulation.lower()}")
+                if final not in ("Pass", "Pass by concession"):
+                    why.append(f"final inspection {final.lower()}")
+                why += [f"concession {d['deviation_no']} pending" for d in concessions if d["status"] != "Approved"]
+                if leak != "Pass":
+                    why.append("leak test of the pump head lot not passed")
+                why += [f"{nc['nc_no']} ({nc['defect_code']}, op {nc['op_no']}) of the order is open" for nc in open_ncs]
+                certs = sorted(set().union(*(certificates(p["lot_no"]) for p in parts)))
+                tr = f"TR-{serial}"
+                row.update({"required_documents": "; ".join([f"DRG-{order['item_code']}", *wi, *certs, tr]),
+                            "test_report_doc": tr, "location_code": warehouse_of[no]})
+                if why:
+                    row.update({"status": "Held", "nc_no": open_ncs[0]["nc_no"] if open_ncs else None,
+                                "release_note": ("Held: " + "; ".join(why))[:255]})
+                else:
+                    note = "Released: run test, insulation check and final inspection passed, pump head lot leak " \
+                           "test passed, no open NC of the order"
+                    if concessions:
+                        note += " (run-out accepted by concession " + ", ".join(d["deviation_no"] for d in concessions) + ")"
+                    row.update({"status": "Released", "nc_no": None, "release_note": note[:255],
+                                "released_at": max([order["received_at"], *closed])})
+            serials.append(row)
+    for lot_no, used in motors.items():           # supplier serials of the motors, in the order they were used
+        for n, line in enumerate(sorted(used, key=lambda x: (x["issue_id"], x["serial_no"])), start=1):
+            line["component_serial"] = f"{lot_no}-{n:03d}"
+    return serials, lines
+
+
 def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None, codes=None):
     """The whole dataset as {table name: rows} (+ "_summary": text lines).
 
@@ -1220,6 +1850,20 @@ def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None, codes=
         r["result_id"] = f"IR-{n:06d}"
         r["source"] = "production_demo: measured around the nominal; failures out of limits"
         r["synthetic"] = "Y"
+    # 15-Dec: instruments, deviations, frozen requirements, serials and as-built
+    instrument_rows, calibration_rows = _instruments(start, b.stock_date)
+    choices = _instrument_choices(tables[INSPECTION_PLANS_TABLE.name], tables[ROUTING_OPS_TABLE.name])
+    for r in b.results:
+        ids = choices[r["plan_id"]]
+        r["instrument_id"] = ids[zlib.crc32(f"{r['order_no']}:{r['op_no']}".encode()) % len(ids)]
+    deviation_rows, dev_by_nc = _deviations(b, issues)
+    requirement_rows = _requirements(b)
+    line_of = {f"PO-{FAMILY}-{n:04d}": line for n, line in enumerate(lines, start=1)}
+    warehouse_of = {no: line.get("warehouse_code") or WIP_STORE for no, line in line_of.items()}
+    serial_rows, as_built_rows = _serials(b, issues, b.results, dev_by_nc, warehouse_of)
+    for lot in b.lots:
+        lot["owner"] = OWNER
+        lot["location_code"] = RM_STORE if lot["lot_kind"] == "Supplier delivery" else WIP_STORE
     log_rows = []
     for order in b.orders:
         for op in order["_route"]["ops"]:
@@ -1245,7 +1889,6 @@ def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None, codes=
     order_rows, receipt_rows = [], []
     internal = sorted((o for o in b.orders if o["order_level"] != FINISHED), key=lambda o: (o["received_at"], o["order_no"]))
     gr_no = {o["order_no"]: f"SIM-GR-{n:05d}" for n, o in enumerate(internal, start=1)}
-    line_of = {f"PO-{FAMILY}-{n:04d}": line for n, line in enumerate(lines, start=1)}
     for order in sorted(b.orders, key=lambda o: o["order_no"]):
         recent = b.stock_date - order["received_at"].date() < timedelta(days=CLOSE_AFTER_DAYS)
         status = "Completed" if recent or order["order_no"] in open_orders else "Closed"
@@ -1270,7 +1913,11 @@ def build(bom, si_lines, machine_runs=(), stock_date=None, machines=None, codes=
     result_rows = [{k: r[k] for k in RESULTS_TABLE.column_names} for r in b.results]
     tables.update({ORDERS_TABLE.name: order_rows, LOTS_TABLE.name: lot_rows, ISSUES_TABLE.name: issue_rows,
                    OPLOG_TABLE.name: log_rows, RESULTS_TABLE.name: result_rows, NC_TABLE.name: nc_rows,
-                   RECEIPTS_TABLE.name: receipt_rows})
+                   RECEIPTS_TABLE.name: receipt_rows, REQUIREMENTS_TABLE.name: requirement_rows,
+                   SERIALS_TABLE.name: serial_rows,
+                   AS_BUILT_TABLE.name: [{k: a[k] for k in AS_BUILT_TABLE.column_names} for a in as_built_rows],
+                   DEVIATIONS_TABLE.name: [{k: d[k] for k in DEVIATIONS_TABLE.column_names} for d in deviation_rows],
+                   INSTRUMENTS_TABLE.name: instrument_rows, CALIBRATIONS_TABLE.name: calibration_rows})
     tables["_summary"] = summary(tables, bom, clock.time() - started)
     return tables
 
@@ -1361,6 +2008,29 @@ def summary(tables, bom, seconds):
                   + sum(o["actual_operation_cost_inr"] for o in tree)) / units
         out.append(f"{product}: {len(tops)} orders, {units:,} pumps; cost per pump planned {planned:,.0f} INR, actual "
                    f"{actual:,.0f} INR ({_pct(actual - planned, planned):+.2f} %)")
+    # 15-Dec: frozen requirements (issued versus required), serials, as-built, deviations, instruments
+    requirements = tables.get(REQUIREMENTS_TABLE.name, [])
+    if requirements:
+        over = under = 0
+        for r in requirements:
+            got = issued.get((r["order_no"], r["bom_id"], r["line_no"]), 0.0)
+            over += got > r["required_qty"] + 1e-6
+            under += got < r["required_qty"] - 1e-6
+        out.append(f"requirements: {len(requirements):,} frozen lines of {len({r['order_no'] for r in requirements}):,} "
+                   f"orders; issued (all reasons) over the requirement on {over:,} lines, under on {under:,}, equal "
+                   f"on {len(requirements) - over - under:,}")
+    serials = tables.get(SERIALS_TABLE.name, [])
+    if serials:
+        built = tables[AS_BUILT_TABLE.name]
+        devs = tables[DEVIATIONS_TABLE.name]
+        out.append(f"serials: {len(serials):,} ("
+                   + ", ".join(f"{s} {sum(1 for x in serials if x['status'] == s):,}"
+                               for s in ("Released", "Held", "Scrapped"))
+                   + f"); as-built lines {len(built):,} ({sum(1 for a in built if a['component_serial']):,} motor "
+                   f"serials); deviations {len(devs)} ("
+                   + ", ".join(f"{k} {sum(1 for d in devs if d['kind'] == k)}" for k in ("Substitute", "Concession"))
+                   + f"; {sum(1 for d in devs if d['status'] == 'Pending')} pending); instruments "
+                   f"{len(tables[INSTRUMENTS_TABLE.name])}, calibrations {len(tables[CALIBRATIONS_TABLE.name])}")
     out.append(f"built in {seconds:.1f} s")
     return out
 
@@ -1382,6 +2052,16 @@ def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
     rule 5  every key resolves: order -> MBOM revision and route revision effective on the order date, items,
             parent order; lots, issues, logs, work centres, machines, inspection plans, results, NCs, receipts
     rule 6  finished-product orders: one per real SI line, quantity and date equal the line exactly
+    rule 7  (15-Dec) requirement lines = the lines of the order's BOM revision, required_qty by the rule, frozen at
+            release; every issue is on a requirement line, of its component or its allowed substitute
+    rule 8  (15-Dec) one serial per finished pump started (scrapped = the order's scrap, released + held = received);
+            per order, item and lot: as-built + assembly losses = issued; each pump has every line it reached, one
+            pump head and one motor with its own motor serial
+    rule 9  (15-Dec) every substitute issue has a deviation of its order approved before it; every 'Use as is' NC
+            one concession (approved exactly when the NC is closed)
+    rule 10 (15-Dec) plans labelled as unverified assumptions; every result's instrument is of the plan's kind, at
+            the operation's work centre and calibrated on the day; no released serial without a final Pass of every
+            check, a passed pump head lot, no open NC of its order and its drawing and test report listed
     """
     problems = []
 
@@ -1406,6 +2086,9 @@ def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
     items = {i["item_code"]: i for i in bom["sim_items"]}
     boms = _bom_maps(bom)
     mbom = {(r["bom_id"], r["line_no"]): r for r in bom["sim_mbom_lines"]}
+    mbom_of = {}                                   # bom_id -> {line_no: line} (15-Dec: one pass, not one per order)
+    for (bid, line_no), r in mbom.items():
+        mbom_of.setdefault(bid, {})[line_no] = r
     subs = {(s["bom_id"], s["line_no"]): s for s in bom["sim_mbom_substitutes"]}
     suppliers = {s["supplier_id"] for s in bom["sim_suppliers"]}
     orders = {o["order_no"]: o for o in tables[ORDERS_TABLE.name]}
@@ -1469,8 +2152,7 @@ def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
             want = SUBASSEMBLY if o["order_level"] == MACHINED else FINISHED
             if parent is None or parent["order_level"] != want:
                 bad(5, f"{no}: parent order {o['parent_order_no']} is missing or not a {want} order")
-            elif not any(r["component_item_code"] == o["item_code"] for (bid, _), r in mbom.items()
-                         if bid == parent["bom_id"]):
+            elif not any(r["component_item_code"] == o["item_code"] for r in mbom_of.get(parent["bom_id"], {}).values()):
                 bad(5, f"{no}: {o['item_code']} is not in the BOM {parent['bom_id']} of its parent")
             elif parent["top_order_no"] != o["top_order_no"]:
                 bad(5, f"{no}: top order differs from its parent's")
@@ -1582,7 +2264,7 @@ def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
     # ----- rule 2: material -----
     for no, o in orders.items():
         rows = issues.get(no, [])
-        lines = [r for (bid, _), r in mbom.items() if bid == o["bom_id"]]
+        lines = list(mbom_of.get(o["bom_id"], {}).values())
         line_nos = {r["line_no"] for r in lines}
         log_by_op = {log["op_no"]: log for log in logs.get(no, [])}
         for i in rows:
@@ -1709,7 +2391,268 @@ def verify(tables, bom, si_lines, machines, machine_runs=(), codes=None):
     missing = set(real) - seen
     if missing:
         bad(6, f"{len(missing)} real SI line(s) without an order, e.g. {sorted(missing)[0]}")
+    _verify_thread(tables, items, orders, mbom_of, subs, route_ops, centres, plans, lots, ncs, receipts, logs, issues,
+                   bad)
     return problems
+
+
+def _verify_thread(tables, items, orders, mbom_of, subs, route_ops, centres, plans, lots, ncs, receipts, logs, issues,
+                   bad):
+    """15-Dec: rules 7 - 10 of verify() (the maps are verify's)."""
+    # ----- rule 7: the frozen requirements -----
+    reqs = {}
+    for r in tables.get(REQUIREMENTS_TABLE.name, []):
+        reqs.setdefault(r["order_no"], {})[r["line_no"]] = r
+    for no in set(reqs) - set(orders):
+        bad(7, f"requirements of an unknown order {no}")
+    for no, o in orders.items():
+        mine, lines = reqs.get(no, {}), mbom_of.get(o["bom_id"], {})
+        if set(mine) != set(lines):
+            bad(7, f"{no}: requirement lines {sorted(mine)} are not the lines {sorted(lines)} of {o['bom_id']}")
+        first = min(route_ops.get(o["routing_id"], {0: None}))
+        for line_no, r in mine.items():
+            line = lines.get(line_no)
+            if line is None:
+                continue
+            if (r["bom_id"] != o["bom_id"] or r["component_item_code"] != line["component_item_code"]
+                    or r["uom"] != line["uom"]
+                    or any(abs(float(r[k]) - float(line[k] or 0)) > 1e-6 for k in ("qty_per", "scrap_pct", "gross_qty_per"))):
+                bad(7, f"{no} line {line_no}: the frozen requirement differs from {o['bom_id']} line {line_no} "
+                       "(a released BOM revision was changed after the order was released)")
+            want = _required_qty(o["order_level"], o["planned_qty"], float(r["gross_qty_per"]))
+            if r["planned_qty"] != o["planned_qty"] or abs(float(r["required_qty"]) - want) > 1e-4:
+                bad(7, f"{no} line {line_no}: required_qty {r['required_qty']} != planned {o['planned_qty']} x "
+                       f"{r['gross_qty_per']} = {want}")
+            if r["frozen_at"] != o["released_at"]:
+                bad(7, f"{no} line {line_no}: frozen at {r['frozen_at']}, not when the order was released")
+            sub = subs.get((o["bom_id"], line_no))
+            if (r["substitute_allowed"] == "Y") != bool(sub) or (
+                    sub and r["substitute_item_code"] != sub["substitute_item_code"]):
+                bad(7, f"{no} line {line_no}: the allowed substitute is not the MBOM's")
+            if r["op_no"] != _use_op(o["order_level"], line["role"], first):
+                bad(7, f"{no} line {line_no}: used at op {r['op_no']}, not at the route's operation for the line")
+        for i in issues.get(no, []):
+            r = mine.get(i["bom_line_no"])
+            if r is None or i["bom_id"] != r["bom_id"]:
+                bad(7, f"issue {i['issue_id']}: line {i['bom_line_no']} is not a requirement line of {no}")
+            elif i["item_code"] != r["component_item_code"] and not (
+                    r["substitute_allowed"] == "Y" and i["item_code"] == r["substitute_item_code"]):
+                bad(7, f"issue {i['issue_id']}: {i['item_code']} is neither the requirement's component nor its "
+                       "allowed substitute")
+
+    # ----- rule 8: serials and as-built -----
+    serials = {s["serial_no"]: s for s in tables.get(SERIALS_TABLE.name, [])}
+    serials_of, built_of = {}, {}
+    for s in serials.values():
+        serials_of.setdefault(s["order_no"], []).append(s)
+    for a in tables.get(AS_BUILT_TABLE.name, []):
+        built_of.setdefault(a["serial_no"], []).append(a)
+    for serial in set(built_of) - set(serials):
+        bad(8, f"as-built lines of an unknown serial {serial}")
+    by_id = {i["issue_id"]: i for rows in issues.values() for i in rows}
+    motor_serials = set()
+    for no, o in orders.items():
+        mine = serials_of.get(no, [])
+        if o["order_level"] != FINISHED:
+            if mine:
+                bad(8, f"{no}: serials for an order that is not a finished product")
+            continue
+        receipt = (receipts.get(no) or [None])[0]
+        count = {k: sum(1 for s in mine if s["status"] == k) for k in ("Released", "Held", "Scrapped")}
+        if sorted(s["unit_no"] for s in mine) != list(range(1, o["started_qty"] + 1)):
+            bad(8, f"{no}: {len(mine)} serials for {o['started_qty']} units started")
+        if (count["Scrapped"] != o["scrap_qty"] or count["Released"] + count["Held"] != o["good_qty"]
+                or receipt is None or receipt["qty_received"] != count["Released"] + count["Held"]):
+            bad(8, f"{no}: serials released {count['Released']} + held {count['Held']} / scrapped {count['Scrapped']} "
+                   f"do not match good {o['good_qty']} / scrap {o['scrap_qty']}")
+        got, want = {}, {}
+        for i in issues.get(no, []):
+            key = (i["item_code"], i["lot_no"])
+            want[key] = want.get(key, 0.0) + float(i["qty"])
+            if i["reason"] == "Assembly loss":            # lost or wasted: in no pump
+                got[key] = got.get(key, 0.0) + float(i["qty"])
+        req = reqs.get(no, {})
+        for s in mine:
+            if (s["serial_no"] != _serial_no(no, s["unit_no"]) or s["item_code"] != o["item_code"]
+                    or receipt is None or s["finished_lot_no"] != receipt["finished_lot_no"]):
+                bad(8, f"serial {s['serial_no']}: number, lot or item does not fit {no}")
+            per_line, heads, motors = {}, 0.0, []
+            for a in built_of.get(s["serial_no"], []):
+                i = by_id.get(a["issue_id"])
+                if (i is None or i["order_no"] != no or i["lot_no"] != a["lot_no"] or i["item_code"] != a["component_item_code"]
+                        or i["bom_line_no"] != a["bom_line_no"] or i["reason"] not in ("Normal", "Replacement for scrap")):
+                    bad(8, f"as-built {a['serial_no']} line {a['line']}: issue {a['issue_id']} is not a kit issue of "
+                           f"{no} of that item and lot")
+                    continue
+                key = (a["component_item_code"], a["lot_no"])
+                got[key] = got.get(key, 0.0) + float(a["qty"])
+                ratio = float(subs[(o["bom_id"], a["bom_line_no"])]["ratio"]) if i["substitute_used"] == "Y" else 1.0
+                per_line[a["bom_line_no"]] = per_line.get(a["bom_line_no"], 0.0) + float(a["qty"]) / ratio
+                if items.get(a["component_item_code"], {}).get("item_type") == SUBASSEMBLY:
+                    heads += float(a["qty"])
+                if a["role"] == "Motor":
+                    motors.append(a)
+                    if not a["component_serial"] or not a["component_serial"].startswith(a["lot_no"] + "-") or \
+                            a["component_serial"] in motor_serials:
+                        bad(8, f"as-built {a['serial_no']}: motor serial {a['component_serial']} is missing, not of "
+                               f"lot {a['lot_no']} or used twice")
+                    motor_serials.add(a["component_serial"])
+            for line_no, r in req.items():
+                reached = s["scrap_op_no"] is None or r["op_no"] <= s["scrap_op_no"]
+                expected = float(r["qty_per"]) if reached else 0.0
+                if abs(per_line.get(line_no, 0.0) - expected) > 1e-3:
+                    bad(8, f"serial {s['serial_no']} line {line_no}: as-built {per_line.get(line_no, 0.0):.4f}, the "
+                           f"unit needs {expected}")
+            if s["status"] != "Scrapped" and (abs(heads - 1) > 1e-9 or len(motors) != 1
+                                              or float(motors[0]["qty"]) != 1.0):
+                bad(8, f"serial {s['serial_no']}: {heads:g} pump heads and {len(motors)} motors (one each expected)")
+        for key in set(got) | set(want):
+            if abs(got.get(key, 0.0) - want.get(key, 0.0)) > 1e-3:
+                bad(8, f"{no} {key[0]} lot {key[1]}: as-built + assembly losses {got.get(key, 0.0):.4f} != issued "
+                       f"{want.get(key, 0.0):.4f}")
+
+    # ----- rule 9: deviations -----
+    devs = {d["deviation_no"]: d for d in tables.get(DEVIATIONS_TABLE.name, [])}
+    for rows in issues.values():
+        for i in rows:
+            d = devs.get(i.get("deviation_no"))
+            if i["substitute_used"] == "Y":
+                if (d is None or d["kind"] != "Substitute" or d["status"] != "Approved" or d["order_no"] != i["order_no"]
+                        or d["item_code"] != i["item_code"] or d["approved_at"] is None or d["approved_at"] > i["issued_at"]):
+                    bad(9, f"issue {i['issue_id']}: a substitute without an approved deviation of its order (approved "
+                           "before the issue)")
+            elif i.get("deviation_no") is not None:
+                bad(9, f"issue {i['issue_id']}: deviation {i['deviation_no']} on an issue that is not a substitute")
+    concessions = {}
+    for d in devs.values():
+        if d["order_no"] not in orders or d["kind"] not in ("Substitute", "Concession"):
+            bad(9, f"{d['deviation_no']}: unknown order or kind")
+        if (d["status"] == "Approved") != (d["approved_at"] is not None and d["approved_by"] is not None) or \
+                d["status"] not in ("Approved", "Pending"):
+            bad(9, f"{d['deviation_no']}: status {d['status']} does not fit its approval")
+        if d["kind"] == "Concession":
+            concessions.setdefault(d["nc_no"], []).append(d)
+    for nc_no in set(concessions) - set(ncs):
+        bad(9, f"a concession for an unknown NC {nc_no}")
+    for nc in ncs.values():
+        mine = concessions.get(nc["nc_no"], [])
+        if nc["disposition"] == "Use as is":
+            if len(mine) != 1:
+                bad(9, f"{nc['nc_no']}: a 'Use as is' NC needs one concession deviation, it has {len(mine)}")
+            elif mine[0]["order_no"] != nc["order_no"] or (mine[0]["status"] == "Approved") != (nc["status"] == "Closed"):
+                bad(9, f"{nc['nc_no']}: its concession {mine[0]['deviation_no']} is of another order, or approved "
+                       "while the NC is open (or pending while it is closed)")
+        elif mine:
+            bad(9, f"{nc['nc_no']}: a concession for a {nc['disposition']} NC")
+    for serial, rows in built_of.items():
+        for a in rows:
+            d = devs.get(a["deviation_no"]) if a["deviation_no"] else None
+            if a["deviation_no"] and (d is None or serial not in serials or d["order_no"] != serials[serial]["order_no"]):
+                bad(9, f"as-built {serial} line {a['line']}: deviation {a['deviation_no']} unknown or of another order")
+
+    # ----- rule 10: quality controls and the release gate -----
+    instruments = {i["instrument_id"]: i for i in tables.get(INSTRUMENTS_TABLE.name, [])}
+    calibrated = {}
+    for c in tables.get(CALIBRATIONS_TABLE.name, []):
+        calibrated.setdefault(c["instrument_id"], []).append((c["calibrated_on"], c["valid_until"]))
+    for iid, inst in instruments.items():
+        if inst["work_centre_code"] not in centres or not calibrated.get(iid):
+            bad(10, f"instrument {iid}: unknown work centre or never calibrated")
+    for iid in set(calibrated) - set(instruments):
+        bad(10, f"calibrations of an unknown instrument {iid}")
+    for p in plans.values():
+        if (p.get("limit_source") != LIMIT_SOURCE or p.get("approval_status") != "Unverified" or not p.get("spec_doc")
+                or not p.get("instrument_kind")):
+            bad(10, f"plan {p['plan_id']}: the limits are not labelled an unverified project assumption")
+        op = route_ops.get(p["routing_id"], {}).get(p["op_no"])
+        if op is not None and (op["work_centre_code"] in TEST_CENTRES) != bool(p.get("test_procedure_doc")):
+            bad(10, f"plan {p['plan_id']}: a test needs a test procedure document (and only a test)")
+    valid = {}
+    last = {}                                    # (order_no, serial or sample_no, plan) -> (attempt, result, nc_no)
+    for r in tables[RESULTS_TABLE.name]:
+        p, inst = plans.get(r["plan_id"]), instruments.get(r["instrument_id"])
+        op = route_ops.get(p["routing_id"], {}).get(p["op_no"]) if p else None
+        if inst is None or op is None or inst["kind"] != p["instrument_kind"] or inst["work_centre_code"] != op["work_centre_code"]:
+            bad(10, f"result {r['result_id']}: instrument {r['instrument_id']} is not a "
+                    f"{p['instrument_kind'] if p else '?'} of the operation's work centre")
+            continue
+        day = r["measured_at"].date()
+        key = (r["instrument_id"], day)
+        if key not in valid:
+            valid[key] = inst["in_service_from"] <= day and any(a <= day <= b for a, b in calibrated.get(key[0], ()))
+        if not valid[key]:
+            bad(10, f"result {r['result_id']}: instrument {r['instrument_id']} has no valid calibration on {day}")
+        if r.get("serial_no") is not None and (r["serial_no"] not in serials
+                                               or serials[r["serial_no"]]["order_no"] != r["order_no"]):
+            bad(10, f"result {r['result_id']}: serial {r['serial_no']} is not a pump of {r['order_no']}")
+        unit = r.get("serial_no") or r["sample_no"]
+        k = (r["order_no"], unit, r["plan_id"])
+        if k not in last or r["attempt"] > last[k][0]:
+            last[k] = (r["attempt"], r["result"], r["nc_no"])
+    by_unit = {}                                 # order_no -> unit -> plan -> (attempt, result, nc_no)
+    for (order_no, unit, plan_id), v in last.items():
+        by_unit.setdefault(order_no, {}).setdefault(unit, {})[plan_id] = v
+    every_unit = {}
+    for p in plans.values():
+        if p["sampling"] == "Every unit":
+            every_unit.setdefault(p["item_code"], []).append(p["plan_id"])
+    lot_ok = {}
+
+    def lot_passed(lot_no):
+        """A made lot passed its every-unit tests: per test operation, the units whose last attempts all passed =
+        the good output of the operation."""
+        if lot_no not in lot_ok:
+            lot = lots.get(lot_no)
+            order = orders.get(lot["source_order_no"]) if lot else None
+            ok = order is not None and bool(every_unit.get(order["item_code"]))
+            if ok:
+                ops = {plans[p]["op_no"] for p in every_unit[order["item_code"]]}
+                log_of = {log["op_no"]: log for log in logs.get(order["order_no"], [])}
+                for op_no in ops:
+                    mine = [p for p in every_unit[order["item_code"]] if plans[p]["op_no"] == op_no]
+                    passed = sum(1 for v in by_unit.get(order["order_no"], {}).values()
+                                 if any(p in v for p in mine) and all(v.get(p, (0, "Fail"))[1] == "Pass" for p in mine))
+                    ok = ok and passed == log_of.get(op_no, {}).get("good_qty")
+            lot_ok[lot_no] = ok
+        return lot_ok[lot_no]
+
+    open_of = {}
+    for nc in ncs.values():
+        if nc["status"] == "Open":
+            open_of.setdefault(nc["order_no"], []).append(nc["nc_no"])
+    for serial, s in serials.items():
+        if s["status"] not in ("Released", "Held", "Scrapped"):
+            bad(10, f"serial {serial}: unknown status {s['status']}")
+            continue
+        if s["status"] == "Scrapped":
+            if s["scrap_op_no"] is None or s["released_at"] is not None:
+                bad(10, f"serial {serial}: scrapped without its operation, or released")
+            continue
+        if s["status"] == "Held":
+            if s["released_at"] is not None:
+                bad(10, f"serial {serial}: held but has a release time")
+            continue
+        results_of = by_unit.get(s["order_no"], {}).get(serial, {})
+        missing = [p for p in every_unit.get(s["item_code"], []) if results_of.get(p, (0, "Fail"))[1] != "Pass"]
+        failed = [p for p, (_, result, nc_no) in results_of.items() if result != "Pass" and not (
+            nc_no in concessions and concessions[nc_no][0]["status"] == "Approved")]
+        heads = {a["lot_no"] for a in built_of.get(serial, [])
+                 if items.get(a["component_item_code"], {}).get("item_type") == SUBASSEMBLY}
+        docs = (s["required_documents"] or "").split("; ")
+        receipt = (receipts.get(s["order_no"]) or [None])[0]
+        if missing or failed:
+            bad(10, f"serial {serial}: released without a final Pass of {sorted(set(missing + failed))}")
+        if s["scrap_op_no"] is not None or (s["run_test_result"], s["insulation_result"], s["leak_test_result"]) != (
+                "Pass", "Pass", "Pass") or s["final_inspection_result"] not in ("Pass", "Pass by concession"):
+            bad(10, f"serial {serial}: released with a check that did not pass")
+        if not heads or not all(lot_passed(h) for h in heads):
+            bad(10, f"serial {serial}: released but the leak test of its pump head lot {sorted(heads)} did not pass")
+        if open_of.get(s["order_no"]):
+            bad(10, f"serial {serial}: released while {open_of[s['order_no']][0]} of its order is open")
+        if f"TR-{serial}" not in docs or f"DRG-{s['item_code']}" not in docs or s["test_report_doc"] != f"TR-{serial}":
+            bad(10, f"serial {serial}: required documents incomplete (drawing, test report)")
+        if s["released_at"] is None or receipt is None or s["released_at"] < receipt["received_at"]:
+            bad(10, f"serial {serial}: released before it was received")
 
 
 # ---------- reading and writing ----------
@@ -1801,7 +2744,8 @@ def run(dry_run=False, out=print, scope="family"):
             for problem in problems[:25]:
                 out(f"  PROBLEM: {problem}")
             raise SystemExit(f"The reconciliation found {len(problems)} problem(s) - nothing written.")
-        out("Reconciliation: rules 1-6 hold (quantities, material, lots, times, keys, the real SI lines).")
+        out("Reconciliation: rules 1-10 hold (quantities, material, lots, times, keys, the real SI lines, frozen "
+            "requirements, serials and as-built, deviations, quality controls and release).")
         if dry_run:
             out("--dry-run: checked, nothing written to MySQL. Rows: "
                 + ", ".join(f"{t.name} {len(tables[t.name])}" for t in TABLES))

@@ -1,21 +1,28 @@
-"""The JSON API of the Machine Health page (Predictive Maintenance, 09-Dec) - every signed-in user, GET only.
+"""The JSON API of the Machine Health page (Predictive Maintenance, 09-Dec) - every signed-in user.
 
-The same rules as api.py (api.api_view: 401 without a sign-in, 405 for another method, JSON errors, never an HTML
-page). The reads are in maintenance.py: fixed SQL with driver parameters on the SIMULATED machine data (sim_* tables)
-and the model's results (ml_maintenance_*), as the read-only user - no AI call, nothing written.
+The same rules as api.py (api.api_view: 401 without a sign-in, 405 for another method, a CSRF token on a POST, JSON
+errors, never an HTML page). The reads are in maintenance.py: fixed SQL with driver parameters on the SIMULATED machine
+data (sim_* tables) and the models' results (ml_maintenance_*), as the read-only user - no AI call.
 
-GET /api/maintenance                     the machines, products and the model's held-out result (ready false before
-                                         the first ML run)
-GET /api/maintenance/runs?machine=MC01   the runs (both filters optional; &product=FG01484)
-GET /api/maintenance/run?id=R0001        one run with its readings and events (404 unknown run)
+GET  /api/maintenance                     the machines, products, the model's held-out result and (15-Dec) the
+                                          Isolation Forest's result, its alarm levels and the reviews (ready false
+                                          before the first ML run)
+GET  /api/maintenance/runs?machine=MC01   the runs (both filters optional; &product=FG01484)
+GET  /api/maintenance/run?id=R0001        one run with its readings, events and alarms (404 unknown run)
+GET  /api/maintenance/alarms?status=open  (15-Dec) the alarms with their reviews: status open (default) / reviewed /
+                                          all, &machine=MC01; the newest 300 at most, and the causes named so far
+POST /api/maintenance/review              (15-Dec, every signed-in user) {alarm_id, verdict: confirmed | false_alarm,
+                                          cause (confirmed), note}: the only write - into the APP database (the
+                                          ss_gold login is read-only); the next run_ml passes the reviews to the ML
 
-400 for a value that cannot be a machine id / product code / run id; 503 with a friendly text when MySQL cannot be
+400 for a value that cannot be a machine id / product code / run id / alarm id / verdict, a confirmed fault without
+a cause or a cause over 80 characters; 404 for an unknown run or alarm; 503 with a friendly text when MySQL cannot be
 read now - never a 500.
 """
 from django.http import JsonResponse
 
-from . import maintenance
-from .api import _error, api_view
+from . import audit, maintenance
+from .api import _body, _error, api_view
 
 
 def _down(reply):
@@ -25,7 +32,8 @@ def _down(reply):
 
 @api_view(["GET"])
 def overview(request):
-    """The Machine Health page: {"ready", "simulated": true, "run_at", "machines", "products", "model", "error"}."""
+    """The Machine Health page: {"ready", "simulated": true, "run_at", "machines", "products", "model", "anomaly",
+    "alarm_levels", "reviews", "error"}."""
     try:
         return JsonResponse(maintenance.overview())
     except maintenance.Unavailable:
@@ -45,7 +53,7 @@ def runs(request):
 
 @api_view(["GET"])
 def run(request):
-    """One run: {"run", "readings", "events", "error": null}; ?id=R0001."""
+    """One run: {"run", "readings", "events", "alarms", "error": null}; ?id=R0001."""
     try:
         return JsonResponse(maintenance.run_detail(request.GET.get("id", "")))
     except maintenance.BadRequest as exc:
@@ -53,4 +61,37 @@ def run(request):
     except maintenance.NotFound as exc:
         return _error(404, str(exc), error=str(exc))
     except maintenance.Unavailable:
-        return _down({"run": None, "readings": [], "events": []})
+        return _down({"run": None, "readings": [], "events": [], "alarms": []})
+
+
+@api_view(["GET"])
+def alarms(request):
+    """The alarms, newest first: {"alarms": [...], "causes": [...], "error": null}; ?status=open|reviewed|all
+    (default open = no review yet) and ?machine=MC01."""
+    try:
+        return JsonResponse(maintenance.alarms(request.GET.get("status", "open"), request.GET.get("machine", "")))
+    except maintenance.BadRequest as exc:
+        return _error(400, str(exc), alarms=[], causes=[], error=str(exc))
+    except maintenance.Unavailable:
+        return _down({"alarms": [], "causes": []})
+
+
+@api_view(["POST"])
+def review(request):
+    """A technician's review of one alarm: {"alarm_id", "verdict", "cause", "note"} -> {"review": {...},
+    "error": null}. A new review of the same alarm replaces the old one."""
+    data = _body(request)
+    if data is None:
+        return _error(400, "Send a JSON object.", review=None, error="Send a JSON object.")
+    try:
+        saved = maintenance.save_review(data.get("alarm_id"), data.get("verdict"), data.get("cause"),
+                                        data.get("note"), user=request.user)
+    except maintenance.BadRequest as exc:
+        return _error(400, str(exc), review=None, error=str(exc))
+    except maintenance.NotFound as exc:
+        return _error(404, str(exc), review=None, error=str(exc))
+    except maintenance.Unavailable:
+        return _down({"review": None})
+    audit.record(request, "maintenance_reviewed", saved.alarm_id, verdict=saved.verdict, cause=saved.cause,
+                 run=saved.run_id)
+    return JsonResponse({"review": maintenance.review_reply(saved), "error": None})

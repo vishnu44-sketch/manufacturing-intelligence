@@ -8,12 +8,15 @@
 - lots first in first out, costs at the standard and the lot prices, the work centre rates of the Cost Estimator,
   CNC turning only on MC01 / MC02, never two orders at once
 - only its own sim_* tables inside ss_gold; --dry-run writes nothing; a failed check writes nothing
+- 15-Dec: frozen order requirements (a later or proposed BOM revision never changes them), serials and as-built of
+  the finished pumps, deviations, labelled inspection limits, calibrated instruments, the release gate (rules 7 - 10)
 
 A small fake warehouse: the BOM demo built from a made-up item master (ml/bom_demo.build) and made-up SI lines.
 No MySQL, no AI call. Run with:  python -m pytest -q portal/tests/test_production_demo.py
 """
 import copy
 import datetime
+import math
 import re
 
 import pytest
@@ -414,7 +417,7 @@ class _Engine:
 
 def test_only_its_own_sim_tables_inside_ss_gold(dataset):
     names = [t.name for t in demo.TABLES]
-    assert all(name.startswith("sim_") for name in names) and len(set(names)) == len(names) == 11
+    assert all(name.startswith("sim_") for name in names) and len(set(names)) == len(names) == 17
     from ml import maintenance
     assert not set(names) & ({t.name for t in bom_demo.TABLES} | {t.name for t in maintenance.TABLES})
     engine = _Engine()
@@ -435,7 +438,7 @@ def test_dry_run_writes_nothing_and_a_failed_check_stops_the_run(monkeypatch):
     said = []
     demo.run(dry_run=True, out=said.append)
     text = "\n".join(said)
-    assert "rules 1-6 hold" in text and "nothing written" in text and engine.disposed
+    assert "rules 1-10 hold" in text and "nothing written" in text and engine.disposed
     assert "Finished product orders: 8" in text and "Machined component orders: 32" in text
     monkeypatch.setattr(demo, "verify", lambda *a: ["rule 3: lot X: issued 2 > received 1"])
     said.clear()
@@ -501,3 +504,322 @@ def test_the_scope_is_every_family_product_of_the_bom_demo_with_receipts():
     assert demo.verify(pilot, bom, lines, MACHINES, RUNS, demo.PILOT_CODES) == []
     # an order of a product outside the checked scope is found (rule 6)
     assert any(p.startswith("rule 6") for p in demo.verify(tables, bom, lines, MACHINES, RUNS, demo.PILOT_CODES))
+
+
+# ---------- 15-Dec: frozen requirements, serials, as-built, deviations, quality controls, release gate ----------
+
+def _released(t):
+    return next(s for s in t["sim_serials"] if s["status"] == "Released")
+
+
+def break_requirement_qty(t):              # rule 7: a requirement that is not planned x gross
+    t["sim_order_requirements"][0]["required_qty"] += 1
+
+
+def break_requirement_missing(t):          # rule 7: an order without one of its BOM lines
+    t["sim_order_requirements"].pop(0)
+
+
+def break_issue_line(t):                   # rule 7: an issue on a line the order does not require
+    next(i for i in t["sim_material_issues"] if i["order_no"] == "PO-TP-0002")["bom_line_no"] = 990
+
+
+def break_as_built_qty(t):                 # rule 8: a pump that used more than was issued
+    next(a for a in t["sim_as_built_lines"] if a["role"] == "Coupling")["qty"] += 1
+
+
+def break_motor_twice(t):                  # rule 8: one motor in two pumps
+    motors = [a for a in t["sim_as_built_lines"] if a["role"] == "Motor"]
+    motors[1]["component_serial"] = motors[0]["component_serial"]
+
+
+def break_no_pump_head(t):                 # rule 8: a released pump without its pump head
+    serial = _released(t)["serial_no"]
+    t["sim_as_built_lines"] = [a for a in t["sim_as_built_lines"]
+                               if not (a["serial_no"] == serial and a["role"] == "Pump head")]
+
+
+def break_substitute_deviation(t):         # rule 9: a substitute issued without a deviation
+    next(i for i in t["sim_material_issues"] if i["substitute_used"] == "Y")["deviation_no"] = None
+
+
+def break_concession(t):                   # rule 9: a 'Use as is' NC without its concession
+    t["sim_deviations"] = [d for d in t["sim_deviations"] if d["kind"] != "Concession"]
+
+
+def break_insulation(t):                   # rule 10: a released pump whose (last) insulation check failed
+    serial = _released(t)["serial_no"]
+    result = max((r for r in t["sim_inspection_results"] if r["serial_no"] == serial
+                  and r["plan_id"].startswith("IP-FG") and r["plan_id"].endswith("-020-5")), key=lambda r: r["attempt"])
+    result["result"], result["measured_value"] = "Fail", 0.4
+
+
+def break_open_nc(t):                      # rule 10: a released pump while an NC of its order is open
+    with_nc = {nc["order_no"] for nc in t["sim_nonconformances"]}
+    order_no = next(s["order_no"] for s in t["sim_serials"] if s["status"] == "Released" and s["order_no"] in with_nc)
+    nc = next(nc for nc in t["sim_nonconformances"] if nc["order_no"] == order_no)
+    nc["status"], nc["closed_at"] = "Open", None
+
+
+def break_calibration(t):                  # rule 10: an instrument used after its calibration ran out
+    t["sim_instrument_calibrations"] = [c for c in t["sim_instrument_calibrations"]
+                                        if not (c["instrument_id"] == "MEG-01" and c["calibration_id"] != "CAL-MEG-01-01")]
+
+
+def break_instrument_kind(t):              # rule 10: a flow measured with a micrometer
+    next(r for r in t["sim_inspection_results"] if r["plan_id"].endswith("-020-1"))["instrument_id"] = "MIC-01"
+
+
+def break_limit_label(t):                  # rule 10: a limit presented as approved
+    t["sim_inspection_plans"][0]["approval_status"] = "Approved"
+
+
+@pytest.mark.parametrize("change, rule, words", [
+    (break_requirement_qty, 7, "required_qty"),
+    (break_requirement_missing, 7, "requirement lines"),
+    (break_issue_line, 7, "not a requirement line"),
+    (break_as_built_qty, 8, "as-built + assembly losses"),
+    (break_motor_twice, 8, "used twice"),
+    (break_no_pump_head, 8, "pump heads"),
+    (break_substitute_deviation, 9, "without an approved deviation"),
+    (break_concession, 9, "needs one concession"),
+    (break_insulation, 10, "released without a final Pass"),
+    (break_open_nc, 10, "is open"),
+    (break_calibration, 10, "no valid calibration"),
+    (break_instrument_kind, 10, "is not a Flow meter"),
+    (break_limit_label, 10, "not labelled"),
+])
+def test_each_new_check_finds_a_broken_row(dataset, bom, change, rule, words):
+    problems = _check(_broken(dataset, change), bom)
+    mine = [p for p in problems if p.startswith(f"rule {rule}:")]
+    assert mine, problems[:5]
+    assert any(words in p for p in mine), mine[:5]
+
+
+def test_requirements_are_the_bom_lines_frozen_at_release(dataset, bom):
+    orders = _by(dataset["sim_production_orders"], "order_no")
+    lines = {}
+    for line in bom["sim_mbom_lines"]:
+        lines.setdefault(line["bom_id"], {})[line["line_no"]] = line
+    reqs = {}
+    for r in dataset["sim_order_requirements"]:
+        reqs.setdefault(r["order_no"], {})[r["line_no"]] = r
+    assert set(reqs) == set(orders)
+    for no, o in orders.items():
+        assert set(reqs[no]) == set(lines[o["bom_id"]])
+        for line_no, r in reqs[no].items():
+            line = lines[o["bom_id"]][line_no]
+            assert (r["component_item_code"], r["qty_per"], r["gross_qty_per"]) == \
+                (line["component_item_code"], float(line["qty_per"]), float(line["gross_qty_per"]))
+            assert r["frozen_at"] == o["released_at"] and r["planned_qty"] == o["planned_qty"]
+            if o["order_level"] == demo.MACHINED:          # the raw kit: whole pieces, what the order started
+                assert r["required_qty"] == math.ceil(o["planned_qty"] * r["gross_qty_per"] - 1e-9) <= o["started_qty"]
+            else:
+                assert r["required_qty"] == pytest.approx(o["planned_qty"] * r["gross_qty_per"], abs=1e-4)
+    # issued versus required is summed from the issues, never stored
+    assert not {"issued_qty", "variance"} & set(demo.REQUIREMENTS_TABLE.column_names)
+    tape = next(r for r in dataset["sim_order_requirements"] if r["role"] == "Packing tape")
+    assert tape["substitute_allowed"] == "Y" and tape["substitute_item_code"] and tape["op_no"] == 40
+
+
+def _with_revisions(bom):
+    """The BOM with two revisions of FG00849 added after the orders were released: a PROPOSED one (effective early
+    on, so it would be picked if proposed revisions counted: two motors per pump) and an approved one effective
+    from March 2027 (three mounting fastener kits)."""
+    bom = copy.deepcopy(bom)
+    header_a = next(h for h in bom["sim_bom_headers"] if h["bom_id"] == "MBOM-FG00849-A")
+    lines_a = [line for line in bom["sim_mbom_lines"] if line["bom_id"] == "MBOM-FG00849-A"]
+    for revision, effective, approval, role, qty in (("P", D(2024, 5, 1), "Proposed", "Motor", 2),
+                                                      ("D", D(2027, 3, 1), "Approved", "Mounting fasteners", 3)):
+        bom_id = f"MBOM-FG00849-{revision}"
+        bom["sim_bom_headers"].append({**header_a, "bom_id": bom_id, "revision": revision, "effective_from": effective,
+                                       "effective_to": None, "status": "Released", "approval_status": approval,
+                                       "change_note": "test: a later revision"})
+        for line in lines_a:
+            changed = {"qty_per": qty, "gross_qty_per": qty} if line["role"] == role else {}
+            bom["sim_mbom_lines"].append({**line, "bom_id": bom_id, **changed})
+    return bom
+
+
+def test_a_later_or_proposed_bom_revision_never_changes_the_frozen_requirements(dataset, bom):
+    later = _with_revisions(bom)
+    again = demo.build(later, SI_LINES, RUNS, STOCK_DATE, MACHINES)
+    again.pop("_summary")
+    assert again["sim_order_requirements"] == dataset["sim_order_requirements"]
+    assert again["sim_production_orders"] == dataset["sim_production_orders"]
+    assert not any(r["bom_id"] in ("MBOM-FG00849-P", "MBOM-FG00849-D") for r in again["sim_order_requirements"])
+    assert _check(dataset, later) == []                  # the stored orders are still sound under the newer BOM
+    # a pump received after revision D is effective is built to D; the proposed one is never used
+    line = {"product_code": "FG00849", "document_no": "SI 950", "doc_row": 1, "posting_date": D(2027, 3, 10),
+            "quantity": 5.0, "warehouse_code": "03"}
+    newer = demo.build(later, [*SI_LINES, line], RUNS, D(2027, 3, 31), MACHINES)
+    newer.pop("_summary")
+    assert _check(newer, later, [*SI_LINES, line]) == []
+    assert _by(newer["sim_production_orders"], "order_no")["PO-TP-0009"]["bom_id"] == "MBOM-FG00849-D"
+    old = [r for r in newer["sim_order_requirements"] if r["order_no"] in _by(dataset["sim_production_orders"], "order_no")]
+    assert old == dataset["sim_order_requirements"]
+    # changing a released revision in place is found: the orders keep what they froze, the check names the change
+    edited = copy.deepcopy(bom)
+    motor = next(line for line in edited["sim_mbom_lines"] if line["bom_id"] == "MBOM-FG00849-A" and line["role"] == "Motor")
+    motor["qty_per"] = motor["gross_qty_per"] = 2
+    problems = _check(dataset, edited)
+    assert any(p.startswith("rule 7:") and "was changed after the order was released" in p for p in problems)
+    assert all(r["qty_per"] == 1 for r in dataset["sim_order_requirements"]
+               if r["bom_id"] == "MBOM-FG00849-A" and r["role"] == "Motor")
+
+
+def test_serials_and_the_as_built_of_every_pump(dataset):
+    orders = _by(dataset["sim_production_orders"], "order_no")
+    receipts = _by(dataset["sim_production_receipts"], "order_no")
+    serials = dataset["sim_serials"]
+    built = {}
+    for a in dataset["sim_as_built_lines"]:
+        built.setdefault(a["serial_no"], []).append(a)
+    for no, o in orders.items():
+        mine = [s for s in serials if s["order_no"] == no]
+        if o["order_level"] != demo.FINISHED:
+            assert not mine
+            continue
+        assert [s["serial_no"] for s in sorted(mine, key=lambda s: s["unit_no"])] == \
+            [f"SN-{no[3:]}-{n:03d}" for n in range(1, o["started_qty"] + 1)]
+        assert sum(s["status"] == "Scrapped" for s in mine) == o["scrap_qty"]
+        assert sum(s["status"] != "Scrapped" for s in mine) == receipts[no]["qty_received"] == o["good_qty"]
+        # per item and lot: the pumps' as-built + the assembly losses = issued
+        issued, used = {}, {}
+        for i in dataset["sim_material_issues"]:
+            if i["order_no"] == no:
+                issued[(i["item_code"], i["lot_no"])] = issued.get((i["item_code"], i["lot_no"]), 0) + i["qty"]
+                if i["reason"] == "Assembly loss":
+                    used[(i["item_code"], i["lot_no"])] = used.get((i["item_code"], i["lot_no"]), 0) + i["qty"]
+        for s in mine:
+            for a in built[s["serial_no"]]:
+                used[(a["component_item_code"], a["lot_no"])] = used.get((a["component_item_code"], a["lot_no"]), 0) + a["qty"]
+        assert used.keys() == issued.keys()
+        assert all(used[k] == pytest.approx(issued[k], abs=1e-3) for k in issued)
+    motors = [a for a in dataset["sim_as_built_lines"] if a["role"] == "Motor"]
+    assert len({a["component_serial"] for a in motors}) == len(motors) == len(serials)
+    for lot in {a["lot_no"] for a in motors}:              # numbered 001, 002 ... inside the lot, in order of use
+        mine = sorted(a["component_serial"] for a in motors if a["lot_no"] == lot)
+        assert mine == [f"{lot}-{n:03d}" for n in range(1, len(mine) + 1)]
+    for s in serials:
+        roles = [a["role"] for a in built[s["serial_no"]]]
+        assert roles.count("Pump head") == roles.count("Motor") == 1
+        assert next(a for a in built[s["serial_no"]] if a["role"] == "Pump head")["lot_no"].endswith("-SA")
+        if s["status"] == "Scrapped":
+            assert s["nc_no"] and s["required_documents"] is None and s["scrap_op_no"] in (20, 30)
+            if s["scrap_op_no"] < 40:                     # never packed: no carton
+                assert "Carton" not in roles
+        else:
+            docs = s["required_documents"].split("; ")
+            assert docs[0] == f"DRG-{s['item_code']}" and docs[-1] == s["test_report_doc"] == f"TR-{s['serial_no']}"
+            assert sum(d.startswith("WI-") for d in docs) == 4 and any(d.startswith("MTC-LOT-RM") for d in docs)
+            assert s["location_code"] == receipts[s["order_no"]]["warehouse_code"]
+    # the run test results name the pump: unit k of the order = sample k
+    for r in dataset["sim_inspection_results"]:
+        if r["plan_id"].startswith("IP-FG") and r["op_no"] == 20:
+            assert r["serial_no"] == f"SN-{r['order_no'][3:]}-{r['sample_no']:03d}"
+        elif not r["plan_id"].startswith("IP-FG"):
+            assert r["serial_no"] is None
+
+
+def test_deviations_for_every_substitute_and_concession(dataset):
+    devs = _by(dataset["sim_deviations"], "deviation_no")
+    subs = [i for i in dataset["sim_material_issues"] if i["substitute_used"] == "Y"]
+    assert subs
+    for i in subs:
+        d = devs[i["deviation_no"]]
+        assert (d["kind"], d["status"], d["order_no"], d["item_code"]) == ("Substitute", "Approved", i["order_no"], i["item_code"])
+        assert d["requested_at"] < d["approved_at"] <= i["issued_at"]
+    assert all(i["deviation_no"] is None for i in dataset["sim_material_issues"] if i["substitute_used"] == "N")
+    as_is = [nc for nc in dataset["sim_nonconformances"] if nc["disposition"] == "Use as is"]
+    assert as_is
+    for nc in as_is:
+        d = next(d for d in devs.values() if d["nc_no"] == nc["nc_no"])
+        assert d["kind"] == "Concession" and d["lot_no"] == nc["lot_no"]
+        assert (d["status"] == "Approved") == (nc["status"] == "Closed")
+        assert d["approved_at"] == nc["closed_at"]
+    assert all(re.fullmatch(r"DEV-\d{5}", d) for d in devs)
+    # a pump whose coupling run-out was accepted by concession carries the deviation on its coupling line
+    serials = _by(dataset["sim_serials"], "serial_no")
+    for r in dataset["sim_inspection_results"]:
+        if r["nc_no"] and r["plan_id"].startswith("IP-FG") and r["op_no"] == 30:
+            dev = next(d for d in devs.values() if d["nc_no"] == r["nc_no"])
+            assert serials[r["serial_no"]]["final_inspection_result"] == "Pass by concession"
+            coupling = next(a for a in dataset["sim_as_built_lines"] if a["serial_no"] == r["serial_no"] and a["role"] == "Coupling")
+            assert coupling["deviation_no"] == dev["deviation_no"]
+
+
+def test_inspection_limits_are_labelled_and_instruments_calibrated(dataset):
+    plans = _by(dataset["sim_inspection_plans"], "plan_id")
+    for p in plans.values():
+        assert (p["limit_source"], p["approval_status"]) == ("Project assumption - not an approved specification", "Unverified")
+        assert p["spec_doc"] == f"SPEC-{p['item_code']}-{p['op_no']:03d}"
+        assert (p["test_procedure_doc"] is not None) == (p["characteristic"] in (
+            "Leak rate at 10 bar", "Flow at rated speed", "Discharge pressure", "Vibration velocity", demo.INSULATION))
+    insulation = [p for p in plans.values() if p["characteristic"] == demo.INSULATION]
+    assert {p["item_code"] for p in insulation} == {"FG00849", "FG01241"}
+    assert all(p["op_no"] == 20 and p["sampling"] == "Every unit" and p["lower_limit"] == 1.0 and p["unit"] == "MOhm"
+               and p["plan_id"].endswith("-020-5") and p["instrument_kind"] == "Insulation tester" for p in insulation)
+    # every pump is tested for insulation (first attempt), with the insulation tester
+    first = {(r["serial_no"]) for r in dataset["sim_inspection_results"]
+             if r["plan_id"] in {p["plan_id"] for p in insulation} and r["attempt"] == 1}
+    assert first == {s["serial_no"] for s in dataset["sim_serials"]}
+    instruments = _by(dataset["sim_instruments"], "instrument_id")
+    assert {"GAU-01", "LEAK-01", "FLOW-01", "MEG-01"} <= set(instruments)
+    calibrations = {}
+    for c in dataset["sim_instrument_calibrations"]:
+        calibrations.setdefault(c["instrument_id"], []).append(c)
+    for r in dataset["sim_inspection_results"]:
+        inst = instruments[r["instrument_id"]]
+        assert inst["kind"] == plans[r["plan_id"]]["instrument_kind"]
+        assert any(c["calibrated_on"] <= r["measured_at"].date() <= c["valid_until"] for c in calibrations[inst["instrument_id"]])
+    assert all(i["status"] == "In use" and i["calibration_due"] >= STOCK_DATE for i in instruments.values())
+
+
+def test_the_release_gate_holds_pumps_of_an_order_with_an_open_nc(monkeypatch, bom):
+    monkeypatch.setattr(demo, "OPEN_NC_DAYS", 100000)       # many NCs still open: their orders' pumps are held
+    tables, _ = _build()
+    assert _check(tables, bom) == []
+    serials = tables["sim_serials"]
+    open_ncs = {nc["nc_no"]: nc for nc in tables["sim_nonconformances"] if nc["status"] == "Open"}
+    held = [s for s in serials if s["status"] == "Held"]
+    assert held
+    for s in held:
+        assert s["released_at"] is None and s["nc_no"] in open_ncs and open_ncs[s["nc_no"]]["order_no"] == s["order_no"]
+        assert s["release_note"].startswith("Held:") and s["test_report_doc"] == f"TR-{s['serial_no']}"
+    for s in serials:
+        if s["status"] == "Released":
+            assert not any(nc["order_no"] == s["order_no"] for nc in open_ncs.values())
+            closed = [nc["closed_at"] for nc in tables["sim_nonconformances"] if nc["order_no"] == s["order_no"]]
+            assert all(s["released_at"] >= c for c in closed)
+    # held pumps are received (in stock), the receipts still equal the real SI lines (rule 6 above held)
+    receipts = _by(tables["sim_production_receipts"], "order_no")
+    for no in {s["order_no"] for s in held}:
+        assert receipts[no]["qty_received"] == sum(s["status"] != "Scrapped" for s in serials if s["order_no"] == no)
+
+
+def test_lot_owner_and_location(dataset):
+    for lot in dataset["sim_material_lots"]:
+        assert lot["owner"] == "SS Manufacturing"
+        assert lot["location_code"] == ("RM-STORE" if lot["lot_kind"] == "Supplier delivery" else "WIP")
+
+
+def test_the_production_assumptions_are_listed_and_unverified():
+    ids = [a["id"] for a in demo.ASSUMPTIONS]
+    assert ids == [f"PRD-{n:02d}" for n in range(1, len(ids) + 1)] and len(ids) >= 15
+    for a in demo.ASSUMPTIONS:
+        assert set(a) == {"id", "area", "statement", "source", "approval_status"}
+        assert a["approval_status"] == "Unverified" and a["area"] and a["statement"] and a["source"]
+    areas = " ".join(a["area"] for a in demo.ASSUMPTIONS)
+    for words in ("Routes", "Operation times", "Scrap rates", "Work centre rates", "Inspection limits", "Instruments",
+                  "Serial numbers"):
+        assert words in areas
+
+
+def test_a_proposed_revision_is_left_out_with_or_without_the_approval_column(bom):
+    later = _with_revisions(bom)
+    maps = demo._bom_maps(later)
+    assert "MBOM-FG00849-P" not in {r["bom_id"] for r in maps["FG00849"]}
+    assert "MBOM-FG00849-D" in {r["bom_id"] for r in maps["FG00849"]}
+    has_column = any(h.get("approval_status") is not None for h in bom["sim_bom_headers"])
+    assert all(("approval_status" in r) == has_column for r in demo._bom_maps(bom)["FG00849"])

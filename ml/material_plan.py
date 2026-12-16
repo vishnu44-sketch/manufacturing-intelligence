@@ -25,8 +25,9 @@ The rules (docs_design/bom_demo_data_model.md has them with a worked example):
    The whole finished stock on hand is set against the demand: the open customer orders ('reserved') are deliveries
    the forecast already counts, so they are shown but not taken off a second time. A finished product whose stock
    is unknown is planned for its whole demand and flagged (never a silent zero).
-4. Explosion. For each month the manufacturing BOM revision effective on the month's FIRST day is used, at every
-   level. A line needs   quantity per parent x (1 + scrap % / 100) x unit factor   per parent built.
+4. Explosion. For each month the APPROVED manufacturing BOM revision effective on the month's FIRST day is used, at
+   every level (a revision whose approval_status is 'Proposed' is never used; no approval_status = approved).
+   A line needs   quantity per parent x (1 + scrap % / 100) x unit factor   per parent built.
    Unit factor (unit_factor()): 1 when the line's unit is the item's unit, else the conversion (UNIT_CONVERSIONS or
    the conversions given). A line whose unit does not match and has no conversion is an ERROR: its quantity is not
    added and the component gets no recommendation - never a guess.
@@ -78,6 +79,8 @@ SCENARIO_NOTE = ("Lower demand and Higher demand are planning cases: all product
                  "their forecast in the same direction, so the sum of the products' bounds is not a calibrated range "
                  "for a component.")
 MAKE, BUY = "Make", "Buy"
+# approval of a BOM revision (15-Dec): only an approved revision is ever used; a proposed one is shown, never used
+APPROVED, PROPOSED = "Approved", "Proposed"
 SHORTAGE, ORDER_NOW, OK, BLOCKED = "Shortage", "Order now", "OK", "Input missing"
 STATUS_RANK = {BLOCKED: 0, SHORTAGE: 1, ORDER_NOW: 2, OK: 3}
 EPS = 1e-9
@@ -157,13 +160,21 @@ def unit_factor(line_uom, item_uom, conversions=None, item=None):
                        "is no conversion")
 
 
+def is_approved(revision):
+    """True when a BOM revision may be used: its approval_status is 'Approved'. A revision without the key (older
+    data, small test BOMs) or with None counts as approved (15-Dec)."""
+    return (revision.get("approval_status") or APPROVED) == APPROVED
+
+
 def effective_bom(boms, parent, day):
-    """The BOM revision of parent effective on day (effective_from <= day <= effective_to, effective_to None =
-    open); the newest effective_from when several fit; None when there is none. boms: {parent: [revision, ...]},
-    a revision = {"revision", "effective_from", "effective_to",
+    """The APPROVED BOM revision of parent effective on day (effective_from <= day <= effective_to, effective_to
+    None = open); the newest effective_from when several fit; None when there is none. A revision that is not
+    approved (approval_status 'Proposed') is never used, whatever its dates (15-Dec). boms: {parent: [revision, ...]},
+    a revision = {"revision", "effective_from", "effective_to", "approval_status" (optional, missing = 'Approved'),
                   "lines": [{"component", "qty", "scrap_pct", "uom" (optional)}]}."""
     fit = [b for b in boms.get(parent, ())
-           if b["effective_from"] <= day and (b.get("effective_to") is None or day <= b["effective_to"])]
+           if is_approved(b) and b["effective_from"] <= day
+           and (b.get("effective_to") is None or day <= b["effective_to"])]
     return max(fit, key=lambda b: b["effective_from"]) if fit else None
 
 

@@ -55,6 +55,8 @@ function newDocument(fields: RegistryNewDocument): Promise<RegistryDetail> {
   form.append('title', fields.title)
   if (fields.doc_no) form.append('doc_no', fields.doc_no)
   if (fields.note) form.append('note', fields.note)
+  if (fields.owner_role) form.append('owner_role', fields.owner_role)
+  if (fields.effective_from) form.append('effective_from', fields.effective_from)
   if (fields.target) {
     form.append('target_kind', fields.target.kind)
     form.append('target_key', fields.target.key)
@@ -63,10 +65,12 @@ function newDocument(fields: RegistryNewDocument): Promise<RegistryDetail> {
   return sendForm<RegistryDetail>('/api/registry/documents', form, fields.file)
 }
 
-function newVersion(documentId: number, file: File, note?: string): Promise<RegistryDetail> {
+/** A new version (draft until approved). effectiveFrom: YYYY-MM-DD, empty = the day it is approved (15-Dec). */
+function newVersion(documentId: number, file: File, note?: string, effectiveFrom?: string): Promise<RegistryDetail> {
   const form = new FormData()
   form.append('file', file)
   if (note) form.append('note', note)
+  if (effectiveFrom) form.append('effective_from', effectiveFrom)
   return sendForm<RegistryDetail>(`/api/registry/documents/${documentId}/versions`, form, file)
 }
 
@@ -87,4 +91,6 @@ export const registryApi = {
     }),
   /** Saves a version's file under its stored name (the address alone opens a PDF in the browser). */
   download: (version: RegistryVersion) => download(`${version.download_url}?download=1`),
+  /** The same by the address alone (15-Dec: a required document of a pump's release check). */
+  downloadUrl: (url: string) => download(`${url}?download=1`),
 }

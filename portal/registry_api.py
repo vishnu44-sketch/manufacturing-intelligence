@@ -6,12 +6,17 @@ Not the /documents page (/api/documents: the company PDFs the chat reads) - this
 documents (drawings, STEP models, specifications, work instructions, material certificates, inspection reports).
 
 GET  /api/registry/documents                 the documents (filters: kind + key [+ op_no] = linked to that target,
-                                             type, status, q = text in doc_no / title); newest 200 at most
+                                             type, status, owner_role = a part of the owning role (16-Dec), q = text
+                                             in doc_no / title / owner role); newest 200 at most; also the doc
+                                             types, link kinds and owner roles to choose from
 POST /api/registry/documents                 (staff, multipart) a new document with its version 1: file, doc_type,
-                                             title, doc_no (optional: DOC-000001 ... when empty), note, and optionally
-                                             one link: target_kind, target_key, op_no
-GET  /api/registry/documents/<id>            one document with its versions and links
-POST /api/registry/documents/<id>/versions   (staff, multipart) a new version: file, note
+                                             title, doc_no (optional: DOC-000001 ... when empty), note, owner_role
+                                             (optional, the role that owns it), effective_from (optional YYYY-MM-DD;
+                                             else the day it is approved), and optionally one link: target_kind,
+                                             target_key, op_no
+GET  /api/registry/documents/<id>            one document with its versions and links; 16-Dec: link_kinds (the
+                                             kinds it is linked to, with counts) and target_kinds (every kind)
+POST /api/registry/documents/<id>/versions   (staff, multipart) a new version: file, note, effective_from
 POST /api/registry/documents/<id>/links      (staff, JSON) {target_kind, target_key, op_no?, version_no?} - no
                                              version_no = "the latest approved version"
 POST /api/registry/links/<id>/delete         (staff) remove one link (the document and its files stay)
@@ -21,6 +26,7 @@ GET  /api/registry/versions/<id>/download    the file, streamed, after its check
 POST /api/registry/for-targets               (every user, read-only) {targets: [{kind, key, op_no?}, ...]} -> the
                                              documents of each target in one call (the traceability view)
 """
+import datetime
 import uuid
 
 from django.db import transaction
@@ -50,7 +56,9 @@ def _version(version):
         return None
     return {"id": version.pk, "version_no": version.version_no, "status": version.status,
             "file_name": version.file_name, "content_type": version.content_type, "size_bytes": version.size_bytes,
-            "sha256": version.sha256, "note": version.note, "uploaded_by": _who(version.uploaded_by),
+            "sha256": version.sha256, "note": version.note,
+            "effective_from": version.effective_from.isoformat() if version.effective_from else None,
+            "uploaded_by": _who(version.uploaded_by),
             "uploaded_at": _when(version.uploaded_at), "approved_by": _who(version.approved_by),
             "approved_at": _when(version.approved_at),
             "download_url": f"/api/registry/versions/{version.pk}/download"}
@@ -61,7 +69,7 @@ def _document(document, versions, link_count=None):
     reply = {"id": document.pk, "doc_no": document.doc_no, "doc_type": document.doc_type,
              "doc_type_label": registry.TYPES.get(document.doc_type, document.doc_type), "title": document.title,
              "status": document.status, "synthetic": document.synthetic, "source": document.source,
-             "created_by": _who(document.created_by), "created_at": _when(document.created_at),
+             "owner_role": document.owner_role, "created_by": _who(document.created_by), "created_at": _when(document.created_at),
              "latest_version": _version(latest), "approved_version": _version(registry.latest_approved(versions))}
     if link_count is not None:
         reply["link_count"] = link_count
@@ -126,9 +134,12 @@ def documents(request):
         if status not in dict(Document.STATUSES):
             return _error(400, "status must be draft, approved or superseded.")
         rows = rows.filter(status=status)
+    owner_role = params.get("owner_role", "").strip()[:80]
+    if owner_role:      # 16-Dec: the role that owns the document (a part of it, any case)
+        rows = rows.filter(owner_role__icontains=owner_role)
     text = params.get("q", "").strip()[:100]
     if text:
-        rows = rows.filter(Q(doc_no__icontains=text) | Q(title__icontains=text))
+        rows = rows.filter(Q(doc_no__icontains=text) | Q(title__icontains=text) | Q(owner_role__icontains=text))
     total = rows.count()
     page = list(rows.order_by("-created_at", "-pk")[:LIST_LIMIT])
     versions = _versions_of(page)
@@ -140,6 +151,8 @@ def documents(request):
         "total": total, "truncated": total > len(page),
         "doc_types": [{"value": v, "label": label} for v, label in Document.TYPES],
         "target_kinds": [{"value": v, "label": label} for v, label in DocumentLink.KINDS],
+        "owner_roles": sorted(r for r in Document.objects.exclude(owner_role="").values_list("owner_role", flat=True)
+                              .distinct() if r),
         "can_edit": _is_staff(request),
     })
 
@@ -154,9 +167,16 @@ def _detail_reply(request, document, status=200):
     document = Document.objects.select_related("created_by").get(pk=document.pk)
     versions = _versions_of([document]).get(document.pk, [])
     links = list(document.links.select_related("created_by"))
+    counts = {}
+    for link in links:
+        counts[link.target_kind] = counts.get(link.target_kind, 0) + 1
     return JsonResponse({"document": _document(document, versions, len(links)),
                          "versions": [_version(v) for v in sorted(versions, key=lambda v: v.version_no)],
                          "links": [_link(link, versions) for link in links],
+                         # 16-Dec: the kinds this document is linked to (with counts) and every kind a link may have
+                         "link_kinds": [{"value": v, "label": label, "count": counts[v]}
+                                        for v, label in DocumentLink.KINDS if v in counts],
+                         "target_kinds": [{"value": v, "label": label} for v, label in DocumentLink.KINDS],
                          "can_edit": _is_staff(request)}, status=status)
 
 
@@ -180,6 +200,17 @@ def _text(request, name, limit, needed=False):
     return value
 
 
+def _effective(request):
+    """The optional effective date of a new version (YYYY-MM-DD); None = the day it is approved."""
+    text = _text(request, "effective_from", 10)
+    if not text:
+        return None
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError as exc:
+        raise registry.Rejected("effective_from must be a date YYYY-MM-DD.") from exc
+
+
 def _create(request):
     try:
         upload = _upload(request)
@@ -191,6 +222,8 @@ def _create(request):
         if doc_no and not registry.KEY_PATTERN.match(doc_no):
             raise registry.Rejected("doc_no must be 1-60 letters, digits or . _ - / : # (no spaces).")
         note = _text(request, "note", 300)
+        owner_role = _text(request, "owner_role", 80)
+        effective_from = _effective(request)
         target = None
         if request.POST.get("target_kind") or request.POST.get("target_key"):
             target = registry.clean_target(request.POST.get("target_kind", ""), request.POST.get("target_key", ""),
@@ -204,11 +237,13 @@ def _create(request):
     try:
         with transaction.atomic():
             document = Document.objects.create(doc_no=doc_no or f"NEW-{uuid.uuid4().hex}", doc_type=doc_type,
-                                               title=title, source="upload", created_by=request.user)
+                                               title=title, source="upload", owner_role=owner_role,
+                                               created_by=request.user)
             if not doc_no:
                 document.doc_no = registry.new_doc_no()
                 document.save(update_fields=["doc_no"])
-            version = registry.add_version(document, upload.name, upload.chunks(), request.user, note)
+            version = registry.add_version(document, upload.name, upload.chunks(), request.user, note,
+                                           effective_from)
             link = registry.add_link(document, *target, user=request.user) if target else None
     except registry.Rejected as exc:
         return _error(400, str(exc))
@@ -232,7 +267,8 @@ def add_version(request, document_id):
     try:
         upload = _upload(request)
         note = _text(request, "note", 300)
-        version = registry.add_version(document, upload.name, upload.chunks(), request.user, note)
+        version = registry.add_version(document, upload.name, upload.chunks(), request.user, note,
+                                       _effective(request))
     except registry.Rejected as exc:
         return _error(400, str(exc))
     except registry.Conflict as exc:

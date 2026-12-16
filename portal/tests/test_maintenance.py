@@ -90,8 +90,12 @@ def test_runs_are_on_the_production_days_with_a_reading_every_10_minutes(result)
     inputs = _inputs()
     days = {(code, d) for code, pid in PRODUCT_IDS.items()
             for d in inputs["fg_production"].loc[inputs["fg_production"]["product_id"] == pid, "posting_date"]}
-    assert {(r.product_code, r.run_start.date()) for r in runs.itertuples()} == days      # one run per product and day
-    assert len(runs) == 87 and runs["run_id"].tolist() == [f"R{i:04d}" for i in range(1, 88)]
+    original = runs.iloc[:87]                    # 15-Dec: the 87 original runs, then the added runs R0088 ...
+    assert {(r.product_code, r.run_start.date()) for r in original.itertuples()} == days  # one run per product and day
+    assert len(original) == len(days) == 87 and original["run_id"].tolist() == [f"R{i:04d}" for i in range(1, 88)]
+    assert original["run_start"].is_monotonic_increasing                                # in time order
+    assert runs["run_id"].tolist()[87:] == [f"R{i:04d}" for i in range(88, len(runs) + 1)] and len(runs) == 101
+    assert {(r.product_code, r.run_start.date()) for r in runs.iloc[87:].itertuples()} <= days
     assert (runs["run_end"] - runs["run_start"] == pd.Timedelta(hours=8)).all()
     assert set(runs["run_start"].dt.hour) <= {6, 14} and (runs["simulated"] == "Y").all()
     assert not runs.duplicated(["machine_id", "run_start"]).any()                          # a machine runs once at a time
@@ -128,11 +132,13 @@ def test_the_events_come_after_the_fault_and_the_service_before_the_next_reading
     fault_runs = set(runs.loc[runs["scenario"] != "normal", "run_id"])
     assert set(events["run_id"]) == fault_runs and len(events) == 2 * len(fault_runs)
     service = {"tool_wear": "Tool replacement", "heat_dissipation": "Cooling service", "power": "Drive service",
-               "overstrain": "Feed reduction"}
+               "overstrain": "Feed reduction", "bearing": "Bearing service"}
     for run in runs[runs["scenario"] != "normal"].itertuples():
         mine = readings[readings["run_id"] == run.run_id]
         faults = mine[mine["target"] == 1]
-        assert set(faults["failure_type"]) == {maintenance.FAILURE_OF[run.scenario]} and 4 <= len(faults) <= 7
+        longest = 8 if run.scenario == "bearing" else 7                                # 15-Dec: bearing 5 - 8
+        assert set(faults["failure_type"]) == {maintenance.ALL_FAILURE_OF[run.scenario]}
+        assert 4 <= len(faults) <= longest
         flagged, fixed = events[events["run_id"] == run.run_id].sort_values("event_time")["event_type"].tolist(), None
         assert flagged == ["Fault flagged", service[run.scenario]]
         fixed = events[(events["run_id"] == run.run_id) & (events["event_type"] == service[run.scenario])].iloc[0]
@@ -148,13 +154,14 @@ def test_the_events_come_after_the_fault_and_the_service_before_the_next_reading
     alarms = alarms[alarms["event_type"] == "Fault flagged"].groupby("scenario")["outcome"].apply(" | ".join)
     assert "over the 200 min limit" in alarms["tool_wear"] and "heat is not carried away" in alarms["heat_dissipation"]
     assert "over the 9 kW limit" in alarms["power"] and "under the 3.5 kW minimum" in alarms["power"]   # both ways
-    assert "over the 11,000 minNm limit" in alarms["overstrain"]
-    assert maintenance.verify(maintenance.simulate(maintenance.production_days(_inputs())[1]),
-                              set(maintenance.PRODUCT_CODES)) == []
+    assert "over the 11,000 minNm limit" in alarms["overstrain"] and "no limit broken" in alarms["bearing"]
+    days = maintenance.production_days(_inputs())[1]
+    assert maintenance.verify(maintenance.simulate(days), set(maintenance.PRODUCT_CODES), days) == []
 
 
 def test_the_fault_patterns_and_the_value_ranges(result):
-    readings = _frames(result[0])["sim_machine_readings"]
+    everything = _frames(result[0])["sim_machine_readings"]
+    readings = everything[everything["reading_id"] <= 87 * 48]          # the original runs (15-Dec: + added runs)
     gap = readings["process_temp_k"] - readings["air_temp_k"]
     heat = readings["failure_type"] == maintenance.HEAT
     wear = readings["failure_type"] == maintenance.TOOL_WEAR
@@ -167,6 +174,9 @@ def test_the_fault_patterns_and_the_value_ranges(result):
     assert set(readings["failure_type"]) == {maintenance.NORMAL, maintenance.TOOL_WEAR, maintenance.HEAT,
                                              maintenance.POWER, maintenance.OVERSTRAIN}
     assert ((readings["target"] == 1) == ~normal).all()
+    added = everything[everything["reading_id"] > 87 * 48]              # 15-Dec: + the never-taught bearing fault
+    assert set(added["failure_type"]) == {maintenance.NORMAL, maintenance.BEARING}
+    assert added["process_temp_k"].between(304, 319).all() and added["air_temp_k"].between(295, 305).all()
 
 
 def _power_and_strain(readings):
@@ -205,7 +215,7 @@ def test_the_power_and_overstrain_rules_hold_for_the_labels(result):
 
 
 def test_neither_the_product_nor_the_machine_tells_the_scenario(result):
-    runs = _frames(result[0])["sim_production_runs"]
+    runs = _frames(result[0])["sim_production_runs"].iloc[:87]         # the original runs (not the 15-Dec ones)
     for key in ("product_code", "machine_id"):
         counts = pd.crosstab(runs[key], runs["scenario"])
         assert set(counts.columns) == set(maintenance.SCENARIOS)
@@ -240,7 +250,8 @@ def test_verify_finds_a_broken_dataset():
 
 def test_whole_runs_are_held_out_with_every_scenario_and_never_trained_on(monkeypatch):
     sim = maintenance.simulate(maintenance.production_days(_inputs())[1])
-    runs, readings = sim["runs"], sim["readings"]
+    runs = sim["runs"][sim["runs"]["batch"] == "original"]          # 15-Dec: the base model sees the original runs only
+    readings = sim["readings"][sim["readings"]["run_id"].isin(runs["run_id"])]
     test = maintenance.split_runs(runs)
     assert test == maintenance.split_runs(runs)                                         # the same every time
     assert set(runs.loc[runs["run_id"].isin(test), "scenario"]) == set(maintenance.SCENARIOS)
@@ -301,9 +312,9 @@ def test_the_derived_inputs_use_only_that_reading():
 
 def test_the_scores_mark_the_held_out_readings(result):
     f = _frames(result[0])
-    scores, runs = f["ml_maintenance_scores"], f["sim_production_runs"]
+    scores = f["ml_maintenance_scores"]
     assert len(scores) == len(f["sim_machine_readings"]) and scores["reading_id"].is_unique
-    test = maintenance.split_runs(runs)
+    test = maintenance.held_out_runs(maintenance.simulate(maintenance.production_days(_inputs())[1])["runs"])
     assert set(scores.loc[scores["in_test"] == "Y", "run_id"]) == test
     assert scores["fault_probability"].between(0, 1).all()
     assert ((scores["flagged"] == "Y") == (scores["predicted_failure_type"] != maintenance.NORMAL)).all()
@@ -350,7 +361,8 @@ def test_the_model_row_and_the_run_log_metric(result):
 
 def test_trained_on_says_simulated_and_the_held_out_runs(result):
     text = maintenance.trained_on(_inputs(), None, result[0]["ml_maintenance_scores"])
-    assert text.startswith("SIMULATED: 87 runs (4,176 readings) of 4 machines making FG01484, FG00542, FG00006")
+    assert text.startswith("SIMULATED: 101 runs (4,848 readings) of 4 machines making FG01484, FG00542, FG00006")
+    assert text.endswith("; 10 with a never-taught Bearing Fault")
     assert "production days" in text and "runs held out" in text and len(text) <= 255
     assert maintenance.trained_on(_inputs(), None, []) is None
 
@@ -432,7 +444,11 @@ def test_before_the_first_run_it_is_not_ready(client, user, mysql_copy):
     mysql_copy({"ml_run_log": [{"run_id": 1, "scenario": "reorder_plan", "run_at": RUN_AT}]})
     client.force_login(user)
     assert api_get(client, "api_maintenance").json() == {
-        "ready": False, "simulated": True, "run_at": None, "machines": [], "products": [], "model": None, "error": None}
+        "ready": False, "simulated": True, "run_at": None, "machines": [], "products": [], "model": None, "error": None,
+        # 15-Dec: the Isolation Forest and the reviews - empty before the first run
+        "anomaly": None, "alarm_levels": [],
+        "reviews": {"total": 0, "confirmed": 0, "false_alarms": 0, "open_alarms": 0, "waiting_for_training": 0,
+                    "causes": [], "reviews_model": None}}
     assert api_get(client, "api_maintenance_runs").json() == {"runs": [], "error": None}
     r = api_get(client, "api_maintenance_run", data={"id": "R0001"})
     assert r.status_code == 404 and "run_ml" in r.json()["detail"]
@@ -455,19 +471,26 @@ def test_the_overview(client, user, mysql_copy, result):
     mysql_copy()
     client.force_login(user)
     body = api_get(client, "api_maintenance").json()
-    assert set(body) == {"ready", "simulated", "run_at", "machines", "products", "model", "error"}
+    assert set(body) == {"ready", "simulated", "run_at", "machines", "products", "model", "error",
+                         "anomaly", "alarm_levels", "reviews"}                           # 15-Dec: + the last 3
     assert body["ready"] is True and body["simulated"] is True and body["error"] is None
     assert body["run_at"] == "2026-12-09T12:00:00"
     f = _frames(result[0])
     runs, scores = f["sim_production_runs"], f["ml_maintenance_scores"]
     assert [m["machine_id"] for m in body["machines"]] == ["MC01", "MC02", "MC03", "MC04"]
     first = body["machines"][0]
-    assert set(first) == {"machine_id", "machine_name", "machine_type", "runs", "flagged_runs", "last_run_end"}
+    assert set(first) == {"machine_id", "machine_name", "machine_type", "runs", "flagged_runs", "last_run_end",
+                          "normal_readings", "known_fault_readings", "unknown_problem_readings", "alarms"}
+    status = f["ml_maintenance_anomaly_scores"]
+    status = status[status["machine_id"] == "MC01"]["status"].value_counts()
+    assert (first["normal_readings"], first["known_fault_readings"], first["unknown_problem_readings"]) == (
+        status.get("Normal", 0), status.get("Known fault", 0), status.get("Unknown problem", 0))
+    assert first["alarms"] == int((f["ml_maintenance_alarms"]["machine_id"] == "MC01").sum())
     assert first["machine_name"] == "CNC Lathe L-01" and first["runs"] == int((runs["machine_id"] == "MC01").sum())
     flagged = scores[(scores["machine_id"] == "MC01") & (scores["flagged"] == "Y")]["run_id"].nunique()
     assert first["flagged_runs"] == flagged
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", first["last_run_end"])
-    assert sum(m["runs"] for m in body["machines"]) == 87
+    assert sum(m["runs"] for m in body["machines"]) == len(runs) == 101                  # 87 + the 15-Dec runs
     assert body["products"][0] == {"product_code": "FG01484", "product_description": "GCI TX-675-3A 0.4kW (415V 50Hz)",
                                    "runs": int((runs["product_code"] == "FG01484").sum())}
     model, row = body["model"], result[0]["ml_maintenance_models"][0]
@@ -483,6 +506,19 @@ def test_the_overview(client, user, mysql_copy, result):
          "recall_pct": row["power_recall_pct"]},
         {"failure_type": "Overstrain Failure", "caught": row["overstrain_caught"], "missed": row["overstrain_missed"],
          "recall_pct": row["overstrain_recall_pct"]}]
+    levels = result[0]["ml_maintenance_alarm_levels"]
+    assert [lv["level"] for lv in body["alarm_levels"]] == [lv["level"] for lv in levels]
+    assert [lv["chosen"] for lv in body["alarm_levels"]] == [lv["chosen"] == "Y" for lv in levels]
+    chosen = next(lv for lv in levels if lv["chosen"] == "Y")
+    anomaly = body["anomaly"]
+    assert anomaly["model"] == "Isolation Forest" and anomaly["repeat_needed"] == 3
+    assert anomaly["trained_on_readings"] == chosen["trained_on_readings"]
+    assert anomaly["level"] == {"level": "Balanced", "percentile": 99.0, "threshold": chosen["threshold"]}
+    assert anomaly["test"]["unknown_readings_unusual"] == chosen["unknown_readings_unusual"]
+    unknown = scores[(scores["in_test"] == "Y") & (scores["actual_failure_type"] == maintenance.BEARING)]
+    assert anomaly["rf_on_unknown"] == {"readings": len(unknown), "called_normal": int(
+        (unknown["predicted_failure_type"] == maintenance.NORMAL).sum())}
+    assert body["reviews"]["reviews_model"] is None and body["reviews"]["total"] == 0
 
 
 def test_a_model_table_of_an_older_ml_run_still_shows(client, user, mysql_copy, result):
@@ -496,14 +532,15 @@ def test_a_model_table_of_an_older_ml_run_still_shows(client, user, mysql_copy, 
 
 
 RUN_KEYS = {"run_id", "machine_id", "machine_name", "product_code", "product_description", "run_start", "run_end",
-            "readings", "flagged_readings", "first_flag_time", "max_fault_probability", "in_test", "flagged_types"}
+            "readings", "flagged_readings", "first_flag_time", "max_fault_probability", "in_test", "flagged_types",
+            "unusual_readings", "alarms", "unknown_problem_readings"}                  # 15-Dec: + the last 3
 
 
 def test_the_runs_and_their_filters(client, user, mysql_copy, result):
     fake = mysql_copy()
     client.force_login(user)
     body = api_get(client, "api_maintenance_runs").json()
-    assert body["error"] is None and len(body["runs"]) == 87
+    assert body["error"] is None and len(body["runs"]) == 101                         # 87 + the 15-Dec runs
     first = body["runs"][0]
     assert set(first) == RUN_KEYS and first["run_id"] == "R0001" and first["readings"] == 48
     assert re.fullmatch(r"2024-04-02T(06|14):00:00", first["run_start"]) and isinstance(first["in_test"], bool)
@@ -517,6 +554,10 @@ def test_the_runs_and_their_filters(client, user, mysql_copy, result):
                                         for t in pages.FAILURE_TYPES if t in by_type]
         assert sum(t["readings"] for t in run["flagged_types"]) == run["flagged_readings"]
         assert run["max_fault_probability"] == pytest.approx(mine["fault_probability"].max())
+        anomaly = _frames(result[0])["ml_maintenance_anomaly_scores"]
+        anomaly = anomaly[anomaly["run_id"] == run["run_id"]]
+        assert run["unusual_readings"] == int((anomaly["unusual"] == "Y").sum())
+        assert run["unknown_problem_readings"] == int((anomaly["status"] == "Unknown problem").sum())
         if run["flagged_readings"]:
             first_flag = mine.loc[mine["flagged"] == "Y", "reading_time"].min()
             assert run["first_flag_time"] == first_flag.isoformat()
@@ -524,7 +565,8 @@ def test_the_runs_and_their_filters(client, user, mysql_copy, result):
             assert run["first_flag_time"] is None
     mc02 = api_get(client, "api_maintenance_runs", data={"machine": "mc02"}).json()["runs"]
     assert mc02 and {r["machine_id"] for r in mc02} == {"MC02"}
-    assert fake.calls[-1][1][:2] == ("MC02", "MC02")                                      # driver parameters
+    runs_call = [params for sql, params in fake.calls if sql == pages.RUNS_SQL][-1]   # 15-Dec: more reads follow it
+    assert runs_call[:2] == ("MC02", "MC02")                                             # driver parameters
     both = api_get(client, "api_maintenance_runs", data={"machine": "MC02", "product": "FG00006"}).json()["runs"]
     assert both and {(r["machine_id"], r["product_code"]) for r in both} == {("MC02", "FG00006")}
     assert api_get(client, "api_maintenance_runs", data={"machine": "MC09"}).json() == {"runs": [], "error": None}
@@ -545,13 +587,21 @@ def test_one_run_with_its_readings_and_events(client, user, mysql_copy, result):
     f = _frames(result[0])
     run_id = f["sim_production_runs"].loc[f["sim_production_runs"]["scenario"] == "tool_wear", "run_id"].iloc[0]
     body = api_get(client, "api_maintenance_run", data={"id": run_id.lower()}).json()
-    assert set(body) == {"run", "readings", "events", "error"} and body["error"] is None
+    assert set(body) == {"run", "readings", "events", "alarms", "error"} and body["error"] is None   # 15-Dec: alarms
     assert set(body["run"]) == RUN_KEYS and body["run"]["run_id"] == run_id
     assert len(body["readings"]) == 48
     reading = body["readings"][0]
     assert set(reading) == {"reading_id", "reading_time", "air_temp_k", "process_temp_k", "rotational_speed_rpm",
                             "torque_nm", "tool_wear_min", "predicted_failure_type", "fault_probability",
-                            "actual_failure_type"}
+                            "actual_failure_type",
+                            # 15-Dec: the Isolation Forest's judgement of the reading
+                            "anomaly_score", "unusual", "alarm", "status", "named_fault", "top_input",
+                            "top_input_label", "top_input_value", "normal_value", "deviation_pct"}
+    assert isinstance(reading["unusual"], bool) and isinstance(reading["alarm"], bool)
+    assert reading["status"] in ("Normal", "Known fault", "Unknown problem")
+    alarms = f["ml_maintenance_alarms"]
+    assert [a["alarm_id"] for a in body["alarms"]] == sorted(alarms.loc[alarms["run_id"] == run_id, "alarm_id"],
+                                                             key=lambda a: int(a.rsplit("-", 1)[1]))
     assert isinstance(reading["reading_id"], int) and isinstance(reading["air_temp_k"], float)
     assert isinstance(reading["rotational_speed_rpm"], int)
     assert [r["reading_time"] for r in body["readings"]] == sorted(r["reading_time"] for r in body["readings"])

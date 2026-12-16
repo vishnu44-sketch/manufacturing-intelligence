@@ -1,7 +1,7 @@
 // The frame of every page: a top bar across the window (the "MI" mark and the product name on the left; on the
 // right "New chat" (a new Assistant chat), "History", the dark-mode button and the user's round badge, which opens a small menu with
 // the name, the role and "Sign out"), and under it the light menu on the left, in groups: Home (Home, Assistant),
-// Intelligence (Knowledge graph, ML Dashboard, Machine Health, Production), Tools (History, Cost Estimator) and - for staff only - Administration (Users,
+// Intelligence (Knowledge graph, ML Dashboard, Machine Health, Production, Bill of materials, Supply, Order to sale, Manufacturing insights, Cost Estimator, Document registry), Tools (History) and - for staff only - Administration (Users,
 // Documents, Data, SQL, Audit, System). The page it is on is a filled pill. The browser tab shows "<page> · SS Manufacturing".
 // Above the page is a row with its title (a page can go without it: header={false}, as Home and the Assistant do).
 // The « button under the menu makes it small (icons only, the name on hover) on every page; » opens it again. The
@@ -10,8 +10,8 @@
 // 09-Dec: no "ML Insights" in the menu - its chat is the Assistant's now (one chat for data and ML questions), so
 // "New chat" is a new Assistant chat on every page, the ML Dashboard too.
 import {
-  Calculator, ChevronsLeft, ChevronsRight, Clock, Database, Factory, FileText, HeartPulse, History, House, LayoutDashboard, LogOut, type LucideIcon, Menu,
-  MessageSquareText, Moon, Network, Plus, Server, ShieldCheck, SquareTerminal, Sun, Users,
+  Calculator, ChevronsLeft, ChevronsRight, Clock, Database, Factory, FileStack, FileText, Gauge, HeartPulse, History, House, LayoutDashboard, ListTree, LogOut, type LucideIcon, Menu,
+  MessageSquareText, Moon, Network, Plus, Server, ShieldCheck, SquareTerminal, Sun, Truck, Users, Workflow,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -23,7 +23,7 @@ import BrandMark from './BrandMark'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import './shell.css'
 
-export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | 'production' | ''
+export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | 'production' | 'registry' | 'bom' | 'supply' | 'ordertosale' | 'mfginsights' | ''
 
 /** A time as the clock shows it, in India time: "Friday, 06 November 2026 · 10:56 AM IST". */
 export function istText(at: Date): string {
@@ -66,11 +66,22 @@ const MENU: Group[] = [
     // 14-Dec: Production - the production digital thread of the pilot (simulated records), with the Material plan
     // (Material planning had its own entry under Tools until then), every user
     { to: '/production', item: 'production', name: 'Production', icon: Factory },
+    // 15-Dec: Bill of materials (one product's synthetic BOM: the three counts, stage views, revisions, checks) and
+    // Supply (the three supply paths, vendor-held stock, invoices, one lot's chain), every user
+    { to: '/bom', item: 'bom', name: 'Bill of materials', icon: ListTree },
+    { to: '/supply', item: 'supply', name: 'Supply', icon: Truck },
+    // 16-Dec: Order to sale (a customer order through the 14 handoffs to the sale; real orders, simulated handoffs)
+    { to: '/order-to-sale', item: 'ordertosale', name: 'Order to sale', icon: Workflow },
+    // 16-Dec: Manufacturing insights (the thread metrics with their formulas, cost by element, make or buy, the
+    // assumptions register)
+    { to: '/insights?tab=metrics', item: 'mfginsights', name: 'Manufacturing insights', icon: Gauge },
+    // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user; under Intelligence since 15-Dec
+    { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
+    // 15-Dec: the Document registry (drawings, test reports, certificates ... with versions and links), every user
+    { to: '/registry', item: 'registry', name: 'Document registry', icon: FileStack },
   ] },
   { name: 'Tools', entries: [
     { to: '/history', item: 'history', name: 'History', icon: History },
-    // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user
-    { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
   ] },
   { name: 'Administration', staffOnly: true, entries: [
     { to: '/users', item: 'users', name: 'Users', icon: Users },

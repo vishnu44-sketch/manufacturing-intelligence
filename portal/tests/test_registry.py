@@ -2,7 +2,9 @@
 and content checks, the hand-made placeholder PDF, the API (who may do what, uploads, versions never overwritten,
 approval and superseding, links, filters, downloads with checksum, documents for many targets), and the seed command
 (STEP files of the Cost Estimator copied in, placeholders from a FAKE ss_gold - never the real one - with missing sim_
-tables skipped, re-run safe).
+tables skipped, re-run safe); 15-Dec: the new document types and link kinds with their migration, the owner role and
+effective date, and the seed's specifications, test procedures, calibration certificates, test reports, supplier
+approvals and travelers.
 Run with:  APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_registry.py -q -p no:cacheprovider
 """
 import hashlib
@@ -15,6 +17,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 from pypdf import PdfReader
 
 from portal import registry
@@ -604,3 +607,238 @@ def test_seed_again_after_new_records_moves_its_own_outdated_links_only(db, monk
     before = counts()
     again = run_seed()
     assert counts() == before and "Outdated links removed" not in again and "New links: none." in again
+
+
+# ---------- 15-Dec: more document types and link kinds, owner role, effective date, the seed's new documents ----------
+
+NEW_TYPES = ("requirement", "supplier_approval", "traveler", "nonconformance_report", "test_report", "release_record",
+             "packing_record", "test_procedure", "calibration_certificate", "purchase_order")
+NEW_KINDS = ("serial", "supplier", "supplier_part", "purchase_order", "outside_process_order", "goods_receipt",
+             "nonconformance", "inspection_plan", "instrument")
+
+
+def test_every_model_change_has_its_migration(db):
+    out = io.StringIO()
+    call_command("makemigrations", "portal", check=True, dry_run=True, stdout=out)     # SystemExit when one is missing
+    assert set(NEW_TYPES) <= set(registry.TYPES) and set(NEW_KINDS) <= set(registry.KINDS)
+
+
+def test_the_migration_makes_approved_versions_effective_from_their_approval_day(db, staff):
+    from importlib import import_module
+
+    from django.apps import apps
+    document = Document.objects.create(doc_no="DRG-OLD", doc_type="drawing", title="Old")
+    version = registry.add_version(document, "old.pdf", [PDF])
+    registry.approve(version)
+    DocumentVersion.objects.filter(pk=version.pk).update(effective_from=None)
+    import_module("portal.migrations.0025_registry_release_documents").approved_versions_are_effective(apps, None)
+    version.refresh_from_db()
+    assert version.effective_from == timezone.localtime(version.approved_at).date()
+
+
+def test_new_types_kinds_owner_role_and_effective_date(client, staff, user):
+    client.force_login(staff)
+    reply = new_document(client, doc_type="test_report", title="Test report SN-TP-0001-001",
+                         doc_no="TR-SN-TP-0001-001", owner_role="Test bay", effective_from="2026-12-01",
+                         target_kind="serial", target_key="SN-TP-0001-001")
+    document = reply["document"]
+    assert document["doc_type"] == "test_report" and document["doc_type_label"] == "Test report"
+    assert document["owner_role"] == "Test bay" and document["latest_version"]["effective_from"] == "2026-12-01"
+    assert reply["links"][0]["target_kind"] == "serial" and reply["links"][0]["target_kind_label"] == "Serial number"
+    detail = post_json(client, reverse("api_registry_approve", args=[document["latest_version"]["id"]]), {}).json()
+    assert detail["document"]["approved_version"]["effective_from"] == "2026-12-01"        # given: kept
+    link = post_json(client, reverse("api_registry_add_link", args=[document["id"]]),
+                     {"target_kind": "supplier_part", "target_key": "SUP01:RM0008"})
+    assert link.status_code == 201
+    plain = new_document(client, doc_type="calibration_certificate", title="CC")["document"]
+    approved = post_json(client, reverse("api_registry_approve", args=[plain["latest_version"]["id"]]), {}).json()
+    assert approved["document"]["approved_version"]["effective_from"] == timezone.localdate().isoformat()
+    for kind in NEW_KINDS:
+        reply = post_json(client, reverse("api_registry_add_link", args=[plain["id"]]),
+                          {"target_kind": kind, "target_key": "KEY-1"})
+        assert reply.status_code == 201, kind
+    listed = client.get(reverse("api_registry_documents")).json()
+    assert set(NEW_TYPES) <= {t["value"] for t in listed["doc_types"]}
+    assert set(NEW_KINDS) <= {k["value"] for k in listed["target_kinds"]}
+    found = client.get(reverse("api_registry_documents"), {"kind": "serial", "key": "SN-TP-0001-001"}).json()
+    assert [d["doc_no"] for d in found["documents"]] == ["TR-SN-TP-0001-001"]
+    assert client.get(reverse("api_registry_documents"), {"type": "traveler"}).status_code == 200
+    targets = post_json(client, reverse("api_registry_for_targets"),
+                        {"targets": [{"kind": "instrument", "key": "KEY-1"}]}).json()["targets"]
+    assert [d["document"]["doc_no"] for d in targets[0]["documents"]] == [plain["doc_no"]]
+
+
+def test_the_list_filters_by_owner_role_and_the_detail_names_its_link_kinds(client, staff, user):
+    """16-Dec: ?owner_role= (a part of it, any case), q also finds the owner role; the list offers the owner roles;
+    the detail says which kinds the document is linked to (with counts) and every kind a link may have."""
+    client.force_login(staff)
+    report = new_document(client, doc_type="test_report", title="Report", doc_no="TR-SN-TP-0001-001",
+                          owner_role="Test bay (synthetic role)", target_kind="serial", target_key="SN-TP-0001-001")
+    new_document(client, data=PDF_2, doc_type="drawing", title="Drawing", doc_no="DRG-FG00849",
+                 owner_role="Design engineering (synthetic role)")
+    new_document(client, data=registry.placeholder_pdf("x"), doc_type="specification", title="No owner",
+                 doc_no="SPEC-X")
+    for kind, key in (("serial", "SN-TP-0001-002"), ("production_order", "PO-TP-0001")):
+        assert post_json(client, reverse("api_registry_add_link", args=[report["document"]["id"]]),
+                         {"target_kind": kind, "target_key": key}).status_code == 201
+    client.force_login(user)
+    url = reverse("api_registry_documents")
+
+    def numbers(params):
+        reply = client.get(url, params)
+        assert reply.status_code == 200, reply.json()
+        return sorted(d["doc_no"] for d in reply.json()["documents"])
+    assert numbers({"owner_role": "test bay"}) == ["TR-SN-TP-0001-001"]
+    assert numbers({"owner_role": "synthetic role"}) == ["DRG-FG00849", "TR-SN-TP-0001-001"]
+    assert numbers({"owner_role": "quality"}) == []
+    assert numbers({"q": "design engineering"}) == ["DRG-FG00849"]
+    assert numbers({"owner_role": "Test bay", "type": "drawing"}) == []
+    assert client.get(url).json()["owner_roles"] == ["Design engineering (synthetic role)",
+                                                     "Test bay (synthetic role)"]
+    detail = client.get(reverse("api_registry_document", args=[report["document"]["id"]])).json()
+    assert detail["link_kinds"] == [{"value": "production_order", "label": "Production order", "count": 1},
+                                    {"value": "serial", "label": "Serial number", "count": 2}]
+    assert {"value": "material_lot", "label": "Material lot"} in detail["target_kinds"]
+    assert len(detail["links"]) == 3 and detail["document"]["link_count"] == 3
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"effective_from": "15-12-2026"}, "effective_from"), ({"owner_role": "x" * 81}, "owner_role"),
+    ({"doc_type": "invoice"}, "doc_type"), ({"target_kind": "serials", "target_key": "SN-1"}, "kind")])
+def test_bad_new_fields_are_400(client, staff, fields, message):
+    client.force_login(staff)
+    reply = upload(client, **fields)
+    assert reply.status_code == 400 and message in reply.json()["detail"]
+    assert Document.objects.count() == 0
+
+
+THREAD_TABLES = {
+    **SIM_TABLES,
+    "sim_production_orders": ["order_no", "item_code", "order_level", "released_at", "planned_qty", "routing_id",
+                              "bom_id"],
+    "sim_inspection_plans": ["plan_id", "item_code", "routing_id", "op_no", "characteristic", "unit", "lower_limit",
+                             "upper_limit", "effective_from", "spec_doc", "test_procedure_doc"],
+    "sim_instruments": ["instrument_id", "instrument_name"],
+    "sim_instrument_calibrations": ["calibration_id", "instrument_id", "calibrated_on", "valid_until", "result",
+                                    "certificate_doc"],
+    "sim_serials": ["serial_no", "order_no", "item_code", "status", "test_report_doc", "released_at",
+                    "run_test_result", "insulation_result", "final_inspection_result"],
+    "sim_inspection_results": ["serial_no", "plan_id", "measured_value", "result", "attempt"],
+    "sim_supplier_parts": ["supplier_id", "item_code", "supplier_part_no", "supply_policy", "approval_status",
+                           "approved_at", "lead_time_days"],
+}
+
+
+class ThreadGold(FakeGold):
+    """FakeGold with the 15-Dec tables: plans, calibrations, released pumps of FG00849, supplier parts, travelers."""
+
+    released = ("SN-TP-0001-001", "SN-TP-0001-002")
+    travelers = ("PO-TP-0001",)
+
+    def __call__(self, sql, params=(), max_rows=500):
+        def reply(columns, rows):
+            return {"columns": columns, "rows": [list(r) for r in rows], "truncated": False}
+        if "information_schema.columns" in sql:
+            return reply(["t", "c"], [(t, c) for t in self.tables for c in THREAD_TABLES[t]])
+        if "FROM sim_inspection_results" in sql:
+            assert params == ("FG00849", "Released")
+            return reply(["serial_no", "characteristic", "unit", "measured_value", "result", "attempt"], [
+                (s, "Flow at rated speed", "L/min", 119.0 + n, "Pass", 1) for n, s in enumerate(self.released)])
+        if "FROM sim_inspection_plans" in sql:
+            return reply(THREAD_TABLES["sim_inspection_plans"], [
+                ("IP-FG00849-020-1", "FG00849", "RT-FG00849-A", 20, "Flow at rated speed", "L/min", 114, 132,
+                 "2024-04-01", "SPEC-FG00849-020", "TPR-FG00849-020"),
+                ("IP-FG00849-020-5", "FG00849", "RT-FG00849-A", 20, "Insulation resistance", "MOhm", 1, 1000,
+                 "2024-06-01", "SPEC-FG00849-020", "TPR-FG00849-020"),
+                ("IP-MC-TPRT-RM0008-020-1", "MC-TPRT-RM0008", "RT-MC-TPRT-RM0008-A", 20, "Rotor bore", "mm", 20, 20.02,
+                 "2024-04-01", "SPEC-MC-TPRT-RM0008-020", None)])
+        if "FROM sim_instrument_calibrations" in sql:
+            return reply(THREAD_TABLES["sim_instrument_calibrations"], [
+                ("CAL-FLOW-01-01", "FLOW-01", "2024-01-05", "2025-01-04", "Pass", "CC-FLOW-01-01")])
+        if "FROM sim_instruments" in sql:
+            return reply(["instrument_id", "instrument_name"], [("FLOW-01", "Flow meter")])
+        if "FROM sim_serials" in sql:
+            assert params == ("FG00849", "Released")
+            return reply(THREAD_TABLES["sim_serials"], [
+                (s, "PO-TP-0001", "FG00849", "Released", f"TR-{s}", "2024-05-10 18:00:00", "Pass", "Pass", "Pass")
+                for s in self.released])
+        if "FROM sim_supplier_parts" in sql:
+            return reply(THREAD_TABLES["sim_supplier_parts"], [
+                ("SUP01", "RM0008", "SUP01-PN-0001", "Buy", "Approved", "2024-03-01", 21),
+                ("SUP02", "RM0009", "SUP02-PN-0001", "Buy", "Proposed", "2024-03-01", 30)])
+        if "FROM sim_production_orders" in sql and "order_level" in sql:
+            assert params == ("FG00849", "Finished product")
+            return reply(["order_no", "item_code", "order_level", "released_at", "planned_qty", "routing_id",
+                          "bom_id"], [(o, "FG00849", "Finished product", "2024-05-01 08:00:00", 10, "RT-FG00849-A",
+                                       "MBOM-FG00849-A") for o in self.travelers])
+        return super().__call__(sql, params, max_rows)
+
+
+def test_seed_makes_the_15_dec_documents_with_owner_and_effective_date(db, monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", ThreadGold(list(THREAD_TABLES)))
+    text = run_seed()
+    docs, versions, links = counts()
+    new = {"SPEC-FG00849-020", "SPEC-MC-TPRT-RM0008-020", "TPR-FG00849-020", "CC-FLOW-01-01", "TR-SN-TP-0001-001",
+           "TR-SN-TP-0001-002", "SPA-SUP01-RM0008", "TRV-PO-TP-0001"}
+    assert new <= set(docs) and "SPA-SUP02-RM0009" not in docs                       # a proposed part: none
+    assert versions == len(docs)
+    for kind, key, op_no in [("inspection_plan", "IP-FG00849-020-1", None), ("inspection_plan", "IP-FG00849-020-5", None),
+                             ("route_operation", "RT-FG00849-A", 20), ("instrument", "FLOW-01", None),
+                             ("serial", "SN-TP-0001-001", None), ("serial", "SN-TP-0001-002", None),
+                             ("supplier_part", "SUP01:RM0008", None), ("supplier", "SUP01", None),
+                             ("item", "RM0008", None), ("production_order", "PO-TP-0001", None)]:
+        assert (kind, key, op_no) in links, (kind, key)
+    types = dict(Document.objects.filter(doc_no__in=new).values_list("doc_no", "doc_type"))
+    assert types == {"SPEC-FG00849-020": "specification", "SPEC-MC-TPRT-RM0008-020": "specification",
+                     "TPR-FG00849-020": "test_procedure", "CC-FLOW-01-01": "calibration_certificate",
+                     "TR-SN-TP-0001-001": "test_report", "TR-SN-TP-0001-002": "test_report",
+                     "SPA-SUP01-RM0008": "supplier_approval", "TRV-PO-TP-0001": "traveler"}
+    # every document: an owner, a revision, a status and an effective date
+    for document in Document.objects.exclude(doc_type="step"):
+        version = document.versions.get()
+        assert document.owner_role and document.status == "approved" and document.synthetic, document.doc_no
+        assert version.version_no == 1 and version.status == "approved" and version.effective_from, document.doc_no
+    effective = dict(DocumentVersion.objects.filter(document__doc_no__in=new)
+                     .values_list("document__doc_no", "effective_from"))
+    assert effective["CC-FLOW-01-01"].isoformat() == "2024-01-05"
+    assert effective["TR-SN-TP-0001-001"].isoformat() == "2024-05-10"
+    assert effective["SPEC-FG00849-020"].isoformat() == "2024-04-01"                  # the earliest plan
+    assert effective["SPA-SUP01-RM0008"].isoformat() == "2024-03-01"
+    report = registry.stored_path(DocumentVersion.objects.get(document__doc_no="TR-SN-TP-0001-002")).read_bytes()
+    words = PdfReader(io.BytesIO(report)).pages[0].extract_text()
+    assert "Synthetic document - demo (SS Manufacturing)" in words and "Flow at rated speed: 120 L/min - Pass" in words
+    spec = registry.stored_path(DocumentVersion.objects.get(document__doc_no="SPEC-FG00849-020")).read_bytes()
+    assert "not an approved specification" in PdfReader(io.BytesIO(spec)).pages[0].extract_text()
+    # the drawing of the order is still pinned; the traveler is a second link of the order
+    order_docs = set(DocumentLink.objects.filter(target_kind="production_order", target_key="PO-TP-0001")
+                     .values_list("document__doc_no", flat=True))
+    assert order_docs == {"DRG-FG00849", "TRV-PO-TP-0001"}
+    assert "New documents:" in text and "Test report: 2" in text
+    before = counts()
+    again = run_seed()
+    assert counts() == before and "New documents: none." in again and "New links: none." in again
+
+
+class RegeneratedThreadGold(ThreadGold):
+    """The records generated again: SN-TP-0001-002 is no longer released, the FG00849 order is now PO-TP-0002."""
+
+    released = ("SN-TP-0001-001",)
+    travelers = ("PO-TP-0002",)
+
+
+def test_seed_again_moves_its_own_test_report_and_traveler_links_only(db, monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", ThreadGold(list(THREAD_TABLES)))
+    run_seed()
+    report = Document.objects.get(doc_no="TR-SN-TP-0001-002")
+    registry.add_link(report, "serial", "SN-TP-0001-099", note="linked by a person")
+    monkeypatch.setattr(warehouse, "run_select_params", RegeneratedThreadGold(list(THREAD_TABLES)))
+    text = run_seed()
+    serial_links = set(DocumentLink.objects.filter(target_kind="serial").values_list("document__doc_no", "target_key"))
+    assert serial_links == {("TR-SN-TP-0001-001", "SN-TP-0001-001"), ("TR-SN-TP-0001-002", "SN-TP-0001-099")}
+    travelers = set(DocumentLink.objects.filter(document__doc_type="traveler")
+                    .values_list("document__doc_no", "target_key"))
+    assert travelers == {("TRV-PO-TP-0002", "PO-TP-0002")}
+    # the drawing's pinned order links are untouched (PO-TP-0001 still belongs to FG00849 there)
+    assert DocumentLink.objects.filter(document__doc_no="DRG-FG00849", target_key="PO-TP-0001").exists()
+    assert "Outdated links removed (records generated again): Production order: 1, Serial number: 1." in text
+    assert Document.objects.filter(doc_no="TR-SN-TP-0001-002").exists()               # documents are never deleted

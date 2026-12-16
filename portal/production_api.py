@@ -18,7 +18,20 @@ GET /api/production/quality              first-pass acceptance per characteristi
 GET /api/production/cost                 planned versus actual cost per order and per finished unit
 GET /api/production/lots?kind=&q=        the finished lots and the supplier lots to pick (kind finished | material)
 GET /api/production/trace?lot=FL-TP-0001 a finished lot's order tree with its documents; ?lot=LOT-RM0008-003 a
-                                         material lot backwards (where used); 404 for an unknown lot
+                                         material lot backwards (where used, and "affected": the counts of the
+                                         finished pumps it reached); 404 for an unknown lot
+15-Dec (docs_design/production_thread_data_model.md section 12):
+GET /api/production/order?order=PO-TP-0015      one order's frozen BOM (requirement lines) with the issued quantity
+                                                per line, the variance, deviations, the BOM revision used and the
+                                                revisions NOT used, parent and child orders; 404 for an unknown order
+GET /api/production/orders?product=&level=finished|subassembly|machined&q=   (16-Dec) the production orders of
+                                                every level to pick (at most 500, each tree together; counts of all)
+GET /api/production/serials?product=&order=&status=released|held|scrapped&q=   the pumps to pick (at most 500)
+GET /api/production/serial?serial=SN-TP-0015-001  one pump: as-built, backward lot trace (with the supply records when
+                                                there), inspections, instruments and calibration, NCs, deviations and
+                                                the release gate (checks AND required documents in the registry)
+GET /api/production/affected?lot=LOT-RM0008-003  forwards: the made lots, finished lots and pumps (serials) the lot
+                                                reached (at most 500 pumps listed, counts of all)
 
 Before the records are generated: 200 with ready false and not_ready (the missing tables and the command). 400 for a
 filter / lot that cannot be one; 503 with a friendly text in "error" when MySQL cannot be read now - never a 500.
@@ -102,3 +115,53 @@ def trace(request):
     return _answer(request, lambda: production.trace(request.GET.get("lot", "")),
                    {**production.empty(), "lot": None, "direction": None, "tree": None, "where_used": [],
                     "lot_ncs": [], "documents": [], "documents_problem": None})
+
+
+@api_view(["GET"])
+def order(request):
+    """{..., "definition", "order", "bom", "other_revisions", "requirements", "unplanned_issues", "totals",
+    "deviations", "ncs", "parent", "children", "serials"}; ?order=PO-TP-0015."""
+    return _answer(request, lambda: production.order(request.GET.get("order", "")),
+                   {**production.empty(), "order": None, "bom": None, "other_revisions": [], "requirements": [],
+                    "unplanned_issues": [], "totals": None, "deviations": [], "ncs": [], "parent": None,
+                    "children": [], "serials": None})
+
+
+@api_view(["GET"])
+def orders(request):
+    """{..., "query", "levels", "orders", "total", "shown", "truncated", "limit", "counts"}; ?product=&level=&q=.
+    An order row: {"order_no", "order_level", "level", "item_code", "description", "planned_qty", "good_qty",
+    "order_date", "status", "top_order_no"}."""
+    params = request.GET
+    return _answer(request, lambda: production.orders(params.get("product", ""), params.get("level", ""),
+                                                      params.get("q", "")),
+                   {**production.empty(), "orders": [], "total": 0, "shown": 0, "truncated": False, "counts": None})
+
+
+@api_view(["GET"])
+def serials(request):
+    """{..., "query", "statuses", "serials", "total", "shown", "truncated", "limit", "counts", "documents_problem"};
+    ?product=&order=&status=released|held|scrapped&q=."""
+    params = request.GET
+    return _answer(request, lambda: production.serials(params.get("product", ""), params.get("order", ""),
+                                                       params.get("status", ""), params.get("q", "")),
+                   {**production.empty(), "serials": [], "total": 0, "shown": 0, "truncated": False, "counts": None})
+
+
+@api_view(["GET"])
+def serial(request):
+    """{..., "definition", "serial", "order", "pump_head_order", "release", "checks", "documents_check", "as_built",
+    "backward_trace", "trace_note", "supply_available", "inspections", "order_inspections", "instruments", "ncs",
+    "deviations", "documents", "documents_problem", "documents_note"}; ?serial=SN-TP-0015-001."""
+    return _answer(request, lambda: production.serial(request.GET.get("serial", "")),
+                   {**production.empty(), "serial": None, "release": None, "checks": [], "documents_check": [],
+                    "as_built": [], "backward_trace": [], "inspections": [], "documents": []})
+
+
+@api_view(["GET"])
+def affected(request):
+    """{..., "lot", "made_lots", "finished_lots", "serials", "counts", "truncated", "limit", "note"};
+    ?lot=LOT-RM0008-003."""
+    return _answer(request, lambda: production.affected(request.GET.get("lot", "")),
+                   {**production.empty(), "lot": None, "made_lots": [], "finished_lots": [], "serials": [],
+                    "counts": None, "truncated": False})

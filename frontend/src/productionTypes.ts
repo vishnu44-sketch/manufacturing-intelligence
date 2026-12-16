@@ -693,4 +693,424 @@ export interface ProductionTrace extends ProductionBase {
   lot_ncs?: TraceNc[]
   documents?: TraceDocuments[]
   documents_problem?: string | null
+  affected?: AffectedCounts | null // 15-Dec: a material lot - the finished pumps it reached (details: /affected)
+}
+
+// ------------------------------------------------------------------------------------------------ 15-Dec
+// GET /api/production/order, /serials, /serial, /affected (portal/production.py, section 12 of the design).
+
+/** An order in short: the parent / child orders, the order of a pump and of its pump head. */
+export interface OrderBrief {
+  order_no: string
+  level: ProductionLevel
+  level_label: string
+  item_code: string
+  description: string
+  status: string
+  planned_qty: number
+  good_qty: number
+  scrap_qty: number
+  finished_lot_no: string | null
+  received_at: string | null
+}
+
+export interface OrderHeader extends OrderBrief {
+  product_code: string
+  parent_order_no: string | null
+  top_order_no: string
+  started_qty: number
+  rework_qty: number
+  order_date: string | null
+  released_at: string | null
+  actual_start: string | null
+  actual_finish: string | null
+  routing_id: string | null
+  source_document_no: string | null // the real SI receipt (finished-product orders)
+  source_doc_row: number | null
+  actual_material_inr: number | null
+}
+
+export interface BomRevision {
+  bom_id: string
+  revision: string | null
+  effective_from: string | null
+  effective_to: string | null
+  status: string | null
+  approval_status: string | null
+  approved_by: string | null
+  approved_at: string | null
+  change_no: string | null
+  change_note: string | null
+}
+
+/** The revision the order was released with (its lines were copied: frozen). */
+export interface OrderBomUsed extends BomRevision {
+  used_by_this_order: true
+  approved_for_production: boolean
+  frozen_at: string | null
+}
+
+/** Another MBOM revision of the item: never used by this order (note says why). */
+export interface OrderBomOther extends BomRevision {
+  relation: 'proposed' | 'later' | 'earlier' | 'other'
+  used_by_this_order: false
+  note: string
+}
+
+/** One frozen requirement line against what was issued on it. */
+export interface OrderRequirement {
+  line_no: number
+  component_item_code: string
+  description: string
+  role: string | null
+  uom: string | null
+  op_no: number | null
+  qty_per: number | null
+  scrap_pct: number | null
+  gross_qty_per: number | null
+  planned_qty: number
+  required_qty: number
+  frozen_at: string | null
+  substitute_allowed: boolean
+  substitute_item_code: string | null
+  substitute_ratio: number | null
+  issued_qty: number
+  issued_by_reason: Record<string, number>
+  substitute_issued_qty: number
+  variance_qty: number
+  variance_pct: number | null
+  issued_cost_inr: number
+  issues: number
+  lots: string[]
+  deviation_nos: string[]
+}
+
+export interface UnplannedIssue {
+  issue_id: string
+  bom_line_no: number
+  item_code: string
+  lot_no: string
+  qty: number
+  reason: string
+}
+
+export interface Deviation {
+  deviation_no: string
+  order_no: string
+  kind: string
+  item_code: string
+  bom_line_no: number | null
+  lot_no: string | null
+  nc_no: string | null
+  reason: string | null
+  status: string
+  requested_at: string | null
+  approved_by: string | null
+  approved_at: string | null
+  on_this_pump?: boolean
+}
+
+export interface SerialCounts {
+  total: number
+  released: number
+  held: number
+  scrapped: number
+}
+
+export interface ProductionOrderBom extends ProductionBase {
+  definition?: string
+  order?: OrderHeader | null
+  bom?: OrderBomUsed | null
+  other_revisions?: OrderBomOther[]
+  requirements?: OrderRequirement[]
+  unplanned_issues?: UnplannedIssue[]
+  totals?: {
+    lines: number
+    issued_lines: number
+    over_lines: number
+    under_lines: number
+    substitute_lines: number
+    issued_cost_inr: number
+  } | null
+  deviations?: Deviation[]
+  ncs?: TraceNc[]
+  parent?: OrderBrief | null
+  children?: OrderBrief[]
+  serials?: SerialCounts | null // finished-product orders only
+}
+
+export type SerialStatusKey = 'released' | 'held' | 'scrapped'
+
+export interface SerialRow {
+  serial_no: string
+  order_no: string
+  finished_lot_no: string
+  item_code: string
+  description: string
+  unit_no: number
+  status: string // Released | Held | Scrapped
+  assembled_at: string | null
+  released_at: string | null
+  location_code: string | null
+  nc_no: string | null
+  checks_passed: boolean
+  test_report_doc: string | null
+  test_report_in_registry: boolean | null // null: no test report needed, or the registry not readable
+}
+
+export interface ProductionSerials extends ProductionBase {
+  query?: { product: string; order: string; status: string; q: string }
+  statuses?: { status: SerialStatusKey; label: string }[]
+  serials?: SerialRow[]
+  total?: number
+  shown?: number
+  truncated?: boolean
+  limit?: number
+  counts?: Record<SerialStatusKey, number> | null
+  documents_problem?: string | null
+}
+
+export interface SerialInfo {
+  serial_no: string
+  order_no: string
+  finished_lot_no: string
+  item_code: string
+  description: string
+  unit_no: number
+  status: string
+  assembled_at: string | null
+  released_at: string | null
+  scrap_op_no: number | null
+  nc_no: string | null
+  release_note: string | null
+  location_code: string | null
+  test_report_doc: string | null
+  required_documents: string[]
+  pump_head_lot_no: string | null
+  motor_serial: string | null
+}
+
+/** The release gate: the record's checks AND the required documents in the registry. */
+export interface SerialRelease {
+  generator_status: string
+  release_note: string | null
+  released_at: string | null
+  location_code: string | null
+  checks_ok: boolean
+  documents_ok: boolean | null // null: the registry could not be read
+  documents_required: number
+  documents_present: number | null
+  documents_missing: string[]
+  releasable: boolean
+  agrees_with_generator: boolean
+  reasons: string[]
+}
+
+export interface ReleaseCheck {
+  key: string
+  label: string
+  level: string
+  value: string | null
+  ok: boolean
+}
+
+export interface RequiredDocument {
+  doc_no: string
+  kind: string | null
+  present: boolean
+  status: string // approved | not approved | missing
+  document_id: number | null
+  title: string | null
+  approved_version_no: number | null
+  effective_from: string | null
+  download_url: string | null
+}
+
+export interface AsBuiltLine {
+  line: number
+  bom_line_no: number
+  role: string | null
+  component_item_code: string
+  description: string
+  lot_no: string
+  qty: number
+  uom: string | null
+  issue_id: string | null
+  component_serial: string | null
+  deviation_no: string | null
+  consumed_at: string | null
+  lot_kind: string | null
+  source_order_no: string | null
+  supplier_id: string | null
+  supplier_name: string | null
+  supplier_batch: string | null
+  certificate_doc: string | null
+}
+
+/** A supply record row (purchase order line, goods receipt, ...): the table's own columns. */
+export type SupplyRow = Record<string, string | number | null>
+
+export interface LotSupply {
+  purchase_order_lines: SupplyRow[]
+  goods_receipts: SupplyRow[]
+  incoming_inspections: SupplyRow[]
+  outside_processing: SupplyRow[]
+  invoices: SupplyRow[]
+}
+
+/** One lot of a pump's backward trace: a made lot with the lots its order used, a supplier lot with its supply. */
+export interface LotNode {
+  lot_no: string
+  item_code: string | null
+  description: string
+  lot_kind: string | null
+  source: 'made' | 'supplier' | 'unknown'
+  order_no: string | null
+  received_at: string | null
+  received_qty: number | null
+  supplier_id: string | null
+  supplier_name: string | null
+  supplier_batch: string | null
+  certificate_doc: string | null
+  owner: string | null
+  location_code: string | null
+  supply: LotSupply | null
+  children: LotNode[]
+}
+
+export interface PlanInfo {
+  plan_id: string
+  characteristic: string | null
+  unit: string | null
+  lower_limit: number | null
+  upper_limit: number | null
+  sampling: string | null
+  limit_source: string | null
+  plan_approval_status: string | null
+  spec_doc: string | null
+  test_procedure_doc: string | null
+}
+
+export interface SerialInspection extends PlanInfo {
+  result_id: string
+  order_no: string
+  op_no: number
+  sample_no: number
+  attempt: number
+  measured_value: number | null
+  result: string
+  measured_at: string | null
+  nc_no: string | null
+  instrument_id: string | null
+}
+
+export interface OrderInspection extends PlanInfo {
+  order_no: string
+  level: ProductionLevel | null
+  op_no: number
+  measured: number
+  passed: number
+  failed: number
+  retests: number
+  retest_passed: number
+  instruments: string[]
+  first_at: string | null
+  last_at: string | null
+}
+
+export interface InstrumentUse {
+  instrument_id: string
+  instrument_name: string | null
+  kind: string | null
+  work_centre_code: string | null
+  status: string | null
+  used_from: string | null
+  used_to: string | null
+  calibrations: { calibration_id: string; calibrated_on: string | null; valid_until: string | null; result: string | null; certificate_doc: string | null }[]
+  calibrated_on_result_dates: boolean
+  uncovered_dates: string[]
+}
+
+export interface SerialNc extends TraceNc {
+  scope: string // order | pump head order | lot
+  this_pump: boolean
+}
+
+export interface ProductionSerial extends ProductionBase {
+  definition?: string
+  serial?: SerialInfo | null
+  order?: OrderBrief | null
+  pump_head_order?: OrderBrief | null
+  release?: SerialRelease | null
+  checks?: ReleaseCheck[]
+  documents_check?: RequiredDocument[]
+  as_built?: AsBuiltLine[]
+  backward_trace?: LotNode[]
+  trace_note?: string
+  supply_available?: boolean
+  inspections?: SerialInspection[]
+  order_inspections?: OrderInspection[]
+  instruments?: InstrumentUse[]
+  ncs?: SerialNc[]
+  deviations?: Deviation[]
+  documents?: TraceDocuments[]
+  documents_problem?: string | null
+  documents_note?: string
+}
+
+export interface AffectedCounts {
+  made_lots: number
+  finished_orders: number
+  finished_lots_with_serials: number
+  serials: number
+  released: number
+  held: number
+  scrapped: number
+  products: number
+}
+
+export interface AffectedMadeLot {
+  lot_no: string
+  item_code: string
+  description: string
+  level: ProductionLevel
+  order_no: string
+  via_lot_no: string
+  depth: number
+  product_code: string
+}
+
+export interface AffectedFinishedLot {
+  finished_lot_no: string | null
+  order_no: string
+  item_code: string | null
+  description: string
+  order_date: string | null
+  qty_received: number | null
+  received_at: string | null
+  serials: number
+  released: number
+  held: number
+  scrapped: number
+}
+
+export interface AffectedSerial {
+  serial_no: string
+  order_no: string
+  finished_lot_no: string
+  item_code: string
+  status: string
+  via_lot_no: string
+  via_role: string | null
+}
+
+export interface ProductionAffected extends ProductionBase {
+  lot?: (Partial<TraceLot> & { lot_no: string; kind: 'material' | 'made' | 'finished' }) | null
+  made_lots?: AffectedMadeLot[]
+  finished_lots?: AffectedFinishedLot[]
+  serials?: AffectedSerial[]
+  counts?: AffectedCounts | null
+  truncated?: boolean
+  limit?: number
+  note?: string
 }

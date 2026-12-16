@@ -10,6 +10,10 @@ production_api.py) and the chat's registration of the production sim_ tables (po
 - traceability: the order tree (BOM and route revisions, the later revision not yet used, lots and suppliers,
   operations and machine, inspections, NCs, receipts) with the documents of the registry (test database), and a
   material lot backwards (where used)
+- 15-Dec: the production-order BOM (frozen lines against the issues, the revisions not used), the pumps (serials)
+  list, one pump (as-built, the lot tree backwards with the supply records, inspections, instruments and their
+  calibration, NCs, deviations) with its release gate (the checks AND the required documents in the registry), and a
+  lot forwards to the finished pumps it reached
 - the chat: production questions pick the production tables; plain sales / forecast / stock / machine questions do
   not; the answer step of a production query says the records are simulated
 
@@ -133,9 +137,12 @@ def _issue(issue_id, order_no, bom_id, line, item, lot, qty, unit, std, reason, 
 
 
 def _result(n, order_no, plan_id, op_no, result, value):
+    finished = order_no == "PO-TP-0001"           # 15-Dec: every run test result names its pump and instrument
     return {"result_id": f"IR-{n:06d}", "order_no": order_no, "plan_id": plan_id, "op_no": op_no, "sample_no": n,
             "attempt": 1, "measured_value": value, "result": result, "measured_at": DT(2024, 5, 9, 10),
-            "nc_no": "NC-00002" if result == "Fail" else None, "source": "test", "synthetic": "Y"}
+            "nc_no": "NC-00002" if result == "Fail" else None, "source": "test", "synthetic": "Y",
+            "instrument_id": "FLOW-01" if finished else "GAU-01",
+            "serial_no": f"SN-TP-0001-{n:03d}" if finished else None}
 
 
 def fixture_rows():
@@ -266,9 +273,11 @@ def fresh_cache():
 
 @pytest.fixture
 def fake(monkeypatch):
-    """install(rows=None, drop=()) - the fixture's tables (or rows), without the tables named in drop."""
-    def install(rows=None, drop=()):
+    """install(rows=None, drop=(), extra=None) - the fixture's tables (or rows), without the tables named in drop,
+    with the extra tables {name: (columns, rows)}."""
+    def install(rows=None, drop=(), extra=None):
         tables = {name: value for name, value in _tables(rows or fixture_rows()).items() if name not in drop}
+        tables.update(extra or {})
         made = FakeWarehouse(tables)
         monkeypatch.setattr(warehouse, "run_select_params", made)
         return made
@@ -672,6 +681,444 @@ def test_the_documents_are_left_out_when_the_registry_cannot_be_read(client, use
     body = api_get(client, "api_production_trace", data={"lot": "FL-TP-0001"}).json()
     assert body["tree"]["order_no"] == "PO-TP-0001" and body["documents"] == []
     assert "can't be read" in body["documents_problem"]
+
+
+# ---------- 15-Dec: the production-order BOM, the pumps (serials), the release gate, the forwards trace ----------
+# PO-TP-0001 started 11 pumps: SN-TP-0001-001 and 003 - 010 released, 002 held (insulation failed, a pending
+# concession on its motor), 011 scrapped at the run test. Each pump's 'Pump head' line is the made lot FL-TP-0001-RT.
+
+NEW_ENDPOINTS = {"api_production_order": {"order": "PO-TP-0001"}, "api_production_serials": {},
+                 "api_production_serial": {"serial": "SN-TP-0001-001"},
+                 "api_production_affected": {"lot": "LOT-RM-A-001"}}
+
+
+def _serial(unit):
+    status = "Scrapped" if unit == 11 else "Held" if unit == 2 else "Released"
+    row = {"serial_no": f"SN-TP-0001-{unit:03d}", "order_no": "PO-TP-0001", "finished_lot_no": "FL-TP-0001",
+           "item_code": "FG00849", "unit_no": unit, "status": status, "assembled_at": DT(2024, 5, 8, 10),
+           "released_at": DT(2024, 5, 10, 18) if status == "Released" else None, "scrap_op_no": None, "nc_no": None,
+           "run_test_result": "Pass", "insulation_result": "Pass", "final_inspection_result": "Pass",
+           "leak_test_result": "Pass", "release_note": f"{status} (test)",
+           "required_documents": f"DRG-FG00849; WI-FG00849-A-020; MTC-LOT-RM-A-001; TR-SN-TP-0001-{unit:03d}",
+           "test_report_doc": f"TR-SN-TP-0001-{unit:03d}", "location_code": "03", "source": "test", "synthetic": "Y"}
+    if unit == 2:
+        row.update(insulation_result="Fail", nc_no="NC-00002")
+    if unit == 11:
+        row.update(run_test_result="Fail", final_inspection_result="Not reached", scrap_op_no=20, nc_no="NC-00002",
+                   required_documents=None, test_report_doc=None, location_code=None)
+    return row
+
+
+def _built(unit):
+    serial = f"SN-TP-0001-{unit:03d}"
+    common = {"serial_no": serial, "uom": "EA", "qty": 1, "consumed_at": DT(2024, 5, 8, 10), "source": "test",
+              "synthetic": "Y"}
+    return [{**common, "line": 1, "bom_line_no": 10, "role": "Pump head", "component_item_code": "MC-X",
+             "lot_no": "FL-TP-0001-RT", "issue_id": "MI-000003" if unit == 11 else "MI-000002",
+             "component_serial": None, "deviation_no": None},
+            {**common, "line": 2, "bom_line_no": 20, "role": "Motor", "component_item_code": "PP-MOT",
+             "lot_no": "LOT-PP-MOT-001", "issue_id": "MI-000005" if unit == 11 else "MI-000004",
+             "component_serial": f"LOT-PP-MOT-001-{unit:03d}", "deviation_no": "DEV-00002" if unit == 2 else None}]
+
+
+def _requirement(order_no, bom_id, line, component, role, gross, scrap, planned, required, substitute=None):
+    return {"order_no": order_no, "bom_id": bom_id, "line_no": line, "component_item_code": component, "role": role,
+            "qty_per": 1, "scrap_pct": scrap, "gross_qty_per": gross, "uom": "EA", "planned_qty": planned,
+            "required_qty": required, "op_no": 10, "substitute_allowed": "Y" if substitute else "N",
+            "substitute_item_code": substitute, "frozen_at": DT(2024, 5, 1, 8), "source": "test", "synthetic": "Y"}
+
+
+def thread_rows():
+    rows = fixture_rows()
+    y = {"synthetic": "Y", "source": "test"}
+    rows["sim_bom_headers"].append(
+        {"bom_id": "MBOM-FG00849-C", "bom_type": "MBOM", "parent_item_code": "FG00849", "revision": "C",
+         "effective_from": D(2024, 1, 1), "effective_to": None, "status": "Proposed", "change_note": "Lighter kit"})
+    rows["sim_order_requirements"] = [
+        {**_requirement("PO-TP-0001", "MBOM-FG00849-A", 10, "MC-X", "Rotor set", 1, 0, 10, 10)},
+        {**_requirement("PO-TP-0001", "MBOM-FG00849-A", 20, "PP-MOT", "Motor", 1, 0, 10, 10)},
+        {**_requirement("PO-TP-0001-RT", "MBOM-MC-X-A", 10, "RM-A", "Raw stock", 1.05, 5, 11, 12, "RM-B")}]
+    rows["sim_serials"] = [_serial(unit) for unit in range(1, 12)]
+    rows["sim_as_built_lines"] = [line for unit in range(1, 12) for line in _built(unit)]
+    rows["sim_deviations"] = [
+        {**y, "deviation_no": "DEV-00001", "order_no": "PO-TP-0001", "kind": "Concession", "item_code": "FG00849",
+         "bom_line_no": None, "lot_no": None, "nc_no": "NC-00001", "reason": "Accepted as is", "status": "Approved",
+         "requested_at": DT(2024, 5, 8, 9), "approved_by": "Quality manager (synthetic role)",
+         "approved_at": DT(2024, 5, 8, 12)},
+        {**y, "deviation_no": "DEV-00002", "order_no": "PO-TP-0001", "kind": "Concession", "item_code": "FG00849",
+         "bom_line_no": None, "lot_no": "LOT-PP-MOT-001", "nc_no": "NC-00002", "reason": "Waiting", "status": "Pending",
+         "requested_at": DT(2026, 10, 1, 9), "approved_by": None, "approved_at": None}]
+    rows["sim_instruments"] = [
+        {**y, "instrument_id": i, "instrument_name": n, "kind": k, "work_centre_code": w, "in_service_from": D(2023, 1, 1),
+         "last_calibrated_on": c, "calibration_due": u, "calibration_interval_days": 365, "status": st}
+        for i, n, k, w, c, u, st in (("FLOW-01", "Flow meter", "Flow meter", "TEST-RUN", D(2024, 1, 1), D(2024, 12, 31), "In use"),
+                                     ("GAU-01", "Bore gauge", "Bore gauge", "CNC-MC01", D(2023, 1, 1), D(2023, 12, 31),
+                                      "Calibration overdue"))]
+    rows["sim_instrument_calibrations"] = [
+        {**y, "calibration_id": "CAL-FLOW-01-01", "instrument_id": "FLOW-01", "calibrated_on": D(2024, 1, 1),
+         "valid_until": D(2024, 12, 31), "result": "Pass", "certificate_doc": "CC-FLOW-01-01"},
+        {**y, "calibration_id": "CAL-GAU-01-01", "instrument_id": "GAU-01", "calibrated_on": D(2023, 1, 1),
+         "valid_until": D(2023, 12, 31), "result": "Pass", "certificate_doc": "CC-GAU-01-01"}]
+    return rows
+
+
+def _close_nc(rows):
+    nc = by(rows["sim_nonconformances"], nc_no="NC-00002")
+    nc.update(status="Closed", closed_at=DT(2024, 5, 10, 12))
+    return rows
+
+
+def test_a_stranger_must_sign_in_for_the_new_views_and_only_get_is_allowed(client, user, fake):
+    fake(thread_rows())
+    for name in NEW_ENDPOINTS:
+        assert api_get(client, name).status_code == 401
+    client.force_login(user)
+    for name in NEW_ENDPOINTS:
+        assert api_post(client, name, {}).status_code == 405
+
+
+@pytest.mark.django_db
+def test_the_new_views_without_the_tables_or_mysql(client, user, fake, monkeypatch):
+    fake(thread_rows(), drop=production.PRODUCTION_TABLES)
+    client.force_login(user)
+    for name, data in NEW_ENDPOINTS.items():
+        r = api_get(client, name, data=data)
+        assert r.status_code == 200 and r.json()["ready"] is False and r.json()["synthetic"] is True, name
+        assert "sim_serials" in r.json()["not_ready"]["missing_tables"]
+
+    def down(*args, **kwargs):
+        raise warehouse.WarehouseUnavailable("no MySQL")
+    monkeypatch.setattr(warehouse, "run_select_params", down)
+    production.clear_cache()
+    for name, data in NEW_ENDPOINTS.items():
+        r = api_get(client, name, data=data)
+        assert r.status_code == 503 and r.json()["error"] == production.MYSQL_DOWN, name
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name, data, status", [
+    ("api_production_order", {}, 400), ("api_production_order", {"order": "PO TP 0001"}, 400),
+    ("api_production_order", {"order": "FL-TP-0001"}, 400), ("api_production_order", {"order": "PO-TP-9999"}, 404),
+    ("api_production_serial", {}, 400), ("api_production_serial", {"serial": "SN-TP-0001-001' OR 1=1"}, 400),
+    ("api_production_serial", {"serial": "SN-TP-9999-001"}, 404),
+    ("api_production_serials", {"status": "lost"}, 400), ("api_production_serials", {"order": "x y"}, 400),
+    ("api_production_serials", {"q": "a b"}, 400), ("api_production_serials", {"product": "FG 1"}, 400),
+    ("api_production_affected", {}, 400), ("api_production_affected", {"lot": "PO-TP-0001"}, 400),
+    ("api_production_affected", {"lot": "LOT-NONE-001"}, 404)])
+def test_bad_or_unknown_keys_of_the_new_views(client, user, fake, name, data, status):
+    fake(thread_rows())
+    client.force_login(user)
+    r = api_get(client, name, data=data)
+    assert r.status_code == status and r.json()["detail"] and r.json()["ready"] is False
+
+
+def test_the_new_sql_is_fixed_with_driver_parameters():
+    for sql in (production.REQUIREMENTS_SQL, production.SERIAL_SQL, production.AS_BUILT_SQL,
+                production.SERIAL_RESULTS_SQL, production.ORDER_RESULTS_SQL):
+        assert sql.lstrip().upper().startswith("SELECT") and sql.count("%s") == 1 and "{" not in sql
+    for sql in (production.SERIAL_LIST_SQL, *production.SUPPLY_READS.values()):
+        assert sql.lstrip().upper().startswith("SELECT") and "%s" not in sql and "{" not in sql
+    # the only template: one placeholder per lot, nothing else is put in
+    assert production.AFFECTED_SQL.count("{marks}") == 1 and "%s" not in production.AFFECTED_SQL
+
+
+@pytest.mark.django_db
+def test_the_production_order_bom_against_its_issues(client, user, fake):
+    fake(thread_rows())
+    client.force_login(user)
+    body = api_get(client, "api_production_order", data={"order": "po-tp-0001"}).json()
+    assert body["ready"] is True and body["synthetic"] is True and "frozen" in body["definition"]
+    assert body["order"]["order_no"] == "PO-TP-0001" and body["order"]["finished_lot_no"] == "FL-TP-0001"
+    motor = by(body["requirements"], line_no=20)
+    assert motor["required_qty"] == 10 and motor["issued_qty"] == 11 and motor["variance_qty"] == 1
+    assert motor["variance_pct"] == 10.0 and motor["issued_by_reason"] == {"Normal": 10, "Replacement for scrap": 1}
+    assert motor["lots"] == ["LOT-PP-MOT-001"] and motor["issued_cost_inr"] == 11220 and motor["issues"] == 2
+    assert body["totals"] == {"lines": 2, "issued_lines": 2, "over_lines": 2, "under_lines": 0, "substitute_lines": 0,
+                              "issued_cost_inr": 12210}
+    assert body["bom"]["bom_id"] == "MBOM-FG00849-A" and body["bom"]["used_by_this_order"] is True
+    assert body["bom"]["approved_for_production"] is True and body["bom"]["frozen_at"] == "2024-05-01T08:00:00"
+    others = {r["bom_id"]: r for r in body["other_revisions"]}
+    assert set(others) == {"MBOM-FG00849-B", "MBOM-FG00849-C"}                  # never the EBOM
+    assert others["MBOM-FG00849-B"]["relation"] == "later" and others["MBOM-FG00849-B"]["used_by_this_order"] is False
+    # C is effective BEFORE the order, but proposed: never used
+    assert others["MBOM-FG00849-C"]["relation"] == "proposed" and "Not used by this order" in others["MBOM-FG00849-C"]["note"]
+    assert others["MBOM-FG00849-C"]["approval_status"] == "Proposed"
+    assert body["serials"] == {"total": 11, "released": 9, "held": 1, "scrapped": 1}
+    assert [c["order_no"] for c in body["children"]] == ["PO-TP-0001-RT"] and body["parent"] is None
+    assert [d["deviation_no"] for d in body["deviations"]] == ["DEV-00001", "DEV-00002"]
+    assert [n["nc_no"] for n in body["ncs"]] == ["NC-00001", "NC-00002"] and body["unplanned_issues"] == []
+
+
+@pytest.mark.django_db
+def test_a_substitute_counts_by_its_ratio_on_the_order_bom(client, user, fake):
+    rows = thread_rows()
+    rows["sim_mbom_substitutes"] = [{"bom_id": "MBOM-MC-X-A", "line_no": 10, "component_item_code": "RM-A",
+                                     "substitute_item_code": "RM-B", "ratio": 2}]
+    rows["sim_material_issues"].append({**_issue("MI-000006", "PO-TP-0001-RT", "MBOM-MC-X-A", 10, "RM-B",
+                                                 "LOT-RM-A-001", 2, 20, 25, "Normal", DT(2024, 5, 2, 7)),
+                                        "substitute_used": "Y", "deviation_no": "DEV-00003"})
+    rows["sim_material_issues"].append(_issue("MI-000007", "PO-TP-0001-RT", "MBOM-MC-X-A", 90, "CO-X",
+                                              "LOT-RM-A-001", 1, 1, 1, "Normal", DT(2024, 5, 2, 7)))
+    fake(rows)
+    client.force_login(user)
+    body = api_get(client, "api_production_order", data={"order": "PO-TP-0001-RT"}).json()
+    (raw,) = body["requirements"]
+    # 12 of RM-A + 2 of the substitute / ratio 2 = 13 against the frozen 12 (11 x 1.05 = 11.55, rounded up)
+    assert raw["required_qty"] == 12 and raw["issued_qty"] == 13 and raw["variance_qty"] == 1
+    assert raw["substitute_issued_qty"] == 2 and raw["substitute_ratio"] == 2 and raw["deviation_nos"] == ["DEV-00003"]
+    assert raw["substitute_allowed"] is True and raw["substitute_item_code"] == "RM-B"
+    assert body["totals"]["substitute_lines"] == 1
+    assert [i["issue_id"] for i in body["unplanned_issues"]] == ["MI-000007"]          # no requirement line 90
+    assert body["parent"]["order_no"] == "PO-TP-0001" and body["serials"] is None and body["other_revisions"] == []
+
+
+@pytest.mark.django_db
+def test_the_serials_list(client, user, fake, documents, monkeypatch):
+    fake(thread_rows())
+    client.force_login(user)
+    body = api_get(client, "api_production_serials").json()
+    assert body["ready"] is True and body["total"] == 11 and body["truncated"] is False
+    assert body["counts"] == {"released": 9, "held": 1, "scrapped": 1}
+    first = body["serials"][0]
+    assert first["serial_no"] == "SN-TP-0001-001" and first["checks_passed"] is True
+    assert first["test_report_in_registry"] is False                     # no TR- document in the registry yet
+    scrapped = by(body["serials"], serial_no="SN-TP-0001-011")
+    assert scrapped["checks_passed"] is False and scrapped["test_report_in_registry"] is None
+    held = api_get(client, "api_production_serials", data={"status": "held", "product": "fg00849"}).json()
+    assert [s["serial_no"] for s in held["serials"]] == ["SN-TP-0001-002"] and held["query"]["status"] == "held"
+    found = api_get(client, "api_production_serials", data={"q": "0001-01", "order": "PO-TP-0001"}).json()
+    assert [s["serial_no"] for s in found["serials"]] == ["SN-TP-0001-010", "SN-TP-0001-011"]
+    assert api_get(client, "api_production_serials", data={"product": "FG01241"}).json()["total"] == 0
+    monkeypatch.setattr(production, "SERIAL_LIST_LIMIT", 3)
+    few = api_get(client, "api_production_serials").json()
+    assert few["shown"] == 3 and few["total"] == 11 and few["truncated"] is True and few["counts"]["released"] == 9
+
+
+@pytest.mark.django_db
+def test_the_orders_list_of_every_level(client, user, fake, monkeypatch):
+    """16-Dec: /api/production/orders - the orders of every level to pick, filtered, bounded."""
+    assert api_get(client, "api_production_orders").status_code == 401
+    fake(thread_rows())
+    client.force_login(user)
+    assert api_post(client, "api_production_orders", {}).status_code == 405
+    body = api_get(client, "api_production_orders").json()
+    assert body["ready"] is True and body["synthetic"] is True and body["truncated"] is False
+    assert body["total"] == body["shown"] == 2 and body["limit"] == production.ORDER_LIST_LIMIT
+    assert body["counts"] == {"finished": 1, "subassembly": 0, "machined": 1}
+    assert [x["level"] for x in body["levels"]] == ["finished", "subassembly", "machined"]
+    assert body["orders"][0] == {"order_no": "PO-TP-0001", "order_level": "Finished product", "level": "finished",
+                                 "item_code": "FG00849", "description": body["orders"][0]["description"],
+                                 "planned_qty": 10, "good_qty": 10, "order_date": "2024-05-10", "status": "Closed",
+                                 "top_order_no": "PO-TP-0001"}
+    assert body["orders"][1]["order_no"] == "PO-TP-0001-RT" and body["orders"][1]["top_order_no"] == "PO-TP-0001"
+    machined = api_get(client, "api_production_orders", data={"level": "machined", "product": "fg00849"}).json()
+    assert [x["order_no"] for x in machined["orders"]] == ["PO-TP-0001-RT"]
+    assert machined["query"] == {"product": "FG00849", "level": "machined", "q": ""}
+    assert [x["order_no"] for x in api_get(client, "api_production_orders", data={"q": "mc-x"}).json()["orders"]] \
+        == ["PO-TP-0001-RT"]
+    assert api_get(client, "api_production_orders", data={"product": "FG01241"}).json()["total"] == 0
+    monkeypatch.setattr(production, "ORDER_LIST_LIMIT", 1)
+    few = api_get(client, "api_production_orders").json()
+    assert few["shown"] == 1 and few["total"] == 2 and few["truncated"] is True and few["counts"]["machined"] == 1
+    for data in ({"level": "pumps"}, {"product": "FG 1"}, {"q": "a b"}):
+        r = api_get(client, "api_production_orders", data=data)
+        assert r.status_code == 400 and r.json()["detail"] and r.json()["ready"] is False
+    fake(thread_rows(), drop=production.PRODUCTION_TABLES)
+    production.clear_cache()
+    body = api_get(client, "api_production_orders").json()
+    assert body["ready"] is False and body["orders"] == [] and "sim_production_orders" in body["not_ready"]["missing_tables"]
+
+
+@pytest.mark.django_db
+def test_the_documents_check_has_the_registry_label(client, user, fake, documents):
+    """16-Dec: each required document of a pump says its type in the registry's words (kind_label)."""
+    fake(_close_nc(thread_rows()))
+    client.force_login(user)
+    docs = {d["doc_no"]: d for d in api_get(client, "api_production_serial",
+                                             data={"serial": "SN-TP-0001-001"}).json()["documents_check"]}
+    assert docs["DRG-FG00849"]["kind"] == "drawing" and docs["DRG-FG00849"]["kind_label"] == "Drawing"
+    assert docs["WI-FG00849-A-020"]["kind_label"] == "Work instruction"
+    assert docs["MTC-LOT-RM-A-001"]["kind_label"] == "Material certificate"
+    assert docs["TR-SN-TP-0001-001"]["status"] == "missing" and docs["TR-SN-TP-0001-001"]["kind_label"] == "Test report"
+
+
+def _test_report(serial):
+    from portal import registry
+    from portal.models import Document
+    document = Document.objects.create(doc_no=f"TR-{serial}", doc_type="test_report", title="Test report",
+                                       synthetic=True, owner_role="Test bay (synthetic role)")
+    version = registry.add_version(document, f"TR-{serial}.pdf", [registry.placeholder_pdf("TR", [serial])])
+    registry.approve(version)
+    registry.add_link(document, "serial", serial)
+    return document
+
+
+@pytest.mark.django_db
+def test_a_released_pump_is_releasable_only_with_every_document(client, user, fake, documents):
+    fake(_close_nc(thread_rows()))
+    client.force_login(user)
+    body = api_get(client, "api_production_serial", data={"serial": "sn-tp-0001-001"}).json()
+    assert body["ready"] is True and body["serial"]["status"] == "Released"
+    assert all(c["ok"] for c in body["checks"]), body["checks"]
+    assert [c["key"] for c in body["checks"]] == ["run_test", "insulation", "final_inspection", "leak_test",
+                                                  "no_open_nc", "deviations_approved"]
+    docs = {d["doc_no"]: d for d in body["documents_check"]}
+    assert list(docs) == ["DRG-FG00849", "WI-FG00849-A-020", "MTC-LOT-RM-A-001", "TR-SN-TP-0001-001"]
+    assert docs["DRG-FG00849"]["present"] is True and docs["DRG-FG00849"]["kind"] == "drawing"
+    assert docs["TR-SN-TP-0001-001"] == {**docs["TR-SN-TP-0001-001"], "present": False, "status": "missing",
+                                         "kind": "test_report"}
+    release = body["release"]
+    assert release["generator_status"] == "Released" and release["checks_ok"] is True
+    assert release["documents_ok"] is False and release["releasable"] is False
+    assert release["documents_required"] == 4 and release["documents_present"] == 3
+    assert release["documents_missing"] == ["TR-SN-TP-0001-001"] and release["agrees_with_generator"] is False
+    assert "TR-SN-TP-0001-001" in release["reasons"][0] and "FG00849" in body["documents_note"]
+    _test_report("SN-TP-0001-001")
+    body = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-001"}).json()
+    assert body["release"]["releasable"] is True and body["release"]["agrees_with_generator"] is True
+    assert body["release"]["reasons"] == [] and all(d["present"] for d in body["documents_check"])
+    assert body["documents_check"][-1]["effective_from"]                         # set when it was approved
+    linked = {(d["kind"], d["key"]) for d in body["documents"]}
+    assert ("serial", "SN-TP-0001-001") in linked and ("material_lot", "LOT-RM-A-001") in linked
+    assert ("item", "FG00849") in linked and body["documents_problem"] is None
+
+
+@pytest.mark.django_db
+def test_one_pump_as_built_trace_inspections_and_instruments(client, user, fake, documents):
+    fake(thread_rows())
+    client.force_login(user)
+    body = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-001"}).json()
+    serial = body["serial"]
+    assert serial["pump_head_lot_no"] == "FL-TP-0001-RT" and serial["motor_serial"] == "LOT-PP-MOT-001-001"
+    assert serial["required_documents"][-1] == "TR-SN-TP-0001-001" and serial["unit_no"] == 1
+    assert body["order"]["order_no"] == "PO-TP-0001" and body["pump_head_order"]["order_no"] == "PO-TP-0001-RT"
+    assert [(b["role"], b["lot_no"]) for b in body["as_built"]] == [("Pump head", "FL-TP-0001-RT"),
+                                                                    ("Motor", "LOT-PP-MOT-001")]
+    assert by(body["as_built"], role="Motor")["supplier_name"] == "Synthetic Supplier 03"
+    head, motor = body["backward_trace"]
+    assert head["source"] == "made" and head["order_no"] == "PO-TP-0001-RT"
+    (raw,) = head["children"]
+    assert raw["lot_no"] == "LOT-RM-A-001" and raw["source"] == "supplier" and raw["supplier_id"] == "SUP01"
+    assert raw["certificate_doc"] == "MTC-LOT-RM-A-001" and raw["supply"] is None      # no supply tables here
+    assert motor["supplier_name"] == "Synthetic Supplier 03" and body["supply_available"] is False
+    (flow,) = body["inspections"]
+    assert flow["result_id"] == "IR-000001" and flow["instrument_id"] == "FLOW-01" and flow["result"] == "Pass"
+    (gauge,) = body["order_inspections"]
+    assert gauge["order_no"] == "PO-TP-0001-RT" and gauge["measured"] == 5 and gauge["instruments"] == ["GAU-01"]
+    instruments = {i["instrument_id"]: i for i in body["instruments"]}
+    assert instruments["FLOW-01"]["calibrated_on_result_dates"] is True
+    assert [c["calibration_id"] for c in instruments["FLOW-01"]["calibrations"]] == ["CAL-FLOW-01-01"]
+    # the bore gauge's calibration ran out before the result: said, never hidden
+    assert instruments["GAU-01"]["calibrated_on_result_dates"] is False
+    assert instruments["GAU-01"]["uncovered_dates"] == ["2024-05-09"]
+    assert [(n["nc_no"], n["scope"]) for n in body["ncs"]] == [("NC-00001", "order"), ("NC-00002", "order"),
+                                                              ("NC-00003", "pump head order")]
+    assert [(d["deviation_no"], d["on_this_pump"]) for d in body["deviations"]] == [("DEV-00001", False),
+                                                                                   ("DEV-00002", False)]
+    # NC-00002 of its order is still open: the gate holds the pump, and the generator's 'Released' is not confirmed
+    nc_check = by(body["checks"], key="no_open_nc")
+    assert nc_check["ok"] is False and nc_check["value"] == "Open: NC-00002"
+    assert body["release"]["releasable"] is False and body["release"]["agrees_with_generator"] is False
+
+
+@pytest.mark.django_db
+def test_held_and_scrapped_pumps_say_why(client, user, fake, documents):
+    fake(_close_nc(thread_rows()))
+    client.force_login(user)
+    held = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-002"}).json()
+    failed = {c["key"]: c["value"] for c in held["checks"] if not c["ok"]}
+    assert failed == {"insulation": "Fail", "deviations_approved": "Pending: DEV-00002"}
+    assert by(held["deviations"], deviation_no="DEV-00002")["on_this_pump"] is True
+    assert held["release"]["releasable"] is False and held["release"]["agrees_with_generator"] is True
+    assert "Insulation check, last attempt: Fail." in held["release"]["reasons"]
+    scrapped = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-011"}).json()
+    assert scrapped["serial"]["scrap_op_no"] == 20 and scrapped["documents_check"] == []
+    assert scrapped["release"]["reasons"][0] == "The pump was scrapped."
+    assert scrapped["release"]["releasable"] is False and scrapped["release"]["agrees_with_generator"] is True
+    assert scrapped["release"]["documents_required"] == 0 and by(scrapped["ncs"], nc_no="NC-00002")["this_pump"] is True
+
+
+@pytest.mark.django_db
+def test_the_supply_records_behind_a_supplier_lot(client, user, fake):
+    from ml import supply_demo
+    columns = {t.name: [c[0] for c in t.columns] for t in supply_demo.TABLES}
+    y = {"synthetic": "Y", "source": "test"}
+    supply = {
+        "sim_purchase_order_lines": [{**y, "po_no": "PO-SUP-00001", "line_no": 1, "po_kind": "Material",
+                                      "vendor_id": "SUP01", "item_code": "RM-A", "ordered_qty": 20,
+                                      "lot_no": "LOT-RM-A-001", "osp_no": "OSP-00001", "line_status": "Closed",
+                                      "order_date": D(2024, 4, 1)}],
+        "sim_goods_receipts": [{**y, "grn_no": "GRN-00001", "po_no": "PO-SUP-00001", "po_line_no": 1,
+                                "lot_no": "LOT-RM-A-001", "creates_lot": "Y", "accepted_qty": 20,
+                                "received_at": DT(2024, 5, 1, 9)}],
+        "sim_incoming_inspections": [{**y, "inspection_no": "IQC-00001", "grn_no": "GRN-00001",
+                                      "lot_no": "LOT-RM-A-001", "result": "Accepted"}],
+        "sim_outside_process_orders": [{**y, "osp_no": "OSP-00001", "vendor_id": "SUB01", "lot_no": "LOT-RM-A-001",
+                                        "operation": "Stress relieving", "status": "Returned"}],
+        "sim_supplier_invoices": [{**y, "invoice_no": "SINV-00001", "lot_no": "LOT-RM-A-001",
+                                   "match_status": "Matched"}],
+        "sim_subcontractors": [{**y, "vendor_id": "SUB01", "vendor_name": "Synthetic Heat Treater 01"}],
+    }
+    fake(thread_rows(), extra={name: (columns[name], rows) for name, rows in supply.items()})
+    client.force_login(user)
+    body = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-001"}).json()
+    assert body["supply_available"] is True
+    raw = body["backward_trace"][0]["children"][0]["supply"]
+    assert [r["po_no"] for r in raw["purchase_order_lines"]] == ["PO-SUP-00001"]
+    assert raw["goods_receipts"][0]["grn_no"] == "GRN-00001" and raw["goods_receipts"][0]["received_at"] == "2024-05-01T09:00:00"
+    assert raw["incoming_inspections"][0]["result"] == "Accepted" and raw["invoices"][0]["invoice_no"] == "SINV-00001"
+    assert raw["outside_processing"][0]["vendor_name"] == "Synthetic Heat Treater 01"
+    assert "synthetic" not in raw["goods_receipts"][0] and "source" not in raw["goods_receipts"][0]
+    motor = body["backward_trace"][1]["supply"]
+    assert motor == {"purchase_order_lines": [], "goods_receipts": [], "incoming_inspections": [],
+                     "outside_processing": [], "invoices": []}
+
+
+@pytest.mark.django_db
+def test_a_raw_lot_forwards_to_the_finished_pumps(client, user, fake, monkeypatch):
+    fake(thread_rows())
+    client.force_login(user)
+    body = api_get(client, "api_production_affected", data={"lot": "lot-rm-a-001"}).json()
+    assert body["ready"] is True and body["lot"]["kind"] == "material" and body["lot"]["supplier_id"] == "SUP01"
+    assert [(m["lot_no"], m["via_lot_no"], m["depth"]) for m in body["made_lots"]] == [
+        ("FL-TP-0001-RT", "LOT-RM-A-001", 1)]
+    (lot,) = body["finished_lots"]
+    assert lot["finished_lot_no"] == "FL-TP-0001" and lot["serials"] == 11
+    assert (lot["released"], lot["held"], lot["scrapped"]) == (9, 1, 1)
+    assert body["counts"] == {"made_lots": 1, "finished_orders": 1, "finished_lots_with_serials": 1, "serials": 11,
+                              "released": 9, "held": 1, "scrapped": 1, "products": 1}
+    assert {(s["via_lot_no"], s["via_role"]) for s in body["serials"]} == {("FL-TP-0001-RT", "Pump head")}
+    motor = api_get(client, "api_production_affected", data={"lot": "LOT-PP-MOT-001"}).json()
+    assert motor["made_lots"] == [] and motor["counts"]["serials"] == 11
+    assert motor["serials"][1] == {"serial_no": "SN-TP-0001-002", "order_no": "PO-TP-0001",
+                                   "finished_lot_no": "FL-TP-0001", "item_code": "FG00849", "status": "Held",
+                                   "via_lot_no": "LOT-PP-MOT-001", "via_role": "Motor"}
+    finished = api_get(client, "api_production_affected", data={"lot": "FL-TP-0001"}).json()
+    assert finished["lot"]["kind"] == "finished" and finished["counts"]["serials"] == 11
+    made = api_get(client, "api_production_affected", data={"lot": "FL-TP-0001-RT"}).json()
+    assert made["lot"]["kind"] == "made" and made["made_lots"] == [] and made["counts"]["serials"] == 11
+    monkeypatch.setattr(production, "AFFECTED_LIMIT", 4)
+    few = api_get(client, "api_production_affected", data={"lot": "LOT-RM-A-001"}).json()
+    assert len(few["serials"]) == 4 and few["truncated"] is True and few["counts"]["serials"] == 11
+    # the backwards trace of a material lot says how many pumps it reached
+    trace = api_get(client, "api_production_trace", data={"lot": "LOT-RM-A-001"}).json()
+    assert trace["affected"]["serials"] == 11 and trace["affected"]["finished_orders"] == 1
+
+
+@pytest.mark.django_db
+def test_a_serial_is_traced_without_the_registry(client, user, fake, monkeypatch):
+    from django.db import DatabaseError
+
+    def broken(*args, **kwargs):
+        raise DatabaseError("no app database")
+    monkeypatch.setattr(production, "_approved_doc_nos", broken)
+    fake(_close_nc(thread_rows()))
+    client.force_login(user)
+    body = api_get(client, "api_production_serial", data={"serial": "SN-TP-0001-001"}).json()
+    assert body["as_built"] and body["release"]["documents_ok"] is None and body["release"]["releasable"] is False
+    assert body["release"]["documents_required"] == 4 and "can't be checked" in body["documents_problem"]
+    listed = api_get(client, "api_production_serials").json()
+    assert listed["serials"][0]["test_report_in_registry"] is None and "can't be checked" in listed["documents_problem"]
 
 
 # ---------- the generated pilot data (ml/production_demo.py on the fake BOM of test_production_demo.py) ----------

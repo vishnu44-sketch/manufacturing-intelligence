@@ -37,7 +37,8 @@ NO_CODE = "No SAP item code, so there is no product link."
 MASTER_SQL = ("SELECT product_code, product_description, item_group, product_category, hsn_code "
               "FROM dim_products WHERE product_code IN ({marks})")
 # the MANUFACTURING BOM (as the material plan), header and lines in one read
-BOM_SQL = ("SELECT h.parent_item_code, h.revision, h.effective_from, h.effective_to, l.component_item_code, "
+# h.* so that approval_status is read when the table has it; a proposed revision is left out (15-Dec)
+BOM_SQL = ("SELECT h.*, l.component_item_code, "
            "l.qty_per, l.scrap_pct, l.uom FROM sim_bom_headers h JOIN sim_mbom_lines l ON l.bom_id = h.bom_id "
            "WHERE h.bom_type = 'MBOM' ORDER BY h.bom_id, l.line_no")
 # the finished products of the demo with their family and category (the item master's, else the family's)
@@ -101,6 +102,8 @@ def _read_bom():
         return False, None
     boms, revisions, units = {}, {}, {}
     for row in lines:
+        if not material_plan.is_approved(row):
+            continue
         units.setdefault(row["component_item_code"], set()).add(_text(row["uom"]))
         key = (row["parent_item_code"], row["revision"], row["effective_from"])
         if key not in revisions:

@@ -10,6 +10,17 @@ export type RegistryDocType =
   | 'work_instruction'
   | 'material_certificate'
   | 'inspection_report'
+  // 15-Dec: the release gate, the quality controls and the supply paths
+  | 'requirement'
+  | 'supplier_approval'
+  | 'traveler'
+  | 'nonconformance_report'
+  | 'test_report'
+  | 'release_record'
+  | 'packing_record'
+  | 'test_procedure'
+  | 'calibration_certificate'
+  | 'purchase_order'
 
 export type RegistryStatus = 'draft' | 'approved' | 'superseded'
 
@@ -20,6 +31,16 @@ export type RegistryTargetKind =
   | 'production_order' // e.g. PO-TP-0001, PO-TP-0001-RT
   | 'material_lot' // e.g. LOT-RM0008-003
   | 'finished_lot' // e.g. FL-TP-0001
+  // 15-Dec
+  | 'serial' // a pump, e.g. SN-TP-0015-001
+  | 'supplier'
+  | 'supplier_part' // '<supplier_id>:<item_code>'
+  | 'purchase_order'
+  | 'outside_process_order'
+  | 'goods_receipt'
+  | 'nonconformance'
+  | 'inspection_plan'
+  | 'instrument'
 
 /** One stored file of a document. */
 export interface RegistryVersion {
@@ -31,6 +52,7 @@ export interface RegistryVersion {
   size_bytes: number
   sha256: string
   note: string
+  effective_from?: string | null // 15-Dec: YYYY-MM-DD (set when approved, if not given)
   uploaded_by: string // '' = the seed command
   uploaded_at: string | null
   approved_by: string
@@ -47,6 +69,7 @@ export interface RegistryDocument {
   status: RegistryStatus
   synthetic: boolean // a generated demo placeholder / a simulated POC file
   source: string
+  owner_role?: string // 15-Dec: the role that owns it ('' = none)
   created_by: string
   created_at: string | null
   latest_version: RegistryVersion | null
@@ -121,6 +144,8 @@ export interface RegistryNewDocument {
   title: string
   doc_no?: string // empty: DOC-000001 ...
   note?: string
+  owner_role?: string // 15-Dec
+  effective_from?: string // 15-Dec: YYYY-MM-DD; empty = the day it is approved
   target?: RegistryTarget
 }
 

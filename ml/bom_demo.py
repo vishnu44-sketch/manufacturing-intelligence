@@ -13,9 +13,9 @@ model and every assumption: docs_design/bom_demo_data_model.md.
     docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py     (office Docker)
 
 It is NOT a step of ml/run_ml.py and it writes nothing into ml_run_log. It can be run again at any time: its own
-sim_* tables (TABLES below, never the machine tables of ml/maintenance.py, never dim_* / fact_* / ml_*) are dropped,
-created and filled again; the same input gives exactly the same rows (no random draw depends on the run or on the
-scope: each item's numbers come from SEED and its own code).
+14 sim_* tables (TABLES below; 12 before 15-Dec; never the machine tables of ml/maintenance.py, never dim_* /
+fact_* / ml_*) are dropped, created and filled again; the same input gives exactly the same rows (no random draw
+depends on the run or on the scope: each item's numbers come from SEED and its own code).
 
 How the data is made
 - Families and templates (TEMPLATES): one reviewed template per product family - Trochoid pump (TP), Coolant pump
@@ -41,6 +41,19 @@ How the data is made
 - Manufacturing BOM (what production uses): the same lines with their scrap, plus the raw stock of every machined
   component, the consumables (grease, hydraulic oil, packing tape) and the packaging (carton), and the substitutes.
 - Revisions: every BOM is revision 'A' from BASE_DATE. A template may hold a later revision (TP: revision 'B').
+- Approval and engineering changes (15-Dec): every BOM header names the engineering change (sim_engineering_changes,
+  ENGINEERING_CHANGES) that released it and its approval ('Approved' or 'Proposed', by a synthetic role, on a date).
+  ECN-0001 released every revision A, ECN-0002 the TP revision B. ECN-0003 is a PROPOSED change of one product only
+  (FG00849 revision C: a spacer coupling instead of the plain one, PROPOSED_CHANGES): it is in the tables but not
+  approved, so it is never used (material_plan.effective_bom skips it) - it shows what a change waiting for approval
+  looks like.
+- EBOM -> MBOM map (15-Dec, sim_ebom_mbom_map): every manufacturing BOM line is either the same item as one design
+  BOM line ('Same item') or a line production needs that the design does not have ('Manufacturing only': raw stock
+  of a machined part, consumables, packaging).
+- Supply policy (15-Dec, sim_items.supply_policy, supply_policy()): Assemble, Make, Buy, 'Buy + outside process'
+  (casing / housing blanks: stress relieved at a vendor before machining) or 'Buy, direct to subcontractor' (shaft
+  bar: delivered straight to a heat-treat subcontractor). The rules are SUPPLY_POLICY_BY_MATERIAL.
+- ASSUMPTIONS lists every project assumption of this dataset (id, area, statement, source, approval status).
 - Supply: the lead time and the minimum inventory of an existing item come from the item master (a missing lead
   time: the median of its item group, as ml/reorder_plan.py does); new items get assumed values; suppliers are
   fictional. Stock and open supply of the EXISTING items are not copied: the plan reads them from the stock ledger
@@ -77,6 +90,62 @@ RAW, PURCHASED, CONSUMABLE = "Raw stock", "Purchased part", "Consumable"
 ITEM_TYPES = (FINISHED, SUBASSEMBLY, MACHINED, RAW, PURCHASED, CONSUMABLE)
 MAKE, BUY = material_plan.MAKE, material_plan.BUY
 EXISTING, NEW = "Existing item", "Synthetic item"
+RELEASED, SUPERSEDED = "Released", "Superseded"
+
+# ---------- approval and engineering changes (15-Dec) - all synthetic ----------
+APPROVED, PROPOSED = material_plan.APPROVED, material_plan.PROPOSED      # only an approved revision is ever used
+APPROVAL_STATUSES = (APPROVED, PROPOSED)
+APPROVERS = {"EBOM": "Design engineer (synthetic)",                       # who approves a BOM revision (a role)
+             "MBOM": "Manufacturing engineer (synthetic)"}
+CHANGE_APPROVER = "Engineering manager (synthetic)"                      # who approves an engineering change
+INITIAL_CHANGE = "ECN-0001"                                              # released every revision A
+TP_REVISION_B_FROM = date(2027, 1, 1)
+# change number -> what the change is. The headers it released carry its number (sim_bom_headers.change_no).
+ENGINEERING_CHANGES = {
+    "ECN-0001": {"title": "Initial release of every demo BOM (revision A)",
+                 "reason": "First issue of the design and production BOMs of the three families, valid from the "
+                           "start of the loaded data.",
+                 "change_type": "Initial release", "approval_status": APPROVED, "approved_at": date(2024, 3, 25),
+                 "effective_from": BASE_DATE},
+    "ECN-0002": {"title": "Second mounting fastener kit on every trochoid pump (revision B)",
+                 "reason": "An added base plate needs a second mounting fastener kit (an invented design change).",
+                 "change_type": "Quantity change", "approval_status": APPROVED, "approved_at": date(2026, 11, 20),
+                 "effective_from": TP_REVISION_B_FROM},
+    "ECN-0003": {"title": "Spacer coupling on trochoid pump PR-123-2C 7.5kW (revision C, proposed)",
+                 "reason": "A spacer coupling lets the motor be taken off for service without moving the pump head "
+                           "(an invented design change). Waiting for approval: never used.",
+                 "change_type": "Part replacement", "approval_status": PROPOSED, "approved_at": None,
+                 "effective_from": date(2027, 4, 1)},
+}
+# proposed changes of ONE product: a new revision of its finished-product EBOM and MBOM, made from its newest
+# approved revision with the roles in "replace" filled by another NEW_PARTS key. Not approved: never used.
+PROPOSED_CHANGES = (
+    {"change_no": "ECN-0003", "product": "FG00849", "revision": "C", "replace": {"Coupling": "CPS"},
+     "note": "Spacer coupling instead of the plain shaft coupling (proposed, not approved: never used)."},
+)
+
+# ---------- supply policy (15-Dec) ----------
+POLICY_ASSEMBLE, POLICY_MAKE, POLICY_BUY = "Assemble", "Make", "Buy"
+POLICY_BUY_OUTSIDE_PROCESS = "Buy + outside process"          # bought, then sent to a vendor for a process
+POLICY_BUY_DIRECT_TO_SUBCONTRACTOR = "Buy, direct to subcontractor"   # the supplier delivers to the subcontractor
+SUPPLY_POLICIES = (POLICY_ASSEMBLE, POLICY_MAKE, POLICY_BUY, POLICY_BUY_OUTSIDE_PROCESS,
+                   POLICY_BUY_DIRECT_TO_SUBCONTRACTOR)
+SUPPLY_POLICY_BY_TYPE = {FINISHED: POLICY_ASSEMBLE, SUBASSEMBLY: POLICY_ASSEMBLE, MACHINED: POLICY_MAKE,
+                         RAW: POLICY_BUY, PURCHASED: POLICY_BUY, CONSUMABLE: POLICY_BUY}
+# RAW STOCK of these material types is not simply bought (every other raw material type: 'Buy'):
+#  - casing / housing blanks are bought, then sent to a vendor for stress relieving before they are machined;
+#  - shaft bar goes from the bar supplier straight to a heat-treat subcontractor, who anneals it and delivers it to us.
+SUPPLY_POLICY_BY_MATERIAL = {
+    "Casing FC200": POLICY_BUY_OUTSIDE_PROCESS,
+    "Casing ADC12": POLICY_BUY_OUTSIDE_PROCESS,
+    "Cast iron housing blank": POLICY_BUY_OUTSIDE_PROCESS,
+    "Shaft FC200": POLICY_BUY_DIRECT_TO_SUBCONTRACTOR,
+}
+# the outside process of those material types
+OUTSIDE_PROCESS_BY_MATERIAL = {"Casing FC200": "Stress relieving", "Casing ADC12": "Stress relieving",
+                               "Cast iron housing blank": "Stress relieving", "Shaft FC200": "Annealing"}
+# what an MBOM line is to the design BOM (sim_ebom_mbom_map.relation)
+SAME_ITEM, MANUFACTURING_ONLY = "Same item", "Manufacturing only"
 # what may sit under what (parent type -> component types)
 ALLOWED_COMPONENTS = {FINISHED: (SUBASSEMBLY, MACHINED, PURCHASED, CONSUMABLE),
                       SUBASSEMBLY: (MACHINED, PURCHASED, CONSUMABLE),
@@ -116,6 +185,9 @@ NEW_PARTS = {
     "CPL": ("size", "EA", "SUP03", 30, 10, 10, {
         "S": ("S", "Shaft coupling, small frame", 320), "M": ("M", "Shaft coupling, medium frame", 480),
         "L": ("L", "Shaft coupling, large frame", 760)}),
+    "CPS": ("size", "EA", "SUP03", 30, 10, 10, {      # only used by the proposed change ECN-0003 (15-Dec)
+        "S": ("S", "Spacer shaft coupling, small frame", 540), "M": ("M", "Spacer shaft coupling, medium frame", 780),
+        "L": ("L", "Spacer shaft coupling, large frame", 1150)}),
     "BRG": ("size", "EA", "SUP04", 30, 100, 50, {
         "S": ("S", "Ball bearing, small frame", 180), "M": ("M", "Ball bearing, medium frame", 260),
         "L": ("L", "Ball bearing, large frame", 420)}),
@@ -181,7 +253,7 @@ TEMPLATES = {
                   qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
         ],
         # a later revision of the finished product's BOMs (a design change: the design and the production BOM)
-        "revisions": [{"revision": "B", "effective_from": date(2027, 1, 1),
+        "revisions": [{"revision": "B", "effective_from": TP_REVISION_B_FROM, "change_no": "ECN-0002",
                        "note": "Second mounting fastener kit for the added base plate (project assumption).",
                        "qty": {"Mounting fasteners": 2}}],
     },
@@ -231,6 +303,103 @@ TEMPLATES = {
 }
 FAMILY_OF_NAME = {t["name"]: code for code, t in TEMPLATES.items()}
 
+
+def _assumption(number, area, statement, source="Project assumption"):
+    return {"id": f"BOM-{number:02d}", "area": area, "statement": statement, "source": source,
+            "approval_status": "Unverified"}
+
+
+# Every assumption this dataset rests on (15-Dec). BOM-01 - BOM-28 = section 6 of docs_design/bom_demo_data_model.md
+# (the same numbers); BOM-29 on are new. A later step writes the ASSUMPTIONS of every module into one register table.
+# source: 'Project assumption' (invented for the demo), 'Item master' / 'Stock ledger' / 'Sales history' (a rule
+# applied to loaded data). Nobody has checked them yet: approval_status 'Unverified'.
+ASSUMPTIONS = [
+    _assumption(1, "Product structure", "The three families are built as in their templates: pump head / pump end / "
+                "rotating group is the one subassembly, with the listed roles and no others."),
+    _assumption(2, "Product structure", "A hydraulic motor has no electric motor; the kW in its description is its "
+                "rated output and only sets its size class."),
+    _assumption(3, "Product structure", "A coolant pump has no coupling (flange motor, extended shaft); a trochoid "
+                "pump has one."),
+    _assumption(4, "Product structure", "Size class from power: S up to 0.75 kW, M 1.5 - 2.2 kW, L from 3.7 kW."),
+    _assumption(5, "Product structure", "The frame number identifies the hydraulic / mechanical size; products with "
+                "the same family, frame number and size class share one subassembly."),
+    _assumption(6, "Product structure", "The series letters and the suffix of a description do not change the BOM."),
+    _assumption(7, "Items and materials", "The existing raw materials named Casing, Cover plate, Rotor, Shaft and "
+                "Cast iron housing blank are raw stock that is machined; Seal kit SUS304 is a purchased part used as "
+                "it is; packing tape, grease and hydraulic oil are consumables; gloves are in no BOM.", "Item master"),
+    _assumption(8, "Items and materials", "Materials per role: TP casing FC200, rotor FC200 or SPCC, shaft FC200, "
+                "cover SUS304; CP body ADC12, impeller ADC12, shaft FC200, cover ADC12; HM housing cast iron blank, "
+                "rotor FC200 or SPCC, shaft FC200, end cover SUS304."),
+    _assumption(9, "Items and materials", "The item of a material pool a variant uses is pool[frame number mod pool "
+                "size]: a fixed, documented rule, not an engineering fit."),
+    _assumption(10, "Items and materials", "One raw piece makes one machined piece (plus scrap); the same raw item can "
+                "feed machined components of different families and sizes."),
+    _assumption(11, "Items and materials", "Every existing item is counted in EA = one stock unit of the stock ledger "
+                "(one roll / container for tape, grease and oil); fastener kits are SET."),
+    _assumption(12, "Items and materials", "Subassemblies, machined components, motors, couplings, bearings, fastener "
+                "kits, nameplate and cartons are new items; their codes, descriptions and prices are invented."),
+    _assumption(13, "Quantities and scrap", "Quantity per parent: 1 of each structural part, 2 bearings, 1 fastener "
+                "kit per assembly and per mounting, 1 nameplate, 1 carton; packing tape 0.03 / 0.05 / 0.08, grease "
+                "0.01 / 0.02 / 0.03, test oil 0.02 / 0.03 / 0.05 stock units by size S / M / L."),
+    _assumption(14, "Quantities and scrap", "Scrap: machining scrap of raw stock 4 % rotor, 3 % casing and housing, "
+                "2 % shaft and cover plate; 1 % fastener kits and nameplate, 2 % carton, 5 % consumables, 0 % the "
+                "rest. Gross quantity = quantity x (1 + scrap %)."),
+    _assumption(15, "Quantities and scrap", "The engineering BOM has no scrap, raw stock, consumables or packaging; "
+                "the manufacturing BOM has all of them."),
+    _assumption(16, "Quantities and scrap", "Substitutes are one for one (ratio 1) and are the next item of the same "
+                "material pool."),
+    _assumption(17, "Quantities and scrap", "Every BOM is revision A from 2024-04-01 (the start of the loaded data). "
+                "The trochoid pumps' finished-product BOMs get revision B from 2027-01-01 with 2 mounting fastener "
+                "kits (an invented design change)."),
+    _assumption(18, "Supply", "Suppliers are fictional; each material group has one."),
+    _assumption(19, "Supply", "Existing items: lead time = the item master's, else the median of the item group; "
+                "safety stock = the item master minimum; unit cost = the item master amount, else the stock ledger "
+                "cost; order multiple and minimum order 50.", "Item master"),
+    _assumption(20, "Supply", "New bought items: lead time 45 days motors, 30 couplings and bearings, 20 fastener "
+                "kits, 15 nameplate and cartons; assumed prices, minimum orders and multiples; safety stock = half "
+                "the nominal use during the lead time."),
+    _assumption(21, "Supply", "Nominal monthly use = average monthly net sales of the last 12 months of the products "
+                "that use an item x its gross BOM quantity; synthetic stock of a new bought item = 0.3 - 3 months of "
+                "it; about half have one open order of about one month's use.", "Sales history"),
+    _assumption(22, "Supply", "Made items have no stock on the stock date (made to order, lot for lot); make lead "
+                "times 3 days (subassembly) and 7 days (machined component)."),
+    _assumption(23, "Supply", "The open supplier quantity of an existing item arrives one lead time after the stock "
+                "date (the item master has no due date).", "Item master"),
+    _assumption(24, "Planning", "Production = demand - finished stock - scheduled receipts, built in the calendar "
+                "month of the demand; open customer orders are not taken off the finished stock again."),
+    _assumption(25, "Planning", "Month buckets are the calendar months of the demand forecast; a month that ended on "
+                "or before the stock date is skipped."),
+    _assumption(26, "Planning", "Components are needed in the month their parent is built; make times move only the "
+                "need-by and order-by dates earlier."),
+    _assumption(27, "Planning", "One suggested order per month that needs one; a stock report more than 45 days "
+                "older than the forecast's data is out of date (no order)."),
+    _assumption(28, "Planning", "Costs of made items are material only (no labour, no overhead)."),
+    _assumption(29, "Engineering change", "Every BOM revision names the engineering change that released it. Revisions "
+                "are approved by a synthetic role: 'Design engineer (synthetic)' for an EBOM, 'Manufacturing "
+                "engineer (synthetic)' for an MBOM; a change by 'Engineering manager (synthetic)'."),
+    _assumption(30, "Engineering change", "ECN-0001 released every revision A, approved on 2024-03-25, valid from "
+                "2024-04-01."),
+    _assumption(31, "Engineering change", "ECN-0002 released the trochoid pumps' revision B (2 mounting fastener "
+                "kits), approved on 2026-11-20, valid from 2027-01-01."),
+    _assumption(32, "Engineering change", "ECN-0003 is a PROPOSED change of FG00849 only: revision C of its EBOM and "
+                "MBOM replaces the plain shaft coupling PP-CPL-L by the spacer coupling PP-CPS-L from 2027-04-01. It "
+                "is not approved: approved_by and approved_at are empty."),
+    _assumption(33, "Engineering change", "A revision that is not approved is never used by the material plan or "
+                "production, whatever its dates; it may overlap an approved revision. Approved revisions of one "
+                "parent and BOM type never overlap."),
+    _assumption(34, "Engineering change", "An item that only a proposed revision uses (PP-CPS-L) is in the item "
+                "master with an assumed price, 0 stock and no open order."),
+    _assumption(35, "Product structure", "Every design BOM line is the same item, with the same quantity, as one line "
+                "of the manufacturing BOM of the same parent and revision ('Same item'); raw stock, consumables and "
+                "packaging are 'Manufacturing only'."),
+    _assumption(36, "Supply policy", "Supply policy by item type: finished product and subassembly 'Assemble', "
+                "machined component 'Make', purchased part, consumable and other raw stock 'Buy'."),
+    _assumption(37, "Supply policy", "Casing / housing blanks (Casing FC200, Casing ADC12, Cast iron housing blank) "
+                "are 'Buy + outside process': bought, then sent to a vendor for stress relieving before machining."),
+    _assumption(38, "Supply policy", "Shaft bar (Shaft FC200) is 'Buy, direct to subcontractor': the bar supplier "
+                "delivers straight to a heat-treat subcontractor, who anneals it and delivers it to the plant."),
+]
+
 # ---------- the tables ----------
 
 SYNTHETIC = ("synthetic", "CHAR(1) NOT NULL", "'Y' = this row was generated for the demonstration (a project "
@@ -245,6 +414,7 @@ ITEMS_TABLE = MlTable("sim_items", (
     ("description", "VARCHAR(255) NOT NULL", "Item description (an existing item: from dim_products)."),
     ("item_type", "VARCHAR(20) NOT NULL", "'Finished product', 'Subassembly', 'Machined component', 'Raw stock', 'Purchased part' or 'Consumable' (the type is a project assumption, also for an existing item)."),
     ("make_or_buy", "VARCHAR(4) NOT NULL", "'Make' = made in the plant (finished product, subassembly, machined component); 'Buy' = purchased."),
+    ("supply_policy", "VARCHAR(30) NOT NULL", "How the item is supplied (an assumption, 15-Dec): 'Assemble' (finished product, subassembly), 'Make' (machined component), 'Buy' (purchased part, consumable, most raw stock), 'Buy + outside process' (casing / housing blanks: bought, then stress relieved at a vendor before machining) or 'Buy, direct to subcontractor' (shaft bar: the supplier delivers it to a heat-treat subcontractor, who anneals it and delivers it to the plant)."),
     ("uom", "VARCHAR(5) NOT NULL", "Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit)."),
     ("item_origin", "VARCHAR(15) NOT NULL", "'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables."),
     ("product_id", "INT", "-> dim_products.product_id of an existing item; NULL for a synthetic item."),
@@ -313,19 +483,42 @@ VARIANTS_TABLE = MlTable("sim_product_variants", (
 HEADERS_TABLE = MlTable("sim_bom_headers", (
     "SYNTHETIC bill-of-materials headers: one row per parent item, BOM type and revision, with its effective "
     "dates. bom_type 'EBOM' = engineering BOM (as designed, lines in sim_ebom_lines), 'MBOM' = manufacturing BOM "
-    "(what production uses, lines in sim_mbom_lines). " + MADE_BY), [
+    "(what production uses, lines in sim_mbom_lines). Only an APPROVED revision is ever used; a 'Proposed' one "
+    "waits for approval. " + MADE_BY), [
     ("bom_id", "VARCHAR(60) NOT NULL", "BOM id, e.g. 'MBOM-FG00849-A' (type - parent - revision)."),
     ("bom_type", "VARCHAR(4) NOT NULL", "'EBOM' (engineering, as designed) or 'MBOM' (manufacturing). Never mix the two."),
     ("parent_item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the item this BOM makes."),
     ("revision", "VARCHAR(4) NOT NULL", "Revision letter, 'A', 'B' ..."),
-    ("effective_from", "DATE NOT NULL", "First day the revision is valid."),
+    ("effective_from", "DATE NOT NULL", "First day the revision is valid (a proposed revision: the day it would start)."),
     ("effective_to", "DATE", "Last day it is valid; NULL = still valid."),
     ("base_qty", "DECIMAL(12,4) NOT NULL", "The parent quantity the line quantities are for (always 1)."),
-    ("status", "VARCHAR(12) NOT NULL", "'Released' (the newest revision) or 'Superseded'."),
+    ("status", "VARCHAR(12) NOT NULL", "'Released' (the newest approved revision), 'Superseded' (an older approved revision) or 'Proposed' (not approved: never used)."),
     ("family_code", "VARCHAR(4)", "-> sim_product_families.family_code the BOM was made from."),
     ("change_note", "VARCHAR(255)", "What the revision changed ('First issue' for revision A)."),
+    ("approval_status", "VARCHAR(10) NOT NULL", "'Approved' = may be used on and after effective_from; 'Proposed' = waiting for approval, never used by the material plan or production whatever its dates (15-Dec)."),
+    ("approved_by", "VARCHAR(60)", "The role that approved the revision, a synthetic role text: 'Design engineer (synthetic)' for an EBOM, 'Manufacturing engineer (synthetic)' for an MBOM. NULL while proposed."),
+    ("approved_at", "DATE", "Day the revision was approved (on or before effective_from). NULL while proposed."),
+    ("change_no", "VARCHAR(12) NOT NULL", "-> sim_engineering_changes.change_no: the engineering change that released (or proposes) this revision, e.g. 'ECN-0001'."),
     SYNTHETIC,
-], primary_key=["bom_id"], indexes=["parent_item_code"])
+], primary_key=["bom_id"], indexes=["parent_item_code", "change_no"])
+
+CHANGES_TABLE = MlTable("sim_engineering_changes", (
+    "SYNTHETIC engineering changes (ECN) of the BOM demo: one row per change that released or proposes BOM "
+    "revisions - what it changes, why, which BOMs, its approval and from when. sim_bom_headers.change_no points "
+    "here. A 'Proposed' change is not approved and its revisions are never used. " + MADE_BY), [
+    ("change_no", "VARCHAR(12) NOT NULL", "Change number, e.g. 'ECN-0001'."),
+    ("title", "VARCHAR(120) NOT NULL", "What the change does, in one line."),
+    ("reason", "VARCHAR(255) NOT NULL", "Why the change is made (an invented reason)."),
+    ("change_type", "VARCHAR(30) NOT NULL", "'Initial release' (first issue of BOMs), 'Quantity change' (a quantity per parent changes) or 'Part replacement' (a component is replaced by another item)."),
+    ("affected_bom_count", "INT NOT NULL", "Number of BOM revisions (sim_bom_headers rows) the change released or proposes."),
+    ("affected_bom_ids", "MEDIUMTEXT NOT NULL", "The bom_id of every one of those revisions, comma separated, in bom_id order (the same rows as sim_bom_headers.change_no = this change)."),
+    ("approval_status", "VARCHAR(10) NOT NULL", "'Approved' or 'Proposed' (waiting for approval: its revisions are never used)."),
+    ("approved_by", "VARCHAR(60)", "The role that approved the change, a synthetic role text ('Engineering manager (synthetic)'). NULL while proposed."),
+    ("approved_at", "DATE", "Day the change was approved. NULL while proposed."),
+    ("effective_from", "DATE NOT NULL", "First day its revisions are valid (a proposed change: the day they would start)."),
+    ("source", "VARCHAR(30) NOT NULL", "'Project assumption': the change is invented for the demonstration."),
+    SYNTHETIC,
+], primary_key=["change_no"])
 
 _LINE_COLUMNS = [
     ("bom_id", "VARCHAR(60) NOT NULL", "-> sim_bom_headers.bom_id."),
@@ -364,6 +557,23 @@ SUBSTITUTES_TABLE = MlTable("sim_mbom_substitutes", (
     ("note", "VARCHAR(255)", "Why it may be used."),
     SYNTHETIC,
 ], primary_key=["bom_id", "line_no", "priority"], indexes=["component_item_code", "substitute_item_code"])
+
+MAP_TABLE = MlTable("sim_ebom_mbom_map", (
+    "SYNTHETIC map from the engineering BOM to the manufacturing BOM: one row per manufacturing BOM line - the "
+    "design BOM line it is the same item as ('Same item'), or none because production needs it and the design does "
+    "not have it ('Manufacturing only': raw stock of a machined part, consumables, packaging). Every design BOM line "
+    "is in exactly one row. " + MADE_BY), [
+    ("mbom_bom_id", "VARCHAR(60) NOT NULL", "-> sim_mbom_lines.bom_id (an MBOM)."),
+    ("mbom_line_no", "SMALLINT NOT NULL", "-> sim_mbom_lines.line_no."),
+    ("ebom_bom_id", "VARCHAR(60)", "-> sim_ebom_lines.bom_id: the EBOM of the same parent and revision; NULL for a 'Manufacturing only' line."),
+    ("ebom_line_no", "SMALLINT", "-> sim_ebom_lines.line_no; NULL for a 'Manufacturing only' line."),
+    ("parent_item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the parent of both lines."),
+    ("revision", "VARCHAR(4) NOT NULL", "Revision letter of both BOMs."),
+    ("component_item_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code: the component of both lines."),
+    ("relation", "VARCHAR(20) NOT NULL", "'Same item' = the same component with the same quantity as the design line (production adds its scrap); 'Manufacturing only' = not in the design BOM."),
+    ("note", "VARCHAR(120)", "In plain words what the line is to the design, e.g. 'Raw stock the machined part is made from'."),
+    SYNTHETIC,
+], primary_key=["mbom_bom_id", "mbom_line_no"], indexes=["ebom_bom_id", "component_item_code"])
 
 SUPPLIERS_TABLE = MlTable("sim_suppliers", (
     "SYNTHETIC suppliers of the BOM demo (fictional - the loaded data has no suppliers): one row per supplier. "
@@ -413,8 +623,8 @@ SUPPLY_TABLE = MlTable("sim_incoming_supply", (
     SYNTHETIC,
 ], primary_key=["supply_id"], indexes=["item_code"])
 
-TABLES = [ITEMS_TABLE, FAMILIES_TABLE, TEMPLATE_TABLE, VARIANTS_TABLE, HEADERS_TABLE, EBOM_TABLE, MBOM_TABLE,
-          SUBSTITUTES_TABLE, SUPPLIERS_TABLE, PLANNING_TABLE, STOCK_TABLE, SUPPLY_TABLE]
+TABLES = [ITEMS_TABLE, FAMILIES_TABLE, TEMPLATE_TABLE, VARIANTS_TABLE, HEADERS_TABLE, CHANGES_TABLE, EBOM_TABLE,
+          MBOM_TABLE, SUBSTITUTES_TABLE, MAP_TABLE, SUPPLIERS_TABLE, PLANNING_TABLE, STOCK_TABLE, SUPPLY_TABLE]
 
 
 # ---------- small helpers ----------
@@ -424,6 +634,29 @@ def material_type(description):
     rule as ml/reorder_plan.material_type, copied so this command needs no model library)."""
     name = re.sub(r"\s+", " ", str(description or "")).strip()
     return re.sub(r"\s+(type\s+)?\d+$", "", name, flags=re.I).strip() or name
+
+
+def supply_policy(item_or_type, material=None):
+    """How an item is supplied (sim_items.supply_policy, 15-Dec): one of SUPPLY_POLICIES.
+
+    item_or_type  an item row (a dict with "item_type" and "material", e.g. a row of sim_items) or an item type
+                  ('Raw stock', 'Machined component', ...)
+    material      the material type ('Casing FC200', ...); with an item row it is taken from the row when not given
+
+    Raw stock whose material type is in SUPPLY_POLICY_BY_MATERIAL gets that policy ('Buy + outside process' for
+    casing / housing blanks, 'Buy, direct to subcontractor' for shaft bar); every other item gets the policy of its
+    type (SUPPLY_POLICY_BY_TYPE: Assemble, Make or Buy). The material rule is for RAW STOCK only: a machined casing
+    made from 'Casing FC200' is still 'Make'. An unknown item type raises ValueError."""
+    if isinstance(item_or_type, dict):
+        item_type = item_or_type.get("item_type")
+        material = item_or_type.get("material") if material is None else material
+    else:
+        item_type = item_or_type
+    if item_type not in SUPPLY_POLICY_BY_TYPE:
+        raise ValueError(f"No supply policy for the item type {item_type!r}")
+    if item_type == RAW and material in SUPPLY_POLICY_BY_MATERIAL:
+        return SUPPLY_POLICY_BY_MATERIAL[material]
+    return SUPPLY_POLICY_BY_TYPE[item_type]
 
 
 def size_class(kw):
@@ -483,7 +716,9 @@ def pick_rule_text(line):
 
 
 def boms_of(headers, lines, bom_type="MBOM"):
-    """{parent: [revision, ...]} for material_plan from header and line rows (dicts) of one BOM type."""
+    """{parent: [revision, ...]} for material_plan from header and line rows (dicts) of one BOM type. Every
+    revision is there, also a proposed one, with its approval_status (a header without it counts as approved):
+    material_plan.effective_bom never uses a proposed revision."""
     by_id = {}
     for line in lines:
         by_id.setdefault(line["bom_id"], []).append(
@@ -494,7 +729,8 @@ def boms_of(headers, lines, bom_type="MBOM"):
         if h["bom_type"] == bom_type:
             out.setdefault(h["parent_item_code"], []).append(
                 {"revision": h["revision"], "effective_from": h["effective_from"],
-                 "effective_to": h.get("effective_to"), "lines": by_id.get(h["bom_id"], [])})
+                 "effective_to": h.get("effective_to"), "approval_status": h.get("approval_status") or APPROVED,
+                 "lines": by_id.get(h["bom_id"], [])})
     return out
 
 
@@ -525,7 +761,7 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
     group_lead = {group: int(round(_median(days))) for group, days in group_lead.items()}
 
     items, planning, variants, skipped = {}, {}, [], []
-    headers, ebom, mbom, substitutes = [], [], [], []
+    headers, ebom, mbom, substitutes, mapping = [], [], [], [], []
     made_boms = {}            # item code -> the lines of its one BOM (subassembly / machined component), to share
 
     def existing_item(p, item_type, role):
@@ -585,18 +821,27 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
         return code
 
     def add_bom(parent, family, lines, revision="A", start=BASE_DATE, end=None, note="First issue",
-                status="Released"):
+                status=RELEASED, change_no=INITIAL_CHANGE):
         """One EBOM and one MBOM revision of parent from the resolved lines
-        [(component, role, qty, uom, scrap, in_ebom, substitute code or None, substitute note)]."""
+        [(component, role, qty, uom, scrap, in_ebom, substitute code or None, substitute note)], released (or
+        proposed) by the engineering change change_no, with the map of the MBOM lines to the EBOM lines."""
+        change = ENGINEERING_CHANGES[change_no]
+        approved = change["approval_status"] == APPROVED
+        ids, numbers = {}, {}          # bom type -> bom_id; (bom type, index in lines) -> line_no
         for bom_type, table in (("EBOM", ebom), ("MBOM", mbom)):
-            chosen = [row for row in lines if bom_type == "MBOM" or row[5]]
+            chosen = [(i, row) for i, row in enumerate(lines) if bom_type == "MBOM" or row[5]]
             if not chosen:
                 continue          # a machined component has no design BOM: it is one designed part
-            bom_id = f"{bom_type}-{parent}-{revision}"
+            bom_id = ids[bom_type] = f"{bom_type}-{parent}-{revision}"
             headers.append({"bom_id": bom_id, "bom_type": bom_type, "parent_item_code": parent,
                             "revision": revision, "effective_from": start, "effective_to": end, "base_qty": 1.0,
-                            "status": status, "family_code": family, "change_note": note, "synthetic": "Y"})
-            for n, (component, role, qty, uom, scrap, _, substitute, why) in enumerate(chosen, start=1):
+                            "status": status if approved else PROPOSED, "family_code": family, "change_note": note,
+                            "approval_status": change["approval_status"],
+                            "approved_by": APPROVERS[bom_type] if approved else None,
+                            "approved_at": change["approved_at"] if approved else None, "change_no": change_no,
+                            "synthetic": "Y"})
+            for n, (i, (component, role, qty, uom, scrap, _, substitute, why)) in enumerate(chosen, start=1):
+                numbers[(bom_type, i)] = n * 10
                 row = {"bom_id": bom_id, "line_no": n * 10, "parent_item_code": parent,
                        "component_item_code": component, "role": role, "qty_per": round(qty, 4), "uom": uom,
                        "synthetic": "Y"}
@@ -609,6 +854,20 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
                                             "component_item_code": component, "substitute_item_code": substitute,
                                             "ratio": 1.0, "note": why, "synthetic": "Y"})
                 table.append(row)
+        for i, (component, role, qty, uom, scrap, *_) in enumerate(lines):    # every MBOM line -> its EBOM line
+            designed = numbers.get(("EBOM", i))
+            mapping.append({"mbom_bom_id": ids["MBOM"], "mbom_line_no": numbers[("MBOM", i)],
+                            "ebom_bom_id": ids["EBOM"] if designed else None, "ebom_line_no": designed,
+                            "parent_item_code": parent, "revision": revision, "component_item_code": component,
+                            "relation": SAME_ITEM if designed else MANUFACTURING_ONLY,
+                            "note": map_note(component, scrap, designed), "synthetic": "Y"})
+
+    def map_note(component, scrap, designed):
+        if designed:
+            return (f"Designed component; production adds {float(scrap):g} % scrap" if scrap
+                    else "Designed component, the same quantity")
+        return {RAW: "Raw stock the machined part is made from", CONSUMABLE: "Consumable used in production",
+                PURCHASED: "Packaging"}.get(items[component]["item_type"], "Needed by production only")
 
     def resolve(line, v, family):
         """A template line for a variant -> (component, role, qty, uom, scrap, in_ebom, substitute, note)."""
@@ -673,23 +932,39 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
             raise ValueError(f"{v['subassembly_code']} would get two different BOMs")
         revisions = template.get("revisions", [])
         end = revisions[0]["effective_from"] - timedelta(days=1) if revisions else None
-        add_bom(code, family, fg_lines, end=end, status="Superseded" if revisions else "Released")
+        add_bom(code, family, fg_lines, end=end, status=SUPERSEDED if revisions else RELEASED)
+        newest_lines = fg_lines
         for r, revision in enumerate(revisions):
             changed = [(c, role, float(revision["qty"].get(role, qty)), *rest) for c, role, qty, *rest in fg_lines]
             later = revisions[r + 1]["effective_from"] - timedelta(days=1) if r + 1 < len(revisions) else None
             add_bom(code, family, changed, revision=revision["revision"], start=revision["effective_from"],
-                    end=later, note=revision["note"], status="Superseded" if later else "Released")
+                    end=later, note=revision["note"], status=SUPERSEDED if later else RELEASED,
+                    change_no=revision["change_no"])
+            newest_lines = changed
+        for proposal in PROPOSED_CHANGES:      # a proposed revision of this one product, from its newest approved one
+            if proposal["product"] != code:
+                continue
+            proposed = []
+            for c, role, qty, uom, scrap, in_ebom, substitute, why in newest_lines:
+                if role in proposal["replace"]:
+                    c = new_part(proposal["replace"][role], v, role)
+                    uom, substitute, why = items[c]["uom"], None, None
+                proposed.append((c, role, qty, uom, scrap, in_ebom, substitute, why))
+            add_bom(code, family, proposed, revision=proposal["revision"],
+                    start=ENGINEERING_CHANGES[proposal["change_no"]]["effective_from"], note=proposal["note"],
+                    change_no=proposal["change_no"])
         sales = monthly_sales.get(code)
         variants.append({"product_code": code, "product_id": int(p["product_id"]),
                          "product_description": p["product_description"], **v,
                          "avg_monthly_sales_12m": None if sales is None else round(float(sales), 2),
                          "pilot": "Y" if code in PILOT_CODES else "N", "synthetic": "Y"})
 
-    # levels, nominal use (the newest BOM revision x the average monthly sales), costs, synthetic stock
+    # levels (over every revision), nominal use (the newest APPROVED revision x the average monthly sales), costs,
+    # synthetic stock
     level = material_plan.levels(boms_of(headers, mbom))
     newest = {}
     for parent, revisions in boms_of(headers, mbom).items():
-        bom = max(revisions, key=lambda b: b["effective_from"])
+        bom = max((b for b in revisions if material_plan.is_approved(b)), key=lambda b: b["effective_from"])
         newest[parent] = [{**bom, "effective_from": date.min, "effective_to": None}]
     one_month = [{"month": "nominal", "period_start": date(2000, 1, 1), "period_end": date(2000, 1, 31)}]   # any calendar month
     demand = {v["product_code"]: [float(v["avg_monthly_sales_12m"] or DEFAULT_MONTHLY_SALES)] for v in variants}
@@ -703,6 +978,7 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
                 material_plan.gross_qty(line["qty"], line["scrap_pct"])
                 * (planning[line["component"]]["unit_cost_inr"] or 0) for line in newest[code][0]["lines"]), 2)
         item["std_cost_inr"] = planning[code]["unit_cost_inr"] if code in planning else None
+        item["supply_policy"] = supply_policy(item)
         item["synthetic"] = "Y"
     stock, supply = [], []
     for code in sorted(planning):
@@ -717,7 +993,9 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
         cover = round(rng.uniform(0.3, 3.0), 2)
         stock.append({"item_code": code, "stock_date": stock_date, "on_hand_qty": float(round(cover * use)),
                       "cover_months": cover, "synthetic": "Y"})
-        if rng.random() < 0.5:      # about half of them have an open order of about one month's use
+        # about half of them have an open order of about one month's use; an item that no approved BOM uses (only a
+        # proposed revision: PP-CPS-L) has no use, so 0 stock and no order
+        if rng.random() < 0.5 and use > material_plan.EPS:
             quantity = material_plan.lot_size(max(use, 1.0), rules["min_order_qty"], rules["order_multiple"])
             due_in = rng.randint(5, max(6, rules["lead_time_days"]))
             supply.append({"item_code": code, "supplier_id": rules["supplier_id"],
@@ -740,6 +1018,19 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
                 "raw_scrap_pct": float(line["raw_scrap"]) if line["kind"] == "MC" else None,
                 "in_engineering_bom": "Y" if line["ebom"] else "N",
                 "substitute_allowed": "Y" if line["substitute"] else "N", "synthetic": "Y"})
+    changes = []
+    for change_no, change in sorted(ENGINEERING_CHANGES.items()):     # the changes that released or propose a BOM
+        affected = sorted(h["bom_id"] for h in headers if h["change_no"] == change_no)
+        if not affected:
+            continue
+        approved = change["approval_status"] == APPROVED
+        changes.append({"change_no": change_no, "title": change["title"], "reason": change["reason"],
+                        "change_type": change["change_type"], "affected_bom_count": len(affected),
+                        "affected_bom_ids": ", ".join(affected), "approval_status": change["approval_status"],
+                        "approved_by": CHANGE_APPROVER if approved else None,
+                        "approved_at": change["approved_at"] if approved else None,
+                        "effective_from": change["effective_from"], "source": "Project assumption",
+                        "synthetic": "Y"})
     family_rows = [{"family_code": family, "family_name": t["name"], "product_category": t["category"],
                     "subassembly_name": t["sa_name"], "design_assumption": t["design"],
                     "template_revision": (t.get("revisions") or [{"revision": "A"}])[-1]["revision"],
@@ -750,9 +1041,11 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
         FAMILIES_TABLE.name: family_rows, TEMPLATE_TABLE.name: template_rows,
         VARIANTS_TABLE.name: sorted(variants, key=lambda v: v["product_code"]),
         HEADERS_TABLE.name: sorted(headers, key=lambda h: h["bom_id"]),
+        CHANGES_TABLE.name: changes,
         EBOM_TABLE.name: sorted(ebom, key=lambda r: (r["bom_id"], r["line_no"])),
         MBOM_TABLE.name: sorted(mbom, key=lambda r: (r["bom_id"], r["line_no"])),
         SUBSTITUTES_TABLE.name: sorted(substitutes, key=lambda r: (r["bom_id"], r["line_no"])),
+        MAP_TABLE.name: sorted(mapping, key=lambda r: (r["mbom_bom_id"], r["mbom_line_no"])),
         SUPPLIERS_TABLE.name: [{"supplier_id": s, "supplier_name": name, "synthetic": "Y"} for s, name in SUPPLIERS],
         PLANNING_TABLE.name: [planning[code] for code in sorted(planning)],
         STOCK_TABLE.name: stock, SUPPLY_TABLE.name: supply,
@@ -768,6 +1061,15 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
         f"{sum(h['bom_type'] == 'MBOM' for h in headers)} manufacturing ({len(mbom)} lines), "
         f"{len(substitutes)} substitutes; stock date {stock_date:%d-%b-%Y}: {len(stock)} synthetic stock rows, "
         f"{len(supply)} open orders",
+        f"engineering changes: {len(changes)} ("
+        + ", ".join(f"{c['change_no']} {c['approval_status'].lower()}: {c['affected_bom_count']} BOMs" for c in changes)
+        + f"); proposed revisions (never used): "
+        + (", ".join(h["bom_id"] for h in sorted(headers, key=lambda h: h["bom_id"])
+                     if h["approval_status"] != APPROVED) or "none"),
+        f"EBOM -> MBOM map: {len(mapping)} rows ({sum(m['relation'] == SAME_ITEM for m in mapping)} same item, "
+        f"{sum(m['relation'] == MANUFACTURING_ONLY for m in mapping)} manufacturing only)",
+        "supply policy: " + ", ".join(f"{sum(i['supply_policy'] == p for i in items.values())} {p}"
+                                      for p in SUPPLY_POLICIES),
     ]
     return tables
 
@@ -779,7 +1081,12 @@ def verify(tables, known_codes=None):
     item master, positive quantities, valid units (the component's own), a revision and effective dates without
     overlap, the allowed item types under each parent, design BOMs without raw stock / consumables, a manufacturing
     BOM for every made item, no loops, substitutes of the same type, existing codes really in dim_products
-    (known_codes), synthetic stock only for synthetic items."""
+    (known_codes), synthetic stock only for synthetic items.
+    15-Dec: approved revisions of one parent and type never overlap (a proposed one may), revision letters unique,
+    'Released' = the newest approved revision, an approved revision has its approver and date, a proposed one has
+    none; every header names an engineering change that lists it with the same approval and start; every MBOM line
+    is in the EBOM -> MBOM map once ('Same item' with the same component, quantity, parent and revision as one EBOM
+    line, or 'Manufacturing only') and every EBOM line is mapped exactly once; the supply policy fits the item."""
     problems = []
     items = {i["item_code"]: i for i in tables[ITEMS_TABLE.name]}
     for table in TABLES:
@@ -799,7 +1106,14 @@ def verify(tables, known_codes=None):
             problems.append(f"{item['item_code']}: origin, product_id and code do not agree")
         if existing and known_codes is not None and item["item_code"] not in known_codes:
             problems.append(f"{item['item_code']}: not in dim_products")
+        policy = item.get("supply_policy")
+        if item["item_type"] in ITEM_TYPES and policy != supply_policy(item):
+            problems.append(f"{item['item_code']}: the supply policy {policy!r} does not fit a {item['item_type']} "
+                            f"of {item.get('material')}")
+        if (policy in (POLICY_ASSEMBLE, POLICY_MAKE)) != (item["make_or_buy"] == MAKE):
+            problems.append(f"{item['item_code']}: the supply policy {policy!r} does not fit make / buy")
     headers = {h["bom_id"]: h for h in tables[HEADERS_TABLE.name]}
+    changes = {c["change_no"]: c for c in tables[CHANGES_TABLE.name]}
     spans = {}
     for h in headers.values():
         if h["bom_type"] not in ("EBOM", "MBOM") or not h["revision"] or h["effective_from"] is None:
@@ -809,14 +1123,44 @@ def verify(tables, known_codes=None):
             problems.append(f"{h['bom_id']}: ends before it starts")
         if h["parent_item_code"] not in items or items[h["parent_item_code"]]["make_or_buy"] != MAKE:
             problems.append(f"{h['bom_id']}: the parent is not a made item of the item master")
+        approved = h.get("approval_status") == APPROVED
+        if h.get("approval_status") not in APPROVAL_STATUSES:
+            problems.append(f"{h['bom_id']}: approval status {h.get('approval_status')!r} is not "
+                            f"{' or '.join(APPROVAL_STATUSES)}")
+        elif approved and (not h.get("approved_by") or h.get("approved_at") is None
+                           or h["approved_at"] > h["effective_from"] or h["status"] not in (RELEASED, SUPERSEDED)):
+            problems.append(f"{h['bom_id']}: an approved revision needs approved by, an approval date on or before "
+                            "its start and the status Released or Superseded")
+        elif not approved and (h.get("approved_by") or h.get("approved_at") or h["status"] != PROPOSED):
+            problems.append(f"{h['bom_id']}: a proposed revision has no approval yet and the status Proposed")
+        change = changes.get(h.get("change_no"))
+        if change is None:
+            problems.append(f"{h['bom_id']}: no engineering change {h.get('change_no')!r} in {CHANGES_TABLE.name}")
+        elif (change["approval_status"] != h.get("approval_status")
+              or change["effective_from"] != h["effective_from"]):
+            problems.append(f"{h['bom_id']}: approval or start date differs from its change {change['change_no']}")
         spans.setdefault((h["bom_type"], h["parent_item_code"]), []).append(h)
     for (bom_type, parent), revisions in spans.items():
-        revisions.sort(key=lambda h: h["effective_from"])
-        for a, b in zip(revisions, revisions[1:]):
+        # approved revisions never overlap; a proposed one may (it is never used)
+        usable = sorted((h for h in revisions if h.get("approval_status") == APPROVED),
+                        key=lambda h: h["effective_from"])
+        for a, b in zip(usable, usable[1:]):
             if a["effective_to"] is None or a["effective_to"] >= b["effective_from"]:
                 problems.append(f"{bom_type} of {parent}: revisions {a['revision']} and {b['revision']} overlap")
+        if not usable:
+            problems.append(f"{bom_type} of {parent}: no approved revision")
+        elif [h["revision"] for h in usable if h["status"] == RELEASED] != [usable[-1]["revision"]]:
+            problems.append(f"{bom_type} of {parent}: Released must be the newest approved revision, and only it")
         if len({h["revision"] for h in revisions}) != len(revisions):
             problems.append(f"{bom_type} of {parent}: a revision letter twice")
+    for c in changes.values():
+        listed = [x.strip() for x in str(c["affected_bom_ids"] or "").split(",") if x.strip()]
+        released = sorted(bom_id for bom_id, h in headers.items() if h.get("change_no") == c["change_no"])
+        if listed != released or c["affected_bom_count"] != len(released):
+            problems.append(f"{c['change_no']}: the affected BOMs are not the headers that name it")
+        approved = c["approval_status"] == APPROVED
+        if c["approval_status"] not in APPROVAL_STATUSES or approved != bool(c["approved_by"] and c["approved_at"]):
+            problems.append(f"{c['change_no']}: approved by / at must be set exactly when it is approved")
     for table, bom_type in ((EBOM_TABLE, "EBOM"), (MBOM_TABLE, "MBOM")):
         seen = set()
         for line in tables[table.name]:
@@ -844,9 +1188,49 @@ def verify(tables, known_codes=None):
             seen.add((line["bom_id"], line["component_item_code"]))
     lined = {line["bom_id"] for line in tables[EBOM_TABLE.name]} | {line["bom_id"] for line in tables[MBOM_TABLE.name]}
     problems += [f"{bom_id}: a BOM without lines" for bom_id in headers if bom_id not in lined]
-    has_mbom = {h["parent_item_code"] for h in headers.values() if h["bom_type"] == "MBOM"}
-    problems += [f"{code}: a made item without a manufacturing BOM" for code, i in items.items()
+    has_mbom = {h["parent_item_code"] for h in headers.values()
+                if h["bom_type"] == "MBOM" and h.get("approval_status") == APPROVED}
+    problems += [f"{code}: a made item without an approved manufacturing BOM" for code, i in items.items()
                  if i["make_or_buy"] == MAKE and code not in has_mbom]
+    # the EBOM -> MBOM map: every MBOM line once; every EBOM line mapped to exactly one MBOM line of the same parent,
+    # revision and component; a 'Manufacturing only' line has no EBOM side and its component is not designed
+    ebom_lines = {(line["bom_id"], line["line_no"]): line for line in tables[EBOM_TABLE.name]}
+    mbom_by_key = {(line["bom_id"], line["line_no"]): line for line in tables[MBOM_TABLE.name]}
+    designed = {(line["parent_item_code"], headers[line["bom_id"]]["revision"], line["component_item_code"])
+                for line in ebom_lines.values() if line["bom_id"] in headers}     # (parent, revision, component)
+    mapped, used_ebom = set(), {}
+    for m in tables[MAP_TABLE.name]:
+        key, where = (m["mbom_bom_id"], m["mbom_line_no"]), f"map of {m['mbom_bom_id']} line {m['mbom_line_no']}"
+        line, h = mbom_by_key.get(key), headers.get(m["mbom_bom_id"])
+        if line is None or h is None or key in mapped:
+            problems.append(f"{where}: no such MBOM line, or mapped twice")
+            continue
+        mapped.add(key)
+        if (line["component_item_code"], line["parent_item_code"], h["revision"]) != (
+                m["component_item_code"], m["parent_item_code"], m["revision"]):
+            problems.append(f"{where}: component, parent or revision differs from the MBOM line")
+        if m["relation"] == SAME_ITEM:
+            design = ebom_lines.get((m["ebom_bom_id"], m["ebom_line_no"]))
+            eh = headers.get(m["ebom_bom_id"])
+            if (design is None or eh is None or eh["bom_type"] != "EBOM"
+                    or (design["parent_item_code"], eh["revision"], design["component_item_code"])
+                    != (line["parent_item_code"], h["revision"], line["component_item_code"])
+                    or abs(float(design["qty_per"]) - float(line["qty_per"])) > 1e-9):
+                problems.append(f"{where}: not the same item, quantity, parent and revision as its EBOM line")
+            else:
+                design_key = (m["ebom_bom_id"], m["ebom_line_no"])
+                used_ebom[design_key] = used_ebom.get(design_key, 0) + 1
+        elif m["relation"] == MANUFACTURING_ONLY:
+            if m["ebom_bom_id"] is not None or m["ebom_line_no"] is not None:
+                problems.append(f"{where}: a 'Manufacturing only' line names an EBOM line")
+            if (m["parent_item_code"], m["revision"], m["component_item_code"]) in designed:
+                problems.append(f"{where}: 'Manufacturing only', but the design BOM has the component")
+        else:
+            problems.append(f"{where}: unknown relation {m['relation']!r}")
+    problems += [f"{bom_id} line {line_no}: the MBOM line is not in the EBOM -> MBOM map"
+                 for bom_id, line_no in mbom_by_key if (bom_id, line_no) not in mapped]
+    problems += [f"{bom_id} line {line_no}: the EBOM line maps to {used_ebom.get((bom_id, line_no), 0)} MBOM lines, "
+                 "not exactly one" for bom_id, line_no in ebom_lines if used_ebom.get((bom_id, line_no), 0) != 1]
     for bom_type, table in (("EBOM", EBOM_TABLE), ("MBOM", MBOM_TABLE)):
         try:
             material_plan.levels(boms_of(headers.values(), tables[table.name], bom_type))

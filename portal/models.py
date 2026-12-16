@@ -239,6 +239,8 @@ class AuditLog(models.Model):
         ("registry_linked", "Registry: link added"),
         ("registry_unlinked", "Registry: link removed"),
         ("registry_downloaded", "Registry: file downloaded"),
+        # 15-Dec: a technician's review of a Machine Health alarm (maintenance_api.py)
+        ("maintenance_reviewed", "Machine Health: alarm reviewed"),
     ]
     USER_AGENT_CHARS = 200
 
@@ -436,7 +438,9 @@ class DailySuggestions(models.Model):
 
 class Document(models.Model):
     """One registry document. status: 'approved' when one of its versions is approved, else 'draft'; 'superseded' is
-    kept for a document replaced by another one (not set by this stage's API)."""
+    kept for a document replaced by another one (not set by this stage's API). Every document has an owner: the
+    person who added it (created_by) and / or the role that owns it (owner_role, e.g. 'Quality engineer'); its
+    revision is the version number, its effective date the version's effective_from (15-Dec)."""
     TYPES = [
         ("drawing", "Drawing"),
         ("step", "STEP model"),
@@ -444,6 +448,17 @@ class Document(models.Model):
         ("work_instruction", "Work instruction"),
         ("material_certificate", "Material certificate"),
         ("inspection_report", "Inspection report"),
+        # 15-Dec: the release gate, the quality controls and the supply paths
+        ("requirement", "Requirement"),
+        ("supplier_approval", "Supplier approval"),
+        ("traveler", "Traveler"),
+        ("nonconformance_report", "Non-conformance report"),
+        ("test_report", "Test report"),
+        ("release_record", "Release record"),
+        ("packing_record", "Packing record"),
+        ("test_procedure", "Test procedure"),
+        ("calibration_certificate", "Calibration certificate"),
+        ("purchase_order", "Purchase order"),
     ]
     STATUSES = [("draft", "Draft"), ("approved", "Approved"), ("superseded", "Superseded")]
 
@@ -453,6 +468,7 @@ class Document(models.Model):
     status = models.CharField(max_length=20, choices=STATUSES, default="draft")
     synthetic = models.BooleanField(default=False)          # a generated demo placeholder / a simulated POC file
     source = models.CharField(max_length=200, blank=True)   # 'upload', or what the seed command made it from
+    owner_role = models.CharField(max_length=80, blank=True)  # 15-Dec: the role that owns it (text, e.g. a department)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name="+")
     created_at = models.DateTimeField(default=timezone.now)
@@ -478,6 +494,8 @@ class DocumentVersion(models.Model):
     size_bytes = models.PositiveBigIntegerField()
     sha256 = models.CharField(max_length=64)
     note = models.CharField(max_length=300, blank=True)
+    # 15-Dec: the first day this version is in force (set when it is approved, unless given before)
+    effective_from = models.DateField(null=True, blank=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name="+")
     uploaded_at = models.DateTimeField(default=timezone.now)
@@ -496,8 +514,10 @@ class DocumentVersion(models.Model):
 
 class DocumentLink(models.Model):
     """What a document belongs to: an item code, a BOM revision (bom_id), a route operation (routing_id + op_no; no
-    op_no = the whole route), a production order, a material lot or a finished lot. version empty = 'the latest
-    approved version'; a version = pinned to that one (e.g. the drawing version an order was made to)."""
+    op_no = the whole route), a production order, a material lot or a finished lot; 15-Dec also a pump serial, a
+    supplier, a supplier part ('<supplier_id>:<item_code>'), a purchase order, an outside-processing order, a goods
+    receipt, a non-conformance, an inspection plan or an instrument. version empty = 'the latest approved version'; a
+    version = pinned to that one (e.g. the drawing version an order was made to)."""
     KINDS = [
         ("item", "Item"),
         ("bom_revision", "BOM revision"),
@@ -505,6 +525,16 @@ class DocumentLink(models.Model):
         ("production_order", "Production order"),
         ("material_lot", "Material lot"),
         ("finished_lot", "Finished lot"),
+        # 15-Dec
+        ("serial", "Serial number"),
+        ("supplier", "Supplier"),
+        ("supplier_part", "Supplier part"),
+        ("purchase_order", "Purchase order"),
+        ("outside_process_order", "Outside-processing order"),
+        ("goods_receipt", "Goods receipt"),
+        ("nonconformance", "Non-conformance"),
+        ("inspection_plan", "Inspection plan"),
+        ("instrument", "Instrument"),
     ]
 
     document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="links")
@@ -524,3 +554,32 @@ class DocumentLink(models.Model):
     def __str__(self):
         op = f" op {self.op_no}" if self.op_no is not None else ""
         return f"{self.document.doc_no} -> {self.target_kind} {self.target_key}{op}"
+
+
+class MachineAlarmReview(models.Model):
+    """15-Dec: a technician's review of one alarm of the Machine Health page (3+ unusual readings in a row the
+    Isolation Forest flagged, ss_gold ml_maintenance_alarms - SIMULATED machine data). Kept here in the app database
+    because the site's ss_gold login is read-only. 'confirmed' names the cause; 'false_alarm' says the readings were
+    normal. One review per alarm (a new review replaces the old). The next `manage.py run_ml` passes the reviews to
+    the ML: a confirmed cause with enough readings becomes a class the 'Random Forest + reviews' model learns, a false
+    alarm's readings are added to the Isolation Forest's normal readings. demo = made by seed_maintenance_reviews."""
+    CONFIRMED, FALSE_ALARM = "confirmed", "false_alarm"
+    VERDICTS = [(CONFIRMED, "Confirmed fault"), (FALSE_ALARM, "False alarm")]
+
+    run_id = models.CharField(max_length=12)
+    first_reading_id = models.IntegerField()
+    last_reading_id = models.IntegerField()
+    alarm_id = models.CharField(max_length=40, unique=True)
+    verdict = models.CharField(max_length=12, choices=VERDICTS)
+    cause = models.CharField(max_length=80, blank=True)
+    note = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name="+")
+    reviewed_at = models.DateTimeField(auto_now=True)
+    demo = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-reviewed_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.alarm_id}: {self.verdict}" + (f" ({self.cause})" if self.cause else "")

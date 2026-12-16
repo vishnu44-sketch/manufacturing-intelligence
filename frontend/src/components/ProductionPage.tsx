@@ -7,6 +7,9 @@
 //   the filters (product, level, from - to) on the six analytics tabs: they go into the address (?product= &level=
 //     &from= &to=), so Back / Forward and a shared link work, and the server checks them (a 400 says what is wrong);
 //   the tab itself (ProductionViews.tsx, ProductionTrace.tsx, MaterialsPage.tsx).
+// 15-Dec: the Orders tab (?tab=orders&order=PO-..: one order's frozen BOM against its issues) and the Serials tab
+//   (?tab=serials[&product= &order= &status= &q=]: the pumps; &serial=SN-..: one pump) - ProductionOrders.tsx,
+//   ProductionSerials.tsx.
 // Tailwind + shadcn/ui in the theme's colour names only, so the page follows the light and the dark theme.
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -19,7 +22,9 @@ import { Link, useRouter } from '../router'
 import { LABEL, SELECT } from './costShared'
 import MaterialsPage from './MaterialsPage'
 import { LEVELS, type ProductionTab, TABS, hasFilters, productionPath, queryOf } from './productionData'
+import { OrdersTab } from './ProductionOrders'
 import { SimulatedBanner } from './productionParts'
+import { SerialsTab } from './ProductionSerials'
 import { TraceTab } from './ProductionTrace'
 import { CostTab, MaterialTab, OverviewTab, QualityTab, TimeTab, YieldTab } from './ProductionViews'
 
@@ -32,6 +37,10 @@ export interface ProductionPageProps {
   lot?: string
   item?: string
   scenario?: MaterialScenario
+  order?: string
+  serial?: string
+  status?: string
+  q?: string
 }
 
 const TAB_LINK = 'inline-flex h-8 items-center rounded-full px-3.5 text-[13px] font-medium whitespace-nowrap no-underline transition-colors '
@@ -100,11 +109,12 @@ function FilterBar({ tab, filters, choices }: { tab: ProductionTab; filters: Pro
 
 export default function ProductionPage({
   tab = 'overview', product = '', level = '', from = '', to = '', lot = '', item = '', scenario = 'expected',
+  order = '', serial = '', status = '', q = '',
 }: ProductionPageProps) {
   const filters = queryOf({ product, level, from, to })
   const [choices, setChoices] = useState<ProductionChoices | null>(null)
   const filtered = TABS.find((t) => t.value === tab)?.filtered ?? false
-  const needChoices = filtered && tab !== 'overview' && !choices
+  const needChoices = ((filtered && tab !== 'overview') || (tab === 'serials' && !serial)) && !choices
 
   // the filter choices (products, dates) on a tab other than the overview: the overview's reply, read once
   useEffect(() => {
@@ -128,6 +138,8 @@ export default function ProductionPage({
           {tab === 'time' && <TimeTab filters={filters} />}
           {tab === 'quality' && <QualityTab filters={filters} />}
           {tab === 'cost' && <CostTab filters={filters} />}
+          {tab === 'orders' && <OrdersTab order={order} />}
+          {tab === 'serials' && <SerialsTab serial={serial} filter={{ product, order, status, q }} choices={choices} />}
           {tab === 'trace' && <TraceTab lot={lot} />}
         </>
       )}

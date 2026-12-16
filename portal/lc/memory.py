@@ -287,7 +287,13 @@ def data_dictionary(path=None):
 # with _ still count (the [a-z0-9]_[a-z0-9] check below)
 _EVERYDAY_WORD_TABLES = re.compile(r"^sim_(?:production_orders|production_receipts|operation_logs|material_issues|"
                                    r"material_lots|inspection_results|inspection_plans|nonconformances|routings|"
-                                   r"routing_operations|work_centres)$")
+                                   r"routing_operations|work_centres|"
+                                   # 15-Dec: serials, deviations, instruments; the BOM control and supply tables
+                                   r"order_requirements|serials|as_built_lines|deviations|instruments|"
+                                   r"instrument_calibrations|engineering_changes|ebom_mbom_map|bom_headers|items|"
+                                   r"subcontractors|supplier_parts|purchase_orders|purchase_order_lines|"
+                                   r"goods_receipts|incoming_inspections|outside_process_orders|vendor_stock_moves|"
+                                   r"supplier_invoices)$")
 
 
 def _dictionary_columns():

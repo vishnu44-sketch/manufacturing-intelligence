@@ -9,7 +9,10 @@ same folder as the Cost Estimator's STEP files). A version's file is written onc
 always a new version. The database keeps the path relative to the data folder, so the folder can move (Docker volume).
 
 What a document belongs to is ALWAYS a link row (item, BOM revision, route operation, production order, material lot,
-finished lot), never its file name or document number.
+finished lot; 15-Dec also serial, supplier, supplier part, purchase order, outside-processing order, goods receipt,
+non-conformance, inspection plan, instrument), never its file name or document number. 15-Dec: every document has an
+owner (created_by and / or owner_role), a revision (version_no), a status and an effective date (the version's
+effective_from: given at upload, else the day it is approved).
 """
 import hashlib
 import os
@@ -134,7 +137,7 @@ def _write_temp(folder, chunks):
     return temp, size, digest.hexdigest(), head
 
 
-def add_version(document, name, chunks, user=None, note=""):
+def add_version(document, name, chunks, user=None, note="", effective_from=None):
     """Store a new version of the document: checks the name and content, writes the file once (never over another),
     computes size and SHA-256, and adds the version row (draft). The same file as the latest version is refused.
     Rejected / Conflict for the person; the new DocumentVersion back."""
@@ -161,7 +164,8 @@ def add_version(document, name, chunks, user=None, note=""):
                 document=locked, version_no=number, status="draft",
                 file_path=f"{FOLDER}/{document.pk}/v{number}/{stored}", file_name=stored,
                 content_type=CONTENT_TYPES[ext], size_bytes=size, sha256=sha256, note=(note or "")[:300],
-                uploaded_by=user if user is not None and user.pk else None, uploaded_at=timezone.now())
+                uploaded_by=user if user is not None and user.pk else None, uploaded_at=timezone.now(),
+                effective_from=effective_from)
     except BaseException:
         if final is not None:
             final.unlink(missing_ok=True)
@@ -200,7 +204,8 @@ def file_sha256(path):
 
 def approve(version, user=None):
     """Approve one version: the older approved (and older draft) versions become superseded, the document 'approved'.
-    A superseded version, an approved one, or one older than an approved version cannot be approved (Rejected)."""
+    A superseded version, an approved one, or one older than an approved version cannot be approved (Rejected). A
+    version without an effective date is in force from the day it is approved."""
     with transaction.atomic():
         document = Document.objects.select_for_update().get(pk=version.document_id)
         version = DocumentVersion.objects.get(pk=version.pk)
@@ -216,7 +221,8 @@ def approve(version, user=None):
         document.versions.filter(pk__in=[v.pk for v in older]).update(status="superseded", superseded_at=now)
         version.status, version.approved_at = "approved", now
         version.approved_by = user if user is not None and user.pk else None
-        version.save(update_fields=["status", "approved_at", "approved_by"])
+        version.effective_from = version.effective_from or timezone.localdate(now)
+        version.save(update_fields=["status", "approved_at", "approved_by", "effective_from"])
         if document.status != "approved":
             document.status = "approved"
             document.save(update_fields=["status"])

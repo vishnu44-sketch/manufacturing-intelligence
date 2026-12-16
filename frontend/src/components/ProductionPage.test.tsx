@@ -17,6 +17,7 @@ import { type Replies, fakeFetch } from '../test/fakeFetch'
 import {
   BACK, COST, LOTS, MATERIAL, NOT_READY, OVERVIEW, QUALITY, SIM_NOTE, TIME, TRACE, YIELD,
 } from '../test/productionReplies'
+import { AFFECTED } from '../test/productionThreadReplies'
 import { ASHA } from '../test/render'
 import { documentIndex, inr, minutes, percent, productionPath, signed, tabOf } from './productionData'
 import { RowsTable } from './productionParts'
@@ -35,6 +36,7 @@ const REPLIES: Replies = {
   '/api/production/lots?kind=material': { body: LOTS },
   '/api/production/trace?lot=FL-TP-0001': { body: TRACE },
   '/api/production/trace?lot=LOT-RM-A-001': { body: BACK },
+  '/api/production/affected?lot=LOT-RM-A-001': { body: AFFECTED }, // 15-Dec: Affected serials of a material lot
 }
 
 const where = () => window.location.pathname + window.location.search
@@ -109,7 +111,7 @@ describe('Production: the page', () => {
     await waitFor(() => expect(document.title).toBe('Production · SS Manufacturing'))
     expect(banner()).toHaveTextContent('Simulated production records (demo)')
     const tabs = within(screen.getByRole('navigation', { name: 'Production views' })).getAllByRole('link').map((a) => a.textContent)
-    expect(tabs).toEqual(['Overview', 'Material variance', 'Yield & scrap', 'Production time', 'Quality', 'Cost variance', 'Traceability', 'Material plan'])
+    expect(tabs).toEqual(['Overview', 'Material variance', 'Yield & scrap', 'Production time', 'Quality', 'Cost variance', 'Orders', 'Serials', 'Traceability', 'Material plan'])
     expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
     // no company name in the page's own words
     expect(screen.getByRole('region', { name: 'Production' }).textContent).not.toMatch(/SS Manufacturing/)
@@ -175,7 +177,7 @@ describe('Production: the page', () => {
     const components = cellsOf(screen.getByRole('table', { name: 'Material variance by component' }))
     expect(components[0].slice(0, 5)).toEqual(['PP-MOTMotor 7.5 kW', 'FG00849Finished product · line 20', '10', '11', '+1 (+10 %)'])
     expect(cellsOf(screen.getByRole('table', { name: 'Material variance by order' }))[0][0]).toBe('PO-TP-0001')
-    expect(screen.getByRole('link', { name: 'PO-TP-0001' })).toHaveAttribute('href', '/production?tab=trace&lot=FL-TP-0001')
+    expect(screen.getByRole('link', { name: 'PO-TP-0001' })).toHaveAttribute('href', '/production?tab=orders&order=PO-TP-0001')   // 15-Dec: the order's BOM
     const simulated = document.querySelector('[data-production-panel="material"]') as HTMLElement
     expect(simulated.querySelector('[data-simulated-mark]')).not.toBeNull()
     expect(simulated.querySelector('[data-real-mark]')).toBeNull()

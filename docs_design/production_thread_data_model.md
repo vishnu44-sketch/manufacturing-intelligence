@@ -4,6 +4,8 @@
 how the pilot data is made and checked, and the six analytics views. No code, no tables written yet.
 *14-Dec: stage 2 (the generator) is built and written; where it differs from the note, the text says so, marked
 "14-Dec". The key formats are in section 10.*
+*15-Dec: frozen order requirements, serial numbers and as-built per finished pump, deviations, labelled inspection
+limits with calibrated instruments, and a release gate per pump were added: section 12.*
 
 ## 1. What this is, and what it is not
 
@@ -365,3 +367,153 @@ These keys are stable: later stages (document registry, Production page, chat) m
    2,528), 401 inspection plans, 139,976 results (2,481 failed), 4,777 NCs (57 open), 162 routes, 571 route
    operations. Scrap: pumps 0.75 %, pump heads 1.12 %, machined parts 3.61 %; first-pass yield 95.1 % / 95.4 % /
    96.4 %. All six rules hold. Long tables on the Production page grow 100 rows at a time.
+
+## 12. 15-Dec: frozen requirements, serials and as-built, deviations, quality controls, release gate
+
+Built in `ml/production_demo.py` (tests in `portal/tests/test_production_demo.py`). Everything here is simulated
+like the rest of the thread (`sim_` tables, `synthetic = 'Y'`, a MySQL comment on every column, a `source` column
+and one event time column). The existing tables, columns and keys of section 10 are unchanged; new columns were only
+added. The generator now writes 17 tables.
+
+### 12.1 Production-order BOM (frozen requirements)
+
+- **sim_order_requirements** (order_no, line_no): one row per order and MBOM line of the order's `bom_id`, copied
+  when the order is released (`frozen_at` = the order's `released_at`). Columns: bom_id, component_item_code, role,
+  qty_per, scrap_pct, gross_qty_per, uom, planned_qty, required_qty, op_no (the operation that uses the line),
+  substitute_allowed, substitute_item_code.
+- `required_qty` = planned_qty x gross_qty_per. **Rounding rule (unchanged from 14-Dec):** only the raw stock of a
+  machined part is rounded UP to whole pieces, because the order starts a whole raw kit (e.g. 30 rotor sets x 1.04 =
+  31.2 -> 32 pieces). Every other line keeps its exact value (a fastener kit with 1 % scrap: 30 x 1.01 = 30.3).
+- Issued quantities are not stored here: issued per line = the sum of `sim_material_issues` on (order_no,
+  bom_line_no) (a substitute divided by its ratio). Variance = issued - required, worked out when it is shown.
+- **A later revision never changes these rows.** In the data a released revision is never edited: a change is a
+  new revision with a later `effective_from`, and an order keeps the revision of its order date. A revision that is
+  not approved for production (`approval_status` or `status` 'Proposed', 'Draft', 'Rejected', 'Withdrawn' in
+  `sim_bom_headers`, e.g. the proposed revision C of FG00849) is never used, with or without the approval_status
+  column. The test builds the data, adds a proposed revision effective early and an approved one effective after
+  the orders, builds again and gets the same requirement rows; and editing revision A in place is reported by rule 7.
+
+### 12.2 Serial numbers and as-built per finished pump
+
+- **sim_serials** (serial_no): one row per pump started at final assembly, `SN-` + the order number without `PO-`
+  + the unit number in 3 digits, e.g. `SN-TP-0001-001`. A scrapped pump keeps its serial (status 'Scrapped',
+  `scrap_op_no`, `nc_no` = its scrap NC). Columns also: order_no, finished_lot_no, item_code, unit_no, status
+  ('Released' / 'Held' / 'Scrapped'), assembled_at (event time), released_at, the check results (below),
+  release_note, required_documents, test_report_doc (`TR-<serial_no>`), location_code (the receipt's warehouse).
+- Units are numbered 1 ... started; units that replace scrapped ones come after the first batch. No pump is scrapped
+  before the run test, so unit k is `sample_no` k of the run test results. `sim_inspection_results.serial_no` names
+  the pump of every run test result and of each sampled pump at final inspection (the sample is drawn from the
+  pumps that passed it). The pumps scrapped at final inspection (FIN-01) are drawn from the pumps that reached it.
+- **sim_as_built_lines** (serial_no, line): what each pump consumed - bom_line_no, role, component_item_code, lot_no,
+  qty, uom, issue_id, component_serial, deviation_no, consumed_at (event time). The parts are given out from the
+  order's 'Normal' and 'Replacement for scrap' issues first in, first out: pumps in unit order, issues in issue
+  order. The pump head is the made lot of its subassembly order (e.g. `FL-TP-0001-SA`). 'Assembly loss' issues
+  (lost fastener kits, wasted tape) are in no pump. A scrapped pump has the lines it reached (no carton or tape).
+- **Motor serials:** `<lot_no>-<NNN>`, e.g. `LOT-PP-MOT-0750-012-007`: the running number of the motor inside its
+  supplier lot, in the order the motors are used (the supplier's own serials are not known).
+- Pump heads and machined parts have no serials: they are traced by lot. The documents of a pump reach down the
+  tree at lot level (its pump head lot -> that order's lots -> the machined parts' raw lots).
+- Per-unit times (assembled_at, consumed_at) are spread over the operation's logged run in working time; the
+  operation logs stay one row per order and operation.
+
+### 12.3 Deviations
+
+- **sim_deviations** (deviation_no `DEV-00001`, numbered in time order): order_no, kind ('Substitute' /
+  'Concession'), item_code, bom_line_no (substitute), lot_no (concession: the lot the NC points at), nc_no
+  (concession), reason, status ('Approved' / 'Pending'), requested_at (event time), approved_by (a synthetic role:
+  'Production engineer (synthetic role)' or 'Quality manager (synthetic role)'), approved_at.
+- One Substitute deviation per order and line that issued a substitute, approved before its first issue;
+  `sim_material_issues.deviation_no` names it on every substitute issue (NULL on the others).
+- One Concession per 'Use as is' NC (DIM-09 on machined parts, FIN-09 coupling run-out): approved when the NC is
+  closed (`approved_at` = `closed_at`), 'Pending' while the NC is open. A pump whose sampled run-out was accepted by
+  concession has the deviation on its coupling as-built line and final_inspection_result 'Pass by concession'.
+
+### 12.4 Quality controls
+
+- `sim_inspection_plans` new columns: `limit_source` = 'Project assumption - not an approved specification' and
+  `approval_status` = 'Unverified' on every plan; `spec_doc` `SPEC-<item_code>-<op_no 3 digits>`;
+  `test_procedure_doc` `TPR-<item_code>-<op_no 3 digits>` for the test operations (leak test, run test), NULL for
+  inspections; `instrument_kind`.
+- **Every inspection limit is an unverified project assumption** - not from a drawing, a specification or a
+  standard. The numbers of 14-Dec are kept as they were, only labelled.
+- **One added check (project assumption):** insulation resistance at 500 V DC of every finished pump at the run test
+  (op 20), plan `IP-<item>-020-5`, passes from 1 MOhm; 1000 MOhm is only the top of the tester's range. A failure
+  (defect ELT-01, "low insulation resistance - motor terminal box dried and resealed") is reworked and tested again;
+  it is one of the run test's rework codes, so the run test's rework rate is unchanged.
+- **sim_instruments** (instrument_id): GAU-01 bore gauge, DEP-01 depth gauge, MIC-01 / MIC-02 outside micrometers,
+  HGT-01 height gauge, DIAL-01 dial indicator (dimensional inspection), LEAK-01 leak tester, FLOW-01 flow meter,
+  PRS-01 pressure gauge, VIB-01 vibration meter, MEG-01 insulation tester (run test), DIAL-02 dial indicator (final
+  inspection). Columns: instrument_name, kind, work_centre_code, in_service_from (event time), last_calibrated_on,
+  calibration_due, calibration_interval_days (365), status ('In use' / 'Calibration overdue').
+- **sim_instrument_calibrations** (calibration_id `CAL-<instrument_id>-<NN>`): instrument_id, calibrated_on (event
+  time), valid_until, result, certificate_doc `CC-<instrument_id>-<NN>`. Calibrated every 12 months, the next one a
+  few days before the last runs out.
+- `sim_inspection_results.instrument_id`: an instrument of the plan's kind at the operation's work centre, with a
+  calibration valid on the result date.
+
+### 12.5 Release gate per pump
+
+A pump (serial) is **'Released'** only when all of these hold; otherwise it is **'Held'** (received and in stock,
+but not released), and `release_note` says why:
+
+- run test: the last attempt of flow, pressure and vibration passed (`run_test_result`);
+- insulation check: the last attempt passed (`insulation_result`);
+- final inspection: the pump was not scrapped there, and if it was a sampled pump with run-out out of limits, the
+  concession is approved (`final_inspection_result` 'Pass' or 'Pass by concession');
+- leak test, **lot level** (`leak_test_result`): pump heads have no serials, and the leak test is recorded per pump
+  head unit inside its subassembly order. A pump head lot only holds the units whose last leak test passed (rule 1:
+  every failure was scrapped or reworked and tested again). So the check is: in the pump head lot's order, the units
+  whose last leak test passed = the units received. It does not say which tested pump head went into which pump;
+- no NC of the pump's own order is open.
+
+`released_at` = the receipt time, or later when an NC of the order was closed later. `required_documents` lists what
+a release needs: `DRG-<item>`, the four `WI-` documents of the pump's route, the `MTC-` certificates of the lots in
+its as-built down to the raw stock, and `TR-<serial_no>`. **Receipts still equal the real SI lines (rule 6
+unchanged):** a held pump is received but not released.
+
+*16-Dec:* the registry now holds these documents: `manage.py seed_production_documents` makes an approved synthetic
+placeholder for every `SPEC-` (inspection specification, linked to its inspection plans and item), `TPR-` (test
+procedure, linked to the route operation) and `CC-` (calibration certificate, linked to the instrument), and a
+`TR-<serial_no>` test report for each released pump - by default only for the pilot pump FG00849 (about 1,800
+reports); `--test-reports all` makes one for every released pump (about 21,000, several minutes). So the release gate
+on the Production page (records AND registry) shows the other pumps' test reports as missing until that option is
+run. `manage.py validate_thread` counts the missing documents per kind and reports them as a gap, not a failure.
+
+### 12.6 Lots: owner and location
+
+`sim_material_lots.owner` = 'SS Manufacturing' (every lot); `location_code` = 'RM-STORE' (supplier deliveries) or
+'WIP' (made subassemblies and machined parts). Finished lots are not rows of sim_material_lots: their location is
+`sim_production_receipts.warehouse_code` (and `sim_serials.location_code` per pump).
+
+### 12.7 Assumptions
+
+`ASSUMPTIONS` in `ml/production_demo.py` lists the production assumptions PRD-01 ... PRD-18 (routes, operation
+times, working time, scrap and rework rates, work centre rates, inspection limits and sampling, the insulation
+check, instruments, serial and motor serial rules, as-built allocation, release gate, deviations, supplier lots,
+substitutes, open NCs), each `{"id", "area", "statement", "source", "approval_status": "Unverified"}`. *16-Dec:*
+`ml/assumptions_register.py` collects these and the lists of the BOM, supply and order-to-sale demos into one table,
+`sim_assumptions` (read at `/api/thread/assumptions`).
+
+### 12.8 New reconciliation rules (checked before anything is written)
+
+7. Requirement lines = the lines of the order's BOM revision (component, quantities, unit), required_qty by the rule
+   above, frozen at release, the allowed substitute = the MBOM's; every issue is on a requirement line of its order,
+   of the line's component or its allowed substitute.
+8. One serial per pump started (scrapped = the order's scrap, released + held = received); per order, item and lot:
+   as-built + assembly losses = issued; each pump has every requirement line it reached; each pump has one pump head
+   and one motor, and no motor serial is used twice.
+9. Every substitute issue has an approved Substitute deviation of its order, approved before the issue; every 'Use
+   as is' NC has exactly one Concession, approved exactly when the NC is closed.
+10. Every plan is labelled an unverified project assumption (and a test has its test procedure); every result's
+    instrument is of the plan's kind, at the operation's work centre and calibrated on the result date; no released
+    pump without a final Pass of each every-unit check, a passed final inspection (or an approved concession), a
+    passed pump head lot, no open NC of its order, and its drawing and test report in required_documents.
+
+### 12.9 Dry run (laptop, data to 31-Oct-2026, 15-Dec)
+
+`venv\Scripts\python.exe ml\production_demo.py --dry-run`: all ten rules hold, about 90 s in all (verify got faster:
+the MBOM lines are indexed once). Unchanged at 7,856 orders and 20,913 pumps received. New: 24,964 requirement
+lines; 21,070 serials (20,841 released, 72 held, 157 scrapped); 147,186 as-built lines (21,070 motor serials); 656
+deviations (136 substitute, 520 concession; 4 pending); 12 instruments, 36 calibrations; 478 inspection plans (77
+insulation plans added) and 161,720 results. The random draws changed with the added check, so the scrap, rework
+and NC numbers differ a little from 14-Dec (4,809 NCs, 44 open).

@@ -9,7 +9,7 @@
 export type FailureType =
   | 'No Failure' | 'Tool Wear Failure' | 'Heat Dissipation Failure' | 'Power Failure' | 'Overstrain Failure' | (string & {})
 
-export interface MaintenanceMachine {
+export interface MaintenanceMachine extends MaintenanceMachineAnomaly {
   machine_id: string
   machine_name: string
   machine_type: string
@@ -48,6 +48,10 @@ export interface MaintenanceOverview {
   products: MaintenanceProduct[]
   model: MaintenanceModel | null
   error: string | null
+  // 15-Dec (null / missing with an older ML run): the Isolation Forest, the alarm levels and the reviews
+  anomaly?: MaintenanceAnomaly | null
+  alarm_levels?: MaintenanceAlarmLevel[] | null
+  reviews?: MaintenanceReviews | null
 }
 
 /** How many readings of a run the model flags as one fault type (only the types it flags). */
@@ -70,6 +74,10 @@ export interface MaintenanceRun {
   max_fault_probability: number // 0..1
   in_test: boolean // held out of the training: the model never saw this run
   flagged_types: MaintenanceFlagType[] // 10-Dec: the flagged readings per fault type (in the model card's order)
+  // 15-Dec (missing with an older ML run): the Isolation Forest's unusual readings, alarms and unknown problems
+  unusual_readings?: number | null
+  alarms?: number | null
+  unknown_problem_readings?: number | null
 }
 
 /** GET /api/maintenance/runs?machine=MC01 (or ?product=FG01484) */
@@ -89,6 +97,17 @@ export interface MaintenanceReading {
   predicted_failure_type: FailureType // the model's result
   fault_probability: number // 0..1
   actual_failure_type: FailureType // the simulated condition (the label)
+  // 15-Dec (missing with an older ML run): the Isolation Forest's result and the input furthest from normal
+  anomaly_score?: number | null
+  unusual?: boolean | null
+  alarm?: boolean | null // part of an alarm (3+ unusual readings in a row)
+  status?: AnomalyStatus | null
+  named_fault?: FailureType | null
+  top_input?: string | null
+  top_input_label?: string | null
+  top_input_value?: number | null
+  normal_value?: number | null
+  deviation_pct?: number | null
 }
 
 export interface MaintenanceEvent {
@@ -103,5 +122,144 @@ export interface MaintenanceRunDetail {
   run: MaintenanceRun
   readings: MaintenanceReading[]
   events: MaintenanceEvent[]
+  alarms?: MaintenanceAlarm[] | null // 15-Dec: the run's alarms (missing with an older ML run)
+  error: string | null
+}
+
+// ------------------------------------------------------------------------------------------------ 15-Dec
+// The Isolation Forest (learns normal, flags unusual readings - no fault labels needed) next to the Random Forest, the
+// alarms (3 or more unusual readings in a row in one run), the alarm levels and the technician's reviews. Every key is
+// optional / null: an older ML run (or a backend without the anomaly tables) sends none of them and the page then
+// looks exactly as before. All of it is SIMULATED demo data.
+
+/** The Isolation Forest + Random Forest status of one reading. */
+export type AnomalyStatus = 'Normal' | 'Known fault' | 'Unknown problem' | (string & {})
+
+/** The held-out readings and runs at one alarm level ('fault' = the 4 known faults, 'unknown' = the new simulated
+ *  fault the Random Forest is never taught). */
+export interface AnomalyTest {
+  fault_readings: number
+  fault_readings_unusual: number
+  unknown_readings: number
+  unknown_readings_unusual: number
+  normal_readings: number
+  normal_readings_unusual: number
+  false_alarm_pct: number // normal readings flagged unusual
+  unusual_caught_pct: number // fault readings flagged unusual
+  fault_runs: number
+  fault_runs_alarmed: number
+  unknown_runs: number
+  unknown_runs_alarmed: number
+  normal_runs: number
+  normal_runs_alarmed: number
+}
+
+export interface MaintenanceAnomaly {
+  model: string // 'Isolation Forest'
+  trained_on_readings: number
+  repeat_needed: number // unusual readings in a row that make an alarm (3)
+  level: { level: string; percentile: number; threshold: number } // the chosen alarm level
+  test: AnomalyTest | null
+  rf_on_unknown: { readings: number; called_normal: number } | null // held-out unknown-fault readings the RF called normal
+}
+
+/** One alarm level (a percentile of the normal training scores), with its held-out results. */
+export interface MaintenanceAlarmLevel {
+  level: string // 'Very sensitive' .. 'Very strict'
+  percentile: number
+  threshold: number
+  chosen: boolean
+  false_alarm_pct: number
+  unusual_caught_pct: number
+  fault_runs: number
+  fault_runs_alarmed: number
+  unknown_runs: number
+  unknown_runs_alarmed: number
+  normal_runs: number
+  normal_runs_alarmed: number
+}
+
+export interface MaintenanceReviewCause {
+  cause: string
+  readings: number // the reviewed (confirmed) readings with this cause
+  learned: boolean // a class of the 'Random Forest + reviews' model
+}
+
+/** The second model, trained at the last ML run on the base training readings + the confirmed reviews. */
+export interface MaintenanceReviewsModel extends MaintenanceModel {
+  learned_causes: string[]
+  unknown_named_pct: number | null // held-out unknown-fault readings it now names
+}
+
+export interface MaintenanceReviews {
+  total: number
+  confirmed: number
+  false_alarms: number
+  open_alarms: number // unknown-problem alarms without a review
+  waiting_for_training: number // reviews saved after the latest ML run
+  causes: MaintenanceReviewCause[]
+  reviews_model: MaintenanceReviewsModel | null
+}
+
+/** The anomaly counts of a machine (0 when the anomaly tables are missing). */
+export interface MaintenanceMachineAnomaly {
+  normal_readings?: number | null
+  known_fault_readings?: number | null
+  unknown_problem_readings?: number | null
+  alarms?: number | null
+}
+
+export type ReviewVerdict = 'confirmed' | 'false_alarm'
+
+export interface MaintenanceAlarmReview {
+  verdict: ReviewVerdict
+  cause: string
+  note: string
+  reviewed_by: string | null // username
+  reviewed_at: string
+  demo: boolean // made by the demo seed command
+}
+
+/** An alarm: 3 or more unusual readings in a row in one run. */
+export interface MaintenanceAlarm {
+  alarm_id: string // 'A-R0090-4321'
+  run_id: string
+  machine_id: string
+  machine_name?: string
+  product_code?: string
+  first_reading_id: number
+  last_reading_id: number
+  start_time: string
+  end_time: string
+  readings: number
+  top_input: string | null
+  top_input_label: string | null
+  deviation_pct: number | null
+  max_anomaly_score: number | null
+  named_fault: FailureType | null
+  status: AnomalyStatus // 'Known fault' | 'Unknown problem'
+  in_test: boolean
+  review: MaintenanceAlarmReview | null
+}
+
+export type AlarmFilter = 'open' | 'reviewed' | 'all'
+
+/** GET /api/maintenance/alarms?status=open&machine=MC01 */
+export interface MaintenanceAlarms {
+  alarms: MaintenanceAlarm[]
+  causes: string[] // the causes known so far (the cause picker)
+  error: string | null
+}
+
+/** POST /api/maintenance/review */
+export interface MaintenanceReviewBody {
+  alarm_id: string
+  verdict: ReviewVerdict
+  cause: string
+  note: string
+}
+
+export interface MaintenanceReviewReply {
+  review: MaintenanceAlarmReview
   error: string | null
 }

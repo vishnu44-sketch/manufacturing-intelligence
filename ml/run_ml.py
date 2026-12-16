@@ -123,13 +123,16 @@ def read_inputs(engine):
     return inputs
 
 
-def run(dry_run=False, out=print, only=None):
+def run(dry_run=False, out=print, only=None, maintenance_reviews=None):
     """Train every scenario and (unless dry_run) write the results. Returns the summary per scenario.
-    only = scenario names (10-Dec): train and write just those - the other scenarios' tables are left as they are."""
+    only = scenario names (10-Dec): train and write just those - the other scenarios' tables are left as they are.
+    maintenance_reviews (15-Dec): the technicians' alarm reviews from the app database (python manage.py run_ml passes
+    them; standalone none): [{"run_id", "first_reading_id", "last_reading_id", "verdict", "cause"}] (ml/maintenance.py)."""
     started = time.time()
     engine = db.gold_engine()
     try:
         inputs = read_inputs(engine)
+        inputs["maintenance_reviews"] = maintenance_reviews or []
         data_to = inputs["data_to"]
         run_at = datetime.now().replace(microsecond=0)
         out(f"Read ss_gold in {time.time() - started:.1f} s: {len(inputs['lines']):,} invoice lines, "

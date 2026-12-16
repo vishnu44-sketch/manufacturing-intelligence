@@ -11,7 +11,9 @@ the six views, section 10 = the key formats).
 
 This module only READS them, with fixed SQL and driver parameters through warehouse.run_select_params as the
 read-only user - no AI call, nothing written. The reads are kept CACHE_SECONDS (clear_cache() forgets them); the
-filters are applied in Python on the rows read, so no value a user typed ever reaches the SQL. The views are in
+filters are applied in Python on the rows read. The views of one order, one serial or one lot also read a few rows
+by key (sim_order_requirements, sim_serials, sim_as_built_lines, sim_inspection_results - all indexed on that key):
+the key is checked against its pattern first and goes to MySQL only as a driver parameter. The views are in
 production_api.py:
 
 overview(filters)            /api/production: the tiles, the levels, the filter choices and the reconciliation checks
@@ -29,7 +31,23 @@ lots(kind, q)                /api/production/lots: the lots to pick for the trac
 trace(lot)                   /api/production/trace: a finished lot -> its order tree (BOM and route revisions,
                              material lots and suppliers, operations, inspections, NCs, receipts) and the linked
                              documents of the registry (portal/registry, read in the app database); a material lot
-                             -> where it was used, up to the finished product (backwards)
+                             -> where it was used, up to the finished product (backwards), with the count of the
+                             finished pumps (serials) it reached
+15-Dec (docs_design/production_thread_data_model.md section 12):
+order(order)                 /api/production/order: one production order's frozen BOM (sim_order_requirements) with
+                             the issued quantity per line (by reason, a substitute / its ratio), the variance, the
+                             deviations, the BOM revision it used and the other revisions it did NOT use (later,
+                             proposed), its parent and child orders
+orders(product, level, q)    /api/production/orders (16-Dec): the production orders of every level to pick, bounded
+serials(product, order, status, q)  /api/production/serials: the finished pumps (serial numbers) to pick, bounded
+serial(serial)               /api/production/serial: one pump - as-built lines, the lot tree backwards (made lots ->
+                             their orders; supplier lots -> supplier, and the purchase order, goods receipt, incoming
+                             inspection and outside processing of the supply tables when they exist), its inspection
+                             results and those of its order and pump head order, the instruments with their
+                             calibration on the result dates, NCs, deviations, and the release gate: every required
+                             check and every required document (an approved version in the registry)
+affected(lot)                /api/production/affected: a supplier or made lot -> every made lot it went into and the
+                             finished lots and pumps (serials) it reached (forwards; bounded list, full counts)
 
 Filters: product (the finished product of the order tree, e.g. FG00849), from / to (the order date: the real SI date
 of the tree's finished-product order, 'YYYY-MM-DD'), level (finished | subassembly | machined). A value that cannot
@@ -60,9 +78,15 @@ log = logging.getLogger(__name__)
 
 PRODUCTION_TABLES = ("sim_work_centres", "sim_routings", "sim_routing_operations", "sim_inspection_plans",
                      "sim_production_orders", "sim_material_lots", "sim_material_issues", "sim_operation_logs",
-                     "sim_inspection_results", "sim_nonconformances", "sim_production_receipts")
+                     "sim_inspection_results", "sim_nonconformances", "sim_production_receipts",
+                     # 15-Dec: frozen requirements, serials and as-built, deviations, instruments
+                     "sim_order_requirements", "sim_serials", "sim_as_built_lines", "sim_deviations",
+                     "sim_instruments", "sim_instrument_calibrations")
 BOM_TABLES = ("sim_items", "sim_bom_headers", "sim_mbom_lines", "sim_mbom_substitutes", "sim_suppliers")
 TABLES = PRODUCTION_TABLES + BOM_TABLES
+# 15-Dec: the supply paths of ml/supply_demo.py - optional: the serial view shows them when they are there
+SUPPLY_TABLES = ("sim_purchase_order_lines", "sim_goods_receipts", "sim_incoming_inspections",
+                 "sim_outside_process_orders", "sim_supplier_invoices", "sim_subcontractors")
 GENERATE_COMMAND = "python ml/production_demo.py"
 BOM_COMMAND = "python ml/bom_demo.py"
 LEVELS = {"finished": "Finished product", "subassembly": "Subassembly", "machined": "Machined component"}
@@ -74,6 +98,13 @@ MAX_ROWS = 100_000
 TOP_REASONS = 3
 SLOWEST = 10
 LOT_LIST_LIMIT = 500
+SERIAL_LIST_LIMIT = 500      # the serials list and the affected pumps of a lot: at most this many rows (counts: all)
+ORDER_LIST_LIMIT = 500       # 16-Dec: the orders list (every level) to pick: at most this many rows (counts: all)
+AFFECTED_LIMIT = 500
+LOTS_PER_READ = 200          # the affected pumps are read for at most this many lots per query
+TREE_DEPTH = 4               # a pump's lot tree: pump head lot -> machined part lots -> raw lots (3 levels used)
+SERIAL_STATUSES = {"released": "Released", "held": "Held", "scrapped": "Scrapped"}
+NOT_APPROVED = ("Proposed", "Draft", "Rejected", "Withdrawn")    # a BOM revision that is never used
 EPS = 1e-6
 
 MYSQL_DOWN = "The production records (MySQL) can't be read right now - please try again in a minute."
@@ -99,10 +130,24 @@ BAD_LEVEL = "Choose a level: finished, subassembly or machined."
 BAD_LOT = "Choose a lot number like FL-TP-0001 (a finished lot) or LOT-RM0008-003 (a material lot)."
 BAD_KIND = "Choose a kind of lot: finished or material."
 BAD_QUERY = "Type up to 40 letters, digits or - . _ to search for a lot."
+BAD_ORDER_QUERY = "Type up to 40 letters, digits or - . _ to search for an order or item."
 NO_LOT = "There is no lot {lot} in the production records."
+BAD_ORDER = "Choose a production order number like PO-TP-0015 (or PO-TP-0015-SA for its pump head order)."
+BAD_SERIAL = "Choose a serial number like SN-TP-0015-001."
+BAD_STATUS = "Choose a status: released, held or scrapped."
+NO_ORDER = "There is no production order {order} in the production records."
+NO_SERIAL = "There is no serial number {serial} in the production records."
+DOCUMENTS_NOTE = ("A required document counts as present only when the document registry has an approved version "
+                  "of it. The demo seed (manage.py seed_production_documents) makes the test reports (TR-) only for "
+                  "the released pumps of FG00849, so the pumps of the other products show their test report as "
+                  "missing and are not releasable by this gate.")
+LOT_LEVEL_NOTE = ("Pump heads and machined parts have no serial numbers: below the pump head the trace is at lot "
+                  "level (the pump head lot's order and every lot that order used), not per pump.")
 ITEM_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,39}")
 LOT_NO = re.compile(r"(?:FL|LOT)-[A-Z0-9][A-Z0-9._-]{0,39}")
 LOT_QUERY = re.compile(r"[A-Z0-9._-]{0,40}")
+ORDER_NO = re.compile(r"PO-[A-Z0-9][A-Z0-9._-]{0,39}")
+SERIAL_NO = re.compile(r"SN-[A-Z0-9][A-Z0-9._-]{0,39}")
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATE_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _STAMP_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?")
@@ -124,6 +169,16 @@ DEFINITIONS = {
             "+ booked minutes (setup + run + downtime) / 60 x rate. Scrap = the material in the scrapped units at "
             "actual prices; it is already part of the actual material. Per finished unit: the finished-product "
             "order's material (made parts at their material cost per unit) + the operations of its whole order tree.",
+    "order_bom": "The production-order BOM is the order's MBOM revision copied when the order was released (frozen): "
+                 "required = planned quantity x gross quantity per unit (the raw stock of a machined part rounded up "
+                 "to whole pieces). Issued = the order's material issues on the line (a substitute counted / its "
+                 "ratio), split by reason. Variance = issued - required. A later or a proposed BOM revision never "
+                 "changes the frozen lines.",
+    "release": "A pump is releasable only when every required check passed (run test and insulation check: the last "
+               "attempt; final inspection: passed or passed by an approved concession; leak test of its pump head "
+               "LOT; no open NC of its order; every deviation on it approved) AND every required document has an "
+               "approved version in the document registry. The generator's own status (sim_serials.status) checks "
+               "only the records, not the registry; both are shown.",
 }
 
 
@@ -159,12 +214,15 @@ READS = {
     "routings": "SELECT * FROM sim_routings ORDER BY routing_id",
     "work_centres": "SELECT * FROM sim_work_centres ORDER BY work_centre_code",
     "items": "SELECT item_code, description, item_type, uom, std_cost_inr FROM sim_items ORDER BY item_code",
-    "boms": ("SELECT bom_id, parent_item_code, revision, effective_from, effective_to, status, change_note "
-             "FROM sim_bom_headers WHERE bom_type = %s ORDER BY parent_item_code, effective_from"),
+    # every column: approval_status / approved_by / change_no (15-Dec) when the BOM demo has them
+    "boms": "SELECT * FROM sim_bom_headers WHERE bom_type = %s ORDER BY parent_item_code, effective_from",
     "lines": ("SELECT bom_id, line_no, component_item_code, role, qty_per, uom, scrap_pct, gross_qty_per "
               "FROM sim_mbom_lines ORDER BY bom_id, line_no"),
     "substitutes": "SELECT bom_id, line_no, substitute_item_code, ratio FROM sim_mbom_substitutes ORDER BY bom_id, line_no",
     "suppliers": "SELECT supplier_id, supplier_name FROM sim_suppliers ORDER BY supplier_id",
+    "deviations": "SELECT * FROM sim_deviations ORDER BY deviation_no",
+    "instruments": "SELECT * FROM sim_instruments ORDER BY instrument_id",
+    "calibrations": "SELECT * FROM sim_instrument_calibrations ORDER BY instrument_id, calibrated_on",
 }
 READ_PARAMS = {"boms": ("MBOM",)}
 # the newest stock report (the data date the open NCs are aged at)
@@ -188,6 +246,37 @@ REAL_SQL = (
     "AND sl.posting_date IS NOT NULL AND sl.report_date <= CURDATE() "
     "GROUP BY sl.posting_date, kind, p.item_group ORDER BY day")
 REAL_PARAMS = ("MR %", "MR %", "SI %")
+# 15-Dec: rows read by key (the key is a checked value, sent as a driver parameter; every column is indexed)
+REQUIREMENTS_SQL = "SELECT * FROM sim_order_requirements WHERE order_no = %s ORDER BY line_no"
+SERIAL_SQL = "SELECT * FROM sim_serials WHERE serial_no = %s"
+AS_BUILT_SQL = "SELECT * FROM sim_as_built_lines WHERE serial_no = %s ORDER BY line"
+SERIAL_RESULTS_SQL = "SELECT * FROM sim_inspection_results WHERE serial_no = %s ORDER BY op_no, plan_id, attempt"
+# an order's own results (not those of one pump: they are in the pump's own list), per plan, instrument and outcome
+ORDER_RESULTS_SQL = (
+    "SELECT plan_id, op_no, attempt, result, instrument_id, COUNT(*) AS n, MIN(measured_value) AS min_value, "
+    "MAX(measured_value) AS max_value, MIN(measured_at) AS first_at, MAX(measured_at) AS last_at "
+    "FROM sim_inspection_results WHERE order_no = %s AND serial_no IS NULL "
+    "GROUP BY plan_id, op_no, attempt, result, instrument_id ORDER BY plan_id, attempt, result")
+# the serials list (kept like the other reads; required_documents only in the one-serial read)
+SERIAL_LIST_SQL = (
+    "SELECT serial_no, order_no, finished_lot_no, item_code, unit_no, status, assembled_at, released_at, "
+    "scrap_op_no, nc_no, run_test_result, insulation_result, final_inspection_result, leak_test_result, "
+    "test_report_doc, location_code FROM sim_serials ORDER BY serial_no")
+# the pumps that consumed one of the given lots: {marks} becomes "%s, %s, ..." (only placeholders, one per lot)
+AFFECTED_SQL = (
+    "SELECT a.serial_no AS serial_no, a.lot_no AS lot_no, a.role AS role, a.component_item_code AS component_item_code, "
+    "s.order_no AS order_no, s.finished_lot_no AS finished_lot_no, s.item_code AS item_code, s.status AS status "
+    "FROM sim_as_built_lines a JOIN sim_serials s ON s.serial_no = a.serial_no "
+    "WHERE a.lot_no IN ({marks}) ORDER BY a.serial_no, a.line")
+# the supply paths (ml/supply_demo.py), every row (a few thousand), when the tables are there
+SUPPLY_READS = {
+    "sim_purchase_order_lines": "SELECT * FROM sim_purchase_order_lines ORDER BY po_no, line_no",
+    "sim_goods_receipts": "SELECT * FROM sim_goods_receipts ORDER BY grn_no",
+    "sim_incoming_inspections": "SELECT * FROM sim_incoming_inspections ORDER BY inspection_no",
+    "sim_outside_process_orders": "SELECT * FROM sim_outside_process_orders ORDER BY osp_no",
+    "sim_supplier_invoices": "SELECT * FROM sim_supplier_invoices ORDER BY invoice_no",
+    "sim_subcontractors": "SELECT * FROM sim_subcontractors ORDER BY vendor_id",
+}
 
 _cache = {}
 _lock = threading.Lock()
@@ -312,11 +401,17 @@ def _index(data):
     for line in data["lines"]:
         data["bom_lines"][line["bom_id"]].append(line)
     data["ratio"] = {(s["bom_id"], int(s["line_no"])): _num(s["ratio"]) or 1.0 for s in data["substitutes"]}
-    for name in ("issues", "logs", "ncs", "results"):
+    for name in ("issues", "logs", "ncs", "results", "deviations"):
         by = defaultdict(list)
         for row in data[name]:
             by[row["order_no"]].append(row)
         data[f"{name}_of"] = by
+    data["deviation"] = {d["deviation_no"]: d for d in data["deviations"]}
+    data["nc"] = {n["nc_no"]: n for n in data["ncs"]}
+    data["instrument"] = {i["instrument_id"]: i for i in data["instruments"]}
+    data["calibrations_of"] = defaultdict(list)
+    for c in data["calibrations"]:
+        data["calibrations_of"][c["instrument_id"]].append(c)
     data["issues_from"] = defaultdict(list)
     for issue in data["issues"]:
         data["issues_from"][issue["lot_no"]].append(issue)
@@ -1306,5 +1401,677 @@ def trace(lot=""):
             if use["finished_lot_no"]:
                 targets.append(("finished_lot", use["finished_lot_no"], None))
     reply["lot_ncs"] = [_nc_row(nc) for nc in data["ncs"] if nc.get("lot_no") == lot_no]
+    if material:                      # 15-Dec: the finished pumps it reached (details: /api/production/affected)
+        reply["affected"] = _affected_counts(_affected(data, lot_no))
     reply["documents"], reply["documents_problem"] = _documents(targets)
     return reply
+
+
+# ---------- 15-Dec: shared helpers of the order, serial and affected views ----------
+
+def _json_row(row, drop=("source", "synthetic")):
+    """A read row as JSON values (dates as text), without the source / synthetic columns."""
+    return {k: _iso(v) for k, v in row.items() if k not in drop}
+
+
+def _key(value, pattern, message):
+    """A key the view needs (order, serial, lot): upper case, checked against its pattern; BadRequest otherwise."""
+    text = _code(value, pattern, message)
+    if not text:
+        raise BadRequest(message)
+    return text
+
+
+def _order_brief(data, o):
+    if not o:
+        return None
+    receipt = data["receipt_of"].get(o["order_no"]) or {}
+    return {"order_no": o["order_no"], "level": o["level_key"], "level_label": o["order_level"],
+            "item_code": o["item_code"], "description": _description(data, o["item_code"]), "status": o["status"],
+            "planned_qty": int(o["planned_qty"]), "good_qty": int(o["good_qty"]), "scrap_qty": int(o["scrap_qty"]),
+            "finished_lot_no": receipt.get("finished_lot_no"), "received_at": _iso(receipt.get("received_at"))}
+
+
+def _not_approved(bom):
+    """A BOM revision that is never used: approval_status (15-Dec) or status Proposed / Draft / Rejected / Withdrawn."""
+    return (bom.get("approval_status") or "") in NOT_APPROVED or (bom.get("status") or "") in NOT_APPROVED
+
+
+def _bom_row(bom):
+    return {"bom_id": bom["bom_id"], "revision": bom.get("revision"), "effective_from": _iso(bom.get("effective_from")),
+            "effective_to": _iso(bom.get("effective_to")), "status": bom.get("status"),
+            "approval_status": bom.get("approval_status") or ("Proposed" if _not_approved(bom) else None),
+            "approved_by": bom.get("approved_by"), "approved_at": _iso(bom.get("approved_at")),
+            "change_no": bom.get("change_no"), "change_note": bom.get("change_note")}
+
+
+def _revisions(data, o):
+    """(the order's own BOM revision, the other MBOM revisions of its item - each marked 'not used by this order')."""
+    order_day = _day(o["order_date"])
+    own = data["bom"].get(o["bom_id"]) or {"bom_id": o["bom_id"]}
+    others = []
+    for b in data["boms"]:
+        if b["parent_item_code"] != o["item_code"] or b["bom_id"] == o["bom_id"]:
+            continue
+        start, end = _day(b.get("effective_from")), _day(b.get("effective_to"))
+        if _not_approved(b):
+            relation, why = "proposed", "it is not approved for production (proposed), so it is never used"
+        elif start and order_day and start > order_day:
+            relation, why = "later", f"it starts on {_iso(start)}, after the order date {_iso(order_day)}"
+        elif end and order_day and end < order_day:
+            relation, why = "earlier", f"it ended on {_iso(end)}, before the order date {_iso(order_day)}"
+        else:
+            relation, why = "other", "it is not the revision the order was released with"
+        others.append({**_bom_row(b), "relation": relation, "used_by_this_order": False,
+                       "note": f"Not used by this order: {why}."})
+    return {**_bom_row(own), "used_by_this_order": True, "approved_for_production": not _not_approved(own)}, others
+
+
+def _deviation_row(d, on_this=None):
+    row = {"deviation_no": d["deviation_no"], "order_no": d["order_no"], "kind": d["kind"], "item_code": d["item_code"],
+           "bom_line_no": int(d["bom_line_no"]) if d.get("bom_line_no") not in (None, "") else None,
+           "lot_no": d.get("lot_no"), "nc_no": d.get("nc_no"), "reason": d.get("reason"), "status": d["status"],
+           "requested_at": _iso(d.get("requested_at")), "approved_by": d.get("approved_by"),
+           "approved_at": _iso(d.get("approved_at"))}
+    if on_this is not None:
+        row["on_this_pump"] = on_this
+    return row
+
+
+def _serial_list(data):
+    """Every serial (light columns), kept like the other reads."""
+    return _cached(("serials",), lambda: _rows(SERIAL_LIST_SQL))
+
+
+# ---------- /api/production/order ----------
+
+def order(order_no=""):
+    """The /api/production/order reply: one order's frozen BOM against its issues (see the module text)."""
+    no = _key(order_no, ORDER_NO, BAD_ORDER)
+    data = _data()
+    reply = {**_base(filters(), data), "definition": DEFINITIONS["order_bom"], "order": None, "bom": None,
+             "other_revisions": [], "requirements": [], "unplanned_issues": [], "totals": None, "deviations": [],
+             "ncs": [], "parent": None, "children": [], "serials": None}
+    if not data["ready"]:
+        return reply
+    o = data["order"].get(no)
+    if not o:
+        raise NotFound(NO_ORDER.format(order=no))
+    requirements = _rows(REQUIREMENTS_SQL, (no,))
+    by_line = defaultdict(list)
+    for issue in data["issues_of"].get(no, []):
+        by_line[int(issue["bom_line_no"])].append(issue)
+    lines = []
+    totals = {"lines": 0, "issued_lines": 0, "over_lines": 0, "under_lines": 0, "substitute_lines": 0,
+              "issued_cost_inr": 0.0}
+    for req in requirements:
+        line_no = int(req["line_no"])
+        issues = by_line.pop(line_no, [])
+        ratio = data["ratio"].get((req["bom_id"], line_no), 1.0)
+        reasons, issued, substitute, cost = defaultdict(float), 0.0, 0.0, 0.0
+        for issue in issues:
+            qty = _num(issue["qty"])
+            is_substitute = issue.get("substitute_used") == "Y"
+            units = qty / ratio if is_substitute else qty
+            issued += units
+            reasons[issue["reason"]] += units
+            substitute += qty if is_substitute else 0.0
+            cost += _num(issue.get("cost_inr"))
+        required = _num(req["required_qty"])
+        variance = issued - required
+        totals["lines"] += 1
+        totals["issued_lines"] += bool(issues)
+        totals["over_lines"] += variance > EPS
+        totals["under_lines"] += variance < -EPS
+        totals["substitute_lines"] += substitute > 0
+        totals["issued_cost_inr"] += cost
+        component = req["component_item_code"]
+        lines.append({
+            "line_no": line_no, "component_item_code": component, "description": _description(data, component),
+            "role": req.get("role"), "uom": req.get("uom"),
+            "op_no": int(req["op_no"]) if req.get("op_no") not in (None, "") else None,
+            "qty_per": _r(req.get("qty_per"), 4), "scrap_pct": _r(req.get("scrap_pct")),
+            "gross_qty_per": _r(req.get("gross_qty_per"), 6), "planned_qty": int(req["planned_qty"]),
+            "required_qty": _r(required, 4), "frozen_at": _iso(req.get("frozen_at")),
+            "substitute_allowed": req.get("substitute_allowed") == "Y",
+            "substitute_item_code": req.get("substitute_item_code"),
+            "substitute_ratio": _r(ratio, 4) if req.get("substitute_item_code") else None,
+            "issued_qty": _r(issued, 4), "issued_by_reason": {k: _r(v, 4) for k, v in sorted(reasons.items())},
+            "substitute_issued_qty": _r(substitute, 4), "variance_qty": _r(variance, 4),
+            "variance_pct": _pct(variance, required), "issued_cost_inr": _r(cost), "issues": len(issues),
+            "lots": sorted({i["lot_no"] for i in issues}),
+            "deviation_nos": sorted({i["deviation_no"] for i in issues if i.get("deviation_no")})})
+    unplanned = [{"issue_id": i["issue_id"], "bom_line_no": int(i["bom_line_no"]), "item_code": i["item_code"],
+                  "lot_no": i["lot_no"], "qty": _r(i["qty"], 4), "reason": i["reason"]}
+                 for rest in by_line.values() for i in rest]
+    own, others = _revisions(data, o)
+    own["frozen_at"] = _iso(requirements[0].get("frozen_at")) if requirements else None
+    parent = data["order"].get(o.get("parent_order_no")) if o.get("parent_order_no") else None
+    serial_counts = None
+    if o["order_level"] == LEVELS["finished"]:
+        mine = [s for s in _serial_list(data) if s["order_no"] == no]
+        serial_counts = {"total": len(mine), **{key: sum(1 for s in mine if s["status"] == label)
+                                                for key, label in SERIAL_STATUSES.items()}}
+    return {**reply,
+            "order": {**_order_brief(data, o), "product_code": o["product_code"],
+                      "parent_order_no": o.get("parent_order_no"), "top_order_no": o["top_order_no"],
+                      "started_qty": int(o["started_qty"]), "rework_qty": int(o["rework_qty"]),
+                      "order_date": _iso(o["order_date"]), "released_at": _iso(o["released_at"]),
+                      "actual_start": _iso(o["actual_start"]), "actual_finish": _iso(o["actual_finish"]),
+                      "routing_id": o["routing_id"], "source_document_no": o.get("source_document_no"),
+                      "source_doc_row": o.get("source_doc_row"),
+                      "actual_material_inr": _r(o["actual_material_cost_inr"])},
+            "bom": own, "other_revisions": others, "requirements": lines, "unplanned_issues": unplanned,
+            "totals": {**totals, "issued_cost_inr": _r(totals["issued_cost_inr"])},
+            "deviations": [_deviation_row(d) for d in data["deviations_of"].get(no, [])],
+            "ncs": [_nc_row(nc) for nc in data["ncs_of"].get(no, [])],
+            "parent": _order_brief(data, parent),
+            "children": [_order_brief(data, c) for c in sorted(data["children"].get(no, []),
+                                                               key=lambda c: c["order_no"])],
+            "serials": serial_counts}
+
+
+# ---------- /api/production/orders (16-Dec) ----------
+
+def orders(product="", level="", q=""):
+    """The /api/production/orders reply: the production orders of every level to pick (at most ORDER_LIST_LIMIT, in
+    order-number order, so each tree stays together; counts of all that match). product = the tree's finished product
+    (e.g. FG00849), level = finished | subassembly | machined, q = a part of the order number, its item code or its
+    tree's finished-product order number."""
+    product = _code(product, ITEM_CODE, BAD_PRODUCT)
+    level = (level or "").strip().lower()
+    if level and level not in LEVELS:
+        raise BadRequest(BAD_LEVEL)
+    q = _code(q, LOT_QUERY, BAD_ORDER_QUERY)
+    data = _data()
+    reply = {**_base(filters(product, level=level), data), "query": {"product": product, "level": level, "q": q},
+             "levels": [{"level": k, "label": v} for k, v in LEVELS.items()], "orders": [], "total": 0, "shown": 0,
+             "truncated": False, "limit": ORDER_LIST_LIMIT, "counts": {k: 0 for k in LEVELS}}
+    if not data["ready"]:
+        return reply
+    rows = [o for o in data["orders"]
+            if (not product or o["product_code"] == product) and (not level or o["level_key"] == level)
+            and (not q or any(q in str(o.get(c) or "").upper() for c in ("order_no", "item_code", "top_order_no")))]
+    shown = rows[:ORDER_LIST_LIMIT]
+    reply["orders"] = [{"order_no": o["order_no"], "order_level": o["order_level"], "level": o["level_key"],
+                        "item_code": o["item_code"], "description": _description(data, o["item_code"]),
+                        "planned_qty": int(o["planned_qty"]), "good_qty": int(o["good_qty"]),
+                        "order_date": _iso(o["order_date"]), "status": o["status"],
+                        "top_order_no": o["top_order_no"]} for o in shown]
+    reply.update(total=len(rows), shown=len(shown), truncated=len(rows) > len(shown),
+                 counts={k: sum(1 for o in rows if o["level_key"] == k) for k in LEVELS})
+    return reply
+
+
+# ---------- /api/production/serials ----------
+
+def _checks_passed(s):
+    return (s.get("run_test_result") == "Pass" and s.get("insulation_result") == "Pass"
+            and s.get("final_inspection_result") in ("Pass", "Pass by concession")
+            and s.get("leak_test_result") == "Pass")
+
+
+def _approved_doc_nos(doc_nos):
+    """{doc_no: its newest approved version} of the registry for these document numbers (app database)."""
+    from .models import DocumentVersion
+    found = {}
+    if not doc_nos:
+        return found
+    rows = DocumentVersion.objects.filter(document__doc_no__in=list(doc_nos), status="approved") \
+        .select_related("document")
+    for version in rows:
+        doc_no = version.document.doc_no
+        if doc_no not in found or version.version_no > found[doc_no].version_no:
+            found[doc_no] = version
+    return found
+
+
+def serials(product="", order_no="", status="", q=""):
+    """The /api/production/serials reply: the pumps to pick (at most SERIAL_LIST_LIMIT; counts of all that match)."""
+    from django.db import DatabaseError
+    product = _code(product, ITEM_CODE, BAD_PRODUCT)
+    order_no = _code(order_no, ORDER_NO, BAD_ORDER)
+    status = (status or "").strip().lower()
+    if status and status not in SERIAL_STATUSES:
+        raise BadRequest(BAD_STATUS)
+    q = _code(q, LOT_QUERY, BAD_QUERY)
+    data = _data()
+    reply = {**_base(filters(product), data),
+             "query": {"product": product, "order": order_no, "status": status, "q": q},
+             "statuses": [{"status": k, "label": v} for k, v in SERIAL_STATUSES.items()], "serials": [], "total": 0,
+             "shown": 0, "truncated": False, "limit": SERIAL_LIST_LIMIT, "counts": {k: 0 for k in SERIAL_STATUSES},
+             "documents_problem": None}
+    if not data["ready"]:
+        return reply
+    rows = [s for s in _serial_list(data)
+            if (not product or s["item_code"] == product) and (not order_no or s["order_no"] == order_no)
+            and (not status or s["status"] == SERIAL_STATUSES[status])
+            and (not q or any(q in str(s.get(c) or "").upper() for c in ("serial_no", "order_no", "finished_lot_no")))]
+    shown = rows[:SERIAL_LIST_LIMIT]
+    present, problem = None, None
+    try:
+        present = _approved_doc_nos({s["test_report_doc"] for s in shown if s.get("test_report_doc")})
+    except DatabaseError:
+        log.warning("Production: the document registry could not be read", exc_info=True)
+        problem = "The test reports can't be checked right now (the document registry is not reachable)."
+    reply["serials"] = [{
+        "serial_no": s["serial_no"], "order_no": s["order_no"], "finished_lot_no": s["finished_lot_no"],
+        "item_code": s["item_code"], "description": _description(data, s["item_code"]), "unit_no": int(s["unit_no"]),
+        "status": s["status"], "assembled_at": _iso(s["assembled_at"]), "released_at": _iso(s.get("released_at")),
+        "location_code": s.get("location_code"), "nc_no": s.get("nc_no"), "checks_passed": _checks_passed(s),
+        "test_report_doc": s.get("test_report_doc"),
+        "test_report_in_registry": (None if present is None or not s.get("test_report_doc")
+                                    else s["test_report_doc"] in present)} for s in shown]
+    reply.update(total=len(rows), shown=len(shown), truncated=len(rows) > len(shown), documents_problem=problem,
+                 counts={k: sum(1 for s in rows if s["status"] == v) for k, v in SERIAL_STATUSES.items()})
+    return reply
+
+
+# ---------- /api/production/serial ----------
+
+SUPPLY_KEYS = (("purchase_order_lines", "sim_purchase_order_lines"), ("goods_receipts", "sim_goods_receipts"),
+               ("incoming_inspections", "sim_incoming_inspections"),
+               ("outside_processing", "sim_outside_process_orders"), ("invoices", "sim_supplier_invoices"))
+
+
+def _supply_read():
+    found = tables()
+    out = {"missing": [t for t in SUPPLY_TABLES if t not in found], "by_lot": {}}
+    for name, sql in SUPPLY_READS.items():
+        out[name] = _rows(sql) if name in found else []
+    for _key_name, name in SUPPLY_KEYS:
+        for row in out[name]:
+            if row.get("lot_no"):
+                out["by_lot"].setdefault(row["lot_no"], {}).setdefault(name, []).append(row)
+    out["vendor"] = {v["vendor_id"]: v.get("vendor_name") for v in out["sim_subcontractors"]}
+    return out
+
+
+def _supply():
+    """The supply paths' rows by lot (kept like the other reads); "missing" names the supply tables not there."""
+    return _cached(("supply",), _supply_read)
+
+
+def _supply_of(supply, lot_no):
+    """The purchase order lines, goods receipts, incoming inspections, outside processing and invoices behind one
+    supplier lot; None when no supply table is there."""
+    if len(supply["missing"]) == len(SUPPLY_TABLES):
+        return None
+    rows = supply["by_lot"].get(lot_no, {})
+    out = {key: [_json_row(r) for r in rows.get(table, [])] for key, table in SUPPLY_KEYS}
+    for osp in out["outside_processing"]:
+        osp["vendor_name"] = supply["vendor"].get(osp.get("vendor_id"))
+    return out
+
+
+def _lot_node(data, lot_no, supply, depth=0, seen=None):
+    """One lot of a pump's trace: a made lot with the lots its order used (children), a supplier lot with its
+    supplier and its supply records. Lot level below the pump head (LOT_LEVEL_NOTE)."""
+    seen = set() if seen is None else seen
+    lot = data["lot"].get(lot_no) or {}
+    receipt = data["receipt"].get(lot_no) or {}
+    made = lot.get("lot_kind") == "Production receipt" or bool(receipt)
+    order_no = lot.get("source_order_no") or receipt.get("order_no")
+    item = lot.get("item_code") or receipt.get("item_code")
+    node = {"lot_no": lot_no, "item_code": item, "description": _description(data, item),
+            "lot_kind": lot.get("lot_kind") or ("Production receipt" if receipt else None),
+            "source": "made" if made else ("supplier" if lot else "unknown"), "order_no": order_no if made else None,
+            "received_at": _iso(lot.get("received_at") or receipt.get("received_at")),
+            "received_qty": _r(lot.get("received_qty"), 4), "supplier_id": lot.get("supplier_id"),
+            "supplier_name": data["supplier"].get(lot.get("supplier_id")), "supplier_batch": lot.get("supplier_batch"),
+            "certificate_doc": lot.get("certificate_doc"), "owner": lot.get("owner"),
+            "location_code": lot.get("location_code"), "supply": None, "children": []}
+    if lot and not made:
+        node["supply"] = _supply_of(supply, lot_no)
+    if made and order_no and depth < TREE_DEPTH and lot_no not in seen:
+        seen.add(lot_no)
+        used = sorted({i["lot_no"] for i in data["issues_of"].get(order_no, [])})
+        node["children"] = [_lot_node(data, child, supply, depth + 1, seen) for child in used]
+    return node
+
+
+def _walk_lots(node):
+    yield node
+    for child in node["children"]:
+        yield from _walk_lots(child)
+
+
+def _calibration_on(data, instrument_id, day):
+    for c in data["calibrations_of"].get(instrument_id, []):
+        start, end = _day(c.get("calibrated_on")), _day(c.get("valid_until"))
+        if start and end and start <= day <= end:
+            return c
+    return None
+
+
+def _instruments(data, uses):
+    """uses = {instrument_id: [result days]} -> each instrument with the calibrations valid on its result days."""
+    out = []
+    for instrument_id in sorted(uses):
+        days = sorted(set(uses[instrument_id]))
+        info = data["instrument"].get(instrument_id) or {}
+        calibrations, uncovered = {}, []
+        for day in days:
+            c = _calibration_on(data, instrument_id, day)
+            if c:
+                calibrations[c["calibration_id"]] = c
+            else:
+                uncovered.append(_iso(day))
+        out.append({"instrument_id": instrument_id, "instrument_name": info.get("instrument_name"),
+                    "kind": info.get("kind"), "work_centre_code": info.get("work_centre_code"),
+                    "status": info.get("status"), "used_from": _iso(days[0]) if days else None,
+                    "used_to": _iso(days[-1]) if days else None,
+                    "calibrations": [{"calibration_id": c["calibration_id"], "calibrated_on": _iso(c["calibrated_on"]),
+                                      "valid_until": _iso(c["valid_until"]), "result": c.get("result"),
+                                      "certificate_doc": c.get("certificate_doc")}
+                                     for c in sorted(calibrations.values(), key=lambda c: str(c["calibrated_on"]))],
+                    "calibrated_on_result_dates": not uncovered, "uncovered_dates": uncovered})
+    return out
+
+
+def _plan_info(data, plan_id):
+    plan = data["plan"].get(plan_id) or {}
+    return {"plan_id": plan_id, "characteristic": plan.get("characteristic"), "unit": plan.get("unit"),
+            "lower_limit": _r(plan.get("lower_limit"), 4), "upper_limit": _r(plan.get("upper_limit"), 4),
+            "sampling": plan.get("sampling"), "limit_source": plan.get("limit_source"),
+            "plan_approval_status": plan.get("approval_status"), "spec_doc": plan.get("spec_doc"),
+            "test_procedure_doc": plan.get("test_procedure_doc")}
+
+
+def _order_results(data, order_no, uses):
+    """An order's own inspection results per plan (not those of one pump), adding each instrument's days to uses."""
+    if not order_no:
+        return []
+    o = data["order"].get(order_no) or {}
+    plans = {}
+    for r in _rows(ORDER_RESULTS_SQL, (order_no,)):
+        p = plans.setdefault(r["plan_id"], {**_plan_info(data, r["plan_id"]), "order_no": order_no,
+                                            "level": o.get("level_key"), "op_no": int(r["op_no"]), "measured": 0,
+                                            "passed": 0, "failed": 0, "retests": 0, "retest_passed": 0,
+                                            "instruments": set(), "first_at": None, "last_at": None})
+        n = int(r["n"])
+        if int(r["attempt"]) == 1:
+            p["measured"] += n
+            p["passed" if r["result"] == "Pass" else "failed"] += n
+        else:
+            p["retests"] += n
+            p["retest_passed"] += n if r["result"] == "Pass" else 0
+        if r.get("instrument_id"):
+            p["instruments"].add(r["instrument_id"])
+            uses[r["instrument_id"]] += [_day(at) for at in (r["first_at"], r["last_at"]) if _day(at)]
+        for name, at, pick in (("first_at", r["first_at"], min), ("last_at", r["last_at"], max)):
+            if at is not None:
+                p[name] = at if p[name] is None else pick(p[name], at)
+    return [{**p, "instruments": sorted(p["instruments"]), "first_at": _iso(p["first_at"]),
+             "last_at": _iso(p["last_at"])} for p in sorted(plans.values(), key=lambda p: (p["op_no"], p["plan_id"]))]
+
+
+DOC_PREFIXES = (("DRG-", "drawing"), ("WI-", "work_instruction"), ("MTC-", "material_certificate"),
+                ("TR-", "test_report"), ("SPEC-", "specification"), ("TPR-", "test_procedure"),
+                ("CC-", "calibration_certificate"), ("TRV-", "traveler"), ("SPA-", "supplier_approval"))
+
+
+def _doc_kind(doc_no):
+    return next((kind for prefix, kind in DOC_PREFIXES if doc_no.startswith(prefix)), None)
+
+
+def _documents_check(required):
+    """([{doc_no, kind, kind_label, present, status, ...}], None) for the required documents; (None, problem) when the
+    registry cannot be read. present = the registry has an approved version. kind_label (16-Dec) = the registry's label
+    of the document type (e.g. 'Test report'), the raw kind when the registry does not know it."""
+    from django.db import DatabaseError
+
+    from .models import Document
+    from .registry import TYPES
+    try:
+        found = {d.doc_no: d for d in Document.objects.filter(doc_no__in=required)}
+        approved = _approved_doc_nos(required)
+    except DatabaseError:
+        log.warning("Production: the document registry could not be read", exc_info=True)
+        return None, "The required documents can't be checked right now (the document registry is not reachable)."
+    out = []
+    for doc_no in required:
+        document, version = found.get(doc_no), approved.get(doc_no)
+        kind = _doc_kind(doc_no)
+        out.append({"doc_no": doc_no, "kind": kind,
+                    "kind_label": TYPES.get(document.doc_type if document else kind, kind),   # 16-Dec: the registry's label
+                    "present": version is not None,
+                    "status": "approved" if version else ("not approved" if document else "missing"),
+                    "document_id": document.pk if document else None,
+                    "title": document.title if document else None,
+                    "approved_version_no": version.version_no if version else None,
+                    "effective_from": _iso(version.effective_from) if version else None,
+                    "download_url": f"/api/registry/versions/{version.pk}/download" if version else None})
+    return out, None
+
+
+def _release(s, checks, required_docs, documents, problem):
+    """The release gate of one pump: the record's checks AND the registry's documents (DEFINITIONS["release"])."""
+    checks_ok = all(c["ok"] for c in checks)
+    required = len(required_docs)
+    missing = [d["doc_no"] for d in documents or [] if not d["present"]]
+    documents_ok = None if documents is None else (required > 0 and not missing)
+    reasons = ["The pump was scrapped."] if s["status"] == "Scrapped" else []
+    reasons += [f"{c['label']}: {c['value']}." for c in checks if not c["ok"]]
+    if documents is None:
+        reasons.append(problem)
+    elif not required:
+        if s["status"] != "Scrapped":
+            reasons.append("The record lists no required documents.")
+    elif missing:
+        reasons.append(f"{len(missing)} of {required} required documents have no approved version in the registry: "
+                       + ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else "") + ".")
+    releasable = s["status"] != "Scrapped" and checks_ok and documents_ok is True
+    return {"generator_status": s["status"], "release_note": s.get("release_note"),
+            "released_at": _iso(s.get("released_at")), "location_code": s.get("location_code"),
+            "checks_ok": checks_ok, "documents_ok": documents_ok, "documents_required": required,
+            "documents_present": None if documents is None else required - len(missing),
+            "documents_missing": missing, "releasable": releasable,
+            "agrees_with_generator": releasable == (s["status"] == "Released"), "reasons": reasons}
+
+
+def _release_checks(s, open_ncs, pending, has_deviation):
+    return [
+        {"key": "run_test", "label": "Run test (flow, pressure, vibration), last attempt", "level": "pump",
+         "value": s.get("run_test_result"), "ok": s.get("run_test_result") == "Pass"},
+        {"key": "insulation", "label": "Insulation check, last attempt", "level": "pump",
+         "value": s.get("insulation_result"), "ok": s.get("insulation_result") == "Pass"},
+        {"key": "final_inspection", "label": "Final inspection", "level": "pump",
+         "value": s.get("final_inspection_result"),
+         "ok": s.get("final_inspection_result") in ("Pass", "Pass by concession")},
+        {"key": "leak_test", "label": "Leak test of its pump head lot", "level": "lot",
+         "value": s.get("leak_test_result"), "ok": s.get("leak_test_result") == "Pass"},
+        {"key": "no_open_nc", "label": "No open NC of its order", "level": "order",
+         "value": ("Open: " + ", ".join(open_ncs)) if open_ncs else "None open", "ok": not open_ncs},
+        {"key": "deviations_approved", "label": "Every deviation on the pump approved", "level": "pump",
+         "value": ("Pending: " + ", ".join(pending)) if pending else ("Approved" if has_deviation else "No deviation"),
+         "ok": not pending},
+    ]
+
+
+def serial(serial_no=""):
+    """The /api/production/serial reply: one pump's as-built, trace, inspections and release gate."""
+    no = _key(serial_no, SERIAL_NO, BAD_SERIAL)
+    data = _data()
+    reply = {**_base(filters(), data), "definition": DEFINITIONS["release"], "serial": None, "order": None,
+             "pump_head_order": None, "release": None, "checks": [], "documents_check": [], "as_built": [],
+             "backward_trace": [], "trace_note": LOT_LEVEL_NOTE, "supply_available": False, "inspections": [],
+             "order_inspections": [], "instruments": [], "ncs": [], "deviations": [], "documents": [],
+             "documents_problem": None, "documents_note": DOCUMENTS_NOTE}
+    if not data["ready"]:
+        return reply
+    found = _rows(SERIAL_SQL, (no,))
+    if not found:
+        raise NotFound(NO_SERIAL.format(serial=no))
+    s = found[0]
+    o = data["order"].get(s["order_no"])
+    built = _rows(AS_BUILT_SQL, (no,))
+    results = _rows(SERIAL_RESULTS_SQL, (no,))
+    supply = _supply()
+    head_lot = next((b["lot_no"] for b in built if (b.get("role") or "").lower() == "pump head"), None)
+    head_order = (data["lot"].get(head_lot) or {}).get("source_order_no") if head_lot else None
+    as_built = []
+    for b in built:
+        lot = data["lot"].get(b["lot_no"]) or {}
+        as_built.append({"line": int(b["line"]), "bom_line_no": int(b["bom_line_no"]), "role": b.get("role"),
+                         "component_item_code": b["component_item_code"],
+                         "description": _description(data, b["component_item_code"]), "lot_no": b["lot_no"],
+                         "qty": _r(b["qty"], 4), "uom": b.get("uom"), "issue_id": b.get("issue_id"),
+                         "component_serial": b.get("component_serial"), "deviation_no": b.get("deviation_no"),
+                         "consumed_at": _iso(b.get("consumed_at")), "lot_kind": lot.get("lot_kind"),
+                         "source_order_no": lot.get("source_order_no"), "supplier_id": lot.get("supplier_id"),
+                         "supplier_name": data["supplier"].get(lot.get("supplier_id")),
+                         "supplier_batch": lot.get("supplier_batch"), "certificate_doc": lot.get("certificate_doc")})
+    tree = [_lot_node(data, lot_no, supply) for lot_no in dict.fromkeys(b["lot_no"] for b in built)]
+    uses = defaultdict(list)
+    inspections = []
+    for r in results:
+        if r.get("instrument_id") and _day(r["measured_at"]):
+            uses[r["instrument_id"]].append(_day(r["measured_at"]))
+        inspections.append({**_plan_info(data, r["plan_id"]), "result_id": r["result_id"], "order_no": r["order_no"],
+                            "op_no": int(r["op_no"]), "sample_no": int(r["sample_no"]), "attempt": int(r["attempt"]),
+                            "measured_value": _r(r["measured_value"], 4), "result": r["result"],
+                            "measured_at": _iso(r["measured_at"]), "nc_no": r.get("nc_no"),
+                            "instrument_id": r.get("instrument_id")})
+    order_inspections = _order_results(data, s["order_no"], uses) + _order_results(data, head_order, uses)
+    lots = {n["lot_no"] for node in tree for n in _walk_lots(node)}
+    ncs, seen = [], set()
+    for scope, rows in (("order", data["ncs_of"].get(s["order_no"], [])),
+                        ("pump head order", data["ncs_of"].get(head_order, []) if head_order else []),
+                        ("lot", [n for n in data["ncs"] if n.get("lot_no") in lots])):
+        for nc in rows:
+            if nc["nc_no"] not in seen:
+                seen.add(nc["nc_no"])
+                ncs.append({**_nc_row(nc), "scope": scope, "this_pump": nc["nc_no"] == s.get("nc_no")})
+    on_pump = {b["deviation_no"] for b in built if b.get("deviation_no")}
+    deviations = [_deviation_row(d, d["deviation_no"] in on_pump) for d in data["deviations_of"].get(s["order_no"], [])]
+    deviations += [_deviation_row(data["deviation"][n], True) for n in sorted(on_pump)
+                   if n in data["deviation"] and data["deviation"][n]["order_no"] != s["order_no"]]
+    open_ncs = [nc["nc_no"] for nc in data["ncs_of"].get(s["order_no"], []) if nc["status"] == "Open"]
+    pending = sorted({n for n in on_pump if (data["deviation"].get(n) or {}).get("status") != "Approved"})
+    checks = _release_checks(s, open_ncs, pending, bool(on_pump))
+    required = [d.strip() for d in str(s.get("required_documents") or "").split(";") if d.strip()]
+    documents, problem = _documents_check(required)
+    targets = [("serial", no, None), ("production_order", s["order_no"], None),
+               ("finished_lot", s["finished_lot_no"], None), ("item", s["item_code"], None)]
+    if o and o.get("routing_id"):
+        targets.append(("route_operation", o["routing_id"], None))
+    for node in tree:
+        for n in _walk_lots(node):
+            targets.append(("material_lot", n["lot_no"], None))
+            if n["source"] == "supplier" and n["supplier_id"]:
+                targets.append(("supplier_part", f"{n['supplier_id']}:{n['item_code']}", None))
+    targets += [("instrument", i, None) for i in sorted(uses)]
+    targets += [("inspection_plan", p, None) for p in sorted({r["plan_id"] for r in results})]
+    reply["documents"], reply["documents_problem"] = _documents(targets)
+    reply["documents_problem"] = reply["documents_problem"] or problem
+    head = data["order"].get(head_order) if head_order else None
+    return {**reply,
+            "serial": {"serial_no": no, "order_no": s["order_no"], "finished_lot_no": s["finished_lot_no"],
+                       "item_code": s["item_code"], "description": _description(data, s["item_code"]),
+                       "unit_no": int(s["unit_no"]), "status": s["status"], "assembled_at": _iso(s["assembled_at"]),
+                       "released_at": _iso(s.get("released_at")),
+                       "scrap_op_no": int(s["scrap_op_no"]) if s.get("scrap_op_no") not in (None, "") else None,
+                       "nc_no": s.get("nc_no"), "release_note": s.get("release_note"),
+                       "location_code": s.get("location_code"), "test_report_doc": s.get("test_report_doc"),
+                       "required_documents": required, "pump_head_lot_no": head_lot,
+                       "motor_serial": next((b.get("component_serial") for b in built if b.get("component_serial")),
+                                            None)},
+            "order": _order_brief(data, o), "pump_head_order": _order_brief(data, head),
+            "release": _release(s, checks, required, documents, problem), "checks": checks, "documents_check": documents or [],
+            "as_built": as_built, "backward_trace": tree,
+            "supply_available": len(supply["missing"]) < len(SUPPLY_TABLES), "inspections": inspections,
+            "order_inspections": order_inspections, "instruments": _instruments(data, uses), "ncs": ncs,
+            "deviations": deviations}
+
+
+# ---------- /api/production/affected (forwards: a lot -> the finished lots and pumps it reached) ----------
+
+def _affected(data, lot_no):
+    """Every made lot the lot went into (and on), the finished-product orders it reached and the pumps that consumed
+    one of the lots issued to a finished-product order (sim_as_built_lines)."""
+    receipt = data["receipt"].get(lot_no)
+    is_finished = bool(receipt) and receipt["order_level"] == LEVELS["finished"]
+    made_lots, consumed, finished, seen = [], set(), set(), {lot_no}
+    if is_finished:
+        finished.add(receipt["order_no"])
+    frontier = [(lot_no, 0)]
+    while frontier:
+        current, depth = frontier.pop(0)
+        for issue in data["issues_from"].get(current, []):
+            o = data["order"].get(issue["order_no"])
+            if not o:
+                continue
+            if o["order_level"] == LEVELS["finished"]:
+                finished.add(o["order_no"])
+                consumed.add(current)
+                continue
+            made = (data["receipt_of"].get(o["order_no"]) or {}).get("finished_lot_no")
+            if made and made not in seen:
+                seen.add(made)
+                made_lots.append({"lot_no": made, "item_code": o["item_code"],
+                                  "description": _description(data, o["item_code"]), "level": o["level_key"],
+                                  "order_no": o["order_no"], "via_lot_no": current, "depth": depth + 1,
+                                  "product_code": o["product_code"]})
+                frontier.append((made, depth + 1))
+    rows = []
+    lots = sorted(consumed)
+    for start in range(0, len(lots), LOTS_PER_READ):
+        part = lots[start:start + LOTS_PER_READ]
+        rows += _rows(AFFECTED_SQL.format(marks=", ".join(["%s"] * len(part))), tuple(part))
+    if is_finished:
+        rows += [{"serial_no": s["serial_no"], "lot_no": lot_no, "role": "Finished lot", "component_item_code": None,
+                  "order_no": s["order_no"], "finished_lot_no": s["finished_lot_no"], "item_code": s["item_code"],
+                  "status": s["status"]} for s in _serial_list(data) if s["finished_lot_no"] == lot_no]
+    pumps = {}
+    for row in rows:
+        pumps.setdefault(row["serial_no"], row)
+    return {"made_lots": made_lots, "finished_orders": sorted(finished), "pumps": [pumps[k] for k in sorted(pumps)]}
+
+
+def _affected_counts(found):
+    pumps = found["pumps"]
+    return {"made_lots": len(found["made_lots"]), "finished_orders": len(found["finished_orders"]),
+            "finished_lots_with_serials": len({p["finished_lot_no"] for p in pumps}), "serials": len(pumps),
+            **{k: sum(1 for p in pumps if p["status"] == v) for k, v in SERIAL_STATUSES.items()},
+            "products": len({p["item_code"] for p in pumps})}
+
+
+def affected(lot=""):
+    """The /api/production/affected reply (see the module text)."""
+    lot_no = _key(lot, LOT_NO, BAD_LOT)
+    data = _data()
+    reply = {**_base(filters(), data), "lot": None, "made_lots": [], "finished_lots": [], "serials": [],
+             "counts": None, "truncated": False, "limit": AFFECTED_LIMIT, "note": LOT_LEVEL_NOTE}
+    if not data["ready"]:
+        return reply
+    receipt, material = data["receipt"].get(lot_no), data["lot"].get(lot_no)
+    if not receipt and not material:
+        raise NotFound(NO_LOT.format(lot=lot_no))
+    found = _affected(data, lot_no)
+    if material:
+        info = {**_lot_info(data, lot_no),
+                "kind": "material" if material["lot_kind"] == "Supplier delivery" else "made"}
+    else:
+        info = {"lot_no": lot_no, "kind": "finished", "item_code": receipt["item_code"],
+                "description": _description(data, receipt["item_code"]), "order_no": receipt["order_no"],
+                "received_at": _iso(receipt["received_at"]), "received_qty": int(receipt["qty_received"])}
+    by_lot = defaultdict(lambda: {"serials": 0, **{k: 0 for k in SERIAL_STATUSES}})
+    for p in found["pumps"]:
+        f = by_lot[p["finished_lot_no"]]
+        f["serials"] += 1
+        for k, v in SERIAL_STATUSES.items():
+            f[k] += p["status"] == v
+    finished_lots = []
+    for order_no in found["finished_orders"]:
+        o, r = data["order"].get(order_no) or {}, data["receipt_of"].get(order_no) or {}
+        finished_lots.append({"finished_lot_no": r.get("finished_lot_no"), "order_no": order_no,
+                              "item_code": o.get("item_code"), "description": _description(data, o.get("item_code")),
+                              "order_date": _iso(o.get("order_date")), "qty_received": r.get("qty_received"),
+                              "received_at": _iso(r.get("received_at")), **by_lot[r.get("finished_lot_no")]})
+    pumps = found["pumps"]
+    return {**reply, "lot": info, "made_lots": found["made_lots"], "finished_lots": finished_lots,
+            "serials": [{"serial_no": p["serial_no"], "order_no": p["order_no"], "finished_lot_no": p["finished_lot_no"],
+                         "item_code": p["item_code"], "status": p["status"], "via_lot_no": p["lot_no"],
+                         "via_role": p["role"]} for p in pumps[:AFFECTED_LIMIT]],
+            "counts": _affected_counts(found), "truncated": len(pumps) > AFFECTED_LIMIT}

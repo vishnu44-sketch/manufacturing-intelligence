@@ -10,8 +10,9 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - Dimension tables (the descriptions): `dim_calendar` (one row per day, financial year and sales month), `dim_customers`, `dim_products`, `dim_fx_rates` (INR to JPY rate windows), `dim_sales_people`, `dim_tax_codes` (GST codes on sales orders), `dim_stock_movement_types` (kinds of stock ledger row).
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
 - ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_forecast_coverage` (how often that forecast's 80 % / 95 % ranges held the actual sales in the backtest), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_demand_forecast` (product demand forecast in units per CALENDAR month for material planning - not the sales forecast, which is in sales months), `ml_demand_models` (the methods compared for it: MAE, WAPE, bias), `ml_demand_coverage` (how often its ranges held the actual units), `ml_run_log` (the ML runs).
-- Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy).
-- Production records (SIMULATED demo data made by `python ml/production_demo.py` for the 77 trochoid pumps that have real production receipts, not real production data; only each finished-product order's quantity and date come from a real 'SI' production receipt line of `fact_stock_ledger`): `sim_production_orders`, `sim_production_receipts` (finished lots), `sim_operation_logs`, `sim_material_issues`, `sim_material_lots`, `sim_inspection_results`, `sim_nonconformances`, `sim_routings`, `sim_routing_operations`, `sim_work_centres`, `sim_inspection_plans`.
+- Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy); since 15-Dec the unusual readings of the Isolation Forest `ml_maintenance_anomaly_scores`, its alarms `ml_maintenance_alarms` and its alarm levels `ml_maintenance_alarm_levels`.
+- Production records (SIMULATED demo data made by `python ml/production_demo.py` for the 77 trochoid pumps that have real production receipts, not real production data; only each finished-product order's quantity and date come from a real 'SI' production receipt line of `fact_stock_ledger`): `sim_production_orders`, `sim_production_receipts` (finished lots), `sim_operation_logs`, `sim_material_issues`, `sim_material_lots`, `sim_inspection_results`, `sim_nonconformances`, `sim_routings`, `sim_routing_operations`, `sim_work_centres`, `sim_inspection_plans`; since 15-Dec also `sim_order_requirements` (the frozen BOM of each production order), `sim_serials` (one row per finished pump with its release status), `sim_as_built_lines` (which lot and motor serial went into each pump), `sim_deviations` (substitutes and concessions), `sim_instruments` and `sim_instrument_calibrations`.
+- Engineering and purchasing records (SYNTHETIC demo data, not real data of any company): the BOM demo's `sim_items`, `sim_bom_headers` (BOM revisions with their approval), `sim_engineering_changes`, `sim_ebom_mbom_map` (made by `python ml/bom_demo.py`), and the supply paths behind every supplier lot (made by `python ml/supply_demo.py`): `sim_subcontractors`, `sim_supplier_parts`, `sim_purchase_orders`, `sim_purchase_order_lines`, `sim_goods_receipts`, `sim_incoming_inspections`, `sim_outside_process_orders`, `sim_vendor_stock_moves`, `sim_supplier_invoices`.
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
 - The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
@@ -819,22 +820,22 @@ Columns:
 ## sim_production_runs - SIMULATED production runs: which machine made which product when
 
 Table `sim_production_runs` (SIMULATED demo data). Primary key: `run_id`.
-What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01484, FG00542, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01484'.
+What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01484, FG00542, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01484'. Since 15-Dec 14 runs are added after the 87 original runs (R0088 ... on the same run days, another machine or shift): 10 'bearing' runs (a fault the model was never taught) and 4 more 'normal' runs; per scenario the earlier half is the review pool (a technician reviews its alarms, no model trains on it), the later half is held out.
 
 Columns:
-- `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (in time order).
+- `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (the original runs in time order; the added runs R0088 ... after them, in time order among themselves).
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `product_code` VARCHAR(30): SAP item code of the real product made, e.g. 'FG01484' (-> dim_products.product_code).
 - `product_description` VARCHAR(255): Its description from dim_products.
 - `run_start` DATETIME: Start of the run.
 - `run_end` DATETIME: End of the run (run_start + 8 hours).
-- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear', 'heat_dissipation', 'power' or 'overstrain' (about 40 % normal, 15 % each fault).
+- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear', 'heat_dissipation', 'power' or 'overstrain' (of the 87 original runs about 40 % normal, 15 % each fault), or 'bearing' (15-Dec: a spindle bearing fault the model was never taught, then a bearing service; only among the added runs).
 - `simulated` CHAR(1): 'Y' always.
 
 ## sim_machine_readings - SIMULATED machine readings every 10 minutes (temperatures, speed, torque, tool wear)
 
 Table `sim_machine_readings` (SIMULATED demo data). Primary key: `reading_id`.
-What one row is: one reading of a run (48 per run, every 10 minutes): the 5 measurements and the simulated condition. A tool wear failure = tool wear from about 200 min; a heat dissipation failure = process_temp_k - air_temp_k under 8.6 K at under 1,380 rpm; a power failure = power (W) = torque_nm * rotational_speed_rpm * 2 * PI() / 60 outside 3,500 - 9,000 W; an overstrain failure = tool_wear_min * torque_nm above 11,000 minNm (one limit for every product). The model's judgement of the same reading is ml_maintenance_scores (same reading_id).
+What one row is: one reading of a run (48 per run, every 10 minutes): the 5 measurements and the simulated condition. A tool wear failure = tool wear from about 200 min; a heat dissipation failure = process_temp_k - air_temp_k under 8.6 K at under 1,380 rpm; a power failure = power (W) = torque_nm * rotational_speed_rpm * 2 * PI() / 60 outside 3,500 - 9,000 W; an overstrain failure = tool_wear_min * torque_nm above 11,000 minNm (one limit for every product); 15-Dec: a 'Bearing Fault' = a hot, labouring spindle (process_temp_k - air_temp_k 12.5 - 15 K, torque 3 - 6 Nm up) that breaks none of those 4 rules - the Random Forest is never taught it. The model's judgement of the same reading is ml_maintenance_scores, the Isolation Forest's is ml_maintenance_anomaly_scores (same reading_id).
 
 Columns:
 - `reading_id` INT (primary key): Reading number.
@@ -843,24 +844,24 @@ Columns:
 - `product_code` VARCHAR(30): SAP item code made in the run (-> dim_products.product_code).
 - `reading_time` DATETIME: When the reading was taken, inside its run.
 - `air_temp_k` DECIMAL(5,1): Air temperature, kelvin (about 296 - 304).
-- `process_temp_k` DECIMAL(5,1): Process temperature, kelvin (about 305 - 314).
+- `process_temp_k` DECIMAL(5,1): Process temperature, kelvin (about 305 - 314; up to about 317 in a bearing fault).
 - `rotational_speed_rpm` INT: Spindle speed, rpm (power W = torque_nm * rotational_speed_rpm * 2 * PI() / 60).
 - `torque_nm` DECIMAL(5,1): Torque, Nm (tool_wear_min * torque_nm = the overstrain measure, minNm).
 - `tool_wear_min` INT: Minutes of cutting since the last tool change.
 - `target` TINYINT: 1 = a simulated fault, 0 = normal.
-- `failure_type` VARCHAR(30): 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'.
+- `failure_type` VARCHAR(30): 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure' or 'Bearing Fault' (15-Dec, the never-taught fault).
 
-## sim_machine_events - SIMULATED machine events: fault alarms, tool replacements, cooling services, drive services, feed reductions
+## sim_machine_events - SIMULATED machine events: fault alarms, tool replacements, cooling services, drive services, feed reductions, bearing services
 
 Table `sim_machine_events` (SIMULATED demo data). Primary key: `event_id`.
-What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power) or 'Feed reduction' (overstrain: tool replaced, feed rate cut) after the fault, with the readings back to normal. Normal runs have no events.
+What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power), 'Feed reduction' (overstrain: tool replaced, feed rate cut) or 'Bearing service' (bearing fault: bearing replaced, re-lubricated) after the fault, with the readings back to normal. Normal runs have no events.
 
 Columns:
 - `event_id` INT (primary key): Event number (time order).
 - `run_id` VARCHAR(10): -> sim_production_runs.run_id.
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `event_time` DATETIME: When it happened.
-- `event_type` VARCHAR(30): 'Fault flagged', 'Tool replacement', 'Cooling service', 'Drive service' or 'Feed reduction'.
+- `event_type` VARCHAR(30): 'Fault flagged', 'Tool replacement', 'Cooling service', 'Drive service', 'Feed reduction' or 'Bearing service'.
 - `outcome` VARCHAR(255): What was seen or done.
 
 ## ml_maintenance_scores - predictive maintenance: the model's judgement of every machine reading
@@ -877,19 +878,19 @@ Columns:
 - `predicted_failure_type` VARCHAR(30): The model's judgement: 'No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure' or 'Overstrain Failure'.
 - `fault_probability` DECIMAL(5,4): 1 - the model's probability of 'No Failure' (0.8123 = 81.23 %).
 - `flagged` CHAR(1): 'Y' = the model sees a fault; 'N' = normal.
-- `actual_failure_type` VARCHAR(30): The simulated actual condition.
-- `in_test` CHAR(1): 'Y' = a held-out run the model never saw in training.
+- `actual_failure_type` VARCHAR(30): The simulated actual condition ('Bearing Fault' = never taught: the model can only call it 'No Failure' or another fault).
+- `in_test` CHAR(1): 'Y' = a held-out run the model never saw in training; 'N' = a training run or a review-pool run of the added runs (not trained on either).
 - `model` VARCHAR(40): 'Random Forest'.
 - `run_at` DATETIME: When ml/run_ml.py made this row.
 
 ## ml_maintenance_models - how accurate the predictive maintenance model is
 
 Table `ml_maintenance_models` (ML results on SIMULATED readings: the model's test). Primary key: `model`.
-What one row is: the model (Random Forest on the 5 readings and 3 measures computed from the same reading: temperature gap, power, strain) and its result on whole runs held out from training: per fault type the readings caught / missed and recall %, the normal readings wrongly flagged (false_flag_pct) and accuracy. All _pct columns are ALREADY percentages.
+What one row is: the model (Random Forest on the 5 readings and 3 measures computed from the same reading: temperature gap, power, strain) and its result on whole runs held out from training: per fault type the readings caught / missed and recall %, the normal readings wrongly flagged (false_flag_pct) and accuracy. All _pct columns are ALREADY percentages. The 'Random Forest' row (chosen 'Y') is trained and tested on the 87 original runs only and does not change with reviews. 15-Dec: when technicians confirmed a cause on 8+ alarm readings, an extra row 'Random Forest + reviews' (chosen 'N'): the same model also trained on those readings, tested on ALL held-out runs (original and added; a held-out 'Bearing Fault' reading named with a learned cause counts as right).
 
 Columns:
-- `model` VARCHAR(40) (primary key): 'Random Forest'.
-- `chosen` CHAR(1): 'Y' = used for ml_maintenance_scores.
+- `model` VARCHAR(40) (primary key): 'Random Forest' or 'Random Forest + reviews'.
+- `chosen` CHAR(1): 'Y' = used for ml_maintenance_scores ('Random Forest'); 'N' = 'Random Forest + reviews'.
 - `features` VARCHAR(120): What it learns from: the 5 readings (air_temp_k, process_temp_k, rotational_speed_rpm, torque_nm, tool_wear_min) and, computed from that same reading only, temp_gap_k (process - air, K), power_w (torque x rpm x 2 pi / 60, W) and strain_minnm (tool wear x torque, minNm).
 - `train_runs` INT: Runs it was trained on.
 - `test_runs` INT: Whole runs held out to test it.
@@ -908,6 +909,76 @@ Columns:
 - `overstrain_recall_pct` DECIMAL(6,2): overstrain_caught / overstrain_readings, %.
 - `fault_recall_pct` DECIMAL(6,2): All fault readings judged right / all fault readings, %.
 - `fault_runs`, `fault_runs_caught` INT: Held-out runs with a fault, and those with at least one fault reading judged right.
+- `learned_causes` TEXT: Only 'Random Forest + reviews': the causes it learned from the technicians' reviews, comma list, e.g. 'Bearing wear'; NULL for 'Random Forest'.
+- `unknown_named_pct` DECIMAL(6,2): Only 'Random Forest + reviews': % of the held-out 'Bearing Fault' readings it names with a learned cause; NULL for 'Random Forest'.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_maintenance_anomaly_scores - unusual machine readings (Isolation Forest): anomaly score, alarm, status and the input furthest from normal
+
+Table `ml_maintenance_anomaly_scores` (ML results on SIMULATED readings, 15-Dec). Primary key: `reading_id`.
+What one row is: one reading of sim_machine_readings judged by the Isolation Forest, which learned only the readings the maintenance log calls normal ('No Failure') of the Random Forest's training runs (plus readings technicians reviewed as false alarms). Use it for 'which readings were unusual', 'unknown problems', 'what was furthest from normal'. Combined status: a model names a fault -> 'Known fault'; no named fault but unusual -> 'Unknown problem'; else 'Normal'. Join sim_production_runs on run_id for the product, ml_maintenance_scores on reading_id for the Random Forest.
+
+Columns:
+- `reading_id` INT (primary key): -> sim_machine_readings.reading_id.
+- `run_id` VARCHAR(10): -> sim_production_runs.run_id.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `reading_time` DATETIME: When the reading was taken.
+- `anomaly_score` DECIMAL(8,4): Isolation Forest anomaly score: higher = more unusual.
+- `unusual` CHAR(1): 'Y' = anomaly_score above the threshold of the chosen alarm level (ml_maintenance_alarm_levels.chosen = 'Y'); 'N' = within normal.
+- `alarm` CHAR(1): 'Y' = part of an alarm (3 or more unusual readings in a row, ml_maintenance_alarms); 'N' = not.
+- `status` VARCHAR(20): 'Known fault', 'Unknown problem' or 'Normal'.
+- `named_fault` VARCHAR(80): The fault the Random Forest names, or after reviews a cause the 'Random Forest + reviews' model learned (e.g. 'Bearing wear'), else 'No Failure'.
+- `top_input` VARCHAR(30): The input furthest from normal: a model input column, e.g. 'temp_gap_k', 'torque_nm', 'power_w', 'strain_minnm'.
+- `top_input_label` VARCHAR(40): top_input in plain words, e.g. 'Temperature gap', 'Torque'.
+- `top_input_value` DECIMAL(12,2): The reading's value of top_input.
+- `normal_value` DECIMAL(12,2): The median of top_input over the normal training readings.
+- `deviation_pct` DECIMAL(8,1): (top_input_value - normal_value) / normal_value x 100, signed (ALREADY a percent).
+- `in_test` CHAR(1): 'Y' = a held-out run; 'N' = a training run or a review-pool run.
+- `model` VARCHAR(40): 'Isolation Forest'.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_maintenance_alarms - machine alarms: 3 or more unusual readings in a row, for technicians to review
+
+Table `ml_maintenance_alarms` (ML results on SIMULATED readings, 15-Dec). Primary key: `alarm_id`.
+What one row is: one alarm of the Isolation Forest at the chosen alarm level = 3 or more unusual readings in a row in one run. status 'Unknown problem' = unusual but no model names a fault: a technician reviews it in the app (confirmed with a cause, or a false alarm); the next `python manage.py run_ml` learns from the reviews. Use it for 'which alarms are open', 'unknown problems on MC02'.
+
+Columns:
+- `alarm_id` VARCHAR(40) (primary key): 'A-' + run id + '-' + first reading id, e.g. 'A-R0090-4321'.
+- `run_id` VARCHAR(10): -> sim_production_runs.run_id.
+- `machine_id` VARCHAR(10): -> sim_machines.machine_id.
+- `first_reading_id`, `last_reading_id` INT: -> sim_machine_readings.reading_id of the first and last reading of the alarm.
+- `start_time`, `end_time` DATETIME: Times of the first and last reading.
+- `readings` INT: Unusual readings in a row (3 or more).
+- `top_input` VARCHAR(30): The input furthest from normal at the alarm's most unusual reading.
+- `top_input_label` VARCHAR(40): top_input in plain words.
+- `deviation_pct` DECIMAL(8,1): How far top_input was from normal at that reading, signed % (ALREADY a percent).
+- `max_anomaly_score` DECIMAL(8,4): The highest anomaly score of the alarm's readings.
+- `named_fault` VARCHAR(80): The fault named most often on its readings ('No Failure' = no model names one).
+- `status` VARCHAR(20): 'Known fault' or 'Unknown problem'.
+- `actual_failure_type` VARCHAR(30): The simulated actual condition seen most on its readings (a fault before 'No Failure'): the truth of the demo.
+- `in_test` CHAR(1): 'Y' = a held-out run; 'N' = a training run or a review-pool run.
+- `run_at` DATETIME: When ml/run_ml.py made this row.
+
+## ml_maintenance_alarm_levels - alarm levels of the Isolation Forest and their test (unknown fault caught, false alarms)
+
+Table `ml_maintenance_alarm_levels` (ML results on SIMULATED readings, 15-Dec). Primary key: `level`.
+What one row is: one alarm level - its threshold (a percentile of the normal training readings' anomaly scores) and its result on the HELD-OUT runs only: readings flagged unusual for the 4 known faults (fault_*), the never-taught 'Bearing Fault' (unknown_*) and normal readings (normal_*, false alarms), and runs with an alarm. chosen 'Y' = the level used ('Balanced'). All _pct columns are ALREADY percentages.
+
+Columns:
+- `level` VARCHAR(20) (primary key): 'Very sensitive' (95th percentile), 'Sensitive' (97.5), 'Balanced' (99), 'Strict' (99.5) or 'Very strict' (99.9).
+- `percentile` DECIMAL(5,2): The percentile used as threshold.
+- `threshold` DECIMAL(8,4): Anomaly score above which a reading is unusual.
+- `chosen` CHAR(1): 'Y' = the level used for ml_maintenance_anomaly_scores and ml_maintenance_alarms; 'N' = for comparison.
+- `trained_on_readings` INT: Readings the Isolation Forest learned from (normal training readings + readings reviewed as false alarms).
+- `repeat_needed` INT: Unusual readings in a row that make an alarm (3).
+- `fault_readings`, `fault_readings_unusual` INT: Held-out readings with one of the 4 known faults, and those flagged unusual.
+- `unknown_readings`, `unknown_readings_unusual` INT: Held-out 'Bearing Fault' readings, and those flagged unusual.
+- `normal_readings`, `normal_readings_unusual` INT: Held-out 'No Failure' readings, and those flagged unusual (false alarms).
+- `false_alarm_pct` DECIMAL(6,2): normal_readings_unusual / normal_readings, %.
+- `unusual_caught_pct` DECIMAL(6,2): fault_readings_unusual / fault_readings, % (the 4 known faults only).
+- `fault_runs`, `fault_runs_alarmed` INT: Held-out runs with a known fault, and those with an alarm on at least one fault reading.
+- `unknown_runs`, `unknown_runs_alarmed` INT: Held-out 'bearing' runs, and those with an alarm on at least one fault reading.
+- `normal_runs`, `normal_runs_alarmed` INT: Held-out 'normal' runs, and those with an alarm (a false alarm).
 - `run_at` DATETIME: When ml/run_ml.py made this row.
 
 ## sim_production_orders - SIMULATED production orders: finished pumps, subassemblies and machined parts (scrap, yield, rework, planned vs actual cost)
@@ -1019,6 +1090,7 @@ Columns:
 - `std_unit_cost_inr` DECIMAL(15,2): sim_items.std_cost_inr of the item issued (planned price).
 - `unit_cost_inr` DECIMAL(15,2): Actual price per unit = the lot's unit_price_inr.
 - `cost_inr` DECIMAL(15,2): qty x unit_cost_inr.
+- `deviation_no` VARCHAR(10): -> sim_deviations.deviation_no: the approved deviation that allows a substitute (every issue with substitute_used 'Y'); NULL otherwise.
 - `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
 - `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
 
@@ -1038,6 +1110,8 @@ Columns:
 - `unit_price_inr` DECIMAL(15,2): Actual price per unit, INR: supplier lot = its price; made lot = its order's actual material cost per good unit.
 - `supplier_batch` VARCHAR(20): The supplier's batch / heat number (synthetic); NULL for a made lot.
 - `certificate_doc` VARCHAR(60): Document number of its material certificate in the registry, 'MTC-<lot_no>' (raw stock and seals); NULL otherwise.
+- `owner` VARCHAR(40): Who owns the stock of the lot: 'SS Manufacturing' (every lot).
+- `location_code` VARCHAR(10): Where the lot is kept: 'RM-STORE' (supplier deliveries) or 'WIP' (made subassemblies and machined parts). Finished lots: sim_production_receipts.warehouse_code.
 - `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
 - `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
 
@@ -1057,6 +1131,8 @@ Columns:
 - `result` VARCHAR(4): 'Pass' (inside the plan's limits) or 'Fail'.
 - `measured_at` DATETIME: When it was measured (event time of the row).
 - `nc_no` VARCHAR(12): -> sim_nonconformances.nc_no of a failure; NULL for a pass.
+- `instrument_id` VARCHAR(10): -> sim_instruments.instrument_id it was measured with (of the plan's instrument_kind, at the operation's work centre, calibrated on the result date).
+- `serial_no` VARCHAR(24): -> sim_serials.serial_no of the finished pump measured (finished-product orders: every unit at the run test, the sampled pumps at final inspection); NULL for other orders.
 - `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
 - `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
 
@@ -1152,5 +1228,437 @@ Columns:
 - `sampling` VARCHAR(12): 'Every unit' (each unit tested) or 'Sample' (sample_size pieces per order).
 - `sample_size` SMALLINT: Pieces measured per order when sampling = 'Sample'; NULL for 'Every unit'.
 - `effective_from` DATE: First day the plan is valid (event time of the row).
+- `limit_source` VARCHAR(80): Where the limits come from: 'Project assumption - not an approved specification' (every plan: the limits are not from a drawing, a specification or a standard).
+- `approval_status` VARCHAR(12): 'Unverified' = nobody has approved the limits (every plan).
+- `spec_doc` VARCHAR(80): Document number of the specification the limits should come from: 'SPEC-<item_code>-<op_no 3 digits>'.
+- `test_procedure_doc` VARCHAR(80): Test operations (leak test, run test): document number of the test procedure, 'TPR-<item_code>-<op_no 3 digits>'; NULL for inspections.
+- `instrument_kind` VARCHAR(30): Kind of instrument it is measured with, e.g. 'Bore gauge', 'Leak tester', 'Insulation tester' (-> sim_instruments.kind).
 - `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
 - `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_order_requirements - SIMULATED production-order BOM: the frozen requirement lines of every production order (required vs issued)
+
+Table `sim_order_requirements` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `order_no`, `line_no`.
+What one row is: SYNTHETIC production-order BOM (frozen requirements): one row per order and MBOM line of the order's BOM revision, copied when the order was released. A later BOM revision (also a proposed one) never changes these rows. Issued quantities are summed from sim_material_issues (bom_line_no), never stored here. Use it for 'the BOM of production order PO-TP-0015', 'required vs issued quantity per line', 'which lines allow a substitute'. Issued per line = SUM(sim_material_issues.qty) WHERE order_no = this order_no AND bom_line_no = line_no (a substitute issue counts as qty / sim_mbom_substitutes.ratio); variance = issued - required_qty. Join sim_production_orders on order_no.
+
+Columns:
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no.
+- `bom_id` VARCHAR(60): -> sim_bom_headers.bom_id: the order's MBOM revision (= sim_production_orders.bom_id).
+- `line_no` SMALLINT: -> sim_mbom_lines.line_no (= sim_material_issues.bom_line_no).
+- `component_item_code` VARCHAR(40): -> sim_items.item_code: the component of the line.
+- `role` VARCHAR(40): The role of the component, e.g. 'Pump head', 'Motor', 'Raw stock of Casing'.
+- `qty_per` DECIMAL(12,4): Quantity per unit made, without scrap (copied from the MBOM line).
+- `scrap_pct` DECIMAL(5,2): Planned scrap of the line, % (copied).
+- `gross_qty_per` DECIMAL(12,6): qty_per x (1 + scrap_pct / 100) (copied).
+- `uom` VARCHAR(5): Unit of the quantities.
+- `planned_qty` INT: The order's planned quantity.
+- `required_qty` DECIMAL(15,4): planned_qty x gross_qty_per; the raw stock of a machined part is rounded UP to whole pieces (the raw kit the order starts).
+- `op_no` SMALLINT: The route operation that uses the line (finished pump: carton and packing tape at packing, op 40; every other line at the first operation).
+- `substitute_allowed` CHAR(1): 'Y' = sim_mbom_substitutes allows a substitute for the line (it needs an approved deviation when used).
+- `substitute_item_code` VARCHAR(40): -> sim_items.item_code of the allowed substitute; NULL when none.
+- `frozen_at` DATETIME: When the requirement was frozen = the order's released_at (event time of the row).
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_serials - SIMULATED pump serial numbers: one row per finished pump with its test results and release status (Released / Held / Scrapped)
+
+Table `sim_serials` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `serial_no`.
+What one row is: SYNTHETIC serial numbers of the finished pumps: one row per pump started at final assembly (a scrapped pump keeps its serial), with its release decision. Released = every required check passed and no open NC of its order; Held = in stock (received) but not released. Use it for 'how many pumps were released, held or scrapped', 'the release status of SN-TP-0015-001', 'which pumps failed the run test or the insulation check', 'where is pump SN-...' (location_code). Join sim_as_built_lines on serial_no for what the pump is made of and sim_inspection_results on serial_no for its measured values. Status 'Released' means the recorded checks passed; whether its documents exist is checked in the document registry of the app, not in this table.
+
+Columns:
+- `serial_no` VARCHAR(24) (primary key): Serial number 'SN-' + the order number without 'PO-' + unit number, e.g. 'SN-TP-0001-001'.
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no (a finished-product order).
+- `finished_lot_no` VARCHAR(24): -> sim_production_receipts.finished_lot_no of its order.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the pump.
+- `unit_no` SMALLINT: Unit number in the order (= sim_inspection_results.sample_no at the run test).
+- `status` VARCHAR(10): 'Released', 'Held' (received, not released) or 'Scrapped'.
+- `assembled_at` DATETIME: When it was assembled at final assembly (op 10; event time of the row).
+- `released_at` DATETIME: When it was released (after the receipt and after the order's last NC was closed); NULL when Held or Scrapped.
+- `scrap_op_no` SMALLINT: The operation it was scrapped at; NULL when not scrapped.
+- `nc_no` VARCHAR(12): -> sim_nonconformances.nc_no behind the status: the scrap NC of a Scrapped pump, the first open NC of its order for a Held one; NULL when Released.
+- `run_test_result` VARCHAR(12): Its last run test result over flow, pressure and vibration: 'Pass' or 'Fail'.
+- `insulation_result` VARCHAR(12): Its last insulation check result (every pump, at the run test): 'Pass' or 'Fail'.
+- `final_inspection_result` VARCHAR(20): 'Pass', 'Pass by concession' (sampled coupling run-out out of limits, accepted with a deviation), 'Fail' (scrapped at final inspection) or 'Not reached'.
+- `leak_test_result` VARCHAR(12): Leak test of its pump head LOT (lot level: pump heads have no serial): 'Pass' = every pump head received in the lot passed its last leak test; else 'Fail'.
+- `release_note` VARCHAR(255): Why it has its status, in words.
+- `required_documents` TEXT: Documents a release needs, '; '-separated: DRG-<item>, the WI- documents of its route, the MTC- certificates of the lots in its as-built (down to the raw stock, lot level) and its test report TR-<serial_no>; NULL when Scrapped.
+- `test_report_doc` VARCHAR(30): Document number of its test report 'TR-<serial_no>'; NULL when Scrapped.
+- `location_code` VARCHAR(10): Where the pump is: the receipt's warehouse_code (Released and Held); NULL when Scrapped.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_as_built_lines - SIMULATED as-built BOM per pump serial: which lot (and which motor serial) went into each pump
+
+Table `sim_as_built_lines` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `serial_no`, `line`.
+What one row is: SYNTHETIC as-built BOM of every finished pump serial: one row per part (and lot) it consumed, allocated from its order's issues first in, first out. Per order, item and lot: as-built + assembly losses = issued. Use it for 'which pumps contain lot LOT-PP-MOT-0750-012', 'what is pump SN-TP-0015-001 made of', 'the motor serial of a pump'. A raw-material lot reaches the pumps through made lots: sim_material_issues.lot_no -> its order_no -> that order's finished lot (sim_production_receipts.finished_lot_no) -> issued again ... up to the pump head lot, which is the lot_no of the 'Pump head' line here. Below the pump head the trace is at lot level.
+
+Columns:
+- `serial_no` VARCHAR(24): -> sim_serials.serial_no.
+- `line` SMALLINT: Line number inside the serial's as-built (1, 2 ...).
+- `bom_line_no` SMALLINT: -> sim_order_requirements.line_no of its order: the requirement it fulfils.
+- `role` VARCHAR(40): Role of the line, e.g. 'Pump head', 'Motor', 'Coupling'.
+- `component_item_code` VARCHAR(40): -> sim_items.item_code consumed (the line's component or its substitute).
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no it came from (a pump head: the made lot of its subassembly order).
+- `qty` DECIMAL(15,4): Quantity consumed by this pump from this lot, in the item's unit.
+- `uom` VARCHAR(5): Unit of qty.
+- `issue_id` VARCHAR(12): -> sim_material_issues.issue_id the quantity was taken from.
+- `component_serial` VARCHAR(50): The motor's serial: '<lot_no>-<NNN>' (supplier lot + running number in the lot); NULL for other parts.
+- `deviation_no` VARCHAR(10): -> sim_deviations.deviation_no: a substitute's deviation, or the concession on this pump's coupling run-out; NULL otherwise.
+- `consumed_at` DATETIME: When the pump used it (its time at the consuming operation; event time of the row).
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_deviations - SIMULATED deviations: substitutes issued and concessions (use as is), with their approval
+
+Table `sim_deviations` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `deviation_no`.
+What one row is: SYNTHETIC deviations: one row per approved (or pending) departure from the plan - a substitute issued instead of the BOM component, or a concession to use a non-conforming item as it is ('Use as is' NC). Use it for 'which orders used a substitute', 'open or pending concessions', 'who approved deviation DEV-00012'. sim_material_issues.deviation_no and sim_as_built_lines.deviation_no point here.
+
+Columns:
+- `deviation_no` VARCHAR(10) (primary key): Deviation number 'DEV-00001' (in time order).
+- `order_no` VARCHAR(20): -> sim_production_orders.order_no it is for.
+- `kind` VARCHAR(12): 'Substitute' or 'Concession'.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the substitute issued, or the item accepted by concession (the order's item).
+- `bom_line_no` SMALLINT: Substitute: the requirement line (-> sim_order_requirements.line_no); NULL for a concession.
+- `lot_no` VARCHAR(40): Concession: the lot the NC points at; NULL for a substitute (it covers every lot of the substitute the order issues).
+- `nc_no` VARCHAR(12): Concession: -> sim_nonconformances.nc_no ('Use as is'); NULL for a substitute.
+- `reason` VARCHAR(255): Why, in words.
+- `status` VARCHAR(10): 'Approved' or 'Pending' (a concession whose NC is still open).
+- `requested_at` DATETIME: When it was requested (event time of the row).
+- `approved_by` VARCHAR(60): Who approved it (a synthetic role, e.g. 'Quality manager (synthetic role)'); NULL when Pending.
+- `approved_at` DATETIME: When it was approved (a substitute: before its first issue; a concession: when its NC was closed); NULL when Pending.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_instruments - SIMULATED measuring and test instruments of the inspection and test work centres, with their calibration status
+
+Table `sim_instruments` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `instrument_id`.
+What one row is: SYNTHETIC measuring and test instruments of the inspection and test work centres, with their calibration status. Calibration history: sim_instrument_calibrations. Use it for 'which instruments are overdue for calibration', 'which instrument measured result IR-000123' (join sim_inspection_results on instrument_id). Calibration history: sim_instrument_calibrations.
+
+Columns:
+- `instrument_id` VARCHAR(10) (primary key): Instrument id, e.g. 'GAU-01', 'MIC-02', 'LEAK-01', 'FLOW-01', 'MEG-01'.
+- `instrument_name` VARCHAR(80): What it is.
+- `kind` VARCHAR(30): Kind (= sim_inspection_plans.instrument_kind), e.g. 'Bore gauge', 'Insulation tester'.
+- `work_centre_code` VARCHAR(12): -> sim_work_centres.work_centre_code where it is used.
+- `in_service_from` DATE: First day in use (event time of the row).
+- `last_calibrated_on` DATE: Date of its newest calibration.
+- `calibration_due` DATE: Its newest calibration is valid until this date.
+- `calibration_interval_days` SMALLINT: Days between calibrations (project assumption: 365).
+- `status` VARCHAR(20): 'In use' (calibration valid on the stock date) or 'Calibration overdue'.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_instrument_calibrations - SIMULATED calibrations of the instruments: date, validity and calibration certificate
+
+Table `sim_instrument_calibrations` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `calibration_id`.
+What one row is: SYNTHETIC calibrations of the instruments: one row per calibration and its validity. A result's instrument must have a calibration valid on the result date. Use it for 'when was MIC-01 calibrated', 'was the instrument calibrated on the result date' (calibrated_on <= the result date <= valid_until).
+
+Columns:
+- `calibration_id` VARCHAR(20) (primary key): Calibration id 'CAL-<instrument_id>-<NN>', e.g. 'CAL-GAU-01-03'.
+- `instrument_id` VARCHAR(10): -> sim_instruments.instrument_id.
+- `calibrated_on` DATE: Date of the calibration (event time of the row); valid from this day.
+- `valid_until` DATE: Last day the calibration is valid (calibrated_on + the interval).
+- `result` VARCHAR(10): 'Pass'.
+- `certificate_doc` VARCHAR(30): Document number of its calibration certificate 'CC-<instrument_id>-<NN>'.
+- `source` VARCHAR(160): Where the row comes from: the real fact_stock_ledger SI line it is anchored on, or the generator rule of ml/production_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated production record, not real data of any company), always.
+
+## sim_bom_headers - SYNTHETIC bill-of-materials headers: BOM revisions with effective dates, approval and engineering change
+
+Table `sim_bom_headers` (SYNTHETIC demo engineering data made by `python ml/bom_demo.py`, not real engineering data of any company - business rule 'Production records'). Primary key: `bom_id`.
+What one row is: SYNTHETIC bill-of-materials headers: one row per parent item, BOM type and revision, with its effective dates. bom_type 'EBOM' = engineering BOM (as designed, lines in sim_ebom_lines), 'MBOM' = manufacturing BOM (what production uses, lines in sim_mbom_lines). Only an APPROVED revision is ever used; a 'Proposed' one waits for approval. Use it for 'which BOM revisions does FG00849 have', 'is revision C approved', 'which revision was in force on a date'. Only a revision with approval_status 'Approved' is ever used, on and after effective_from; a 'Proposed' revision is never used by production or the material plan. Lines: sim_mbom_lines (manufacturing) and sim_ebom_lines (engineering).
+
+Columns:
+- `bom_id` VARCHAR(60) (primary key): BOM id, e.g. 'MBOM-FG00849-A' (type - parent - revision).
+- `bom_type` VARCHAR(4): 'EBOM' (engineering, as designed) or 'MBOM' (manufacturing). Never mix the two.
+- `parent_item_code` VARCHAR(40): -> sim_items.item_code: the item this BOM makes.
+- `revision` VARCHAR(4): Revision letter, 'A', 'B' ...
+- `effective_from` DATE: First day the revision is valid (a proposed revision: the day it would start).
+- `effective_to` DATE: Last day it is valid; NULL = still valid.
+- `base_qty` DECIMAL(12,4): The parent quantity the line quantities are for (always 1).
+- `status` VARCHAR(12): 'Released' (the newest approved revision), 'Superseded' (an older approved revision) or 'Proposed' (not approved: never used).
+- `family_code` VARCHAR(4): -> sim_product_families.family_code the BOM was made from.
+- `change_note` VARCHAR(255): What the revision changed ('First issue' for revision A).
+- `approval_status` VARCHAR(10): 'Approved' = may be used on and after effective_from; 'Proposed' = waiting for approval, never used by the material plan or production whatever its dates (15-Dec).
+- `approved_by` VARCHAR(60): The role that approved the revision, a synthetic role text: 'Design engineer (synthetic)' for an EBOM, 'Manufacturing engineer (synthetic)' for an MBOM. NULL while proposed.
+- `approved_at` DATE: Day the revision was approved (on or before effective_from). NULL while proposed.
+- `change_no` VARCHAR(12): -> sim_engineering_changes.change_no: the engineering change that released (or proposes) this revision, e.g. 'ECN-0001'.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (a project assumption, not real engineering data), always.
+
+## sim_engineering_changes - SYNTHETIC engineering changes (ECN): which BOM revisions a change released or proposes, and its approval
+
+Table `sim_engineering_changes` (SYNTHETIC demo engineering data made by `python ml/bom_demo.py`, not real engineering data of any company - business rule 'Production records'). Primary key: `change_no`.
+What one row is: SYNTHETIC engineering changes (ECN) of the BOM demo: one row per change that released or proposes BOM revisions - what it changes, why, which BOMs, its approval and from when. sim_bom_headers.change_no points here. A 'Proposed' change is not approved and its revisions are never used. Use it for 'what changed in ECN-0002', 'which changes are waiting for approval' (approval_status 'Proposed'). sim_bom_headers.change_no points here.
+
+Columns:
+- `change_no` VARCHAR(12) (primary key): Change number, e.g. 'ECN-0001'.
+- `title` VARCHAR(120): What the change does, in one line.
+- `reason` VARCHAR(255): Why the change is made (an invented reason).
+- `change_type` VARCHAR(30): 'Initial release' (first issue of BOMs), 'Quantity change' (a quantity per parent changes) or 'Part replacement' (a component is replaced by another item).
+- `affected_bom_count` INT: Number of BOM revisions (sim_bom_headers rows) the change released or proposes.
+- `affected_bom_ids` MEDIUMTEXT: The bom_id of every one of those revisions, comma separated, in bom_id order (the same rows as sim_bom_headers.change_no = this change).
+- `approval_status` VARCHAR(10): 'Approved' or 'Proposed' (waiting for approval: its revisions are never used).
+- `approved_by` VARCHAR(60): The role that approved the change, a synthetic role text ('Engineering manager (synthetic)'). NULL while proposed.
+- `approved_at` DATE: Day the change was approved. NULL while proposed.
+- `effective_from` DATE: First day its revisions are valid (a proposed change: the day they would start).
+- `source` VARCHAR(30): 'Project assumption': the change is invented for the demonstration.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (a project assumption, not real engineering data), always.
+
+## sim_ebom_mbom_map - SYNTHETIC map from the engineering BOM to the manufacturing BOM: same item, or needed only by manufacturing
+
+Table `sim_ebom_mbom_map` (SYNTHETIC demo engineering data made by `python ml/bom_demo.py`, not real engineering data of any company - business rule 'Production records'). Primary key: `mbom_bom_id`, `mbom_line_no`.
+What one row is: SYNTHETIC map from the engineering BOM to the manufacturing BOM: one row per manufacturing BOM line - the design BOM line it is the same item as ('Same item'), or none because production needs it and the design does not have it ('Manufacturing only': raw stock of a machined part, consumables, packaging). Every design BOM line is in exactly one row. Use it for 'which manufacturing BOM lines are not in the design' (relation 'Manufacturing only': raw stock, consumables, packaging) and to match an MBOM line to its EBOM line.
+
+Columns:
+- `mbom_bom_id` VARCHAR(60): -> sim_mbom_lines.bom_id (an MBOM).
+- `mbom_line_no` SMALLINT: -> sim_mbom_lines.line_no.
+- `ebom_bom_id` VARCHAR(60): -> sim_ebom_lines.bom_id: the EBOM of the same parent and revision; NULL for a 'Manufacturing only' line.
+- `ebom_line_no` SMALLINT: -> sim_ebom_lines.line_no; NULL for a 'Manufacturing only' line.
+- `parent_item_code` VARCHAR(40): -> sim_items.item_code: the parent of both lines.
+- `revision` VARCHAR(4): Revision letter of both BOMs.
+- `component_item_code` VARCHAR(40): -> sim_items.item_code: the component of both lines.
+- `relation` VARCHAR(20): 'Same item' = the same component with the same quantity as the design line (production adds its scrap); 'Manufacturing only' = not in the design BOM.
+- `note` VARCHAR(120): In plain words what the line is to the design, e.g. 'Raw stock the machined part is made from'.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (a project assumption, not real engineering data), always.
+
+## sim_items - SYNTHETIC item master of the BOM demo: item type, make or buy, supply policy and standard cost
+
+Table `sim_items` (SYNTHETIC demo engineering data made by `python ml/bom_demo.py`, not real engineering data of any company - business rule 'Production records'). Primary key: `item_code`.
+What one row is: SYNTHETIC item master of the bill-of-materials demo: one row per item used in a BOM - the finished products, the existing raw materials / consumables they use (item_origin 'Existing item', -> dim_products) and the new subassemblies, machined components and purchased parts (item_origin 'Synthetic item'). Use it for the description, item type, make or buy, supply policy ('Buy', 'Buy + outside process', 'Buy, direct to subcontractor', 'Make', 'Assemble') and standard cost of any item code used in the sim_ tables.
+
+Columns:
+- `item_code` VARCHAR(40) (primary key): Item code: an existing code (e.g. 'FG00849', 'RM0001', 'CO00004') or a new one ('SA-TPH-123L' subassembly, 'MC-TPRT-RM0008' machined component, 'PP-MOT-0750' purchased part).
+- `description` VARCHAR(255): Item description (an existing item: from dim_products).
+- `item_type` VARCHAR(20): 'Finished product', 'Subassembly', 'Machined component', 'Raw stock', 'Purchased part' or 'Consumable' (the type is a project assumption, also for an existing item).
+- `make_or_buy` VARCHAR(4): 'Make' = made in the plant (finished product, subassembly, machined component); 'Buy' = purchased.
+- `supply_policy` VARCHAR(30): How the item is supplied (an assumption, 15-Dec): 'Assemble' (finished product, subassembly), 'Make' (machined component), 'Buy' (purchased part, consumable, most raw stock), 'Buy + outside process' (casing / housing blanks: bought, then stress relieved at a vendor before machining) or 'Buy, direct to subcontractor' (shaft bar: the supplier delivers it to a heat-treat subcontractor, who anneals it and delivers it to the plant).
+- `uom` VARCHAR(5): Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit).
+- `item_origin` VARCHAR(15): 'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables.
+- `product_id` INT: -> dim_products.product_id of an existing item; NULL for a synthetic item.
+- `family_code` VARCHAR(4): Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM' (-> sim_product_families); NULL for bought items (shared).
+- `role` VARCHAR(40): The template role the item fills, e.g. 'Rotor set', 'Motor', 'Packing tape' (the raw stock of a machined component: 'Raw stock of <role>').
+- `material` VARCHAR(100): Material type: of an existing item its description without the number ('Rotor FC200'); of a machined component the type of its raw stock.
+- `size_class` VARCHAR(1): 'S', 'M' or 'L' when the item belongs to one size class, else NULL.
+- `low_level_code` TINYINT: Deepest BOM level the item is used at: 0 = finished product, 1 = directly in it, 2, 3.
+- `std_cost_inr` DECIMAL(15,2): Standard cost per unit, INR: a bought existing item = the item master price; a new bought item = an assumed price; a made item = the material cost of its manufacturing BOM (no labour, no overhead). NULL for a finished product.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (a project assumption, not real engineering data), always.
+
+## sim_subcontractors - SYNTHETIC subcontractors (fictional heat treaters) that process SS Manufacturing's own material
+
+Table `sim_subcontractors` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `vendor_id`.
+What one row is: SYNTHETIC subcontractors (fictional heat treaters) that process SS Manufacturing's material: one row per vendor. Use it for 'which subcontractors do outside processing', their service and turnaround days.
+
+Columns:
+- `vendor_id` VARCHAR(8) (primary key): Subcontractor id, 'SUB01', 'SUB02' (also a location: material held there).
+- `vendor_name` VARCHAR(80): Fictional name, e.g. 'Synthetic Heat Treater 01 - stress relief'.
+- `service` VARCHAR(40): The service it does: 'Stress relieving' or 'Annealing'.
+- `supply_policy` VARCHAR(40): The supply path it serves: 'Buy + outside process' or 'Buy, direct to subcontractor'.
+- `osp_path` VARCHAR(20): Outside-processing path: 'Our material' (we send it) or 'Direct delivery' (the supplier delivers to it).
+- `service_share_pct` DECIMAL(5,2): Service rate per good piece as % of the lot price (assumption).
+- `turnaround_days_min` SMALLINT: Shortest turnaround, calendar days from dispatch to return.
+- `turnaround_days_max` SMALLINT: Longest turnaround; expected return = dispatch + this.
+- `valid_from` DATE: First day the vendor is approved (event time of the row).
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_supplier_parts - SYNTHETIC approved supplier parts: which supplier may supply which item, lead time and order quantities
+
+Table `sim_supplier_parts` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `supplier_id`, `item_code`.
+What one row is: SYNTHETIC approved supplier parts: one row per supplier and bought item that has supplier deliveries. Use it for 'which supplier supplies RM0008', 'approved supplier parts', 'lead time of a supplier part'.
+
+Columns:
+- `supplier_id` VARCHAR(8): -> sim_suppliers.supplier_id (fictional).
+- `item_code` VARCHAR(40): -> sim_items.item_code: our item.
+- `supplier_part_no` VARCHAR(20): The supplier's part number, '<supplier_id>-PN-<NNNN>', e.g. 'SUP01-PN-0003'.
+- `item_description` VARCHAR(255): Our item description (sim_items.description).
+- `supply_policy` VARCHAR(40): 'Buy', 'Buy + outside process' or 'Buy, direct to subcontractor'.
+- `approval_status` VARCHAR(12): 'Approved'.
+- `approved_at` DATE: Day the part was approved, 30 days before its first order (event time of the row).
+- `lead_time_days` SMALLINT: Supplier lead time, days (sim_item_planning.lead_time_days).
+- `min_order_qty` DECIMAL(15,4): Minimum order quantity (sim_item_planning).
+- `order_multiple` DECIMAL(15,4): Order multiple (sim_item_planning).
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_purchase_orders - SYNTHETIC purchase orders (header): material orders to suppliers and outside-processing service orders
+
+Table `sim_purchase_orders` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `po_no`.
+What one row is: SYNTHETIC purchase orders (header): one row per order to a supplier (material) or a subcontractor (outside processing service). Lines in sim_purchase_order_lines. Use it for 'open purchase orders', 'purchase orders of a supplier'. Lines: sim_purchase_order_lines.
+
+Columns:
+- `po_no` VARCHAR(16) (primary key): Purchase order number 'PO-SUP-00001' (one series for material and service orders, in order-date order).
+- `po_kind` VARCHAR(30): 'Material' or 'Outside processing service'.
+- `vendor_id` VARCHAR(8): -> sim_suppliers.supplier_id (Material) or sim_subcontractors.vendor_id (service).
+- `vendor_kind` VARCHAR(14): 'Supplier' or 'Subcontractor'.
+- `order_date` DATE: Day the order was placed (event time of the row).
+- `ship_to` VARCHAR(30): Where the goods go: 'SS Manufacturing stores', or the subcontractor id (e.g. 'SUB02') for a direct delivery.
+- `line_count` SMALLINT: Number of lines.
+- `total_amount_inr` DECIMAL(15,2): Sum of the lines' ordered amounts, INR before tax.
+- `status` VARCHAR(8): 'Closed' (every line closed) or 'Open' (a service line still at the vendor).
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_purchase_order_lines - SYNTHETIC purchase order lines: what was ordered, received and invoiced, and the material lot it became
+
+Table `sim_purchase_order_lines` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `po_no`, `line_no`.
+What one row is: SYNTHETIC purchase order lines: one material line per supplier delivery (every supplier lot of sim_material_lots has exactly one) and one service line per outside-processing order. Use it for 'the purchase order of lot LOT-RM0008-003' (lot_no), 'ordered vs received vs invoiced'.
+
+Columns:
+- `po_no` VARCHAR(16): -> sim_purchase_orders.po_no.
+- `line_no` SMALLINT: Line number 1, 2, ... within the order.
+- `po_kind` VARCHAR(30): 'Material' or 'Outside processing service'.
+- `vendor_id` VARCHAR(8): The order's supplier or subcontractor.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the item bought, or the item processed (service).
+- `supply_policy` VARCHAR(40): Supply path of the item: 'Buy', 'Buy + outside process', 'Buy, direct to subcontractor'.
+- `ordered_qty` DECIMAL(15,4): Quantity ordered (material: = the delivered quantity; service: = the pieces sent).
+- `uom` VARCHAR(5): Unit (sim_items.uom).
+- `unit_price_inr` DECIMAL(15,2): Price per unit (material) or service rate per piece (service), INR before tax.
+- `line_amount_inr` DECIMAL(15,2): ordered_qty x unit_price_inr.
+- `order_date` DATE: Order date (= the header's; event time of the row).
+- `due_date` DATE: Due date: order date + lead time (material), dispatch + longest turnaround (service).
+- `ship_to` VARCHAR(30): 'SS Manufacturing stores' or the subcontractor id (direct delivery).
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no: the lot this line ends in; NULL while the material is still at the vendor.
+- `osp_no` VARCHAR(12): -> sim_outside_process_orders.osp_no of the material's outside processing; NULL for a 'Buy' line.
+- `received_qty` DECIMAL(15,4): Material: quantity accepted at the receipt; service: good pieces returned (0 while open).
+- `invoiced_qty` DECIMAL(15,4): Quantity billed on sim_supplier_invoices (0 while not billed).
+- `line_status` VARCHAR(14): 'Closed', 'Closed short' (rejected or lost pieces not supplied again) or 'Open'.
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_goods_receipts - SYNTHETIC goods receipts (GRN): supplier deliveries and returns from subcontractors, accepted and rejected quantities
+
+Table `sim_goods_receipts` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `grn_no`.
+What one row is: SYNTHETIC goods receipts: one row per delivery - a supplier delivery to our stores, a supplier delivery received at a subcontractor, or the return of processed material from a subcontractor. The receipt with creates_lot = 'Y' is the one that made the lot in sim_material_lots (accepted_qty = the lot's received_qty). Use it for 'the goods receipt of a lot', 'rejected quantity at receipt', 'deliveries of a supplier'.
+
+Columns:
+- `grn_no` VARCHAR(12) (primary key): Goods receipt number 'GRN-00001' (in receipt-time order).
+- `grn_kind` VARCHAR(40): 'Supplier delivery', 'Supplier delivery at subcontractor' or 'Return from outside processing'.
+- `po_no` VARCHAR(16): -> sim_purchase_order_lines (po_no, line_no) received against.
+- `po_line_no` SMALLINT: Line number of that PO line.
+- `vendor_id` VARCHAR(8): Who delivered: the supplier, or the subcontractor (a return).
+- `item_code` VARCHAR(40): -> sim_items.item_code.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no this material ends in; NULL while it is still at the vendor.
+- `creates_lot` CHAR(1): 'Y' = this receipt is the lot of sim_material_lots (its accepted_qty = the lot's received_qty, same time).
+- `osp_no` VARCHAR(12): -> sim_outside_process_orders.osp_no when the material is outside processed; NULL otherwise.
+- `delivered_qty` DECIMAL(15,4): Quantity delivered (counted).
+- `accepted_qty` DECIMAL(15,4): Quantity accepted after incoming inspection.
+- `rejected_qty` DECIMAL(15,4): Quantity rejected (delivered = accepted + rejected); returned to the supplier.
+- `received_at` DATETIME: When it was received (event time of the row).
+- `received_at_location` VARCHAR(30): Where: 'SS Manufacturing stores' or the subcontractor id.
+- `owner_after` VARCHAR(30): Owner of the accepted quantity after the receipt: 'SS Manufacturing'.
+- `supplier_batch` VARCHAR(20): Supplier's batch / heat number (the lot's supplier_batch).
+- `certificate_doc` VARCHAR(60): Material certificate document (the lot's certificate_doc); NULL if none.
+- `vendor_delivery_note` VARCHAR(30): The vendor's delivery note number (synthetic).
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_incoming_inspections - SYNTHETIC incoming inspections (IQC) of the goods receipts: sample, result and rejections
+
+Table `sim_incoming_inspections` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `inspection_no`.
+What one row is: SYNTHETIC incoming inspections: one row per goods receipt (sample checked, result, rejected quantity and what happened to it). Use it for 'incoming inspection result of a lot or receipt', 'which deliveries had rejections and why'.
+
+Columns:
+- `inspection_no` VARCHAR(12) (primary key): Inspection number 'IQC-00001' (= the receipt's number).
+- `grn_no` VARCHAR(12): -> sim_goods_receipts.grn_no.
+- `item_code` VARCHAR(40): -> sim_items.item_code.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no (NULL while at the vendor).
+- `inspected_at` DATETIME: When the inspection ended (event time of the row).
+- `inspection_location` VARCHAR(30): 'SS Manufacturing stores' or the subcontractor id (receiving check there).
+- `sample_size` INT: Pieces checked (lot-size table; never more than delivered).
+- `checks` VARCHAR(160): What was checked.
+- `result` VARCHAR(30): 'Accepted' or 'Accepted, part rejected'.
+- `rejected_qty` DECIMAL(15,4): Pieces rejected (= the receipt's rejected_qty).
+- `reason` VARCHAR(80): Why they were rejected; NULL when none.
+- `disposition` VARCHAR(30): 'Returned to supplier' for a rejection; NULL when none.
+- `return_doc` VARCHAR(12): Return-to-supplier document 'RTV-00001'; NULL when none.
+- `returned_to_supplier_at` DATETIME: When the rejected pieces left for the supplier; NULL when none.
+- `inspector_role` VARCHAR(80): 'Incoming quality inspector' or 'Subcontractor receiving check (for SS Manufacturing)'.
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_outside_process_orders - SYNTHETIC outside-processing orders: our material at a subcontractor (sent, returned, lost, still held)
+
+Table `sim_outside_process_orders` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `osp_no`.
+What one row is: SYNTHETIC outside-processing orders: SS Manufacturing's material processed at a subcontractor (stress relieving of castings, annealing of shaft bar). Per order sent = returned + loss + held. Open orders (held_qty > 0) are the vendor-held stock at the stock date; their material is not a lot in sim_material_lots yet. Use it for 'material at subcontractors now' (status 'At vendor', held_qty), 'turnaround of outside processing', 'which lot came back from heat treatment'.
+
+Columns:
+- `osp_no` VARCHAR(12) (primary key): Outside-processing order number 'OSP-00001' (in dispatch order).
+- `osp_path` VARCHAR(20): 'Our material' (received at our stores, then dispatched) or 'Direct delivery' (the supplier delivered it to the vendor).
+- `vendor_id` VARCHAR(8): -> sim_subcontractors.vendor_id.
+- `item_code` VARCHAR(40): -> sim_items.item_code: the raw stock processed.
+- `operation` VARCHAR(40): 'Stress relieving' or 'Annealing'.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no made by the return; NULL while open.
+- `material_po_no` VARCHAR(16): -> the material PO line (po_no, material_po_line_no) the material was bought on.
+- `material_po_line_no` SMALLINT: Its line number.
+- `material_grn_no` VARCHAR(12): -> sim_goods_receipts.grn_no of the material receipt (at our stores or at the vendor).
+- `service_po_no` VARCHAR(16): -> the service PO line (service_po_no, service_po_line_no).
+- `service_po_line_no` SMALLINT: Its line number.
+- `sent_qty` DECIMAL(15,4): Pieces sent to (or delivered at) the vendor.
+- `returned_qty` DECIMAL(15,4): Good pieces returned (= the lot's received_qty when closed).
+- `loss_qty` DECIMAL(15,4): Pieces lost at the vendor (0 - 1 %).
+- `held_qty` DECIMAL(15,4): Pieces still at the vendor (sent = returned + loss + held).
+- `loss_reason` VARCHAR(80): Why pieces were lost; NULL when none.
+- `dispatch_doc` VARCHAR(12): Our delivery challan 'DC-00001' (for a direct delivery: the challan that books the supplier's delivery to the vendor).
+- `return_doc` VARCHAR(12): The vendor's return challan 'RDC-00001'; NULL while open.
+- `return_grn_no` VARCHAR(12): -> sim_goods_receipts.grn_no of the return; NULL while open.
+- `dispatched_at` DATETIME: When the material reached the vendor's account (dispatch from our stores, or delivery at the vendor) - event time of the row.
+- `expected_return_at` DATETIME: dispatched_at + the vendor's longest turnaround.
+- `returned_at` DATETIME: When the processed material came back to our stores (= the lot's received_at); NULL while open.
+- `status` VARCHAR(12): 'Returned' or 'At vendor' (open).
+- `owner` VARCHAR(30): Owner of the material: 'SS Manufacturing' (always - the vendor only processes it).
+- `current_location` VARCHAR(30): Where the material is now: the vendor id while held, 'SS Manufacturing stores' after the return.
+- `material_unit_price_inr` DECIMAL(15,2): Material price per piece bought (material PO line).
+- `service_rate_inr` DECIMAL(15,2): Service rate per good piece returned (service PO line).
+- `cost_per_good_unit_inr` DECIMAL(15,2): (material invoice + service invoice) / returned; = the lot's unit_price_inr within rounding. NULL while open.
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_vendor_stock_moves - SYNTHETIC stock moves of bought material between suppliers, subcontractors and our stores (owner and location)
+
+Table `sim_vendor_stock_moves` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `move_no`.
+What one row is: SYNTHETIC stock movements of bought material outside and into our stores, with owner and location: deliveries, dispatches to and returns from subcontractors, losses at vendors and rejected pieces returned to suppliers. Vendor-held stock = moves into a vendor location - moves out of it. Use it for 'stock held at vendors' (moves into a vendor location minus moves out of it), 'who owned the material when'.
+
+Columns:
+- `move_no` VARCHAR(12) (primary key): Move number 'MV-000001' (in time order).
+- `move_type` VARCHAR(40): 'Supplier delivery to us', 'Supplier delivery to subcontractor', 'Dispatch to vendor', 'Return from vendor', 'Loss at vendor', 'Rejected - returned to supplier'.
+- `item_code` VARCHAR(40): -> sim_items.item_code.
+- `qty` DECIMAL(15,4): Quantity moved (> 0).
+- `uom` VARCHAR(5): Unit.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no the material belongs to; NULL while it is not a lot yet.
+- `supplier_batch` VARCHAR(20): Supplier's batch / heat number.
+- `from_location` VARCHAR(30): Supplier id, subcontractor id or 'SS Manufacturing stores'.
+- `to_location` VARCHAR(30): Supplier id, subcontractor id, 'SS Manufacturing stores' or 'Scrapped at vendor'.
+- `owner_before` VARCHAR(30): Owner before the move: the supplier id (before delivery) or 'SS Manufacturing'.
+- `owner` VARCHAR(30): Owner after the move: 'SS Manufacturing', or the supplier id for rejected pieces returned.
+- `moved_at` DATETIME: When (event time of the row).
+- `document_no` VARCHAR(12): Document of the move: GRN-, DC-, RDC- or RTV- number.
+- `grn_no` VARCHAR(12): -> sim_goods_receipts.grn_no of the delivery it belongs to.
+- `osp_no` VARCHAR(12): -> sim_outside_process_orders.osp_no; NULL for a 'Buy' item.
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_supplier_invoices - SYNTHETIC supplier invoices with their three-way match (PO quantity, received, billed)
+
+Table `sim_supplier_invoices` (SYNTHETIC demo purchasing records made by `python ml/supply_demo.py`, not real purchasing data of any company - business rule 'Production records'). Primary key: `invoice_no`.
+What one row is: SYNTHETIC supplier invoices with their three-way match (PO quantity / received / billed): one material invoice per material PO line and one service invoice per returned outside-processing order. Use it for 'invoices of a supplier', 'invoices with a difference between PO, receipt and invoice' (match_status).
+
+Columns:
+- `invoice_no` VARCHAR(12) (primary key): Our invoice entry number 'SINV-00001' (in invoice-date order).
+- `vendor_invoice_ref` VARCHAR(30): The vendor's own invoice number, '<vendor>/INV/<NNNNN>'.
+- `invoice_kind` VARCHAR(10): 'Material' or 'Service'.
+- `vendor_id` VARCHAR(8): Supplier or subcontractor id.
+- `po_no` VARCHAR(16): -> sim_purchase_order_lines (po_no, po_line_no) billed.
+- `po_line_no` SMALLINT: Its line number.
+- `item_code` VARCHAR(40): -> sim_items.item_code.
+- `lot_no` VARCHAR(40): -> sim_material_lots.lot_no; NULL while the material is at the vendor.
+- `osp_no` VARCHAR(12): -> sim_outside_process_orders.osp_no; NULL for a 'Buy' item.
+- `invoice_date` DATE: Invoice date (event time of the row).
+- `po_qty` DECIMAL(15,4): Quantity on the PO line.
+- `received_qty` DECIMAL(15,4): Material: delivered quantity; service: pieces sent minus pieces lost = good pieces returned.
+- `accepted_qty` DECIMAL(15,4): Material: accepted at incoming inspection; service: good pieces returned.
+- `billed_qty` DECIMAL(15,4): Quantity billed (= accepted_qty).
+- `unit_price_inr` DECIMAL(15,2): Billed price per unit (= the PO price).
+- `amount_inr` DECIMAL(15,2): billed_qty x unit_price_inr, INR before tax.
+- `match_status` VARCHAR(30): 'Matched' (PO = received = billed) or 'Matched, difference explained'.
+- `match_note` VARCHAR(255): The differences between PO, receipt and invoice, in words; NULL when none.
+- `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
