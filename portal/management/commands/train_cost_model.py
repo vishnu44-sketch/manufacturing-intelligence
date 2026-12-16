@@ -1,6 +1,7 @@
-"""09-Dec: train the Cost Estimator's machining-cost model (portal/cost_model.py) on the recorded parts, materials
-and routes, hold out whole designs, report the error in INR per part, and save the model (our own joblib file in the
-app's data folder) with a CostModelRun row. Run seed_cost_demo first.
+"""09-Dec: train the Cost Estimator's machining-cost model (portal/cost_model.py), hold out whole designs, report the
+error in INR per part, and save the model (our own joblib file in the app's data folder) with a CostModelRun row.
+Run seed_cost_demo first. 16-Dec: the STEP-based model - inputs are the STEP geometry, material, route category and
+batch size only; labels are SIMULATED job records (cost_jobs.py) of the catalog parts + their size variants.
 
 python manage.py train_cost_model                  RM0011 is kept back for the demo's fresh STEP upload
 python manage.py train_cost_model --keep-back ""   use every design
@@ -11,7 +12,7 @@ from portal import cost_demo, cost_model
 
 
 class Command(BaseCommand):
-    help = "Train the machining-cost model on the cost cases (labels from the costing rule - simulated)."
+    help = "Train the STEP-based machining-cost model (labels: simulated job records)."
 
     def add_arguments(self, parser):
         parser.add_argument("--keep-back", default=cost_demo.KEPT_BACK,

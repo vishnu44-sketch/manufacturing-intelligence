@@ -19,7 +19,7 @@ import type { CostHistoryItem, CostOptions, CostPart } from '../costTypes'
 import { runText } from './MlDashboard'
 import CostEstimatePanel from './CostEstimatePanel'
 import CostPartPicker, { type Subject, SubjectSummary } from './CostPartPicker'
-import { ErrorBox, NUM, Section, money, num } from './costShared'
+import { ErrorBox, NUM, Section, num, paise } from './costShared'
 
 /** A key per subject: a new part or file starts the cost fields afresh. */
 function subjectKey(subject: Subject): string {
@@ -84,8 +84,8 @@ function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] |
                   <TableCell className="font-medium text-heading">{e.product_code || 'New design'}</TableCell>
                   <TableCell>{e.material_grade}</TableCell>
                   <TableCell className={NUM}>{num(e.batch_qty, 0)}</TableCell>
-                  <TableCell className={NUM}>{money(e.total_per_part)}</TableCell>
-                  <TableCell className={NUM}>{money(e.batch_total)}</TableCell>
+                  <TableCell className={NUM}>{paise(e.total_per_part)}</TableCell>
+                  <TableCell className={NUM}>{paise(e.batch_total)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -101,6 +101,9 @@ export default function CostPage() {
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
   const [subject, setSubject] = useState<Subject | null>(null)
+  // 16-Dec: step 2's material and typed stock weight - step 1's weights follow them
+  const [inputs, setInputs] = useState<{ material: string; stockKg: number | null }>({ material: '', stockKg: null })
+  const chooseSubject = useCallback((next: Subject) => { setInputs({ material: '', stockKg: null }); setSubject(next) }, [])
   const [history, setHistory] = useState<CostHistoryItem[] | null>(null)
   const [historyError, setHistoryError] = useState('')
 
@@ -144,18 +147,30 @@ export default function CostPage() {
           <Section id="part" step={1} icon={Boxes} title="Part and drawing"
             note="Pick a part set up for costing, or upload a STEP file of its drawing revision - the geometry is read from it"
             aside={model ? (
-              <span className="text-xs text-muted-foreground" data-cost-model="">
-                Machining model: {num(model.cases, 0)} cases, {num(model.test_designs, 0)} held-out designs
-                {model.mae_inr_per_part != null ? ` · MAE ${money(model.mae_inr_per_part)} per part` : ''}
-                {model.trained_at ? ` · trained ${runText(model.trained_at)}` : ''}
-              </span>
+              model.retrain_needed ? (
+                <span className="text-xs text-warning" data-cost-model="retrain">
+                  {model.label || 'STEP-Based ML Estimate'}: the saved model is of an older kind - an admin must retrain it
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground" data-cost-model="">
+                  {model.label || 'Machining model'}: {num(model.cases, 0)} simulated cases
+                  {model.designs ? ` from ${num(model.designs, 0)} designs` : ''}
+                  {model.mae_inr_per_part != null ? ` · held-out designs MAE ${paise(model.mae_inr_per_part)} per part` : ''}
+                  {model.mae_pct != null ? ` (${num(model.mae_pct, 1)} %)` : ''}
+                  {model.baseline_mae_inr_per_part != null ? ` · without geometry ${paise(model.baseline_mae_inr_per_part)}` : ''}
+                  {model.trained_at ? ` · trained ${runText(model.trained_at)}` : ''}
+                </span>
+              )
             ) : undefined}>
-            <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} subject={subject} onSubject={setSubject} />
-            {subject && <SubjectSummary subject={subject} parts={data.parts} />}
+            <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} subject={subject} onSubject={chooseSubject} />
+            {subject && (
+              <SubjectSummary subject={subject} parts={data.parts} stockKg={inputs.stockKg}
+                material={data.options.materials.find((m) => m.grade === inputs.material) ?? null} />
+            )}
           </Section>
           {subject && (
             <CostEstimatePanel key={subjectKey(subject)} subject={subject} parts={data.parts} options={data.options}
-              onEstimated={readHistory} />
+              onEstimated={readHistory} onInputs={setInputs} />
           )}
         </>
       )}

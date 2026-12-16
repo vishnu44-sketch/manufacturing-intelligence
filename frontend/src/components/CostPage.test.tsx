@@ -46,7 +46,7 @@ const HISTORY: CostHistoryReply = {
 
 /** The plan's costing rule, as the server applies it: 0.8 kg x INR/kg; (60 min / batch + 10 min) / 60 x INR 600. */
 function ruleEstimate(body: CostEstimateRequest): CostEstimate {
-  const rate = OPTIONS.materials.find((m) => m.grade === body.material_grade)!.inr_per_kg
+  const rate = OPTIONS.materials.find((m) => m.grade === body.material_grade)?.inr_per_kg ?? 95 // 16-Dec: FC200 of the newer tests
   const kg = body.stock_weight_kg ?? 0.8
   const n = body.batch_qty
   const material = kg * rate
@@ -139,7 +139,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(screen.getByText('No part matches "gearbox".')).toBeInTheDocument()
 
     // the model's line next to the section title
-    expect(document.querySelector('[data-cost-model]')).toHaveTextContent('240 cases, 2 held-out designs · MAE INR 6.5 per part')
+    expect(document.querySelector('[data-cost-model]')).toHaveTextContent('240 simulated cases · held-out designs MAE INR 6.50 per part')
   })
 
   it('shows the chosen part with its geometry, and its route and material already chosen', async () => {
@@ -172,12 +172,12 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(tile('Total per part')).toHaveTextContent('INR 226')
     expect(tile('Total for the batch')).toHaveTextContent('INR 4,520')
     expect(tile('Total for the batch')).toHaveTextContent('20 parts')
-    expect(document.querySelector('[data-material-line]')).toHaveTextContent('0.8 kg (raw stock weight) × INR 120/kg = INR 96 per part')
+    expect(document.querySelector('[data-material-line]')).toHaveTextContent('0.8 kg (raw stock weight) × INR 120.00/kg = INR 96.00 per part')
     const row = document.querySelector('[data-operation="10"]') as HTMLElement
     const cells = within(row).getAllByRole('cell').map((c) => c.textContent)
-    expect(cells).toEqual(['10', 'CNC turningCNC-01', '60', 'INR 30', '10', 'INR 600', 'INR 130'])
+    expect(cells).toEqual(['10', 'CNC turningCNC-01', '60', 'INR 30.00', '10', 'INR 600.00', 'INR 130.00'])
     expect(document.querySelector('[data-model-line]')).toHaveTextContent(
-      'Model prediction for machining: INR 128 per part, next to INR 130 by the costing rule · mean absolute error INR 6.5 per part')
+      'STEP-Based ML EstimateSimulated training dataMachining INR 128.00 per part · Rule-Based Cost machining INR 130.00 (−INR 2.00) · held-out error ±INR 6.50 per part')
     expect(document.querySelector('[data-model-line]')).toHaveTextContent('Trained on 240 simulated cases.')
     expect(within(screen.getByRole('list', { name: 'Assumptions' })).getAllByRole('listitem').map((li) => li.textContent))
       .toEqual(['Rates and times are simulated.', 'Setup time is shared over the batch.'])
@@ -218,11 +218,11 @@ describe('Cost Estimator (09-Dec)', () => {
     const table = await within(whatIf).findByRole('table', { name: 'What-if comparison' })
     const rows = within(table).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))
     expect(rows).toEqual([
-      ['EN8', '20', 'INR 96', 'INR 130', 'INR 226', '-', 'INR 4,520'],
-      ['EN8', '100', 'INR 96', 'INR 106', 'INR 202', '−INR 24', 'INR 20,200'],
+      ['EN8', '20', 'INR 96.00', 'INR 130.00', 'INR 226.00', '-', 'INR 4,520.00'],
+      ['EN8', '100', 'INR 96.00', 'INR 106.00', 'INR 202.00', '−INR 24.00', 'INR 20,200.00'],
     ])
     const bars = within(whatIf).getByRole('list', { name: 'Total per part by case' })
-    expect(within(bars).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['EN8 · 20 partsINR 226', 'EN8 · 100 partsINR 202'])
+    expect(within(bars).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['EN8 · 20 partsINR 226.00', 'EN8 · 100 partsINR 202.00'])
     expect(callsTo(fetch, '/api/cost/estimate').slice(1).map((b) => [b.material_grade, b.batch_qty])).toEqual([['EN8', 20], ['EN8', 100]])
 
     // a second material and a custom batch size
@@ -325,7 +325,7 @@ describe('Cost Estimator (09-Dec)', () => {
     await openPage()
     const table = await screen.findByRole('table', { name: 'Recent estimates' })
     const row = within(table).getAllByRole('row')[1]
-    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['09-Dec-2026, 10:15 AM', 'FG01484', 'EN8', '20', 'INR 226', 'INR 4,520'])
+    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['09-Dec-2026, 10:15 AM', 'FG01484', 'EN8', '20', 'INR 226.00', 'INR 4,520.00'])
   })
 
   it('says so when there are no estimates yet, and shows a red box with "Try again" when the data cannot be read', async () => {
@@ -440,5 +440,95 @@ describe('Cost Estimator - the product link (10-Dec)', () => {
     expect(link.querySelector('[data-item-master]')).toHaveTextContent("The item master can't be read right now.")
     expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('The product link is not available right now')
     expect(screen.getByRole('button', { name: 'Estimate' })).toBeInTheDocument()
+  })
+})
+
+// 16-Dec: the STEP-based model, part defaults and overrides, step 1's weights and the paise
+describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
+  const CASING: CostPart = {
+    part_id: 3, product_code: 'RM0011', description: 'Casing FC200 type 11', drawing_no: 'SIM-RM0011', revision: 'A',
+    material_grade: 'FC200', has_step: true,
+    geometry: { volume_mm3: 2500000, surface_area_mm2: 400000, length_mm: 260, width_mm: 220, height_mm: 180, finished_weight_kg: 18, stock_weight_kg: 21.24 },
+    route_id: null, engineering_confirmed: false, simulated: true, missing: [],
+  }
+  const MORE: CostOptions = {
+    ...OPTIONS,
+    materials: [...OPTIONS.materials, { grade: 'FC200', density_g_cm3: 7.2, inr_per_kg: 95, rate_date: '2026-12-01', source: 'Demo rate', simulated: true }],
+    routes: [
+      { ...OPTIONS.routes[0], part_family: 'Shaft' },
+      { route_id: 9, name: 'Casing: milling, boring, drilling', part_family: 'Casing', simulated: true,
+        operations: [{ seq: 10, operation: 'Face milling', work_centre: 'VMC-2', setup_min_per_batch: 60, run_min_per_part: 12, hourly_rate_inr: 900 }] },
+    ],
+    model: { trained_at: '2026-12-16T10:00:00', cases: 13392, designs: 372, test_designs: 75, mae_inr_per_part: 27.47, mae_pct: 4.6,
+      baseline_mae_inr_per_part: 104.46, note: '', label: 'STEP-Based ML Estimate', retrain_needed: false, simulated_labels: true },
+  }
+  const open = (extra: Replies = {}) => openPage({ '/api/cost/options': { body: MORE }, '/api/cost/parts': { body: { parts: [SHAFT, BUSH, CASING] } }, ...extra })
+
+  it('labels the rule and the STEP-based model, and shows the model\'s held-out result', async () => {
+    await open()
+    expect(document.querySelector('[data-cost-model]')).toHaveTextContent(
+      'STEP-Based ML Estimate: 13,392 simulated cases from 372 designs · held-out designs MAE INR 27.47 per part (4.6 %) · without geometry INR 104.46')
+    await estimateShaft()
+    expect(document.querySelector('[data-rule-based]')).toHaveTextContent('Rule-Based Cost')
+    expect(document.querySelector('[data-rule-formula]')).toHaveTextContent('(Setup / Batch + Run) × Hourly Rate')
+    expect(document.querySelector('[data-route-operations]')).toHaveTextContent("Rule-Based Cost · the route's standard times (simulated)")
+    expect(tile('Total for the batch')).toHaveTextContent('INR 4,520.00INR 226.00 × 20 parts')
+  })
+
+  it('says when the saved model must be retrained', async () => {
+    await openPage({ '/api/cost/options': { body: { ...MORE, model: { ...MORE.model!, retrain_needed: true, mae_inr_per_part: null } } } })
+    expect(document.querySelector('[data-cost-model="retrain"]')).toHaveTextContent('an admin must retrain it')
+  })
+
+  it('takes a catalog part\'s material and route by its part type, and marks a change as overridden', async () => {
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: /RM0011/ }))
+    // no route recorded on the part: the casing route, from the part type (not from the material)
+    expect(await screen.findByLabelText(/^Route/)).toHaveValue('9')
+    expect(screen.getByLabelText(/^Material/)).toHaveValue('FC200')
+    expect(document.querySelector('[data-overridden]')).toBeNull()
+    fireEvent.change(screen.getByLabelText(/^Material/), { target: { value: 'SS304' } })
+    expect(screen.getAllByText('Overridden from part default')).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText(/^Route/), { target: { value: '7' } })
+    expect(screen.getAllByText('Overridden from part default')).toHaveLength(2)
+    fireEvent.change(screen.getByLabelText(/^Material/), { target: { value: 'FC200' } })
+    expect(screen.getAllByText('Overridden from part default')).toHaveLength(1)
+  })
+
+  it('matches a STEP file named after a catalog part and pre-selects its material and route', async () => {
+    const fetch = await open({
+      '/api/cost/step': { body: { geometry: { ...CASING.geometry!, finished_weight_kg: null, stock_weight_kg: null }, warnings: ['Matched to RM0011 from the file name.'], matched_product_code: 'RM0011' } },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
+    expect(screen.getByLabelText('For SAP item (optional)')).toHaveValue('')
+    fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'RM0011_revA.step')] } })
+    expect(await screen.findByText('STEP file RM0011_revA.step')).toBeInTheDocument()
+    expect(screen.getByText(/For SAP item RM0011/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Material/)).toHaveValue('FC200')
+    expect(screen.getByLabelText(/^Route/)).toHaveValue('9')
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
+    await screen.findByText('Machining per part', { selector: 'td' })
+    expect(callsTo(fetch, '/api/cost/estimate')[0].product_code).toBe('RM0011')
+  })
+
+  it('keeps a new design without an SAP item, and fills in step 1\'s weights as soon as a material is chosen', async () => {
+    await open({
+      '/api/cost/step': { body: { geometry: { volume_mm3: 1000000, surface_area_mm2: 90000, length_mm: 200, width_mm: 100, height_mm: 50, finished_weight_kg: null, stock_weight_kg: null }, warnings: [], matched_product_code: null } },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
+    fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'bracket_new.step')] } })
+    expect(await screen.findByText('STEP file bracket_new.step')).toBeInTheDocument()
+    expect(screen.queryByText(/For SAP item [A-Z]/)).toBeNull()
+    expect(screen.getByLabelText('For SAP item (optional)')).toHaveValue('')
+    const weight = () => within(geometryBox()).getByText('Finished weight').nextElementSibling
+    expect(weight()).toHaveTextContent('-')
+    fireEvent.change(screen.getByLabelText(/^Material/), { target: { value: 'FC200' } })
+    expect(weight()).toHaveTextContent('7.2 kg')                 // 1,000 cm3 x 7.2 g/cm3
+    expect(document.querySelector('[data-weights-for="FC200"]')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^Material/), { target: { value: 'SS304' } })
+    expect(weight()).toHaveTextContent('8 kg')
+    fireEvent.change(screen.getByLabelText('Raw stock weight per part (kg, optional)'), { target: { value: '9.5' } })
+    expect(within(geometryBox()).getByText('Raw stock weight').nextElementSibling).toHaveTextContent('9.5 kg')
+    expect(document.querySelector('[data-overridden]')).toBeNull()   // a new design has no part default
   })
 })

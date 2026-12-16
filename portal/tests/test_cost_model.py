@@ -10,7 +10,7 @@ import pytest
 from django.core.management import call_command
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_model
+from portal import cost, cost_demo, cost_jobs, cost_model
 from portal.management.commands import seed_cost_demo
 from portal.models import CadPart, CostModelRun, CostOperation, CostRoute, MaterialRate
 
@@ -79,36 +79,112 @@ def test_seed_skips_codes_not_in_the_item_master(monkeypatch):
     assert list(CadPart.objects.values_list("product_code", flat=True)) == ["RM0001"]
 
 
-def test_the_cases_are_labelled_by_the_rule():
+SMALL_VARIANTS = 6      # per shape kind: 13 catalog designs + 4 x 6 variants = 37 designs (the real run uses 90)
+
+
+def test_the_cases_have_only_step_known_inputs_and_simulated_job_labels():
     seed()
-    cases = cost_model.build_cases(SMALL_BATCHES)
-    # 13 parts x 4 materials x 3 routes x 3 batch sizes
-    assert len(cases) == 13 * 4 * 3 * 3
-    row = cases[(cases["batch_qty"] == 10) & (cases["route_setup_min"] == 90)].iloc[0]   # the shaft route
-    operations = [{"setup_min_per_batch": s, "run_min_per_part": r, "hourly_rate_inr": h}
-                  for _, _, _, s, r, h in cost_demo.ROUTES["shaft"][2]]
-    assert row["machining_per_part"] == pytest.approx(cost.machining_per_part(operations, 10))
+    cases = cost_model.build_cases(SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
+    # (13 catalog + 24 variant designs) x 4 materials x 3 batch sizes - each design on its own family's route
+    assert len(cases) == 37 * 4 * 3 and cases["design"].nunique() == 37
+    inputs = set(cases.columns) - {"machining_per_part", "design", "catalog"}
+    assert inputs == set(cost.GEOMETRY_FEATURES) | {"material", "route_category", "batch_qty"}
+    assert not {c for c in cases.columns if "min" in c or "rate" in c}      # no route minutes, no hourly rates
+    # the derived ratios
+    row = cases.iloc[0]
+    box = row["length_mm"] * row["width_mm"] * row["height_mm"]
+    assert row["bbox_volume_mm3"] == pytest.approx(box)
+    assert row["compactness"] == pytest.approx(row["volume_mm3"] / box)
+    assert row["surface_to_volume"] == pytest.approx(row["surface_area_mm2"] / row["volume_mm3"])
+    sides = (row["length_mm"], row["width_mm"], row["height_mm"])
+    assert row["aspect_ratio"] == pytest.approx(max(sides) / min(sides))
+    # the label depends on the geometry: two shafts of different sizes, same material and batch, cost differently
+    shafts = cases[(cases["route_category"] == "Shaft") & (cases["material"] == "FC200") & (cases["batch_qty"] == 10)]
+    assert shafts["machining_per_part"].nunique() == len(shafts) and len(shafts) > 2
+    big, small = shafts.sort_values("volume_mm3").iloc[-1], shafts.sort_values("volume_mm3").iloc[0]
+    assert big["machining_per_part"] > small["machining_per_part"]
+    # the same design costs more in stainless steel than in aluminium, and less per part in a bigger batch
+    one = cases[cases["design"] == "RM0002"]
+    at = lambda grade, batch: one[(one["material"] == grade) & (one["batch_qty"] == batch)]["machining_per_part"].iloc[0]
+    assert at("SUS304", 10) > at("FC200", 10) > at("ADC12", 10)
+    assert at("FC200", 1) > at("FC200", 10) > at("FC200", 100)
+
+
+def test_the_job_records_are_the_same_every_time():
+    seed()
+    first = cost_model.build_cases(SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
+    again = cost_model.build_cases(SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
+    assert first.equals(again)
+
+
+def test_a_catalog_part_takes_about_the_standard_route_time():
+    designs = cost_jobs.designs(variants_per_kind=SMALL_VARIANTS)
+    refs = cost_jobs.references(designs)
+    operations = [{"operation": o, "setup_min_per_batch": s, "run_min_per_part": r, "hourly_rate_inr": h}
+                  for _, o, _, s, r, h in cost_demo.ROUTES["shaft"][2]]
+    rng = __import__("numpy").random.default_rng(0)
+    ratios = []
+    for design in (d for d in designs if d["catalog"] and d["family"] == "Shaft"):
+        minutes = cost_jobs.job_minutes(design, operations, "FC200", refs, rng)
+        ratios += [run / op["run_min_per_part"] for op, (_, run) in zip(operations, minutes)]
+    assert 0.6 < sum(ratios) / len(ratios) < 1.4
 
 
 def test_training_holds_out_whole_designs_and_saves_the_model(client, user):
     seed()
-    run = cost_model.train(keep_back="RM0011", folds=4, batch_sizes=SMALL_BATCHES)
+    run = cost_model.train(keep_back="RM0011", folds=4, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
     assert run is not None and CostModelRun.objects.get() == run
-    assert run.designs == 12 and run.cases == 12 * 4 * 3 * 3 and run.test_designs == 3
+    assert run.designs == 36 and run.cases == 36 * 4 * 3 and run.test_designs == 9
     assert run.mae_inr_per_part is not None and run.mae_inr_per_part >= 0
-    assert run.metrics["kept_back_design"] == "RM0011" and "costing rule" in run.note
+    assert run.metrics["schema"] == cost.MODEL_SCHEMA and run.metrics["simulated_labels"] is True
+    assert run.metrics["kept_back_design"] == "RM0011" and "simulated job records" in run.note.lower()
+    assert run.metrics["baseline_mae_inr_per_part"] > 0
+    assert not {f for f in run.metrics["features"] if "min" in f or "rate" in f}
     assert cost.model_path().exists()
 
     client.force_login(user)
     options = client.get(reverse("api_cost_options")).json()
-    assert options["model"]["cases"] == run.cases and options["model"]["test_designs"] == 3
+    model = options["model"]
+    assert model["cases"] == run.cases and model["test_designs"] == 9 and model["designs"] == 36
+    assert model["label"] == "STEP-Based ML Estimate" and model["retrain_needed"] is False
+    assert model["mae_inr_per_part"] == run.mae_inr_per_part and model["simulated_labels"] is True
     part = CadPart.objects.get(product_code="RM0011")
     body = client.post(reverse("api_cost_estimate"), data=json.dumps({"part_id": part.pk, "batch_qty": 20}),
                        content_type="application/json").json()
     assert body["ok"] and body["model"]["machining_per_part"] > 0
+    assert body["model"]["label"] == "STEP-Based ML Estimate" and body["model"]["note"] == cost.ML_NOTE
     assert body["model"]["mae_inr_per_part"] == run.mae_inr_per_part
-    # the model was trained to reproduce the rule: close to it, never instead of it
-    assert body["model"]["machining_per_part"] == pytest.approx(body["machining_per_part"], rel=0.25)
+
+    # a brand-new design (typed geometry, no SAP item): the model needs only the geometry + the user's choices
+    route = CostRoute.objects.get(part_family="Casing")
+    new = client.post(reverse("api_cost_estimate"), data=json.dumps({
+        "geometry": {"volume_mm3": 2_000_000, "surface_area_mm2": 330_000, "length_mm": 240, "width_mm": 200,
+                     "height_mm": 160}, "material_grade": "FC200", "route_id": route.pk, "batch_qty": 10}),
+        content_type="application/json").json()
+    assert new["ok"] and new["model"]["machining_per_part"] > 0 and new["inputs"]["part_id"] is None
+
+    # missing geometry: the rule still estimates from a weight, the model says what it needs
+    typed = client.post(reverse("api_cost_estimate"), data=json.dumps({
+        "geometry": {"stock_weight_kg": 2.5}, "material_grade": "FC200", "route_id": route.pk, "batch_qty": 10}),
+        content_type="application/json").json()
+    assert typed["ok"] and typed["model"]["machining_per_part"] is None and "full geometry" in typed["model"]["note"]
+
+
+def test_an_older_model_file_asks_for_a_retrain(client, user):
+    seed()
+    run = cost_model.train(keep_back="", folds=3, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
+    bundle = __import__("joblib").load(cost.model_path())
+    bundle.pop("schema")
+    __import__("joblib").dump(bundle, cost.model_path())
+    cost._model_cache.clear()
+    run.metrics = {k: v for k, v in run.metrics.items() if k != "schema"}
+    run.save()
+    client.force_login(user)
+    assert client.get(reverse("api_cost_options")).json()["model"]["retrain_needed"] is True
+    part = CadPart.objects.get(product_code="RM0002")
+    body = client.post(reverse("api_cost_estimate"), data=json.dumps({"part_id": part.pk, "batch_qty": 20}),
+                       content_type="application/json").json()
+    assert body["ok"] and body["model"]["machining_per_part"] is None and body["model"]["note"] == cost.RETRAIN_NOTE
 
 
 def test_too_few_designs_is_no_model():

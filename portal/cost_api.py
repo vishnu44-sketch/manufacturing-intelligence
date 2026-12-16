@@ -7,10 +7,13 @@ GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock)
                           SYNTHETIC demo BOM - marked simulated; see cost_links.py)
 GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
 POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved
-POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running
+POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running;
+                          16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code
 GET  /api/cost/history    the user's own estimates, newest first (50)
 """
 import math
+import os
+import re
 
 from django.http import JsonResponse
 from django.utils import timezone
@@ -20,6 +23,7 @@ from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
 
 HISTORY_SIZE = 50
+FILE_CODE = re.compile(r"([A-Za-z]{2}\d{4})(?![0-9])")   # 16-Dec: RM0002 in RM0002_revA.step
 STEP_WARNING_TOLERANCE = 0.02   # 2 %: the uploaded solid vs the part's stored volume
 
 
@@ -87,8 +91,17 @@ def _model_summary():
     run = CostModelRun.objects.first()
     if not run or not cost.model_path().exists():
         return None
+    metrics = run.metrics or {}
+    current = metrics.get("schema") == cost.MODEL_SCHEMA
     return {"trained_at": timezone.localtime(run.trained_at).isoformat(), "cases": run.cases,
-            "test_designs": run.test_designs, "mae_inr_per_part": run.mae_inr_per_part, "note": run.note}
+            "designs": run.designs, "test_designs": run.test_designs,
+            "mae_inr_per_part": run.mae_inr_per_part if current else None, "note": run.note,
+            # 16-Dec: the STEP-based model's own words and its held-out result (retrain_needed: an older model file)
+            "label": cost.ML_LABEL, "retrain_needed": not current,
+            "mae_pct": metrics.get("mae_pct_of_label") if current else None,
+            "baseline_mae_inr_per_part": metrics.get("baseline_mae_inr_per_part") if current else None,
+            "inputs": metrics.get("inputs_in_words") if current else None,
+            "simulated_labels": bool(metrics.get("simulated_labels")) if current else None}
 
 
 @api_view(["GET"])
@@ -242,8 +255,9 @@ def estimate(request):
               "rate_date": rate.rate_date.isoformat() if rate else None}
     model = None
     if result["ok"]:
-        weight = result["material"]["weight_kg"]
-        model = cost.model_prediction(cost.model_features(geometry, weight, material, operations, batch_qty))
+        # 16-Dec: the STEP-based model sees only the geometry, the material, the route category and the batch size
+        family = route.part_family if route else ""
+        model = cost.model_prediction(cost.model_features(geometry, grade, family, batch_qty), grade, family)
         if rescaled:
             result["assumptions"].append(rescaled)
         if rate:
@@ -290,6 +304,13 @@ def step(request):
     if (found.get("solids") or 0) > 1:
         warnings.append(f"The file holds {found['solids']} solids - their volumes are added together.")
     product_code = (request.POST.get("product_code") or "").strip()
+    matched = ""
+    if not product_code:
+        # 16-Dec: a file named after a catalog part (RM0002_revA.step, rm0002.stp) is that part's drawing
+        found_code = FILE_CODE.match(os.path.basename(upload.name or ""))
+        if found_code and CadPart.objects.filter(product_code__iexact=found_code.group(1)).exists():
+            product_code = matched = CadPart.objects.filter(product_code__iexact=found_code.group(1)) \
+                .values_list("product_code", flat=True).first()
     if product_code:
         part = CadPart.objects.filter(product_code__iexact=product_code).order_by("-revision", "-pk").first()
         if part is None:
@@ -300,7 +321,11 @@ def step(request):
                 warnings.append(f"The volume differs by {diff:.0%} from the recorded geometry of {part.product_code} "
                                 f"rev {part.revision} - check the drawing revision with engineering.")
     warnings.append("The finished weight needs a material: it is worked out from volume x density in the estimate.")
-    return JsonResponse({"geometry": geometry, "solids": found.get("solids"), "warnings": warnings})
+    if matched:
+        warnings.insert(0, f"Matched to {matched} from the file name - its material and route are pre-selected; "
+                           "change them if this drawing is different.")
+    return JsonResponse({"geometry": geometry, "solids": found.get("solids"), "warnings": warnings,
+                         "matched_product_code": matched or None})
 
 
 @api_view(["GET"])

@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 import { MotionCard } from './MotionCard'
 import { ApiError, AuthError, problemText } from '../api'
 import { STEP_MAX_BYTES, costApi } from '../costApi'
-import type { CostGeometry, CostPart } from '../costTypes'
+import type { CostGeometry, CostMaterial, CostPart } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines } from './costShared'
 import { ProductLinkDetails, UsedInLine, productLinkText } from './costProductLink'
 
@@ -197,7 +197,9 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
     setBusy(true)
     try {
       const reply = await costApi.step(file, forCode || undefined)
-      onSubject({ kind: 'step', geometry: reply.geometry, fileName: file.name, productCode: forCode, warnings: reply.warnings ?? [] })
+      // 16-Dec: no SAP item chosen and the file is named after a catalog part (RM0002_revA.step): the server matched it
+      const code = forCode || reply.matched_product_code || ''
+      onSubject({ kind: 'step', geometry: reply.geometry, fileName: file.name, productCode: code, warnings: reply.warnings ?? [] })
     } catch (err) {
       if (err instanceof AuthError) return
       if (err instanceof ApiError && err.status === 503) {
@@ -283,8 +285,20 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
   )
 }
 
+/** 16-Dec: the geometry with its weights for the material chosen in step 2: the finished weight = volume x the
+ * material's density (the recorded one when it is the part's own material and there is no volume), the raw stock
+ * weight = the one entered in step 2 (else the recorded one). Unchanged without a chosen material. */
+export function weighedGeometry(geometry: CostGeometry | null, material: CostMaterial | null | undefined,
+  stockKg: number | null | undefined): CostGeometry | null {
+  if (!geometry) return geometry
+  const finished = material && geometry.volume_mm3 != null
+    ? geometry.volume_mm3 / 1e6 * material.density_g_cm3 : geometry.finished_weight_kg
+  return { ...geometry, finished_weight_kg: finished, stock_weight_kg: stockKg ?? geometry.stock_weight_kg }
+}
+
 /** The chosen part or file, above its geometry tiles. */
-export function SubjectSummary({ subject, parts }: { subject: Subject; parts: CostPart[] }) {
+export function SubjectSummary({ subject, parts, material, stockKg }:
+  { subject: Subject; parts: CostPart[]; material?: CostMaterial | null; stockKg?: number | null }) {
   const part = partOf(subject, parts)
   const title = subject.kind === 'part' ? `${subject.part.product_code} · ${subject.part.description}`
     : subject.kind === 'step' ? `STEP file ${subject.fileName}` : 'Typed geometry'
@@ -301,7 +315,12 @@ export function SubjectSummary({ subject, parts }: { subject: Subject; parts: Co
         </div>
       )}
       {part && <ProductLinkDetails part={part} />}
-      <GeometryTiles geometry={geometryOf(subject)} />
+      <GeometryTiles geometry={weighedGeometry(geometryOf(subject), material, stockKg)} />
+      {material && (
+        <span className={NOTE} data-weights-for={material.grade}>
+          Weights for {material.grade} (density {material.density_g_cm3} g/cm³), the material chosen in step 2
+        </span>
+      )}
       {subject.kind === 'step' && subject.warnings.length > 0 && (
         <ul className="m-0 list-disc pl-5 text-[12.5px] text-warning" aria-label="STEP warnings">
           {subject.warnings.map((w) => <li key={w}>{w}</li>)}

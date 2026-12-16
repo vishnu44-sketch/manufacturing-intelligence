@@ -22,6 +22,11 @@ export function money(n: number | null | undefined): string {
   return Number.isFinite(n) ? `INR ${(n as number).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '-'
 }
 
+/** 16-Dec: money always to the paise (the Cost Estimator's amounts): 4520 -> 'INR 4,520.00'; '-' when none. */
+export function paise(n: number | null | undefined): string {
+  return Number.isFinite(n) ? `INR ${(n as number).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '-'
+}
+
 /** A number with Indian grouping (places decimals at most); '-' when none. */
 export function num(n: number | null | undefined, places = 2): string {
   return Number.isFinite(n) ? (n as number).toLocaleString('en-IN', { maximumFractionDigits: places }) : '-'

@@ -120,6 +120,27 @@ def test_without_a_stock_weight_the_weight_is_volume_times_density():
     assert any("volume x density" in line for line in result["assumptions"])
 
 
+@pytest.mark.parametrize("batch", [1, 3, 7, 13, 20, 37, 99, 333, 1000])
+@pytest.mark.parametrize("volume", [12345.678, 98765.4321, 1234567.89])
+def test_the_shown_amounts_always_add_up_to_the_paise(batch, volume):
+    """16-Dec: full precision inside; each amount rounded to the paise once; the totals add up the shown amounts."""
+    from decimal import Decimal
+    material = {"grade": "TEST", "density_g_cm3": 7.2, "inr_per_kg": 95.37}
+    operations = [{**WORKED_OP, "seq": 10, "setup_min_per_batch": 17, "run_min_per_part": 3.3, "hourly_rate_inr": 455},
+                  {**WORKED_OP, "seq": 20, "setup_min_per_batch": 41, "run_min_per_part": 7.7, "hourly_rate_inr": 715}]
+    result = cost.estimate(material, operations, batch, volume_mm3=volume)
+    paise = lambda v: Decimal(str(v))
+    ops = sum(paise(op["cost_per_part"]) for op in result["operations"])
+    assert paise(result["machining_per_part"]) == ops
+    assert paise(result["total_per_part"]) == paise(result["material"]["cost_per_part"]) + ops
+    assert paise(result["batch_total"]) == paise(result["total_per_part"]) * batch
+    # the material line: the weight as shown x the rate = the material cost as shown
+    weight = paise(result["material"]["weight_kg"])
+    assert (weight * paise(95.37)).quantize(Decimal("0.01"), rounding="ROUND_HALF_UP") == paise(result["material"]["cost_per_part"])
+    for value in (result["machining_per_part"], result["total_per_part"], result["batch_total"]):
+        assert paise(value) == paise(value).quantize(Decimal("0.01"))
+
+
 def test_operations_are_summed():
     second = {**WORKED_OP, "seq": 20, "setup_min_per_batch": 30, "run_min_per_part": 6, "hourly_rate_inr": 900}
     result = cost.estimate(WORKED_MATERIAL, [second, WORKED_OP], 20, stock_weight_kg=0.8)
@@ -352,6 +373,26 @@ def test_the_step_reader_gives_the_geometry(client, user, records, monkeypatch):
     assert body["geometry"]["volume_mm3"] == 150000.0 and body["geometry"]["length_mm"] == 100.0
     assert set(body["geometry"]) == set(cost.GEOMETRY_KEYS)
     assert any("differs by 50%" in line for line in body["warnings"])     # vs the recorded 100,000 mm3
+
+
+@pytest.mark.parametrize("name, matched", [("RM0001_revA.step", "RM0001"), ("rm0001.stp", "RM0001"),
+                                           ("RM9999_revA.step", None), ("bracket_new.step", None),
+                                           ("RM00012.step", None)])
+def test_a_file_named_after_a_catalog_part_is_matched(client, user, records, monkeypatch, name, matched):
+    """16-Dec: RM0001_revA.step -> matched_product_code RM0001 (its material / route are pre-selected on the page);
+    an unknown or new design's file stays without an SAP item."""
+    monkeypatch.setattr(cost.httpx, "post", lambda *a, **k: httpx.Response(200, json=GEOMETRY))
+    client.force_login(user)
+    body = upload(client, name).json()
+    assert body["matched_product_code"] == matched
+    assert any(line.startswith("Matched to RM0001") for line in body["warnings"]) == bool(matched)
+
+
+def test_a_chosen_sap_item_wins_over_the_file_name(client, user, records, monkeypatch):
+    monkeypatch.setattr(cost.httpx, "post", lambda *a, **k: httpx.Response(200, json=GEOMETRY))
+    client.force_login(user)
+    body = upload(client, "RM0009_revA.step", product_code="RM0001").json()
+    assert body["matched_product_code"] is None
 
 
 def test_the_readers_own_400_is_passed_on(client, user, db, monkeypatch):

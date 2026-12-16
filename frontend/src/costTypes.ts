@@ -83,17 +83,26 @@ export interface CostRouteOperation {
 export interface CostRoute {
   route_id: number
   name: string
+  part_family?: string // Shaft / Rotor / cover plate / Casing - the route category the STEP-based model uses
   simulated: boolean
   operations: CostRouteOperation[]
 }
 
-/** The machining-cost model trained on the team's own costing cases (null: none trained yet). */
+/** The machining-cost model (null: none trained yet). 16-Dec: the STEP-based model - its inputs are the STEP geometry,
+ * the material, the route category and the batch size; its labels are simulated job records. */
 export interface CostModelInfo {
   trained_at: string | null
   cases: number
+  designs?: number
   test_designs: number
-  mae_inr_per_part: number | null
+  mae_inr_per_part: number | null // the held-out designs' mean absolute error (null when retrain_needed)
   note: string
+  label?: string // 'STEP-Based ML Estimate'
+  retrain_needed?: boolean // the saved model is of an older kind - an admin must retrain it
+  mae_pct?: number | null // the error as % of the average machining cost
+  baseline_mae_inr_per_part?: number | null // the error without the geometry (material + route + batch only)
+  inputs?: string | null // the inputs in words
+  simulated_labels?: boolean | null
 }
 
 export interface CostOptions {
@@ -135,7 +144,7 @@ export interface CostEstimate {
   total_per_part: number | null
   batch_qty: number
   batch_total: number | null
-  model: { machining_per_part: number | null; mae_inr_per_part: number | null; note: string } | null
+  model: { label?: string; machining_per_part: number | null; mae_inr_per_part: number | null; note: string } | null
   assumptions: string[]
   simulated: boolean
 }
@@ -143,6 +152,7 @@ export interface CostEstimate {
 export interface CostStepReply {
   geometry: CostGeometry
   warnings: string[]
+  matched_product_code?: string | null // 16-Dec: the catalog part the file name names (RM0002_revA.step), else null
 }
 
 export interface CostHistoryItem {

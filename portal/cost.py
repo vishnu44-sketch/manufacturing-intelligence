@@ -13,9 +13,13 @@ sends it the file (CAD_SERVICE_URL, default http://mi-cad:8000). When it is not 
 estimate from typed geometry.
 
 Every number here is a direct cost of the listed material and operations only - no overheads, no margin.
+16-Dec: each shown INR amount is rounded to the paise once and the totals add up the shown amounts (per part x
+batch = batch total exactly); the STEP-based model (model_features) sees only the geometry, the material, the
+route category and the batch size - never the route's minutes or rates.
 """
 import os
 import time
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import httpx
@@ -67,6 +71,15 @@ def _r(value, places=2):
     return None if value is None else round(float(value), places)
 
 
+PAISE = Decimal("0.01")
+WEIGHT_PLACES = 6       # 16-Dec: a weight is kept to the milligram (kg, 6 decimals) - the material line uses it as shown
+
+
+def _paise(value):
+    """An INR amount rounded to the paise once (half up), as a Decimal - the shown amounts are built from these."""
+    return Decimal(repr(float(value))).quantize(PAISE, rounding=ROUND_HALF_UP)
+
+
 def material_weight(stock_weight_kg=None, volume_mm3=None, density_g_cm3=None):
     """(weight in kg, 'stock weight' | 'volume x density') - or (None, None) when neither can be worked out.
     volume mm3 / 1000 = cm3; x g/cm3 = grams; / 1000 = kg."""
@@ -116,31 +129,37 @@ def estimate(material, operations, batch_qty, stock_weight_kg=None, volume_mm3=N
              "assumptions": []}
     if missing:
         return reply
-    material_cost = weight * float(material["inr_per_kg"])
-    rows, machining = [], 0.0
+    # 16-Dec: every step in full precision; each shown INR amount is rounded to the paise ONCE and the totals are
+    # added up from those shown amounts, so material + machining = per part and per part x batch = batch total exactly
+    weight = round(weight, WEIGHT_PLACES)
+    material_cost = _paise(weight * float(material["inr_per_kg"]))
+    rows, machining = [], Decimal("0.00")
     for op in operations:
         setup_share, cost = operation_cost(op, batch_qty)
+        cost = _paise(cost)
         machining += cost
         rows.append({"seq": op.get("seq"), "operation": op.get("operation", ""),
                      "work_centre": op.get("work_centre", ""),
                      "setup_min_per_batch": op["setup_min_per_batch"], "run_min_per_part": op["run_min_per_part"],
-                     "hourly_rate_inr": op["hourly_rate_inr"], "setup_share_per_part": _r(setup_share),
-                     "cost_per_part": _r(cost)})
+                     "hourly_rate_inr": op["hourly_rate_inr"], "setup_share_per_part": float(_paise(setup_share)),
+                     "cost_per_part": float(cost)})
     total = material_cost + machining
     assumptions = [
-        f"Material: {_r(weight, 3)} kg per part x {material['inr_per_kg']:g} INR/kg ({material['grade']})."
+        f"Material: {weight:.{WEIGHT_PLACES}f} kg per part x {material['inr_per_kg']:g} INR/kg ({material['grade']})."
         + (" Weight = the raw stock weight per part." if weight_from == "stock weight" else
            f" Weight = finished volume x density {material['density_g_cm3']:g} g/cm3 - no stock allowance; "
            "enter the raw stock weight for a truer material cost."),
         f"Machining: each operation's setup minutes are shared over the batch of {batch_qty}, plus its run minutes "
         "per part, in hours x the hourly rate.",
         "Direct cost of the listed material and operations only - no overheads, scrap, inspection or margin.",
+        "Rounding: worked out in full precision; each amount is rounded to the paise once, and the totals add up "
+        "the amounts shown (per part x batch size = the batch total).",
     ]
     reply.update({
-        "material": {"grade": material["grade"], "weight_kg": _r(weight, 4), "weight_from": weight_from,
-                     "inr_per_kg": material["inr_per_kg"], "cost_per_part": _r(material_cost)},
-        "operations": rows, "machining_per_part": _r(machining), "total_per_part": _r(total),
-        "batch_total": _r(total * batch_qty), "assumptions": assumptions,
+        "material": {"grade": material["grade"], "weight_kg": weight, "weight_from": weight_from,
+                     "inr_per_kg": material["inr_per_kg"], "cost_per_part": float(material_cost)},
+        "operations": rows, "machining_per_part": float(machining), "total_per_part": float(total),
+        "batch_total": float(total * batch_qty), "assumptions": assumptions,
     })
     return reply
 
@@ -215,37 +234,72 @@ def load_model():
     return _model_cache[key]
 
 
-def model_features(geometry, weight_kg, material, operations, batch_qty):
-    """The features of one case (the same in training and at estimate time), or None when one is missing."""
-    values = {key: geometry.get(key) for key in ("volume_mm3", "surface_area_mm2", "length_mm", "width_mm", "height_mm")}
-    if any(v is None for v in values.values()) or weight_kg is None or not material or not operations:
+MODEL_SCHEMA = 2        # 16-Dec: the STEP-based model (geometry + material + route category + batch size)
+ML_LABEL = "STEP-Based ML Estimate"
+ML_NOTE = ("Machining cost predicted directly from STEP geometry, material, route category, and batch size "
+           "(evaluated on held-out designs; shown alongside the costing rule for comparison).")
+RETRAIN_NOTE = ("The saved machining model is of an older kind - an admin must retrain it "
+                "(python manage.py train_cost_model).")
+SHAPE_KEYS = ("volume_mm3", "surface_area_mm2", "length_mm", "width_mm", "height_mm")
+GEOMETRY_FEATURES = ["volume_mm3", "surface_area_mm2", "length_mm", "width_mm", "height_mm", "bbox_volume_mm3",
+                     "compactness", "surface_to_volume", "aspect_ratio"]
+
+
+def shape_features(geometry):
+    """The STEP geometry and its derived ratios, or None when a size is missing or not above 0.
+    bbox_volume = L x W x H; compactness = volume / bbox_volume; surface_to_volume = area / volume (1/mm);
+    aspect_ratio = the longest side / the shortest side."""
+    values = {key: geometry.get(key) for key in SHAPE_KEYS}
+    if any(v is None or float(v) <= 0 for v in values.values()):
         return None
-    values.update({
-        "weight_kg": weight_kg,
-        "density_g_cm3": float(material["density_g_cm3"]),
-        "inr_per_kg": float(material["inr_per_kg"]),
-        "route_setup_min": sum(float(op["setup_min_per_batch"]) for op in operations),
-        "route_run_min": sum(float(op["run_min_per_part"]) for op in operations),
-        "operations": len(operations),
-        "batch_qty": batch_qty,
-    })
+    values = {key: float(v) for key, v in values.items()}
+    sides = (values["length_mm"], values["width_mm"], values["height_mm"])
+    box = sides[0] * sides[1] * sides[2]
+    values.update({"bbox_volume_mm3": box, "compactness": values["volume_mm3"] / box,
+                   "surface_to_volume": values["surface_area_mm2"] / values["volume_mm3"],
+                   "aspect_ratio": max(sides) / min(sides)})
     return values
 
 
-def model_prediction(features):
-    """{"machining_per_part","mae_inr_per_part","note"} from the trained model, or None when there is no model."""
+def model_features(geometry, grade, family, batch_qty):
+    """The inputs of one case - known when a STEP file is uploaded (the same in training and at estimate time):
+    the geometry features, the material grade, the route category (its part family) and the batch size.
+    No route minutes or hourly rates. None when the geometry is incomplete."""
+    shape = shape_features(geometry)
+    if shape is None or not grade or not family or not batch_qty:
+        return None
+    return {**shape, "material": str(grade).upper(), "route_category": str(family), "batch_qty": int(batch_qty)}
+
+
+def model_matrix(rows, materials, families):
+    """The model's numeric table: the geometry features, batch size and one column per material / route category."""
+    import pandas as pd
+    frame = pd.DataFrame(rows)
+    table = frame[GEOMETRY_FEATURES + ["batch_qty"]].astype(float)
+    for grade in materials:
+        table[f"material={grade}"] = (frame["material"] == grade).astype(float)
+    for family in families:
+        table[f"route={family}"] = (frame["route_category"] == family).astype(float)
+    return table
+
+
+def model_prediction(features, grade="", family=""):
+    """{"label","machining_per_part","mae_inr_per_part","note"} from the trained model, or None when none is trained."""
     from .models import CostModelRun
     run = CostModelRun.objects.first()
     bundle = load_model() if run else None
     if not bundle:
         return None
+    reply = {"label": ML_LABEL, "machining_per_part": None, "mae_inr_per_part": run.mae_inr_per_part, "note": ML_NOTE}
+    if bundle.get("schema") != MODEL_SCHEMA:
+        return {**reply, "mae_inr_per_part": None, "note": RETRAIN_NOTE}
     if features is None:
-        return {"machining_per_part": None, "mae_inr_per_part": run.mae_inr_per_part,
-                "note": "The model needs the full geometry (volume, surface area, length, width, height)."}
-    import pandas as pd
-    frame = pd.DataFrame([features])[bundle["features"]]
+        return {**reply, "note": "The STEP-based model needs the full geometry (volume, surface area, length, width, "
+                                 "height above 0)."}
+    if features["material"] not in bundle["materials"]:
+        return {**reply, "note": f"The STEP-based model was not trained for the material {grade or features['material']}."}
+    if features["route_category"] not in bundle["families"]:
+        return {**reply, "note": f"The STEP-based model was not trained for the route category {family}."}
+    frame = model_matrix([features], bundle["materials"], bundle["families"])[bundle["features"]]
     value = float(bundle["model"].predict(frame)[0])
-    return {"machining_per_part": _r(max(value, 0.0)), "mae_inr_per_part": run.mae_inr_per_part,
-            "note": "Machining cost predicted from geometry, material and route minutes; trained on cases "
-                    "labelled by the costing rule with simulated rates and times - shown next to the rule, "
-                    "not instead of it."}
+    return {**reply, "machining_per_part": float(_paise(max(value, 0.0)))}
