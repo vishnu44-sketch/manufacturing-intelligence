@@ -4,14 +4,15 @@ It uses our own collection (QDRANT_COLLECTION in .env, mi_docs) and never the ma
 The notes' details (heading, kind, source) are read from the 'metadata' field that rebuild() writes for
 LangChain; the note text from 'text'. The Qdrant connection itself is rag/store.py.
 
-rebuild(chunks)   drop the collection and fill it again from docs.load_docs() (used by manage.py ingest_docs)
+rebuild(chunks)   drop the collection and fill it again from docs.load_docs() (used by manage.py ingest_docs);
+                  every vector is made first (in small batches), so a failed run keeps the old collection
 search(question)  the notes closest to the question - list of {text, source, heading, kind, score} -
                   used by the agent, the Documents page and the MCP server
 """
 import time
 
 from ..rag import store
-from .embeddings import get_embeddings
+from .embeddings import embed_in_batches, get_embeddings
 
 MAIN_PROJECT_COLLECTION = "nop_docs"  # the company project's index on the same Qdrant: never used here
 WRONG_COLLECTION = ("QDRANT_COLLECTION is nop_docs - the main project's index. This copy must use its own "
@@ -31,16 +32,18 @@ def collection_name():
     return store.COLLECTION
 
 
-def rebuild(chunks, path=None):
+def rebuild(chunks, path=None, progress=None):
     """Drop the collection, create it again (cosine) and add every chunk with its vector.
     chunks = list of dicts from docs.load_docs(). The vector is made from embed_text (the text without its
     SQL); the point keeps the full text, the details for the Documents page and the same details under
     'metadata' (where QdrantVectorStore reads them). The same chunk id always gets the same point id.
+    Every vector is made BEFORE the old collection is dropped (EMBED_BATCH chunks per model run), so a run
+    that fails while embedding leaves the old collection as it was. progress(done, total) after every batch.
     path = a test store (in memory). Returns the number of chunks stored."""
     from qdrant_client import models
 
     name = collection_name()
-    vectors = get_embeddings().embed_documents([c.get("embed_text", c["text"]) for c in chunks]) if chunks else []
+    vectors = embed_in_batches(get_embeddings(), [c.get("embed_text", c["text"]) for c in chunks], progress)
     points = [models.PointStruct(id=store.point_id(c["id"]), vector=vector,
                                  payload={"id": c["id"], "text": c["text"], "source": c["source"],
                                           "heading": c["heading"], "kind": c["kind"],

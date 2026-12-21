@@ -91,6 +91,11 @@ server's name to use that one instead), `MI_MYSQL_PORT` (3307: MySQL on 127.0.0.
 `PUBLIC_LINK` / `CLOUDFLARE_TUNNEL_TOKEN` (the MCP link only), `MI_MIGRATE=off` / `MI_INGEST=off`
 (skip the start-up steps below).
 
+The search model's load (21-Dec, optional, in .env): `EMBED_BATCH` (default 8) = notes per model run in
+`ingest_docs` / `ingest_pdfs` (smaller = less memory, a little slower), `EMBED_THREADS` (default 2) = CPU threads
+of the search model, in the ingest commands and in the running website / MCP server. Before 21-Dec the model ran
+all ~200 notes in one go on every core (over 6 GB of memory), and the run was killed on the shared Docker host.
+
 ## 2. Build and start
 
     docker compose build
@@ -100,8 +105,20 @@ server's name to use that one instead), `MI_MYSQL_PORT` (3307: MySQL on 127.0.0.
 At the first start the container that gets there first runs `migrate`, then builds the search
 indexes when they are empty: `ingest_docs` (the SQL notes) and `ingest_pdfs` (the PDFs). That takes a
 few minutes and downloads the search model once (~210 MB, kept in the model_cache volume). The other
-container waits for it (a lock in the app_data volume). After a change to `docs/` or `pdfs/`, run
-`docker compose exec mi-mcp python manage.py ingest_docs` (or `ingest_pdfs`).
+container waits for it (a lock in the app_data volume). After a change to `docs/` or `pdfs/`, build the
+index again. On the shared Docker host run it as a one-off container, at a quiet time (its memory is not
+added to the running website's container, and if it is stopped the website keeps running):
+
+    docker compose run --rm --no-deps --entrypoint python mi-web manage.py ingest_docs
+    docker compose run --rm --no-deps --entrypoint python mi-web manage.py ingest_pdfs
+
+`ingest_docs` prints the chunks per file, `Vector DB: Qdrant - http://qdrant:6333`,
+`Embedding: BAAI/bge-base-en-v1.5, 8 texts per batch, 2 threads`, then `embedded 8 / 201` ...
+`embedded 201 / 201`, `Stored 201 chunks in Qdrant - http://qdrant:6333 (collection mi_docs) in ... s` and
+`Peak memory: ... MB`. Every vector is made before the old collection is replaced: a run that fails while
+embedding prints a `CommandError: Embedding failed after ... The old collection was kept.` line and the chat
+keeps working on the old notes. Even lighter (slower): add `-e EMBED_BATCH=4 -e EMBED_THREADS=1` after `--rm`.
+(`docker compose exec mi-web python manage.py ingest_docs` also works, but runs inside the website's container.)
 
 Check: http://127.0.0.1:8094/ shows the sign-in page, http://127.0.0.1:8094/admin/ the admin sign-in.
 Make the first staff user with `docker compose exec mi-web python manage.py createsuperuser` (only when
@@ -137,8 +154,9 @@ The compose file runs MySQL 8.4 itself (service `mysql`), so the PC needs only D
    The first start takes a few minutes (the search indexes are built once).
 4. Load the data once: `docker compose --profile load run --rm loader` (fills `ss_gold` from `inputdata/`),
    then the batch: `docker compose --profile load run --rm loader --batch inputdata_batches/batch_001`.
-   Then build the search indexes again: `docker compose exec mi-web python manage.py ingest_docs` and
-   `docker compose exec mi-web python manage.py ingest_pdfs`.
+   Then build the search indexes again (one-off containers, see section 2):
+   `docker compose run --rm --no-deps --entrypoint python mi-web manage.py ingest_docs` and
+   `docker compose run --rm --no-deps --entrypoint python mi-web manage.py ingest_pdfs`.
 5. Make the first sign-in: `docker compose exec mi-web python manage.py createsuperuser`.
 6. Open http://127.0.0.1:8094.
 
@@ -352,7 +370,7 @@ office PC update in this order:
     docker compose build                (the new image; the running mi-web / mi-mcp keep the old code meanwhile)
     (the eight generator steps above, in that order, each after the one before has finished)
     docker compose up -d                (mi-web and mi-mcp now start with the new code)
-    docker compose exec mi-web python manage.py ingest_docs
+    docker compose run --rm --no-deps --entrypoint python mi-web manage.py ingest_docs   (at a quiet time, section 2)
 
 Have about 5 GB free on the MySQL disk and about 1.4 GB of free RAM for the loader container (the office PC shares
 Docker with other apps). The first page loads after the update are the slowest (the caches are empty).

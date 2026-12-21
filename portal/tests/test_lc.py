@@ -521,7 +521,7 @@ def test_qdrant_down_gives_the_friendly_message(monkeypatch):
 
 
 def test_the_ingest_pdfs_command_reports_the_counts(monkeypatch, capsys):
-    monkeypatch.setattr(pdfs, "rebuild", lambda: {"pdfs": 4, "pages": 8, "chunks": 17})
+    monkeypatch.setattr(pdfs, "rebuild", lambda **kwargs: {"pdfs": 4, "pages": 8, "chunks": 17})
     call_command("ingest_pdfs")
     assert (f"Stored 17 chunks from 4 PDFs (8 pages) in {store.describe()} (collection {pdfs.COLLECTION})"
             in capsys.readouterr().out)
@@ -531,7 +531,7 @@ def test_the_ingest_pdfs_command_reports_the_counts(monkeypatch, capsys):
                                    vectorstore.WrongCollection("the main project's index"),
                                    store.VectorStoreUnavailable(store.QDRANT_DOWN)])
 def test_the_ingest_pdfs_command_turns_problems_into_a_clear_error(monkeypatch, error):
-    def fail():
+    def fail(**kwargs):
         raise error
     monkeypatch.setattr(pdfs, "rebuild", fail)
     with pytest.raises(CommandError) as raised:

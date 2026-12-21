@@ -8,7 +8,8 @@ the closest chunks (the page is the source).
 load_pdfs()           every PDF as LangChain Documents, one per page (source, page from 1, title), without
                       the running headers and footers that repeat on every page (drop_running_lines)
 split_pages(pages)    the pages cut into chunks of at most 800 characters, each with a stable id
-rebuild()             load + split + embed + store everything again (used by manage.py ingest_pdfs)
+rebuild()             load + split + embed + store everything again (used by manage.py ingest_pdfs); every
+                      vector is made first (in small batches), so a failed run keeps the old collection
 search_pdfs(q, k)     the k chunks closest to the question: list of {text, source, title, page, score}
 """
 import os
@@ -16,7 +17,7 @@ import re
 from pathlib import Path
 
 from ..rag import store
-from .embeddings import get_embeddings
+from .embeddings import embed_in_batches, get_embeddings
 from .vectorstore import MAIN_PROJECT_COLLECTION, WrongCollection
 
 PDF_DIR = Path(__file__).resolve().parents[2] / "pdfs"
@@ -127,15 +128,25 @@ def _vectorstore(client, name, path):
     return _stores[key]
 
 
-def rebuild(folder=PDF_DIR, path=None):
+def rebuild(folder=PDF_DIR, path=None, progress=None):
     """Drop the PDF collection, create it again (cosine) and store every chunk with its vector.
-    path = a test store, as in vectorstore.rebuild(). Returns {pdfs, pages, chunks}: the counts stored."""
+    Every vector is made BEFORE the old collection is dropped (EMBED_BATCH chunks per model run), so a run
+    that fails while embedding leaves the old collection as it was. The points are the ones LangChain's
+    QdrantVectorStore.add_documents wrote before: payload {text, metadata}, the id from the chunk id.
+    progress(done, total) after every batch. path = a test store, as in vectorstore.rebuild().
+    Returns {pdfs, pages, chunks}: the counts stored."""
     from qdrant_client import models
 
     name = collection_name()
     pages = load_pdfs(folder)
     chunks = split_pages(pages)
-    size = len(get_embeddings().embed_query("vector size"))  # 768 for BAAI/bge-base-en-v1.5
+    embeddings = get_embeddings()
+    vectors = embed_in_batches(embeddings, [chunk.page_content for chunk in chunks], progress)
+    size = len(vectors[0]) if vectors else len(embeddings.embed_query("vector size"))  # 768 for bge-base
+    # the same chunk id always gets the same point id, so a rebuild gives the same points
+    points = [models.PointStruct(id=store.point_id(chunk.metadata["id"]), vector=vector,
+                                 payload={"text": chunk.page_content, "metadata": chunk.metadata})
+              for chunk, vector in zip(chunks, vectors)]
     client = store._client(path)
     with store._qdrant_errors():
         if client.collection_exists(name):
@@ -143,10 +154,8 @@ def rebuild(folder=PDF_DIR, path=None):
         client.create_collection(name, vectors_config=models.VectorParams(size=size,
                                                                           distance=models.Distance.COSINE))
         _stores.pop((name, store._local_key(path) if path else None), None)
-        # the same chunk id always gets the same point id, so a rebuild gives the same points
-        _vectorstore(client, name, path).add_documents(
-            chunks, ids=[store.point_id(chunk.metadata["id"]) for chunk in chunks],
-            batch_size=store.QDRANT_BATCH, wait=True)
+        for start in range(0, len(points), store.QDRANT_BATCH):
+            client.upsert(name, points=points[start:start + store.QDRANT_BATCH], wait=True)
         stored = client.count(name, exact=True).count
     return {"pdfs": len({page.metadata["source"] for page in pages}), "pages": len(pages), "chunks": stored}
 
