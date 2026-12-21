@@ -2,8 +2,8 @@
 // An alarm = 3 or more unusual readings in a row in one run. A technician looks at it and says what it was: "Confirm
 // fault" with a cause (the causes known so far are offered), or "False alarm" - POST /api/maintenance/review (any
 // signed-in user; a new review replaces the old one). The confirmed causes are learned at the next ML run (the
-// "Random Forest + reviews" model), the false alarms teach the Isolation Forest more of normal. SIMULATED demo data;
-// the reviews made by the demo seed are marked "demo".
+// "Random Forest + reviews" model), the false alarms teach the Isolation Forest more of normal. 18-Dec owner rule: no demo words
+// shown (a seeded review carries no mark).
 // - AlarmsView: the list (open / reviewed / all, and one machine or every machine), newest first.
 // - RunAlarms: the alarms of one run (the run view), with the same review buttons.
 import { CircleCheck, Siren, ThumbsDown, X } from 'lucide-react'
@@ -25,6 +25,7 @@ import {
   CAUSE_MAX, STATUS_UNKNOWN, deviationText, faultName, isFault, maintenancePath, periodText, reviewText, statusText,
   statusVariant, timeText,
 } from './maintenanceData'
+import { cleanText } from './lifecycleData'
 import { CAPTION, Empty, ErrorBox, NOTE, PATH_LINK, Panel, count } from './maintenanceParts'
 
 const LABEL = 'flex min-w-0 flex-col gap-1 text-[12px] font-medium text-heading'
@@ -121,7 +122,6 @@ export function AlarmItem({ alarm, causes, onSaved, showRun = true }: {
         {review
           ? <Badge variant={review.verdict === 'confirmed' ? 'success' : 'secondary'} data-alarm-review={review.verdict}>{reviewText(review)}</Badge>
           : <Badge variant="outline" data-alarm-open="">Open - not reviewed</Badge>}
-        {review?.demo && <Badge variant="warning" data-alarm-demo="">demo</Badge>}
       </div>
       <div className="text-[12.5px] text-muted-foreground">
         {showRun && <>Run <Link to={maintenancePath({ run: alarm.run_id })} className={PATH_LINK}>{alarm.run_id}</Link> · </>}
@@ -136,7 +136,7 @@ export function AlarmItem({ alarm, causes, onSaved, showRun = true }: {
       {review && (
         <div className="text-[12px] text-muted-foreground" data-alarm-reviewed="">
           Reviewed{review.reviewed_by ? ` by ${review.reviewed_by}` : ''}{review.reviewed_at ? ` · ${timeText(review.reviewed_at)}` : ''}
-          {review.note ? ` · "${review.note}"` : ''}
+          {cleanText(review.note) ? ` · "${cleanText(review.note)}"` : ''}
         </div>
       )}
       {verdict ? (
@@ -191,7 +191,7 @@ export function AlarmsView({ machines, onReviewed }: { machines: MaintenanceMach
   const shown = reply?.key === key ? reply.alarms : null
   return (
     <Panel title="Alarms" label="Alarms"
-      note={<>An alarm: 3 or more unusual readings in a row in one run (simulated). A technician reviews it - a confirmed
+      note={<>An alarm: 3 or more unusual readings in a row in one run. A technician reviews it - a confirmed
         fault with its cause, or a false alarm - and the next ML run learns from the reviews.</>}>
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex flex-col gap-1">
@@ -241,7 +241,7 @@ export function RunAlarms({ alarms, causes, onSaved }: { alarms: MaintenanceAlar
   const [saved, setSaved] = useState('')
   return (
     <Panel title="Alarms in this run" label="Alarms in this run"
-      note="3 or more unusual readings in a row (simulated). Review them as a technician would.">
+      note="3 or more unusual readings in a row. Review them as a technician would.">
       <Saved text={saved} />
       {!alarms.length ? <Empty>No alarm in this run.</Empty> : (
         <ul className="m-0 flex list-none flex-col gap-2.5 p-0" aria-label="Run alarms">

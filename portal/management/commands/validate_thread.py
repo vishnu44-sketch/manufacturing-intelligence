@@ -11,6 +11,12 @@ order), portal/production.py (the read helpers, the release checks of a pump, th
 portal/supply.py (vendor-held stock from the moves; its own checks over all records) and portal/order_to_sale.py (the
 live gates of the chain).
 
+18-Dec (speed): on the full simulated data (~140,000 orders, ~590,000 issues, ~280,000 serials) a read is stopped after
+30 s, so only the product's own records are read - its order trees, serials, allocations, the lots down its tree (lot
+by lot, with the lots issued to each order that made one), the supply rows of its supplier lots / items and its
+shipments - by key through the indexes; the all-records numbers of the gaps section are counted by MySQL. Check 10
+still asks the Supply and Order-to-sale backends for their own checks over all records.
+
 Each check prints PASS (the rule holds, with the numbers), FAIL (the rule is broken - the first few keys are named) or
 GAP (it cannot be checked: a table or the registry is missing, or the data does not hold what the rule needs). A
 "gaps" section then says honestly what the validation cannot prove (test reports seeded only for one pump, no real
@@ -77,29 +83,53 @@ AS_BUILT_SQL = ("SELECT a.serial_no AS serial_no, a.line AS line, a.role AS role
                 "component_item_code, a.lot_no AS lot_no, a.qty AS qty, a.component_serial AS component_serial "
                 "FROM sim_as_built_lines a JOIN sim_serials s ON s.serial_no = a.serial_no WHERE s.item_code = %s "
                 "ORDER BY a.serial_no, a.line")
-LOTS_SQL = "SELECT * FROM sim_material_lots ORDER BY lot_no"
-LOT_ISSUED_SQL = "SELECT lot_no, SUM(qty) AS issued FROM sim_material_issues GROUP BY lot_no"
-# every order's lots (all trees: a pump head may hold machined parts made in another product's tree, from free stock)
-ORDER_LOTS_SQL = "SELECT order_no, lot_no FROM sim_material_issues GROUP BY order_no, lot_no"
-HEADERS_SQL = "SELECT * FROM sim_bom_headers WHERE bom_type = %s ORDER BY parent_item_code, effective_from"
-SUBSTITUTES_SQL = "SELECT bom_id, line_no, substitute_item_code, ratio FROM sim_mbom_substitutes"
 ITEM_SQL = "SELECT item_code, description FROM sim_items WHERE item_code = %s"
-PLANS_SQL = "SELECT plan_id, item_code, limit_source, approval_status FROM sim_inspection_plans"
-RELEASED_ALL_SQL = "SELECT item_code, COUNT(*) AS n FROM sim_serials WHERE status = %s GROUP BY item_code"
-SUPPLY_SQL = {
-    "po_lines": "SELECT * FROM sim_purchase_order_lines ORDER BY po_no, line_no",
-    "grns": "SELECT * FROM sim_goods_receipts ORDER BY grn_no",
-    "osps": "SELECT * FROM sim_outside_process_orders ORDER BY osp_no",
-    "invoices": "SELECT * FROM sim_supplier_invoices ORDER BY invoice_no",
-    "moves": "SELECT * FROM sim_vendor_stock_moves ORDER BY move_no",
-    "subcontractors": "SELECT vendor_id FROM sim_subcontractors ORDER BY vendor_id",
+# 18-Dec (speed): the full simulated data is ~140,000 orders and ~590,000 issues, and a read is stopped after 30 s, so
+# nothing below reads a whole big table any more. By key, IN_CHUNK keys per query (the {marks} are only '%s'
+# placeholders; the keys are driver parameters): the lots reached down the tree (primary key), the lots each order
+# used (index order_no), what was issued from a lot (covering index ix_sim_material_issues_lot_no_cover), the MBOM
+# headers of the tree's items (index parent_item_code), the substitutes of its revisions (primary key), the inspection
+# plans of its items (index item_code), the supply rows of its supplier lots / items (index lot_no / item_code) and
+# the shipments of its allocations (primary key).
+IN_CHUNK = 400
+LOTS_IN_SQL = "SELECT * FROM sim_material_lots WHERE lot_no IN ({marks}) ORDER BY lot_no"
+ORDER_LOTS_IN_SQL = ("SELECT order_no, lot_no FROM sim_material_issues WHERE order_no IN ({marks}) "
+                     "GROUP BY order_no, lot_no")
+LOT_ISSUED_IN_SQL = ("SELECT lot_no, SUM(qty) AS issued FROM sim_material_issues WHERE lot_no IN ({marks}) "
+                     "GROUP BY lot_no")
+HEADERS_IN_SQL = ("SELECT * FROM sim_bom_headers WHERE bom_type = %s AND parent_item_code IN ({marks}) "
+                  "ORDER BY parent_item_code, effective_from")
+SUBSTITUTES_IN_SQL = ("SELECT bom_id, line_no, substitute_item_code, ratio FROM sim_mbom_substitutes "
+                      "WHERE bom_id IN ({marks})")
+PLANS_IN_SQL = ("SELECT plan_id, item_code, limit_source, approval_status FROM sim_inspection_plans "
+                "WHERE item_code IN ({marks})")
+# the counts of the gaps section (all records, but only counted by MySQL)
+PLANS_COUNT_SQL = ("SELECT COUNT(*) AS n, SUM(CASE WHEN COALESCE(approval_status, '') <> 'Approved' THEN 1 ELSE 0 END) "
+                   "AS unverified FROM sim_inspection_plans")
+# nearly every serial is released, so the status index only adds a lookup per row: a plain scan is ~3x faster
+RELEASED_ALL_SQL = ("SELECT /*+ NO_INDEX(sim_serials ix_sim_serials_status) */ COUNT(*) AS n, "
+                    "COUNT(DISTINCT item_code) AS products FROM sim_serials WHERE status = %s")
+# the supply rows behind the product: by its supplier lots, the outside processing and vendor moves of their items
+SUPPLY_IN_SQL = {
+    "po_lines": ("sim_purchase_order_lines", "lot_no",
+                 "SELECT * FROM sim_purchase_order_lines WHERE lot_no IN ({marks}) ORDER BY po_no, line_no"),
+    "grns": ("sim_goods_receipts", "lot_no", "SELECT * FROM sim_goods_receipts WHERE lot_no IN ({marks}) ORDER BY grn_no"),
+    "invoices": ("sim_supplier_invoices", "lot_no",
+                 "SELECT * FROM sim_supplier_invoices WHERE lot_no IN ({marks}) ORDER BY invoice_no"),
+    "osps": ("sim_outside_process_orders", "item_code",
+             "SELECT * FROM sim_outside_process_orders WHERE item_code IN ({marks}) ORDER BY osp_no"),
+    "moves": ("sim_vendor_stock_moves", "item_code",
+              "SELECT * FROM sim_vendor_stock_moves WHERE item_code IN ({marks}) ORDER BY move_no"),
 }
+OSPS_OF_LOTS_SQL = "SELECT * FROM sim_outside_process_orders WHERE lot_no IN ({marks}) ORDER BY osp_no"
+SUBCONTRACTORS_SQL = "SELECT vendor_id FROM sim_subcontractors ORDER BY vendor_id"
 OTS_SQL = {
     "allocations": "SELECT * FROM sim_serial_allocations WHERE product_code = %s ORDER BY allocation_id",
     "configs": "SELECT * FROM sim_order_configurations WHERE product_code = %s ORDER BY sales_order_line_id",
     "returns": "SELECT * FROM sim_returns_warranty WHERE product_code = %s ORDER BY return_id",
 }
-SHIPMENTS_SQL = "SELECT shipment_no, packed_at, shipped_at, status FROM sim_shipments ORDER BY shipment_no"
+SHIPMENTS_IN_SQL = ("SELECT shipment_no, packed_at, shipped_at, status FROM sim_shipments WHERE shipment_no IN ({marks}) "
+                    "ORDER BY shipment_no")
 FEEDBACK_SQL = "SELECT COUNT(*) AS n FROM sim_field_feedback"
 ASSUMPTIONS_SQL = "SELECT approval_status, COUNT(*) AS n FROM sim_assumptions GROUP BY approval_status"
 
@@ -148,54 +178,113 @@ def _ratio_map(subs):
     return {(s["bom_id"], int(s["line_no"]), s["substitute_item_code"]): _num(s["ratio"]) or 1.0 for s in subs}
 
 
+def _rows_in(sql, keys, params=()):
+    """The rows of a {marks} SQL for these keys, IN_CHUNK keys per query (the keys are driver parameters)."""
+    keys = sorted({k for k in keys if k not in (None, "")})
+    out = []
+    for start in range(0, len(keys), IN_CHUNK):
+        part = keys[start:start + IN_CHUNK]
+        out += _rows(sql.format(marks=", ".join(["%s"] * len(part))), tuple(params) + tuple(part))
+    return out
+
+
+def _if(found, table, make, missing=None):
+    """make, or a read that gives `missing` when the table is not in ss_gold."""
+    return make if table in found else (lambda: missing)
+
+
 # ---------- reading ----------
 
+TREE_TABLES = {"orders": "sim_production_orders", "requirements": "sim_order_requirements",
+               "issues": "sim_material_issues", "logs": "sim_operation_logs", "receipts": "sim_production_receipts",
+               "ncs": "sim_nonconformances", "mbom_lines": "sim_mbom_lines"}
+OTS_TABLES = {"allocations": "sim_serial_allocations", "configs": "sim_order_configurations",
+              "returns": "sim_returns_warranty"}
+
+
 def read(product):
-    """Every row the checks need, scoped to the product's order trees where the table is big."""
+    """Every row the checks need, read for this product only (its order trees, serials, the lots down its tree, the
+    supply and sales rows of those); the all-records numbers of the gaps section are counted by MySQL."""
     found = production.tables()
     data = {"found": found, "product": product}
     params = TREE_PARAMS(product)
-    if "sim_production_orders" in found:
-        for name, sql in SQL.items():
-            table = {"orders": "sim_production_orders", "requirements": "sim_order_requirements",
-                     "issues": "sim_material_issues", "logs": "sim_operation_logs",
-                     "receipts": "sim_production_receipts", "ncs": "sim_nonconformances",
-                     "mbom_lines": "sim_mbom_lines"}[name]
-            data[name] = _rows(sql, params) if table in found else None
-    else:
-        data.update({name: None for name in SQL})
-    data["serials"] = _rows(SERIALS_SQL, (product,)) if "sim_serials" in found else None
-    data["as_built"] = (_rows(AS_BUILT_SQL, (product,))
-                        if {"sim_serials", "sim_as_built_lines"} <= found else None)
-    data["lots"] = _rows(LOTS_SQL) if "sim_material_lots" in found else None
-    data["lot_issued"] = ({r["lot_no"]: _num(r["issued"]) for r in _rows(LOT_ISSUED_SQL)}
-                          if "sim_material_issues" in found else None)
-    data["order_lots"] = defaultdict(set)
-    if "sim_material_issues" in found:
-        for r in _rows(ORDER_LOTS_SQL):
-            data["order_lots"][r["order_no"]].add(r["lot_no"])
-    data["headers"] = _rows(HEADERS_SQL, ("MBOM",)) if "sim_bom_headers" in found else None
-    data["substitutes"] = _rows(SUBSTITUTES_SQL) if "sim_mbom_substitutes" in found else []
-    item = _rows(ITEM_SQL, (product,)) if "sim_items" in found else []
+    # 1. the product's own records (independent reads, side by side)
+    names = list(SQL) + ["serials", "as_built", "item"] + list(OTS_TABLES) + [
+        "feedback", "assumptions", "plans_all", "released_all", "subcontractors"]
+    makes = [_if(found, TREE_TABLES[name], lambda sql=sql: _rows(sql, params))
+             if "sim_production_orders" in found else (lambda: None) for name, sql in SQL.items()]
+    makes += [_if(found, "sim_serials", lambda: _rows(SERIALS_SQL, (product,))),
+              (lambda: _rows(AS_BUILT_SQL, (product,))) if {"sim_serials", "sim_as_built_lines"} <= found
+              else (lambda: None),
+              _if(found, "sim_items", lambda: _rows(ITEM_SQL, (product,)), [])]
+    makes += [_if(found, table, lambda sql=OTS_SQL[name]: _rows(sql, (product,))) for name, table in OTS_TABLES.items()]
+    makes += [_if(found, "sim_field_feedback", lambda: int(_num(_rows(FEEDBACK_SQL)[0]["n"]))),
+              _if(found, "sim_assumptions", lambda: {r["approval_status"]: int(_num(r["n"]))
+                                                     for r in _rows(ASSUMPTIONS_SQL)}),
+              _if(found, "sim_inspection_plans", lambda: _rows(PLANS_COUNT_SQL)[0]),
+              _if(found, "sim_serials", lambda: _rows(RELEASED_ALL_SQL, (RELEASED,))[0]),
+              _if(found, "sim_subcontractors", lambda: _rows(SUBCONTRACTORS_SQL))]
+    data.update(zip(names, production.together(*makes)))
+    item = data.pop("item")
     data["description"] = item[0]["description"] if item else ""
-    data["plans"] = _rows(PLANS_SQL) if "sim_inspection_plans" in found else None
-    data["released_all"] = ({r["item_code"]: int(_num(r["n"])) for r in _rows(RELEASED_ALL_SQL, (RELEASED,))}
-                            if "sim_serials" in found else None)
-    supply_tables = {"po_lines": "sim_purchase_order_lines", "grns": "sim_goods_receipts",
-                     "osps": "sim_outside_process_orders", "invoices": "sim_supplier_invoices",
-                     "moves": "sim_vendor_stock_moves", "subcontractors": "sim_subcontractors"}
-    for name, sql in SUPPLY_SQL.items():
-        data[name] = _rows(sql) if supply_tables[name] in found else None
-    ots_tables = {"allocations": "sim_serial_allocations", "configs": "sim_order_configurations",
-                  "returns": "sim_returns_warranty"}
-    for name, sql in OTS_SQL.items():
-        data[name] = _rows(sql, (product,)) if ots_tables[name] in found else None
-    data["shipments"] = _rows(SHIPMENTS_SQL) if "sim_shipments" in found else None
-    data["feedback"] = int(_num(_rows(FEEDBACK_SQL)[0]["n"])) if "sim_field_feedback" in found else None
-    data["assumptions"] = ({r["approval_status"]: int(_num(r["n"])) for r in _rows(ASSUMPTIONS_SQL)}
-                           if "sim_assumptions" in found else None)
+    # 2. the lots down the tree (a made lot -> the lots issued to the order that made it, in any tree)
+    _lot_closure(data)
+    # 3. what those orders, items and lots name
+    orders = data["orders"] or []
+    items = {o["item_code"] for o in orders} | {product}
+    supplier_lots = {k for k, lot in data["lot"].items() if lot["lot_kind"] == SUPPLIER_LOT}
+    supplier_items = {data["lot"][k]["item_code"] for k in supplier_lots}
+    used_lots = {i["lot_no"] for i in data["issues"] or []}
+    names = ["headers", "substitutes", "plans", "lot_issued", "shipments"] + list(SUPPLY_IN_SQL) + ["osps_of_lots"]
+    makes = [_if(found, "sim_bom_headers", lambda: _rows_in(HEADERS_IN_SQL, items, ("MBOM",))),
+             _if(found, "sim_mbom_substitutes", lambda: _rows_in(SUBSTITUTES_IN_SQL, {o["bom_id"] for o in orders}),
+                 []),
+             _if(found, "sim_inspection_plans", lambda: _rows_in(PLANS_IN_SQL, items)),
+             _if(found, "sim_material_issues", lambda: {r["lot_no"]: _num(r["issued"])
+                                                        for r in _rows_in(LOT_ISSUED_IN_SQL, used_lots)}),
+             _if(found, "sim_shipments", lambda: _rows_in(SHIPMENTS_IN_SQL, {a.get("shipment_no")
+                                                                             for a in data["allocations"] or []}))]
+    makes += [_if(found, table, lambda sql=sql, key=key: _rows_in(sql, supplier_lots if key == "lot_no"
+                                                                  else supplier_items))
+              for table, key, sql in SUPPLY_IN_SQL.values()]
+    makes.append(_if(found, "sim_outside_process_orders", lambda: _rows_in(OSPS_OF_LOTS_SQL, supplier_lots), []))
+    data.update(zip(names, production.together(*makes)))
+    if data["osps"] is not None:      # an outside-processing order of a lot behind the product, whatever its item
+        have = {o["osp_no"] for o in data["osps"]}
+        data["osps"] = sorted(data["osps"] + [o for o in data.pop("osps_of_lots") if o["osp_no"] not in have],
+                              key=lambda o: o["osp_no"])
     _index(data)
     return data
+
+
+def _lot_closure(data):
+    """data["lots"] (None without sim_material_lots) and data["order_lots"] {order_no: {lot_no}}: from the lots issued
+    to the product's orders, the as-built lots of its pumps and the lots its orders made, each made lot's source order
+    (in any tree) -> the lots issued to it -> ... down to the supplier lots. Only these lots and orders are read."""
+    order_lots = defaultdict(set)
+    for i in data["issues"] or []:
+        order_lots[i["order_no"]].add(i["lot_no"])
+    data["order_lots"] = order_lots
+    if "sim_material_lots" not in data["found"]:
+        data["lots"], data["lot"] = None, {}
+        return
+    known_orders = set(order_lots) | {o["order_no"] for o in data["orders"] or []}
+    lots, asked = {}, set()
+    todo = (set().union(*order_lots.values()) | {a["lot_no"] for a in data["as_built"] or [] if a.get("lot_no")}
+            | {r["finished_lot_no"] for r in data["receipts"] or [] if r.get("finished_lot_no")})
+    while todo:
+        asked |= todo
+        rows = _rows_in(LOTS_IN_SQL, todo)
+        lots.update((lot["lot_no"], lot) for lot in rows)
+        sources = {lot["source_order_no"] for lot in rows
+                   if lot["lot_kind"] != SUPPLIER_LOT and lot.get("source_order_no")} - known_orders
+        known_orders |= sources
+        if sources and "sim_material_issues" in data["found"]:
+            for r in _rows_in(ORDER_LOTS_IN_SQL, sources):
+                order_lots[r["order_no"]].add(r["lot_no"])
+        todo = {lot for s in sources for lot in order_lots.get(s, ())} - asked
+    data["lots"] = [lots[k] for k in sorted(lots)]
+    data["lot"] = lots
 
 
 def _index(data):
@@ -759,7 +848,7 @@ def check_order_to_sale(data):
 
 def check_backends():
     from portal import order_to_sale, supply
-    label = "Backend reconciliation checks (Supply page checks, Order-to-sale gates; all records)"
+    label = "Backend reconciliation checks (supply checks, order-to-sale gates; all records)"
     numbers, failed, unchecked = [], [], []
     for name, make, command in (("supply", supply.overview, COMMANDS["supply"]),
                                 ("order to sale", order_to_sale.overview, COMMANDS["ots"])):
@@ -801,11 +890,11 @@ def gaps(data, product):
                          .values_list("links__target_key", flat=True))
         except DatabaseError:
             reports, linked = None, set()
-        total = sum(released_all.values())
+        total, products = int(_num(released_all["n"])), int(_num(released_all["products"]))
         if reports is not None:
             own = {s["serial_no"] for s in data["serials"] or []}
             out.append(f"Test reports: the registry has {reports:,} test reports for {total:,} released pumps of "
-                       f"{len(released_all)} products ({len(linked & own):,} linked to pumps of {product}, "
+                       f"{products} products ({len(linked & own):,} linked to pumps of {product}, "
                        f"{len(linked - own):,} to other pumps). seed_production_documents makes them only for FG00849 "
                        "by default (--test-reports all for every pump), so the document gate of the other pumps shows "
                        "them missing.")
@@ -819,9 +908,9 @@ def gaps(data, product):
                    "feedback from the field cannot be validated.")
     out.append("Margins are calibrated: revenue is real, but the cost is simulated and scaled to 70 % of each pump's "
                "average real price (OTS-13), so the margin is about 30 % by construction - never a business number.")
-    if data["plans"] is not None:
-        unverified = sum(1 for p in data["plans"] if str(p.get("approval_status") or "") != "Approved")
-        out.append(f"Inspection limits: {unverified} of {len(data['plans'])} inspection plans are labelled project "
+    if data["plans_all"] is not None:
+        unverified, plans = int(_num(data["plans_all"]["unverified"])), int(_num(data["plans_all"]["n"]))
+        out.append(f"Inspection limits: {unverified} of {plans} inspection plans are labelled project "
                    "assumptions (not from a drawing, specification or standard); the measured values are simulated.")
     if data["assumptions"] is not None:
         out.append("Assumptions register (sim_assumptions): " + ", ".join(

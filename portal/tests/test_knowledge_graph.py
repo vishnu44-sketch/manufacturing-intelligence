@@ -150,6 +150,8 @@ def mysql(monkeypatch):
     fake = FakeMySQL()
     monkeypatch.setattr(warehouse, "run_select_params", fake)
     monkeypatch.setattr(kg, "document_pages", lambda: PAGES)
+    from portal.tests.test_graph_bom import use_bom
+    use_bom(monkeypatch)  # 17-Dec: a generated but empty BOM - the simulated BOM is tested in test_graph_bom.py
     kg.clear_cache()
     yield fake
     kg.clear_cache()

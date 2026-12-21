@@ -1,9 +1,6 @@
 from django.urls import path, re_path
 
-from . import (api, bom_api, cost_api, maintenance_api, materials_api, order_to_sale_api, production_api, registry_api,
-               supply_api, views)
-from . import assumptions_api
-from . import thread_metrics_api
+from . import api, cost_api, graph_trace_api, lifecycle_api, maintenance_api, page_help_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -52,6 +49,13 @@ urlpatterns = [
     path("api/graph/types", api.graph_types, name="api_graph_types"),  # 09-Dec: the Browse start page's lists
     path("api/graph/browse", api.graph_browse, name="api_graph_browse"),  # 09-Dec: one page of a list
     path("api/graph/path", api.graph_path, name="api_graph_path"),  # 10-Dec: the path as a filter (drill-down)
+    path("api/graph/lifecycle", api.graph_lifecycle, name="api_graph_lifecycle"),  # 17-Dec: the guided chain
+    path("api/graph/lifecycle/has_bom", api.graph_lifecycle_has_bom, name="api_graph_lifecycle_has_bom"),
+    # 19-Dec: the trace of the digital thread (backward / forward hop by hop, with its path) and the ranking of
+    # suppliers / work centres / lots / defect codes by NCs and claims (every user, read-only) - graph_trace_api.py
+    path("api/graph/trace", graph_trace_api.trace, name="api_graph_trace"),
+    path("api/graph/trace/rank", graph_trace_api.rank, name="api_graph_trace_rank"),
+    path("api/graph/trace/find", graph_trace_api.find, name="api_graph_trace_find"),  # 19-Dec: the trace search box
     # 09-Dec: the Machine Health page (Predictive Maintenance on SIMULATED data, every user, read-only) - maintenance_api.py
     path("api/maintenance", maintenance_api.overview, name="api_maintenance"),
     path("api/maintenance/runs", maintenance_api.runs, name="api_maintenance_runs"),
@@ -60,68 +64,25 @@ urlpatterns = [
     # review is saved in the app database - the ss_gold login stays read-only)
     path("api/maintenance/alarms", maintenance_api.alarms, name="api_maintenance_alarms"),
     path("api/maintenance/review", maintenance_api.review, name="api_maintenance_review"),
-    # 10-Dec: the Material planning page (SYNTHETIC bill-of-materials demo, every user, read-only) - materials_api.py
-    path("api/materials", materials_api.plan, name="api_materials"),
-    # 15-Dec: the BOM views (SYNTHETIC BOM demo: counts, trees, revisions, explosion, raw-material and sourcing
-    # requirements, engineering changes; every user, read-only) - bom_api.py
-    path("api/bom", bom_api.explosion, name="api_bom"),
-    path("api/bom/products", bom_api.products, name="api_bom_products"),
-    path("api/bom/changes", bom_api.changes, name="api_bom_changes"),
-    # 15-Dec: the supply paths (SIMULATED purchasing and subcontracting records; every user, read-only) - supply_api.py
-    path("api/supply", supply_api.overview, name="api_supply"),
-    path("api/supply/orders", supply_api.orders, name="api_supply_orders"),
-    path("api/supply/lot", supply_api.lot, name="api_supply_lot"),
-    path("api/supply/examples", supply_api.examples, name="api_supply_examples"),
-    # 14-Dec: the Production page (SIMULATED production records of the trochoid pumps + one real-data check, every user,
-    # read-only) - production_api.py
-    path("api/production", production_api.overview, name="api_production"),
-    path("api/production/material-variance", production_api.material_variance, name="api_production_material"),
-    path("api/production/yield", production_api.yields, name="api_production_yield"),
-    path("api/production/time", production_api.times, name="api_production_time"),
-    path("api/production/quality", production_api.quality, name="api_production_quality"),
-    path("api/production/cost", production_api.cost, name="api_production_cost"),
-    path("api/production/lots", production_api.lots, name="api_production_lots"),
-    path("api/production/trace", production_api.trace, name="api_production_trace"),
-    # 15-Dec: the production-order BOM, the pumps (serials) with their release gate, the forwards trace of a lot
-    path("api/production/order", production_api.order, name="api_production_order"),
-    # 16-Dec: the production orders of every level to pick (bounded list)
-    path("api/production/orders", production_api.orders, name="api_production_orders"),
-    # 16-Dec: the register of the thread's project assumptions (sim_assumptions; every user, read-only)
-    path("api/thread/assumptions", assumptions_api.register, name="api_thread_assumptions"),
-    path("api/production/serials", production_api.serials, name="api_production_serials"),
-    path("api/production/serial", production_api.serial, name="api_production_serial"),
-    path("api/production/affected", production_api.affected, name="api_production_affected"),
-    # 16-Dec: customer order to sale (SIMULATED handoffs, allocations, shipments, returns, maintenance work orders,
-    # capacity on REAL orders, invoices and credit notes; every user, read-only) - order_to_sale_api.py
-    path("api/order-to-sale", order_to_sale_api.overview, name="api_order_to_sale"),
-    path("api/order-to-sale/orders", order_to_sale_api.orders, name="api_order_to_sale_orders"),
-    path("api/order-to-sale/order", order_to_sale_api.order, name="api_order_to_sale_order"),
-    path("api/order-to-sale/example", order_to_sale_api.example, name="api_order_to_sale_example"),
-    path("api/order-to-sale/maintenance", order_to_sale_api.maintenance, name="api_order_to_sale_maintenance"),
-    path("api/order-to-sale/capacity", order_to_sale_api.capacity, name="api_order_to_sale_capacity"),
-    # 16-Dec: thread metrics - cost rollup by element, dashboard metrics with their formulas, make-or-buy (SIMULATED
-    # thread + REAL freight; every user, read-only) - thread_metrics_api.py
-    path("api/thread/cost", thread_metrics_api.cost, name="api_thread_cost"),
-    path("api/thread/metrics", thread_metrics_api.metrics, name="api_thread_metrics"),
-    path("api/thread/make-or-buy", thread_metrics_api.make_or_buy, name="api_thread_make_or_buy"),
-    path("api/thread/definitions", thread_metrics_api.definitions, name="api_thread_definitions"),
     # 09-Dec: the Cost Estimator page (CAD cost estimation, every signed-in user) - see cost_api.py
     path("api/cost/parts", cost_api.parts, name="api_cost_parts"),
     path("api/cost/options", cost_api.options, name="api_cost_options"),
     path("api/cost/estimate", cost_api.estimate, name="api_cost_estimate"),
     path("api/cost/step", cost_api.step, name="api_cost_step"),  # a STEP file -> geometry (the mi-cad service)
     path("api/cost/history", cost_api.history, name="api_cost_history"),
-    # 14-Dec: the production document registry (read: every user; add / approve / link: staff) - registry_api.py.
-    # Not /api/documents (the company PDFs the chat reads).
-    path("api/registry/documents", registry_api.documents, name="api_registry_documents"),
-    path("api/registry/documents/<int:document_id>", registry_api.document_detail, name="api_registry_document"),
-    path("api/registry/documents/<int:document_id>/versions", registry_api.add_version,
-         name="api_registry_add_version"),
-    path("api/registry/documents/<int:document_id>/links", registry_api.add_link, name="api_registry_add_link"),
-    path("api/registry/links/<int:link_id>/delete", registry_api.remove_link, name="api_registry_remove_link"),
-    path("api/registry/versions/<int:version_id>/approve", registry_api.approve, name="api_registry_approve"),
-    path("api/registry/versions/<int:version_id>/download", registry_api.download, name="api_registry_download"),
-    path("api/registry/for-targets", registry_api.for_targets, name="api_registry_for_targets"),
+    # 18-Dec: the Product Lifecycle page (8 stages RFQ -> Delivery and the raw material flow of a product or sales
+    # order line, each fact with its source; every user, read-only) - lifecycle_api.py
+    path("api/lifecycle", lifecycle_api.view, name="api_lifecycle"),
+    path("api/lifecycle/search", lifecycle_api.search, name="api_lifecycle_search"),
+    # 19-Dec: the Lifecycle page v2 (analysis first: 11 stages, popup, drill) - lifecycle_v2.py
+    path("api/lifecycle/v2/overview", lifecycle_api.v2_overview, name="api_lifecycle_v2_overview"),
+    path("api/lifecycle/v2/stage", lifecycle_api.v2_stage, name="api_lifecycle_v2_stage"),
+    path("api/lifecycle/v2/drill", lifecycle_api.v2_drill, name="api_lifecycle_v2_drill"),
+    # 18-Dec: the page chat assistant (robot button on every page; every signed-in user, POST) - page_help_api.py
+    path("api/page-help/start", page_help_api.start, name="api_page_help_start"),  # greeting, no AI call
+    path("api/page-help/suggest", page_help_api.suggest, name="api_page_help_suggest"),  # 19-Dec: the AI's chips
+    path("api/page-help/ask", page_help_api.ask, name="api_page_help_ask"),  # page answer or Assistant hand-over
+    path("api/page-help/ask/stream", page_help_api.ask_stream, name="api_page_help_ask_stream"),  # the same, streamed (SSE)
     re_path(r"^api(?:/(?P<rest>.*))?$", api.not_found),  # any other API address: JSON 404
     # every other address (not the admin, not a static file) is a page of the React app
     path("", views.react_app, name="react_app"),

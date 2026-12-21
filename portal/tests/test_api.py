@@ -89,6 +89,22 @@ def test_a_wrong_method_is_405(client, user):
     assert post(client, "api_chats", {}).status_code == 405
 
 
+@pytest.mark.parametrize("url", ["/api/materials", "/api/bom", "/api/bom/products", "/api/bom/changes", "/api/journey",
+                                 "/api/journey/search", "/api/supply", "/api/supply/lot", "/api/production",
+                                 "/api/production/serial", "/api/order-to-sale", "/api/order-to-sale/order",
+                                 "/api/thread/metrics", "/api/thread/cost", "/api/thread/make-or-buy",
+                                 "/api/thread/assumptions", "/api/thread/definitions", "/api/registry/documents",
+                                 "/api/registry/documents/1", "/api/registry/versions/1/download",
+                                 "/api/registry/for-targets", "/api/analytics", "/api/analytics?product=FG00849"])
+def test_the_removed_api_addresses_are_a_json_404(client, user, url):
+    """18-Dec: the views of the removed pages (Production, Bill of materials, Supply, Order to sale, Manufacturing
+    insights, Document registry, Materials) are gone - their addresses are any other API address now. 19-Dec: so is
+    Analytics & ML Insights (/api/analytics)."""
+    client.force_login(user)
+    r = client.get(url)
+    assert r.status_code == 404 and r["Content-Type"] == "application/json" and r.json()["detail"] == "Not found."
+
+
 def test_post_needs_the_csrf_token(user, fake_ask, mysql):
     client = Client(enforce_csrf_checks=True)
 

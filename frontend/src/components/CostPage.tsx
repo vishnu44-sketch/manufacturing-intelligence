@@ -1,13 +1,13 @@
 // 09-Dec: the Cost Estimator (/cost, every user) - CAD cost estimation, a proof of concept: what would it cost to make
 // this part with this material, route and batch size? From top to bottom:
-//   a banner - what is simulated (rates, routes, demo parts) and that the costing rule can be adapted to the company's;
+//   a banner - what the page does and that the costing rule can be adapted to the company's (18-Dec: no demo words);
 //   1. Part and drawing - pick a part (cards) or upload a STEP file; its geometry (CostPartPicker.tsx);
 //   2. Cost breakdown - material, route, batch size -> the estimate (CostEstimatePanel.tsx);
 //   3. What-if - 2-3 batch sizes and / or a second material side by side (CostEstimatePanel.tsx);
 //   4. Recent estimates.
 // It reads /api/cost/options, /api/cost/parts and /api/cost/history (costApi.ts); no AI call. Tailwind + shadcn/ui in
 // the theme's colour names only, so it follows the light and the dark theme; the grids fold to one column on a phone.
-import { Boxes, FlaskConical, History } from 'lucide-react'
+import { Boxes, Calculator, History } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -16,6 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostHistoryItem, CostOptions, CostPart } from '../costTypes'
+import { usePageHelpContext } from '../pageHelp'
+import type { PageHelpContext } from '../pageHelpApi'
 import { runText } from './MlDashboard'
 import CostEstimatePanel from './CostEstimatePanel'
 import CostPartPicker, { type Subject, SubjectSummary } from './CostPartPicker'
@@ -27,30 +29,17 @@ function subjectKey(subject: Subject): string {
   return `${subject.kind}-${subject.productCode}-${JSON.stringify(subject.geometry)}-${subject.kind === 'step' ? subject.fileName : ''}`
 }
 
-/** The banner: what is simulated, and what the page is (a proof of concept the company can adapt). */
-function Banner({ options, parts }: { options: CostOptions | null; parts: CostPart[] }) {
-  const simulated = [
-    ...(options?.materials.some((m) => m.simulated) ? ['the material rates'] : []),
-    ...(options?.routes.some((r) => r.simulated) ? ['the routes and their times'] : []),
-    ...(parts.some((p) => p.simulated) ? ['the demo parts'] : []),
-  ]
-  const list = simulated.length > 1 ? `${simulated.slice(0, -1).join(', ')} and ${simulated[simulated.length - 1]}` : simulated[0]
+/** The banner: what the page does and that the costing rule can be adapted (18-Dec owner rule: no demo words). */
+function Banner() {
   return (
-    <div className="flex items-start gap-3 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-[13px] leading-relaxed"
+    <div className="flex items-start gap-3 rounded-xl border border-info/25 bg-info-soft px-4 py-3 text-[13px] leading-relaxed"
       role="note" aria-label="About this page" data-cost-banner="">
-      <FlaskConical aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-warning" />
-      <div className="min-w-0">
-        {list && (
-          <p className="m-0 font-semibold text-heading" data-cost-simulated="">
-            Simulated data: {list} {simulated.length > 1 ? 'are' : 'is'} made up for this demo - not the company's own costs.
-          </p>
-        )}
-        <p className="m-0 text-foreground">
-          A proof of concept of estimating manufacturing cost from a STEP file: material from the part's weight and an INR/kg
-          rate, machining from each operation's setup and run time at its hourly rate. The costing rule and its inputs can be
-          adapted to the company's own.
-        </p>
-      </div>
+      <Calculator aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-info" />
+      <p className="m-0 min-w-0 text-foreground">
+        Estimates manufacturing cost from a STEP file: material from the part's weight and an INR/kg rate, machining from
+        each operation's setup and run time at its hourly rate. The costing rule and its inputs can be adapted to the
+        company's own.
+      </p>
     </div>
   )
 }
@@ -96,6 +85,33 @@ function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] |
   )
 }
 
+/** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the part or drawing picked, the material
+ *  and weight typed, the parts / materials / routes on offer, the model line and the latest estimates. */
+export function costHelpContext(data: { options: CostOptions; parts: CostPart[] } | null, subject: Subject | null,
+  inputs: { material: string; stockKg: number | null }, history: CostHistoryItem[] | null): PageHelpContext {
+  const title = 'Cost Estimator'
+  const selection: Record<string, unknown> = {}
+  if (subject?.kind === 'part') Object.assign(selection, { part: subject.part.product_code, drawing: subject.part.drawing_no, material: subject.part.material_grade })
+  else if (subject) Object.assign(selection, { part: subject.productCode || 'new design', from: subject.kind === 'step' ? 'STEP file' : 'typed geometry' })
+  if (inputs.material) selection.material = inputs.material
+  if (inputs.stockKg != null) selection.stock_kg = inputs.stockKg
+  const summary: string[] = []
+  if (data) {
+    summary.push(`Parts set up for costing: ${data.parts.length}; materials ${data.options.materials.length}; routes ${data.options.routes.length}`)
+    summary.push(`STEP reader: ${data.options.step_reader ? 'running' : 'not running (type the geometry)'}`)
+    const m = data.options.model
+    if (m) {
+      summary.push(`${m.label || 'Machining model'}: ${m.retrain_needed ? 'needs retraining' : `${num(m.cases, 0)} cases`}`
+        + `${m.mae_inr_per_part != null ? `, held-out error ${paise(m.mae_inr_per_part)} per part` : ''}${m.mae_pct != null ? ` (${num(m.mae_pct, 1)} %)` : ''}`)
+    }
+    if (subject?.kind === 'part' && subject.part.missing.length) summary.push(`Missing costing inputs: ${subject.part.missing.join(', ')}`)
+  }
+  for (const e of (history ?? []).slice(0, 5)) {
+    summary.push(`Estimate ${runText(e.created_at)}: ${e.product_code || 'New design'}, ${e.material_grade}, batch ${num(e.batch_qty, 0)}, per part ${paise(e.total_per_part)}, batch total ${paise(e.batch_total)}`)
+  }
+  return { title, selection, summary }
+}
+
 export default function CostPage() {
   const [data, setData] = useState<{ options: CostOptions; parts: CostPart[] } | null>(null)
   const [error, setError] = useState('')
@@ -123,11 +139,12 @@ export default function CostPage() {
       .catch((err) => { if (!(err instanceof AuthError)) setHistoryError(problemText(err, "The recent estimates can't be read right now.")) })
   }, [])
   useEffect(readHistory, [readHistory])
+  usePageHelpContext('cost', costHelpContext(data, subject, inputs, history)) // 18-Dec: the page assistant
 
   const model = data?.options.model
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
-      <Banner options={data?.options ?? null} parts={data?.parts ?? []} />
+      <Banner />
       {error ? (
         <ErrorBox action={<Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
           {error}
@@ -153,7 +170,7 @@ export default function CostPage() {
                 </span>
               ) : (
                 <span className="text-xs text-muted-foreground" data-cost-model="">
-                  {model.label || 'Machining model'}: {num(model.cases, 0)} simulated cases
+                  {model.label || 'Machining model'}: trained on {num(model.cases, 0)} past jobs
                   {model.designs ? ` from ${num(model.designs, 0)} designs` : ''}
                   {model.mae_inr_per_part != null ? ` · held-out designs MAE ${paise(model.mae_inr_per_part)} per part` : ''}
                   {model.mae_pct != null ? ` (${num(model.mae_pct, 1)} %)` : ''}

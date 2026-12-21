@@ -1,0 +1,799 @@
+// The Knowledge graph's guided chain, 17-Dec (Vishnu: "click a customer -> only its RFQs; click an RFQ -> only its
+// sales person; the sales person -> only the category; the category -> only the products; a product -> its BOM; a BOM
+// part -> its raw material; then pre-plan -> actual plan -> shipment -> service / warranty. Every step shows ONLY what
+// is related to all the steps picked before it"; then "no new mode - the existing page"). GraphPage shows it for the
+// steps of the address; the search and the Browse lists start it, at any stage (a product, a category, a sales
+// person, a state's customers ...).
+//  - Every step is GET /api/graph/lifecycle with ALL the steps (?step=customer:14&step=rfq:RFQ-...): the top card
+//    and ONLY its next band (graphData.guidedGraph). 18-Dec (Vishnu: "double click only it should go inside, one
+//    click it should show that details"): one click on a card (2D, 3D, the side panel's list; Space on a listed
+//    card) selects it and shows its details in the panel - the path stays; a double-click (Enter on a listed card,
+//    Go inside in its details) adds it to the steps. The server keeps the order and the filtering; a 400 / 404 is
+//    shown as any error is, with "Try again" and the way back. A service visit / ticket / warranty claim is the end: its details
+//    only (18-Dec: its record as tiles; the shipment step's facts carry the payment, warranty, visits, complaints).
+//    A document page (search) keeps its own links (GET /api/graph/path), each a new chain.
+//  - The stepper above the graph: the reply's stages (from the stage the chain started at) as pills - done (a click
+//    goes back to that step), current (the top card), next (the band drawn) and later. The path (breadcrumb): ↩ Back,
+//    Browse, the steps' names. A double-click on the top card goes back one step.
+//  - When the reply has a reason (no BOM for this product, a Lost RFQ, no production, no service): a reason card in
+//    the graph's place (its title and the server's own words) - never an empty drawing.
+//  - The side panel: the selected card's details - the top card's facts (top_facts) as KPI tiles (a planned value
+//    tagged "Planned"; 21-Dec owner: no tag says where the data comes from), a band card's own facts or else its
+//    key numbers; a plan card's planned vs actual; the BOM facts; the notes - and always under them the next band
+//    as a list.
+//  - Each click is a new address (history entry), so Back and Forward walk the chain; a reply is kept
+//    (graphData.guidedReplies), so going back asks nothing again.
+//  - 3D: the same top card and band, in the lifecycle's layers (Graph3D guided -> graphLayers.guidedLayers).
+// 0 AI tokens: it only reads the data.
+import { ChevronRight, CircleAlert, Info, MousePointerClick } from 'lucide-react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
+import { AuthError, api, problemText } from '../api'
+import type { GraphLifecycleFact, GraphLifecycleReply, GraphNode } from '../types'
+import { usePageHelpContext, usePageHelpHost } from '../pageHelp'
+import type { PageHelpContext } from '../pageHelpApi'
+import { cleanText } from '@/lib/cleanText'
+import { Loading } from './common'
+import {
+  FULL_CHAIN, FULL_CHAIN_TITLE, GUIDED_STAGES, NEIGHBOURS, TYPE_COLOURS, TYPE_NAMES, bandName, documentReply, guidedBandKey,
+  guidedGraph, guidedPills, guidedReplies, guidedSourceTag, guidedStepId, guidedTotals, isDocumentStart, isEndCard, isFullChain,
+  planVsActual,
+} from './graphData'
+
+const GraphChart = lazy(() => import('../charts/GraphChart'))
+const Graph3D = lazy(() => import('../charts/Graph3D'))
+
+const CAPTION = 'text-[10.5px] font-semibold tracking-[.07em] uppercase text-muted-foreground'
+const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-danger-soft px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
+const PATH_LINK = 'cursor-pointer rounded-md px-1.5 py-0.5 text-left font-medium text-muted-foreground underline-offset-2 '
+  + 'transition-colors [overflow-wrap:anywhere] outline-none hover:bg-accent hover:text-primary hover:underline '
+  + 'focus-visible:ring-3 focus-visible:ring-ring/40'
+const LIST = 'overflow-hidden rounded-lg border border-border divide-y divide-border'
+const QUIET = 500 // ms: the rest of a double-click (its 2nd click, the dblclick) on the card just opened does nothing
+const CLICK_WAIT = 250 // ms: a list card's mouse click waits this long for a 2nd click (a double-click goes inside)
+const OPEN_WAIT = 400 // ms: the hidden details panel opens this long after a click (not when it was a double-click)
+const CLICK_HINT = 'Click a card for its details · double-click to go inside'
+const SEARCH_WAIT = 250 // ms after the last key before "Find in this list" asks
+const BAND_PAGE = 25 // cards one page of the next band has (Show more adds as many)
+const FULL_ROOM = 150 // px of the screen above and under the graph in full screen (path, title, note)
+const PANEL_KEY = 'mi.graphPanel' // 'hidden' when the user hid the details panel (kept in this browser)
+
+/** Did the user hide the details panel in this browser? (No storage: shown.) */
+function readPanelHidden(): boolean {
+  try {
+    return window.localStorage.getItem(PANEL_KEY) === 'hidden'
+  } catch {
+    return false
+  }
+}
+
+/** The 2D / 3D choice of this browser (GraphPage's). */
+export interface GuidedView {
+  start: () => { three: boolean; missing: boolean }
+  keep: (is3d: boolean) => void
+  webgl: () => boolean
+  missing: string // the words when there is no WebGL
+}
+
+interface GraphGuidedProps {
+  steps: string[] // the steps of the address ('customer:14', 'rfq:RFQ-2425-002078', ...): at least one
+  onSteps: (steps: string[]) => void // a new address with these steps (a new history entry)
+  onBrowse: () => void // the Browse start page (the breadcrumb's first name)
+  view: GuidedView
+}
+
+/** 18-Dec: an RFQ whose chain goes all the way to delivery and after-sale service (the server's full_chain) - the
+ *  chips' size, in the success colour. */
+function FullChainBadge() {
+  return (
+    <Badge variant="success" title={FULL_CHAIN_TITLE} data-full-chain=""
+      className="flex-none px-1.5 py-px text-[10px] leading-4 font-semibold tracking-[.04em] uppercase">
+      {FULL_CHAIN}
+    </Badge>
+  )
+}
+
+/** A fact's tag: only "Planned" for a planned value; none for the others (18-Dec / 21-Dec owner: the UI never says
+ *  where the data comes from). */
+function SourceTag({ source }: { source: GraphLifecycleFact['source'] }) {
+  const words = guidedSourceTag(source)
+  if (!words) return null
+  return (
+    <span className="flex-none rounded-full border border-info/30 px-1.5 py-px text-[10px] leading-4 font-semibold tracking-[.04em] text-info uppercase">
+      {words}
+    </span>
+  )
+}
+
+/** The stepper: the 10 stages as pills - done ones go back to that step. */
+function Stepper({ reply, steps, trail, onBack }: { reply: GraphLifecycleReply | null; steps: number; trail: GraphNode[];
+  onBack: (index: number) => void }) {
+  const pills = guidedPills(reply, steps)
+  return (
+    <nav aria-label="Lifecycle stages" className="ui-scope">
+      <ol className="m-0 flex list-none flex-wrap items-center gap-1 p-0">
+        {pills.map((pill, i) => {
+          const words = <><span className="tabular-nums opacity-70">{i + 1}</span> {pill.title}</>
+          const base = 'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] leading-5 font-semibold whitespace-nowrap'
+          return (
+            <li key={`${i}-${pill.title}`} className="flex items-center gap-1" data-state={pill.state}>
+              {i > 0 && <ChevronRight aria-hidden="true" className="size-3 flex-none text-faint" />}
+              {pill.state === 'done' && i < steps ? (
+                <button type="button" onClick={() => onBack(i)} title={`Back to ${trail[i]?.label ?? pill.title}`}
+                  className={cn(base, 'cursor-pointer border-primary/25 bg-primary-soft text-primary outline-none transition-colors hover:bg-primary/15 focus-visible:ring-3 focus-visible:ring-ring/40')}>
+                  {words}
+                </button>
+              ) : pill.state === 'current' ? (
+                <span aria-current="step" className={cn(base, 'border-primary bg-primary text-primary-foreground')}>{words}</span>
+              ) : pill.state === 'next' ? (
+                <span className={cn(base, 'border-dashed border-primary/50 text-primary')} title="Shown under the top card now">{words}</span>
+              ) : (
+                <span className={cn(base, 'border-border text-muted-foreground opacity-70')}>{words}</span>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+}
+
+/** Where the top card stands: its stage (0-based), how many stages the chain has, its title ({0, 0, ''}: a
+ *  document page - no chain). */
+function stageOf(reply: GraphLifecycleReply): { index: number; count: number; title: string } {
+  if (reply.mode === 'document') return { index: 0, count: 0, title: '' }
+  const stages = reply.stages ?? []
+  const marked = stages.findIndex((stage) => stage.current)
+  if (marked >= 0) return { index: marked, count: stages.length, title: stages[marked].title }
+  const index = Math.max(0, (reply.stage_index || 1) - 1)
+  return { index, count: stages.length || GUIDED_STAGES.length, title: stages[index]?.title ?? GUIDED_STAGES[index] ?? '' }
+}
+
+/** The next band's list in the panel, paged (17-Dec: "PRE_PLAN 25 of 584"): the cards listed, how many in all, the
+ *  text found ("Find in this list"), and Show more. */
+interface BandPaging {
+  cards: GraphNode[]
+  total: number
+  find: string
+  onFind: (text: string) => void
+  onMore: () => void
+  busy: boolean
+  error: string
+}
+
+/** 18-Dec (Vishnu: "one click it should show that details, double click only it should go inside"): the key numbers
+ *  a band card carries when the reply sent no facts for it (only the after-sale cards carry their record) - its
+ *  amount, quantity, invoices, item / visit type, last invoice - as KPI tiles. */
+function cardKeyFacts(node: GraphNode): { label: string; value: string }[] {
+  const tiles: { label: string; value: string }[] = []
+  const add = (label: string, value: string | number | undefined | null) => {
+    const text = typeof value === 'number' ? value.toLocaleString('en-IN') : value
+    if (text && text.trim() && text.trim() !== '0') tiles.push({ label, value: text })
+  }
+  if (node.amount !== null && node.amount !== undefined) add('Amount', node.amount_text || node.amount)
+  add('Quantity', node.quantity_text || node.quantity)
+  add('Invoices', node.invoices_text || node.invoices)
+  add('Item type', node.item_type)
+  add('Visit type', node.visit_type)
+  add('Last invoice', node.last_invoice)
+  return tiles
+}
+
+/** 18-Dec: what the guided chain shows, for the page assistant (pageHelp.tsx): the path (the steps' names), the card
+ *  selected by one click (or the top card) with its facts, the top card's facts, the next band and its count, and why
+ *  the chain stops when it does. */
+export function graphHelpContext(reply: GraphLifecycleReply | null, trail: GraphNode[], selected: GraphNode | null,
+  nextBand: string | null, nextCount: number): PageHelpContext {
+  const title = 'Knowledge graph'
+  if (!reply || !selected) return { title }
+  const top = reply.node
+  const factLines = (facts: { label: string; value: string }[]) => facts.map((f) => cleanText(`${f.label}: ${f.value}`)).filter(Boolean)
+  const topFacts = reply.top_facts?.length ? reply.top_facts : top.lifecycle_facts ?? []
+  const own = selected.id === top.id ? topFacts
+    : selected.lifecycle_facts?.length ? selected.lifecycle_facts : selected.facts?.length ? selected.facts : cardKeyFacts(selected)
+  const selection = {
+    path: trail.map((n) => cleanText(n.label)),
+    selected_card: {
+      type: selected.type_name || selected.type, name: cleanText(selected.label), sub: cleanText(selected.sub),
+      facts: factLines(own).slice(0, 12),
+    },
+  }
+  const summary = [
+    `Top card: ${cleanText(top.label)} (${top.type_name || top.type})`,
+    ...factLines(topFacts).slice(0, 8),
+    ...(nextBand && !reply.reason ? [`Next stage: ${bandName(nextBand)} - ${nextCount.toLocaleString('en-IN')} cards`] : []),
+    ...(reply.reason ? [`The chain stops here: ${cleanText(reply.reason.title)} - ${cleanText(reply.reason.text)}`] : []),
+  ]
+  return { title, selection, summary }
+}
+
+/** The way a list card is picked: one click (or Space) shows its details, a double-click (or Enter) goes inside.
+ *  A mouse click waits CLICK_WAIT ms first, so the 2nd click of a double-click lands on the same row (the details
+ *  above it do not move it) and no stray "details" is left behind. */
+function BandRow({ card, active, isDoc, onPick, onOpen }: { card: GraphNode; active: boolean; isDoc: boolean;
+  onPick: (id: string) => void; onOpen: (id: string, keyboard?: boolean) => void }) {
+  const timer = useRef(0)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  const end = isEndCard(card) || (isDoc && card.type === 'document')
+  return (
+    <li data-selected={active || undefined}
+      className={cn('flex items-baseline justify-between gap-2.5 px-3 py-1.5 text-[12.5px] transition-colors hover:bg-muted max-[700px]:flex-wrap',
+        active && 'bg-primary-soft hover:bg-primary-soft')}>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+        <button type="button" aria-current={active ? 'true' : undefined}
+          title={end ? `${card.label}: click for its details` : isDoc ? `${card.label}: click for its details · double-click to start its chain`
+            : `${card.label}: click for its details · double-click to go inside`}
+          onClick={(event) => {
+            window.clearTimeout(timer.current)
+            if (event.detail >= 2) return // the 2nd click of a double-click: the dblclick goes inside
+            if (event.detail === 0) onPick(card.id) // the keyboard / a script: at once
+            else timer.current = window.setTimeout(() => onPick(card.id), CLICK_WAIT)
+          }}
+          onDoubleClick={() => {
+            window.clearTimeout(timer.current)
+            onOpen(card.id)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              onOpen(card.id, true)
+            } else if (event.key === ' ') {
+              event.preventDefault()
+              onPick(card.id)
+            }
+          }}
+          className={cn('min-w-0 cursor-pointer rounded-sm text-left font-medium text-foreground [overflow-wrap:anywhere] outline-none underline-offset-2 hover:text-primary hover:underline focus-visible:ring-3 focus-visible:ring-ring/40',
+            active && 'text-primary')}>
+          {card.label}
+        </button>
+        {isFullChain(card) && <FullChainBadge />}
+      </span>
+      <span className="text-right text-xs text-muted-foreground [overflow-wrap:anywhere]">{card.sub}</span>
+    </li>
+  )
+}
+
+/** The side panel: the selected card's details (the top card's facts with their source, a plan's planned vs
+ *  actual, its BOM facts, the notes; a band card's own facts or its key numbers, as KPI tiles, with Go inside) and,
+ *  always under them, the next band as a list (one click: its details, a double-click / Enter: inside). */
+function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop }: { node: GraphNode; top: boolean;
+  reply: GraphLifecycleReply; list: BandPaging; selectedId: string | null; onPick: (id: string) => void;
+  onOpen: (id: string, keyboard?: boolean) => void; onTop: () => void }) {
+  const { cards, total } = list
+  // a band card picked: its own record (a visit, ticket, claim, shipment, plan ... carries its facts), else the key
+  // numbers it has
+  const facts: { label: string; value: string; source?: GraphLifecycleFact['source'] }[] = top
+    ? (reply.top_facts?.length ? reply.top_facts : node.lifecycle_facts ?? [])
+    : (node.lifecycle_facts?.length ? node.lifecycle_facts : node.facts?.length ? node.facts : cardKeyFacts(node))
+  const plan = node.type === 'plan' ? planVsActual(node) : []
+  const isDoc = reply.mode === 'document'
+  const band = isDoc ? 'links' : guidedBandKey(reply.next_band)
+  const { index, count, title: stage } = stageOf(reply)
+  const ends = cards.length > 0 && cards.every(isEndCard)
+  const paged = !isDoc && (total > cards.length || list.find !== '')
+  const end = isEndCard(node) || (isDoc && node.type === 'document')
+  const empty = !top && !facts.length && !plan.length && !node.bom_facts?.length && !node.text && !node.sub
+  return (
+    <>
+      <section aria-label={top ? 'Top card details' : 'Card details'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-[10.5px] leading-none font-semibold tracking-[.07em] uppercase text-muted-foreground">
+            <span aria-hidden="true" className="inline-block size-2 rounded-full" style={{ background: TYPE_COLOURS[node.type] }} />
+            {node.type_name || TYPE_NAMES[node.type]}
+          </span>
+          {isFullChain(node) && <FullChainBadge />}
+        </div>
+        <div className="mt-2.5 text-base leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{node.label}</div>
+        {node.sub && <div className="mt-0.5 text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">{node.sub}</div>}
+        {top ? (
+          count > 0 && <div className="mt-1 text-[12.5px] text-muted-foreground">Stage {index + 1} of {count}{stage ? ` · ${stage}` : ''}</div>
+        ) : (
+          <>
+            {isEndCard(node) && <div className="mt-1 text-[12.5px] text-muted-foreground">The end of the chain · After-sale service</div>}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              {!end && (
+                <Button type="button" size="xs" onClick={() => onOpen(node.id, true)}
+                  title={isDoc ? `Start the chain from ${node.label}` : `Go inside ${node.label} (or double-click it)`}>
+                  Go inside ›
+                </Button>
+              )}
+              <Button type="button" variant="link" size="xs" className="h-4 px-0 text-[11.5px] font-semibold" onClick={onTop}>
+                Back to {reply.node.label}
+              </Button>
+            </div>
+          </>
+        )}
+        {facts.length > 0 && (
+          <section aria-label="Facts" className="mt-3.5">
+            <div className={cn(CAPTION, 'mb-1.5')}>Facts</div>
+            {/* 18-Dec owner: KPI tiles, not a table */}
+            <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0">
+              {facts.map((fact) => (
+                <li key={fact.label} className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-muted px-3 py-2">
+                  <span className={CAPTION}>{fact.label}</span>
+                  <b className="text-[13px] leading-snug font-semibold text-heading tabular-nums [overflow-wrap:anywhere]">{fact.value}</b>
+                  {fact.source !== undefined && <SourceTag source={fact.source} />}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {empty && (
+          <div className="mt-3.5 rounded-lg border border-dashed border-border px-3 py-2 text-[12.5px] text-muted-foreground">
+            Data unavailable: no facts were recorded for this card beyond its name.
+          </div>
+        )}
+        {plan.length > 0 && (
+          <section aria-label="Planned vs actual" className="mt-3.5">
+            <div className={cn(CAPTION, 'mb-1.5')}>Planned vs actual</div>
+            <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-lg border border-border text-[12.5px]">
+              <thead>
+                <tr className="bg-muted">
+                  <th scope="col" className={cn(CAPTION, 'px-3 py-1.5 text-left')}><span className="sr-only">What</span></th>
+                  <th scope="col" className={cn(CAPTION, 'px-3 py-1.5 text-right')}>Planned</th>
+                  <th scope="col" className={cn(CAPTION, 'px-3 py-1.5 text-right')}>Actual</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.map((row) => (
+                  <tr key={row.label}>
+                    <th scope="row" className="border-t border-border px-3 py-1.5 text-left font-medium text-muted-foreground">{row.label}</th>
+                    <td className="border-t border-border px-3 py-1.5 text-right font-semibold text-heading tabular-nums">{row.planned}</td>
+                    <td className="border-t border-border px-3 py-1.5 text-right font-semibold text-heading tabular-nums">{row.actual}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+        {node.bom_facts?.length ? (
+          <section aria-label="Bill of materials" className="mt-3.5">
+            <div className={cn(CAPTION, 'mb-1.5')}>Bill of materials</div>
+            <dl className="m-0 grid grid-cols-2 gap-2">
+              {node.bom_facts.map((fact) => (
+                <div key={fact.label} className="min-w-0 rounded-lg border border-border bg-muted px-3 py-2">
+                  <dt className={CAPTION}>{fact.label}</dt>
+                  <dd className="m-0 mt-0.5 text-[13px] font-semibold text-heading [overflow-wrap:anywhere]">{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ) : null}
+        {node.text && (
+          <blockquote className="mx-0 mt-3 mb-0 rounded-r-lg border-l-[3px] bg-muted px-3 py-2 text-xs leading-relaxed text-body"
+            style={{ borderLeftColor: TYPE_COLOURS.document }}>
+            {node.text}…
+          </blockquote>
+        )}
+        {top && reply.notes?.map((note) => <div key={note} className="mt-2 text-xs leading-relaxed text-muted-foreground">{note}</div>)}
+      </section>
+      {band && (cards.length > 0 || list.find !== '') && (
+        <section aria-label={isDoc ? 'Its links' : bandName(band)} className="mt-4">
+          <div className="mb-0.5 flex items-center gap-2">
+            <div className={cn(CAPTION, 'min-w-0 flex-1')}>
+              {isDoc ? 'Its links' : `${ends ? 'Last stage' : 'Next'} · ${bandName(band)}`} ({total})
+            </div>
+          </div>
+          <div className="mb-1.5 flex items-center gap-1 text-[11.5px] text-muted-foreground">
+            <MousePointerClick aria-hidden="true" className="size-3 flex-none" />
+            {ends ? 'Click a card for its details' : CLICK_HINT}
+          </div>
+          {paged && (
+            <>
+              <input type="search" value={list.find} maxLength={60} aria-label="Find in this list" placeholder="Find in this list"
+                onChange={(event) => list.onFind(event.target.value)}
+                className="mb-1.5 h-8 w-full rounded-md border border-input bg-card px-2.5 text-[12.5px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/15" />
+              <div className="mb-1.5 text-[11.5px] text-muted-foreground" role="status">
+                {list.busy ? 'Reading…' : cards.length ? `Showing ${cards.length.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}`
+                  : `Nothing found for "${list.find.trim()}".`}
+              </div>
+            </>
+          )}
+          <ul className={cn(LIST, 'm-0 list-none p-0')}>
+            {cards.map((card) => (
+              <BandRow key={card.id} card={card} active={card.id === selectedId} isDoc={isDoc} onPick={onPick} onOpen={onOpen} />
+            ))}
+          </ul>
+          {list.error && <div className="mt-1.5 text-[12px] text-destructive" role="alert">{list.error}</div>}
+          {paged && cards.length > 0 && cards.length < total && (
+            <div className="mt-2 flex justify-center">
+              <Button type="button" variant="outline" size="sm" onClick={list.onMore} disabled={list.busy}>
+                {list.busy ? 'Loading more…' : 'Show more'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGuidedProps) {
+  const key = steps.join('\n')
+  const [shown, setShown] = useState<{ key: string; reply: GraphLifecycleReply } | null>(null)
+  const [failure, setFailure] = useState<{ key: string; text: string } | null>(null)
+  const [tries, setTries] = useState(0)
+  const [picked, setPicked] = useState<{ key: string; id: string } | null>(null) // a band card shown in the panel
+  const recent = useRef({ id: '', at: 0 })
+  const [startView] = useState(view.start)
+  const [three, setThree] = useState(startView.three)
+  const [noWebGL, setNoWebGL] = useState(startView.missing)
+  const [panelHidden, setPanelHidden] = useState(readPanelHidden)
+  const [full, setFull] = useState(false)
+  const [screenHeight, setScreenHeight] = useState(() => window.innerHeight)
+  const layout = useRef<HTMLDivElement>(null)
+  // the next band's list in the panel: the text to find in it (typed, and asked a moment after the last key) and the
+  // cards read for it (Show more / found), per step and text
+  const [find, setFind] = useState({ key: '', text: '' })
+  const [asked, setAsked] = useState({ key: '', q: '' })
+  const [listed, setListed] = useState<{ key: string; q: string; cards: GraphNode[]; total: number } | null>(null)
+  const [listBusy, setListBusy] = useState(false)
+  const [listError, setListError] = useState('')
+  const listTurn = useRef(0)
+
+  // the reply of these steps: the one read now, else one kept from before (going back asks nothing again)
+  const fresh = steps.length ? (shown?.key === key ? shown.reply : guidedReplies.get(key) ?? null) : null
+  const failed = failure?.key === key ? failure.text : ''
+  const loading = steps.length > 0 && !fresh && !failed
+  // while the next step is read, the chain drawn stays (no flash, the 3D view keeps its scene); clicks wait
+  const held = useRef<GraphLifecycleReply | null>(null)
+  useEffect(() => { if (fresh) held.current = fresh }, [fresh])
+  const reply = fresh ?? (loading ? held.current : null)
+
+  useEffect(() => {
+    if (!key || guidedReplies.has(key)) return
+    let gone = false
+    const ids = key.split('\n')
+    // a document page: its own links, as before (no chain); anything else: the chain from its stage
+    const reading = isDocumentStart(ids)
+      ? api.graphPath(ids.slice(0, 1), '', NEIGHBOURS).then(documentReply)
+      : api.graphLifecycle(ids)
+    reading
+      .then((answer) => {
+        if (gone) return
+        guidedReplies.set(key, answer)
+        setShown({ key, reply: answer })
+      })
+      .catch((err) => {
+        if (!gone && !(err instanceof AuthError)) setFailure({ key, text: problemText(err, 'This step could not be read - please try again.') })
+      })
+    return () => { gone = true }
+  }, [key, tries])
+
+  const findText = find.key === key ? find.text : ''
+  const q = asked.key === key ? asked.q : ''
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAsked({ key, q: findText.trim() }), SEARCH_WAIT)
+    return () => window.clearTimeout(timer)
+  }, [key, findText])
+
+  const first = useMemo(() => (reply ? guidedGraph(reply) : null), [reply]) // the reply's own cards
+  const bandTotal = reply ? (reply.groups ?? []).reduce((sum, group) => sum + (group.total ?? 0), 0) : 0
+  const own = listed && listed.key === key && listed.q === q ? listed : null
+  const listCards = useMemo(() => own?.cards ?? first?.nodes.slice(1) ?? [], [own, first])
+  const listTotal = own ? own.total : Math.max(bandTotal, listCards.length)
+
+  // a text to find: the band's cards that hold it (GET /api/graph/lifecycle with q); none: the reply's own again
+  useEffect(() => {
+    const mine = ++listTurn.current
+    setListError('')
+    if (!key || !q || isDocumentStart(key.split('\n'))) {
+      setListBusy(false)
+      return
+    }
+    setListBusy(true)
+    api.graphLifecycle(key.split('\n'), { q, limit: BAND_PAGE })
+      .then((answer) => {
+        if (mine !== listTurn.current) return
+        const total = (answer.groups ?? []).reduce((sum, group) => sum + (group.total ?? 0), 0)
+        const found = guidedGraph({ ...answer, reason: null }).nodes.slice(1)
+        setListed({ key, q, cards: found, total: Math.max(total, found.length) })
+      })
+      .catch((err) => { if (mine === listTurn.current && !(err instanceof AuthError)) setListError(problemText(err, 'The list could not be read - please try again.')) })
+      .finally(() => { if (mine === listTurn.current) setListBusy(false) })
+  }, [key, q])
+
+  /** Show more: the next page of the band (of the text found), added to the list. */
+  const showMore = () => {
+    if (!reply || listBusy) return
+    const mine = ++listTurn.current
+    const from = listCards.length
+    const base = listCards
+    setListBusy(true)
+    setListError('')
+    api.graphLifecycle(steps, { q: q || undefined, offset: from, limit: BAND_PAGE })
+      .then((answer) => {
+        if (mine !== listTurn.current) return
+        const seen = new Set(base.map((card) => card.id))
+        const more = guidedGraph({ ...answer, reason: null }).nodes.slice(1).filter((card) => !seen.has(card.id))
+        const total = (answer.groups ?? []).reduce((sum, group) => sum + (group.total ?? 0), 0)
+        // nothing came: nothing more to show
+        setListed({ key, q, cards: [...base, ...more], total: more.length ? Math.max(total, base.length + more.length) : base.length })
+      })
+      .catch((err) => { if (mine === listTurn.current && !(err instanceof AuthError)) setListError(problemText(err, 'More could not be read - please try again.')) })
+      .finally(() => { if (mine === listTurn.current) setListBusy(false) })
+  }
+
+  // the drawing: the reply's own cards and those listed (found / Show more) too, up to the node cap
+  const graph = useMemo(() => {
+    if (!reply || !first) return null
+    const extra = listCards.filter((card) => !first.nodes.some((one) => one.id === card.id))
+    if (!extra.length || reply.mode === 'document') return first
+    return guidedGraph({ ...reply, neighbours: [...first.nodes.slice(1), ...extra], edges: first.edges })
+  }, [reply, first, listCards])
+  const cards = useMemo(() => graph?.nodes.slice(1) ?? [], [graph])
+  const totals = useMemo(() => (reply && graph ? guidedTotals(reply, graph.nodes.length - 1) : {}), [reply, graph])
+  const trail = useMemo(() => {
+    if (!reply) return []
+    const path = reply.path?.length ? reply.path : [reply.node]
+    return path[path.length - 1]?.id === reply.node.id ? [...path.slice(0, -1), reply.node] : [...path, reply.node]
+  }, [reply])
+  const isDoc = reply?.mode === 'document'
+  const band = reply ? guidedBandKey(reply.next_band) : null
+  const reason = reply?.reason ?? null
+  const top = reply?.node ?? null
+  const pickedCard = picked?.key === key
+    ? cards.find((card) => card.id === picked.id) ?? listCards.find((card) => card.id === picked.id) ?? null : null
+  const selectedId = pickedCard?.id ?? top?.id ?? null
+  const selected = pickedCard ?? top
+  // a new card selected: the panel scrolls back to its details (the graph itself never moves)
+  const aside = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (aside.current && aside.current.scrollTop > 0) aside.current.scrollTop = 0
+  }, [selectedId])
+  const stage = reply ? stageOf(reply) : { index: 0, count: 0, title: '' }
+
+  const go = (next: string[]) => {
+    setFailure(null)
+    onSteps(next)
+  }
+  const back = (index: number) => {
+    if (index < 0 || index >= steps.length - 1) return
+    go(steps.slice(0, index + 1))
+  }
+  const quiet = (id: string) => id === recent.current.id && Date.now() - recent.current.at < QUIET
+  // a click while the details panel is hidden: the panel opens a moment later (a double-click goes inside instead,
+  // so the graph does not change its width between its two clicks)
+  const openPanel = useRef(0)
+  useEffect(() => () => window.clearTimeout(openPanel.current), [])
+  const cancelOpen = () => window.clearTimeout(openPanel.current)
+
+  /** 18-Dec (Vishnu: "double click only it should go inside, one click it should show that details"): a card under
+   *  the top one is added to the steps (a document page's link: a new chain from it); a service visit / ticket /
+   *  warranty claim is the end of the chain: its details only. The card stays selected while the step is read. */
+  const goOn = (id: string) => {
+    const card = cards.find((one) => one.id === id) ?? listCards.find((one) => one.id === id)
+    if (!reply || loading || !card) return
+    cancelOpen()
+    if (isEndCard(card) || (isDoc && card.type === 'document')) {
+      setPicked({ key, id })
+      return
+    }
+    const next = isDoc ? [guidedStepId(id)] : [...steps, guidedStepId(id)]
+    recent.current = { id, at: Date.now() }
+    setPicked({ key: next.join('\n'), id })
+    go(next)
+  }
+  /** One click (a node, a list card, Space): select it and show its details - the path stays. */
+  const clickCard = (id: string) => {
+    if (!reply || quiet(id)) return
+    if (id === reply.node.id) setPicked(null)
+    else if (cards.some((one) => one.id === id) || listCards.some((one) => one.id === id)) setPicked({ key, id })
+    else return
+    if (panelHidden) {
+      cancelOpen()
+      openPanel.current = window.setTimeout(() => setPanelHidden(false), OPEN_WAIT)
+    }
+  }
+  /** A double-click (Enter, Go inside - never ignored as the rest of a double-click): on the top card back one step,
+   *  on a card under it inside. */
+  const openCard = (id: string, keyboard = false) => {
+    if (!reply || (!keyboard && quiet(id))) return
+    if (id === reply.node.id) {
+      cancelOpen()
+      if (steps.length > 1) {
+        recent.current = { id, at: Date.now() }
+        back(steps.length - 2)
+      }
+    } else goOn(id)
+  }
+
+  /** Full screen: the chain on the whole page, and the browser's own full screen when it allows it. */
+  const enterFull = () => {
+    setFull(true)
+    setScreenHeight(window.innerHeight)
+    layout.current?.requestFullscreen?.()?.catch(() => {}) // not allowed: the page-wide view is enough
+  }
+  const exitFull = useCallback(() => {
+    setFull(false)
+    if (document.fullscreenElement) document.exitFullscreen?.()?.catch(() => {})
+  }, [])
+  // in full screen: Esc comes back (the browser's own Esc too), and the graph follows the screen's height
+  useEffect(() => {
+    if (!full) return
+    const keys = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') exitFull() }
+    const changed = () => {
+      if (!document.fullscreenElement) setFull(false)
+      setScreenHeight(window.innerHeight)
+    }
+    const resized = () => setScreenHeight(window.innerHeight)
+    window.addEventListener('keydown', keys)
+    document.addEventListener('fullscreenchange', changed)
+    window.addEventListener('resize', resized)
+    return () => {
+      window.removeEventListener('keydown', keys)
+      document.removeEventListener('fullscreenchange', changed)
+      window.removeEventListener('resize', resized)
+    }
+  }, [full, exitFull])
+  // leaving the page in full screen: the browser leaves it too
+  useEffect(() => () => {
+    if (document.fullscreenElement) document.exitFullscreen?.()?.catch(() => {})
+  }, [])
+
+  const togglePanel = () => {
+    cancelOpen()
+    const next = !panelHidden
+    setPanelHidden(next)
+    try {
+      if (next) window.localStorage.setItem(PANEL_KEY, 'hidden')
+      else window.localStorage.removeItem(PANEL_KEY)
+    } catch {
+      // storage blocked: hidden until the page is loaded again
+    }
+  }
+
+  const toggleView = () => {
+    if (!three && !view.webgl()) {
+      setNoWebGL(true)
+      return
+    }
+    setNoWebGL(false)
+    setThree(!three)
+    view.keep(!three)
+  }
+  const lost3d = () => {
+    setThree(false)
+    setNoWebGL(true)
+    view.keep(false)
+  }
+
+  const nextStage = (reply?.stages?.[stage.index + 1]?.title ?? '') || (band ? bandName(band) : '')
+  const title = top ? `${top.label}${stage.title ? ` · ${stage.title}` : ''}` : ''
+  const ends = cards.length > 0 && cards.every(isEndCard)
+  const hint = !reply ? ''
+    : isDoc ? 'A document page: click a category or product on it for its details, double-click it to start its chain'
+      : reason ? 'The chain stops here: go back a step, or pick another card before it'
+        : ends ? 'The last stage: click a card for its details'
+          : band && cards.length ? `${CLICK_HINT} - the row under ${top?.label} is the next stage (${nextStage}): only what belongs to every step above`
+            : 'The end of this chain'
+
+  // 18-Dec: the page assistant reads the path, the selected card and the next band
+  usePageHelpContext('graph', graphHelpContext(reply, trail, selected, band, band ? totals[band] ?? cards.length : 0))
+  // 19-Dec: in full screen (also the page-wide layer when the browser refuses its own) the assistant is drawn inside it
+  usePageHelpHost(layout, full)
+
+  return (
+    <>
+      {reply && !isDoc && <Stepper reply={reply} steps={steps.length} trail={trail} onBack={back} />}
+
+      {failed && (
+        <div className={cn('ui-scope', ERROR_BOX)} role="alert">
+          <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
+          <span className="flex-1">{failed}</span>
+          <span className="flex flex-none flex-wrap gap-2">
+            <Button type="button" variant="outline" size="xs" onClick={() => { setFailure(null); setTries((n) => n + 1) }}>Try again</Button>
+            {steps.length > 1 && <Button type="button" variant="outline" size="xs" onClick={() => back(steps.length - 2)}>↩ Back one step</Button>}
+          </span>
+        </div>
+      )}
+
+      {loading && !reply ? (
+        <Loading>Reading the next stage…</Loading>
+      ) : reply && graph && top ? (
+        <div ref={layout}
+          className={cn('graph-layout ui-scope grid items-start gap-3.5',
+            panelHidden ? 'no-panel grid-cols-[minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)_340px] max-[1100px]:grid-cols-[minmax(0,1fr)]',
+            full && 'full fixed inset-0 z-[1000] m-0 overflow-auto bg-background px-4 py-3.5')}
+          role={full ? 'dialog' : undefined} aria-label={full ? 'Knowledge graph, full screen' : undefined}>
+          <div className="min-w-0">
+            <nav className="graph-path mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5" aria-label="Path">
+              {steps.length > 1 && (
+                <Button type="button" variant="outline" size="sm" onClick={() => back(steps.length - 2)}
+                  title="Back one step (or double-click the top card)">↩ Back</Button>
+              )}
+              <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[13px]">
+                <li className="flex items-center">
+                  <button type="button" onClick={onBrowse} className={PATH_LINK}>Browse</button>
+                </li>
+                {trail.map((node, i) => (
+                  <li key={`${i}-${node.id}`} className="flex min-w-0 items-center gap-1">
+                    <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-faint" />
+                    {i < trail.length - 1
+                      ? <button type="button" onClick={() => back(i)} className={PATH_LINK}>{node.label}</button>
+                      : (
+                        <b aria-current="step" className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 font-semibold text-heading [overflow-wrap:anywhere]">
+                          <span aria-hidden="true" className="size-2 flex-none rounded-full" style={{ background: TYPE_COLOURS[node.type] }} />
+                          {node.label}
+                        </b>
+                      )}
+                  </li>
+                ))}
+              </ol>
+              <span className="ml-auto flex flex-wrap gap-2">
+                {!reason && (
+                  <Button type="button" variant="outline" size="sm" onClick={toggleView} aria-pressed={three}
+                    title={three ? 'Back to the flat tree' : 'The same stage in 3D, in the lifecycle\'s layers: drag to turn it'}>
+                    {three ? '2D view' : '3D view'}
+                  </Button>
+                )}
+                <Button type="button" variant={full ? 'default' : 'outline'} size="sm" onClick={full ? exitFull : enterFull}>
+                  {full ? 'Exit full screen' : '⛶ Full screen'}
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={togglePanel} aria-expanded={!panelHidden}>
+                  {panelHidden ? '« Show details' : 'Hide details »'}
+                </Button>
+              </span>
+              <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground">
+                <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
+                {loading ? 'Reading the next stage…' : hint}{steps.length > 1 && !reason && !loading ? ' · Double-click the top card to go back' : ''}
+              </span>
+              {noWebGL && (
+                <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">
+                  <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{view.missing}
+                </span>
+              )}
+            </nav>
+            {reason ? (
+              // no next band: why, in the graph's place - never an empty drawing
+              <Card role="region" aria-label="Why the chain stops here"
+                className="items-start gap-0 border-dashed px-5 py-6 shadow-none max-[760px]:px-3.5">
+                <div className="flex items-start gap-3">
+                  <Info aria-hidden="true" className="mt-0.5 size-5 flex-none text-info" />
+                  <div className="min-w-0">
+                    <h3 className="m-0 text-[15px] font-semibold text-heading">{reason.title}</h3>
+                    <p className="m-0 mt-1 max-w-[680px] text-[13px] leading-relaxed text-muted-foreground">{reason.text}</p>
+                    <p className="m-0 mt-2 text-xs text-muted-foreground">
+                      After <span className="font-medium text-foreground">{top.label}</span>{stage.title ? ` (${stage.title})` : ''} there is nothing to show.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {steps.length > 1 && (
+                        <Button type="button" variant="outline" size="sm" onClick={() => back(steps.length - 2)}>↩ Back one step</Button>
+                      )}
+                      <Button type="button" variant="outline" size="sm" onClick={onBrowse}>Browse</Button>
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            ) : (
+              <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
+                {three ? (
+                  <Graph3D data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
+                    onSelect={clickCard} onOpen={openCard} onNoWebGL={lost3d} guided={!isDoc}
+                    height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
+                ) : (
+                  <GraphChart data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
+                    onSelect={clickCard} onOpen={openCard} totals={totals}
+                    height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
+                )}
+              </Suspense>
+            )}
+          </div>
+          {!panelHidden && selected && (
+            <aside ref={aside} aria-label="Node details"
+              className={cn('min-w-0 overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-[0_10px_26px_-24px_rgba(17,16,16,.35)] dark:shadow-none',
+                full ? 'max-h-[calc(100vh-28px)]' : 'max-h-[700px] max-[1100px]:max-h-none')}>
+              <GuidedPanel node={selected} top={selected.id === top.id} reply={reply}
+                list={{ cards: isDoc ? cards : listCards, total: isDoc ? cards.length : listTotal, find: findText,
+                  onFind: (text) => setFind({ key, text }), onMore: showMore, busy: listBusy, error: listError }}
+                selectedId={selectedId} onPick={clickCard} onOpen={openCard} onTop={() => setPicked(null)} />
+            </aside>
+          )}
+        </div>
+      ) : null}
+    </>
+  )
+}

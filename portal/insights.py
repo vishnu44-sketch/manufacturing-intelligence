@@ -16,7 +16,12 @@ forecast   the model, its backtest MAPE %, the last 12 complete sales months (ac
            hits of tested, per level, measure, interval level and months ahead; coverage_pct is null when too few
            were tested). The target level and the observed coverage are two different numbers - neither is a
            promise for one forecast. An ML run from before 10-Dec (no ml_forecast_coverage, no *_95 columns in
-           ml_sales_forecast): interval is null and the wide values are null, the rest as before
+           ml_sales_forecast): interval is null and the wide values are null, the rest as before.
+           19-Dec: 'last_year' on every history row and every forecast month = the real net sales
+           (SUM(net_taxable_value), credit notes already negative) of the same sales month one year earlier
+           ('Oct 2026' -> 'Oct 2025', 21st to 20th), read with the history in one query of the last 24 complete
+           sales months up to data_to (never a line after today); null when that month is not in the data -
+           never 0
 risk       customers per risk level, and the 25 with the highest risk score
 segments   the customer groups: customers, sales, average recency and invoices
 cross_sell (25-Nov, replaces the product pairs) the cross-sell suggestions (market-basket analysis of invoices,
@@ -194,22 +199,48 @@ def _forecast(data_to, tables=()):
                       "WHERE f.level = 'CUSTOMER' ORDER BY f.period_start")
     # the wider level is named only when the company forecast really has both ends of it
     has_wide = any(m.get("low_wide") is not None and m.get("high_wide") is not None for m in months)
-    history = []
-    if data_to:
-        # the last 12 complete sales months up to data_to (only the last ~13 months of invoices are read)
-        since = datetime.date.fromisoformat(data_to) - datetime.timedelta(days=400)
-        history = _rows(
-            "SELECT c.sales_month AS month, SUM(il.net_taxable_value) AS actual "
-            "FROM fact_invoice_lines il JOIN dim_calendar c ON c.date_id = il.invoice_date_id "
-            "WHERE il.invoice_date >= %s AND il.invoice_date <= %s AND c.sales_period_end <= %s "
-            "GROUP BY c.sales_month, c.sales_period_start ORDER BY c.sales_period_start DESC LIMIT 12",
-            (since.isoformat(), data_to, data_to))[::-1]
+    read = _sales_months(data_to)
+    actual = {row["month"]: row["actual"] for row in read}
+    history = read[-HISTORY_MONTHS:]
     first = months[0] if months else {}
+    # 19-Dec: each month gets the actual net sales of the same sales month one year earlier (None = not in the data)
     return {"model": first.get("model_name"), "mape_pct": first.get("mape_pct"),
-            "history": [{"month": h["month"], "actual": h["actual"]} for h in history],
-            "months": [{k: m.get(k) for k in ("month", "period_start", "period_end", "forecast", "low", "high",
-                                              "low_wide", "high_wide")} for m in months],
+            "history": [{"month": h["month"], "actual": h["actual"], "last_year": actual.get(year_before(h["month"]))}
+                        for h in history],
+            "months": [dict({k: m.get(k) for k in ("month", "period_start", "period_end", "forecast", "low", "high",
+                                                   "low_wide", "high_wide")},
+                            last_year=actual.get(year_before(m.get("month")))) for m in months],
             "products": products, "customers": customers, "interval": _interval(tables, has_wide)}
+
+
+HISTORY_MONTHS = 12        # the actual months the forecast chart shows
+SALES_MONTHS_READ = 24     # 19-Dec: + the 12 before them, for the 'last year' values
+# 19-Dec: the complete sales months (21st to 20th) up to data_to, newest first. c.sales_period_start >= the window
+# start keeps only months that are whole inside the window (a month cut by the window is left out, never half
+# counted); invoice_date <= CURDATE(): never a line dated after today.
+SALES_MONTHS_SQL = (
+    "SELECT c.sales_month AS month, SUM(il.net_taxable_value) AS actual "
+    "FROM fact_invoice_lines il JOIN dim_calendar c ON c.date_id = il.invoice_date_id "
+    "WHERE il.invoice_date >= %s AND il.invoice_date <= %s AND il.invoice_date <= CURDATE() "
+    "AND c.sales_period_start >= %s AND c.sales_period_end <= %s "
+    f"GROUP BY c.sales_month, c.sales_period_start ORDER BY c.sales_period_start DESC LIMIT {SALES_MONTHS_READ}")
+MONTH_NAME = re.compile(r"([A-Za-z]{3}) (\d{4})")
+
+
+def year_before(month):
+    """The same sales month one year earlier: 'Oct 2026' -> 'Oct 2025'; None for a name that is no 'Mon YYYY'."""
+    match = MONTH_NAME.fullmatch(str(month or "").strip())
+    return f"{match.group(1)} {int(match.group(2)) - 1}" if match else None
+
+
+def _sales_months(data_to):
+    """[{"month", "actual"}, ...] oldest first: the last 24 complete sales months up to data_to (only ~25 months of
+    invoices are read); [] without a data date."""
+    if not data_to:
+        return []
+    since = (datetime.date.fromisoformat(data_to) - datetime.timedelta(days=31 * (SALES_MONTHS_READ + 1))).isoformat()
+    rows = _rows(SALES_MONTHS_SQL, (since, data_to, since, data_to), SALES_MONTHS_READ)
+    return [{"month": row["month"], "actual": row["actual"]} for row in rows][::-1]
 
 
 def _risk():

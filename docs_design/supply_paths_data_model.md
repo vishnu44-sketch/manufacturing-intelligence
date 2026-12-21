@@ -161,6 +161,13 @@ Main columns (full list and meanings in the column comments):
   38 returns; loss 91 of 22,841; held at SUB02 800 pieces.
 - 797 invoices (80 with an explained difference), 916 moves, 137 approved supplier parts. Run time under 1 second.
 
+*18-Dec (every sold product of the seven families, 8,500 supplier lots of 719 bought items):* Buy 5,983 lots (3,160
+material POs, 191 rejections, 3.19 %); Buy + outside process 2,056 lots + 2 open orders (2,058 service POs, loss 811
+of 300,461 pieces sent); Buy, direct to subcontractor 461 lots + 2 open orders (loss 1,205 of 284,405). 6,398 POs,
+11,025 PO lines, 11,021 receipts, inspections and invoices (810 with an explained difference), 2,521 outside-process
+orders, 13,889 moves, 719 approved supplier parts. All rules 0 - 9 hold. About 75 s in all (the build itself 2 s;
+the rest is reading the lots and writing). The generator needed no change: it works per supplier lot.
+
 ## 6. Rules (verify(); one problem stops the run, nothing is written)
 
 0. Every row is marked synthetic, has exactly the table's columns, a source and a unique key.

@@ -15,6 +15,18 @@ Edges:
     category -COVERED_BY-> document       a PDF page that names the category or its series ("TP series", "TP-50")
     product -COVERED_BY-> document        a PDF page with the product's model code, else its category's pages
     customer -BUYS_LIKE-> customer        similar(): customers who buy the same products
+17-Dec, the SIMULATED bill of materials (graph_bom.py; drill() and search(), "the manufacturing drill" below):
+    item:SA-TPH-123L  supplier:SUP01      every BOM item but a finished product (that stays product:<id>), suppliers
+    top -MADE_OF-> item / -USED_IN-> item or product / -SUPPLIED_BY-> supplier / supplier -SUPPLIES-> item /
+    product -SHARES_PARTS-> product      drill down, up and across, only related information (the path keeps
+                                          its direction); every BOM node, edge and group carries simulated: true
+17-Dec, the SIMULATED customer lifecycle (graph_lifecycle.py; drill(), node() and search()):
+    rfq:RFQ-2526-000001  plan:PO-TP-0015  shipment:SHP-00001  serial:SN-TP-0015-001  ticket:TKT-00001  claim:CLM-00001
+    top -RFQS-> rfq / product -PLANNED_BUILDS-> plan, -SHIPPED-> shipment, -SERVICE-> ticket, -WARRANTY-> claim /
+    plan -BUILT-> serial / shipment -CARRIED-> serial / serial -BUILT_BY-> plan, -SHIPPED_IN-> shipment / claim
+    -SUSPECTED_ITEM-> item ...   every band filtered by the whole path (graph_lifecycle.py's docstring), each
+                                 lifecycle type once in a path; lifecycle_facts on a customer / product / sales person
+                                 top card; every node of a reply carries stage (its place in the lifecycle)
 
 The rules of the data (docs/business_rules.md): sales = SUM(net_taxable_value) (credit notes are negative
 already); never a line dated after today (invoice_date <= CURDATE()), so the current FY counts "so far"; a FY
@@ -76,15 +88,21 @@ import difflib
 import logging
 import re
 import threading
+import copy
 import time
 
+from . import graph_bom, graph_lifecycle
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
 
 NODE_TYPES = ("customer", "product", "category", "sales_person", "state", "sale_type", "document")
 TYPE_NAMES = {"customer": "Customer", "product": "Product", "category": "Category", "sales_person": "Sales person",
-              "state": "State / country", "sale_type": "Sale type", "document": "Document"}
+              "state": "State / country", "sale_type": "Sale type", "document": "Document",
+              "item": "Item", "supplier": "Supplier", **graph_lifecycle.TYPE_NAMES}
+BOM_TYPES = graph_bom.BOM_TYPES       # 17-Dec: the simulated BOM cards (graph_bom.py, the drill below)
+LIFE_TYPES = graph_lifecycle.LIFE_TYPES  # 17-Dec: the simulated customer lifecycle cards (graph_lifecycle.py)
+GRAPH_TYPES = NODE_TYPES + BOM_TYPES + LIFE_TYPES
 SALE_TYPES = ("Domestic", "Export", "Service")
 MIN_SEARCH = 2           # characters before a search runs
 MAX_SEARCH_CHARS = 100
@@ -231,10 +249,72 @@ def escape_like(text):
 
 _cache = {}
 _cache_lock = threading.Lock()
+# 19-Dec (audit): an expired entry is removed when a value is stored (before, every key of every day stayed in memory
+# for the life of the process); never more than CACHE_MAX entries (the oldest go first)
+CACHE_PRUNE_AT = 200     # entries before the expired ones are looked for on a store
+CACHE_MAX = 2000         # entries at most
+
+# 19-Dec: the data loads run in OTHER processes (the loader, the ml/ generators: each DROPs and re-CREATEs its tables),
+# so the kept graph replies (this module, graph_lifecycle, graph_guided, graph_trace - all in _cache - and the BOM
+# index of graph_bom) would show the old data for up to CACHE_SECONDS. At most once a DATA_CHECK_SECONDS, _cached()
+# reads a cheap version of ss_gold with fixed SQL (the read-only login may read information_schema): the number of
+# tables and their newest CREATE_TIME (from the data dictionary - always current) and UPDATE_TIME (a cached statistic,
+# it may lag; a change only clears once more). When it changed since the last check, every graph cache is cleared.
+# None / 0 = no check (the tests switch it off in conftest.py; test_graph_trace.py tests it).
+DATA_CHECK_SECONDS = 60
+DATA_VERSION_SQL = ("SELECT COUNT(*), MAX(create_time), MAX(update_time) FROM information_schema.tables "
+                    "WHERE table_schema = %s")
+_data = {"checked": None, "version": None, "generation": 0}
+_data_lock = threading.Lock()
+
+
+def data_version():
+    """(tables, newest CREATE_TIME, newest UPDATE_TIME) of ss_gold as text, or None when it cannot be read now."""
+    try:
+        rows = warehouse.run_select_params(DATA_VERSION_SQL, [warehouse.database_name()], 1)["rows"]
+    except Exception as exc:  # MySQL down, a fake warehouse in a test: no check now (the next one in a minute)
+        log.debug("Knowledge graph: the data version could not be read: %s", exc)
+        return None
+    return tuple(str(v) for v in rows[0]) if rows and rows[0] else None
+
+
+def check_data_version(now=None):
+    """The data generation (a number that grows on every change seen). At most once a DATA_CHECK_SECONDS it reads
+    data_version(); a change since the last read clears every graph cache (clear_all_caches)."""
+    if not DATA_CHECK_SECONDS:
+        return _data["generation"]
+    now = time.monotonic() if now is None else now
+    with _data_lock:
+        if _data["checked"] is not None and now - _data["checked"] < DATA_CHECK_SECONDS:
+            return _data["generation"]
+        _data["checked"] = now
+    version = data_version()
+    with _data_lock:
+        changed = version is not None and _data["version"] is not None and version != _data["version"]
+        if version is not None:
+            _data["version"] = version
+        if changed:
+            _data["generation"] += 1
+        generation = _data["generation"]
+    if changed:
+        log.info("Knowledge graph: the data changed (a new load) - the graph caches are cleared.")
+        clear_all_caches()
+    return generation
+
+
+def _prune(now):
+    """Remove the expired entries, then the oldest past CACHE_MAX (the caller holds _cache_lock)."""
+    for key in [k for k, (at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
+        del _cache[key]
+    if len(_cache) > CACHE_MAX:
+        for key in sorted(_cache, key=lambda k: _cache[k][0])[:len(_cache) - CACHE_MAX]:
+            del _cache[key]
 
 
 def _cached(key, make):
-    """make() once per key and day for CACHE_SECONDS (the FY dates, the small totals, the document links)."""
+    """make() once per key and day for CACHE_SECONDS (the FY dates, the small totals, the document links).
+    19-Dec: a new data load (check_data_version) clears it; expired entries are removed on a store."""
+    check_data_version()
     full = (datetime.date.today(), *key)
     now = time.monotonic()
     with _cache_lock:
@@ -244,6 +324,8 @@ def _cached(key, make):
     value = make()
     with _cache_lock:
         _cache[full] = (now, value)
+        if len(_cache) > CACHE_PRUNE_AT:
+            _prune(now)
     return value
 
 
@@ -251,6 +333,13 @@ def clear_cache():
     """Forget the kept values (tests; a new data load shows at once)."""
     with _cache_lock:
         _cache.clear()
+
+
+def clear_all_caches():
+    """19-Dec: every graph cache - this module's (also graph_lifecycle's, graph_guided's and graph_trace's entries)
+    and the BOM index of graph_bom."""
+    clear_cache()
+    graph_bom.clear_cache()
 
 
 # ------------------------------------------------------------------ checking what the API was given
@@ -262,9 +351,9 @@ def parse_type(value, allowed=NODE_TYPES):
 
 
 def parse_types(value):
-    """'customer,product' -> ('customer', 'product'); '' = every type."""
+    """'customer,product' -> ('customer', 'product'); '' = every type (17-Dec: the BOM items and suppliers too)."""
     names = [part.strip().lower() for part in str(value or "").split(",") if part.strip()]
-    return tuple(parse_type(name) for name in names) or NODE_TYPES
+    return tuple(parse_type(name, GRAPH_TYPES) for name in names) or GRAPH_TYPES
 
 
 def parse_fy(value):
@@ -362,8 +451,11 @@ def period(fy):
 
 # ------------------------------------------------------------------ nodes and edges as JSON
 def _node(kind, key, label, sub="", amount=None):
+    """A card. 17-Dec: stage = its place in the customer lifecycle (graph_lifecycle.STAGES: customer, sales, rfq,
+    product, bom, plan, shipment, serial, service, warranty) - the 3D view's layers."""
     node = {"id": f"{kind}:{key}", "type": kind, "type_name": TYPE_NAMES[kind], "key": str(key),
-            "label": str(label or ""), "sub": str(sub or ""), "amount": None, "amount_text": ""}
+            "label": str(label or ""), "sub": str(sub or ""), "amount": None, "amount_text": "",
+            "stage": graph_lifecycle.STAGES[kind]}
     if amount is not None:
         node.update(amount=round(_num(amount), 2), amount_text=indian(amount))
     return node
@@ -809,6 +901,48 @@ def _type_search(text, kind, words, offset=0, size=TOP_LIMIT):
     return None
 
 
+def _bom_search_node(kind, key, label, sub):
+    node = _node(kind, key, label, sub)
+    node.update(simulated=True,
+                item_type=graph_bom.item_type(key) if kind == "item" else graph_bom.supplier_type(key))
+    return node
+
+
+def _bom_type_query(text):
+    """17-Dec: (card type, item types, [the other words], plural) for 'raw materials', 'component SA-TPH',
+    'suppliers' ... (graph_bom.ITEM_WORDS), else (None, None, [], '')."""
+    words = [word.strip(".,;:!?\"'()") for word in text.lower().split()]
+    words = [word for word in words if word]
+    first = 0
+    while first < len(words) - 1 and words[first] in LEAD_WORDS:
+        first += 1
+    for size in (2, 1):
+        head = " ".join(words[first:first + size])
+        if len(words) - first >= size and head in graph_bom.ITEM_WORDS:
+            kind, item_types = graph_bom.ITEM_WORDS[head]
+            rest = [word for word in words[first + size:] if word not in FILLER_WORDS]
+            plural = head if head.endswith("s") else {
+                "subassembly": "subassemblies", "sub assembly": "sub assemblies", "raw stock": "raw stock items",
+                "bom item": "BOM items"}.get(head, head + "s")
+            return kind, item_types, rest[:MAX_TYPED_WORDS], plural
+    return None, None, [], ""
+
+
+def _bom_type_search(text, kind, item_types, words, plural, offset=0, size=TOP_LIMIT):
+    """The reply to a BOM type word ('raw materials', 'suppliers sup0'), by code; None when nothing is found (the
+    plain search then runs on the whole text). Every node is marked simulated."""
+    hits = graph_bom.find(" ".join(words), (kind,), item_types)
+    if not hits:
+        return None
+    total = len(hits)
+    results = [_bom_search_node(*hit) for hit in hits[offset:offset + size]]
+    shown = offset + len(results)
+    said = f" matching \"{' '.join(words)}\"" if words else ""
+    note = (f"{indian(shown, 0)} of {indian(total, 0)} {plural}{said} (by code){NARROW}"
+            if total > shown else f"{indian(total, 0)} {plural}{said} (by code)")
+    return _reply(text, results, "type" if words else "top", kind, note, total)
+
+
 # ------------------------------------------------------------------ the three calls of the API
 def search(q, types="", offset=None, limit=None):
     """{q, results: [node, ...], match, match_type, note, fuzzy, total}: what the search box shows - 0 AI tokens.
@@ -826,6 +960,12 @@ def search(q, types="", offset=None, limit=None):
         raise BadRequest(f"Type at least {MIN_SEARCH} characters to search.")
     wanted = parse_types(types)
     offset, limit = parse_page(offset, limit)
+    bom_kind, item_types, bom_words, plural = _bom_type_query(text)
+    if bom_kind in wanted:
+        reply = _bom_type_search(text, bom_kind, item_types, bom_words, plural, offset,
+                                 min(limit or TOP_LIMIT, MAX_SEARCH_HITS - offset))
+        if reply is not None:
+            return reply
     kind, words = _type_query(text)
     fuzzy_text = text
     if kind in wanted:
@@ -915,6 +1055,15 @@ def _name_search(text, wanted, offset=0, size=SEARCH_LIMIT):
         pages = [page for page in document_pages() if needle in page["title"].lower() or needle in page["source"].lower()]
         found["document"] = [_document_node(page) for page in pages[:upto]]
         counts["document"] = len(pages)
+    for bom_kind in BOM_TYPES:  # 17-Dec: the simulated BOM items and suppliers (in Python over the kept BOM read)
+        if bom_kind in wanted:
+            hits = graph_bom.find(text, (bom_kind,))
+            found[bom_kind] = [_bom_search_node(*hit) for hit in hits[:upto]]
+            counts[bom_kind] = len(hits)
+    # 17-Dec: an RFQ / order / shipment / serial / ticket / claim number (a prefix LIKE parameter, simulated records)
+    for life_kind, (hits, total) in graph_lifecycle.find(text, [k for k in LIFE_TYPES if k in wanted], upto).items():
+        found[life_kind] = hits
+        counts[life_kind] = total
     full = [kind for kind in sql_kinds if counts[kind] >= upto]  # there may be more of these: count them
     if full:
         count_args = []
@@ -936,8 +1085,12 @@ def _name_search(text, wanted, offset=0, size=SEARCH_LIMIT):
 
 def node(kind, key, fy="", limit=DEFAULT_LIMIT):
     """{node, period, neighbours, edges, groups, notes}: one node with its totals in the period and its top
-    `limit` neighbours of each edge type (by net sales), the edges carrying their numbers raw and as text."""
-    kind = parse_type(kind)
+    `limit` neighbours of each edge type (by net sales), the edges carrying their numbers raw and as text.
+    17-Dec: an item / supplier (the simulated BOM) or a lifecycle record (rfq, plan, shipment, serial, ticket,
+    claim) is its one-step path (drill's reply)."""
+    kind = parse_type(kind, GRAPH_TYPES)
+    if kind in BOM_TYPES or kind in LIFE_TYPES:
+        return drill([f"{kind}:{str(key or '').strip()}"], fy, limit)
     fy = parse_fy(fy)
     limit = parse_limit(limit)
     key = parse_key(kind, key)
@@ -1282,7 +1435,9 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None, steps=()):
 # never offered again, nor a type the path fixes (FIXED_BY); the path ends at a product reached by a drill, or when
 # no type is left. Fixed SQL, every key a driver parameter.
 PATH_TYPES = ("customer", "product", "category", "sales_person", "state", "sale_type")
-MAX_PATH = len(PATH_TYPES)  # each type at most once
+SALES_PATH_MAX = len(PATH_TYPES)  # a sales-only path (browse): each type at most once
+MAX_PATH = 12                     # 17-Dec: drill's path with BOM steps (each sales run still has each type once)
+DRILL_TYPES = PATH_TYPES + BOM_TYPES + LIFE_TYPES
 # a type that has one value for every line of a node: offering it after that node filters nothing
 FIXED_BY = {"customer": ("state",),     # a customer has one bill-to state (or country)
             "product": ("category",)}   # a product is in one category
@@ -1294,34 +1449,52 @@ EMPTY_TEXT = "No sales for this combination"
 
 
 def parse_path(values, allowed=PATH_TYPES):
-    """['customer:16', 'sales_person:5'] -> [('customer', 16), ('sales_person', 5)]: 1..MAX_PATH steps, each
+    """['customer:16', 'sales_person:5'] -> [('customer', 16), ('sales_person', 5)]: 1..SALES_PATH_MAX steps, each
     type once and never after a step that fixes it (FIXED_BY), the keys checked by parse_key (a -1 key is
     NotFound, as in node()). Anything else: BadRequest. A single document step is allowed when 'document' is in
-    allowed (the path endpoint then shows the page as node() does)."""
+    allowed (the path endpoint then shows the page as node() does). The sales-only path of browse(); drill() reads
+    its longer paths with BOM steps through parse_drill()."""
+    steps = _steps(values, SALES_PATH_MAX)
+    path, seen = [], set()
+    for text in steps:
+        kind, rest = _step_type(text, allowed, len(steps))
+        _sales_rule(kind, seen)
+        path.append((kind, parse_key(kind, rest)))
+    return path
+
+
+def _steps(values, most):
+    """The non-empty step texts (1..most of them), else BadRequest."""
     if isinstance(values, str):
         values = [values]
     steps = [str(value or "").strip() for value in (values or []) if str(value or "").strip()]
     if not steps:
         raise BadRequest("Give the path: one step or more, such as step=customer:16.")
-    if len(steps) > MAX_PATH:
-        raise BadRequest(f"A path has at most {MAX_PATH} steps.")
-    path, seen = [], set()
-    for text in steps:
-        head, colon, rest = text.partition(":")
-        if not colon:
-            raise BadRequest("A step is a node id such as customer:16 or category:Trochoid pumps.")
-        kind = parse_type(head, allowed)
-        if kind == "document" and len(steps) > 1:
-            raise BadRequest("A document page is never a step of a longer path.")
-        if kind in seen:
-            raise BadRequest(f"The path has the {TYPE_NAMES[kind].lower()} type twice: each type is picked once.")
-        for earlier in seen:
-            if kind in FIXED_BY.get(earlier, ()):
-                raise BadRequest(f"A {TYPE_NAMES[earlier].lower()} fixes its {TYPE_NAMES[kind].lower()}: it cannot "
-                                 "follow it in the path.")
-        seen.add(kind)
-        path.append((kind, parse_key(kind, rest)))
-    return path
+    if len(steps) > most:
+        raise BadRequest(f"A path has at most {most} steps.")
+    return steps
+
+
+def _step_type(text, allowed, count):
+    """(type, the rest of the text) of one step 'type:key'."""
+    head, colon, rest = text.partition(":")
+    if not colon:
+        raise BadRequest("A step is a node id such as customer:16 or category:Trochoid pumps.")
+    kind = parse_type(head, allowed)
+    if kind == "document" and count > 1:
+        raise BadRequest("A document page is never a step of a longer path.")
+    return kind, rest
+
+
+def _sales_rule(kind, seen):
+    """The old rules of a run of sales steps: each type once, never a type after the step that fixes it."""
+    if kind in seen:
+        raise BadRequest(f"The path has the {TYPE_NAMES[kind].lower()} type twice: each type is picked once.")
+    for earlier in seen:
+        if kind in FIXED_BY.get(earlier, ()):
+            raise BadRequest(f"A {TYPE_NAMES[earlier].lower()} fixes its {TYPE_NAMES[kind].lower()}: it cannot "
+                             "follow it in the path.")
+    seen.add(kind)
 
 
 def path_left(kinds):
@@ -1376,19 +1549,389 @@ def drill(steps, fy="", limit=DEFAULT_LIMIT):
     the period: "No sales for this combination"). The Unknown (-1) customer / product / sales person is never a
     card; its amount stays in the total with the usual note. A category or a product at the top of an open path
     keeps its PDF pages (COVERED_BY). A one-step path is the node on its own ("Open on its own"); a single document
-    step is node()'s page reply. Kept CACHE_SECONDS per (path, FY, limit)."""
-    path = parse_path(steps, PATH_TYPES + ("document",))
+    step is node()'s page reply. Kept CACHE_SECONDS per (path, FY, limit).
+    17-Dec: the manufacturing drill (parse_drill, _bom_part): item / supplier steps and the simulated BOM bands
+    (MADE_OF, USED_IN, SUPPLIED_BY, SUPPLIES, SHARES_PARTS) - see "the manufacturing drill" below. The reply also has
+    bom_moves (the direction of each BOM move) and bom_left (the BOM bands with cards at the top card).
+    17-Dec: the customer lifecycle (graph_lifecycle.py, "the customer lifecycle" below): rfq / plan / shipment /
+    serial / ticket / claim steps and their simulated bands; lifecycle_left (the lifecycle bands with cards at the
+    top card), lifecycle_facts on a customer / product / sales person top card, stage on every node."""
+    parsed = parse_drill(steps)
     fy = parse_fy(fy)
     limit = parse_limit(limit)
+    path = parsed["path"]
     if path[0][0] == "document":
         reply = node("document", path[0][1], fy, limit)
-        reply.update(path=[dict(reply["node"])], state="open", left=[], fixed=[])
+        reply.update(path=[dict(reply["node"])], state="open", left=[], fixed=[], bom_moves=[], bom_left=[],
+                     lifecycle_left=[])
         return reply
-    nodes = _path_nodes(path)  # NotFound for an unknown step, before anything is counted
-    path = [(kind, n["key"] if kind == "sale_type" else key) for (kind, key), n in zip(path, nodes)]
+    nodes = _drill_nodes(path)  # NotFound for an unknown step, before anything is counted
+    path = [(kind, n["key"] if kind == "sale_type" or kind in LIFE_TYPES else key)
+            for (kind, key), n in zip(path, nodes)]
     when = period(fy)
-    return _cached(("path", tuple((kind, str(key)) for kind, key in path), fy, limit),
-                   lambda: _drill(path, nodes, fy, limit, when))
+    top_kind, top_key = path[-1]
+    context = parsed["contexts"][-1]
+    start = parsed["run_start"]
+    offered = bom_offered(top_kind, context)
+    if top_kind in BOM_TYPES:
+        reply = _bom_top(path, nodes, context, offered, when, limit)
+    elif top_kind in LIFE_TYPES:
+        reply = graph_lifecycle.top_reply(path, nodes, start, when, limit)
+    else:
+        # the sales steps of the current run (a lifecycle step between them filters nothing of the sales lines)
+        at = [i for i in range(start, len(path)) if path[i][0] in PATH_TYPES]
+        run, run_nodes = [path[i] for i in at], [nodes[i] for i in at]
+        reply = copy.deepcopy(_cached(("path", tuple((kind, str(key)) for kind, key in run), fy, limit),
+                                      lambda: _drill(run, run_nodes, fy, limit, when)))
+        reply["path"] = nodes
+        reply["node"]["within"] = " › ".join(n["label"] for n in nodes[:-1])
+        if context == CONTEXT_LIFE:  # reached from a lifecycle card: its numbers, no more sales bands
+            _sales_end(reply, when)
+        if top_kind == "product":
+            if context == graph_bom.DOWN:  # reached going down the BOM: no sales bands, only further down
+                reply.update(neighbours=[], edges=[], groups=[], left=[],
+                             state="end" if reply["node"]["lines"] else "empty")
+            _bom_part(reply, top_key, offered, when, limit)
+        _life_part(reply, path, start, when, limit)
+    reply["bom_moves"] = parsed["moves"]
+    reply.setdefault("bom_left", [])
+    reply.setdefault("lifecycle_left", [])
+    reply["node"]["path_state"] = reply["state"]
+    return reply
+
+
+# ------------------------------------------------------------------ the manufacturing drill (17-Dec)
+# Vishnu: "if I click a product it shows nothing ... bring raw materials, drill down, drill up, drill across - but
+# only the information related to what I select". The path keeps its direction (only related information):
+# - a product as the FIRST step: its sales bands as before + MADE_OF, SUPPLIED_BY, USED_IN, SHARES_PARTS;
+# - a product reached by sales steps (Customer A -> product X): the sales numbers of that combination (no more sales
+#   bands) + MADE_OF and SUPPLIED_BY only - X's own makeup;
+# - after going DOWN: only further down (MADE_OF) and SUPPLIED_BY; never back up;
+# - an item as the first step: MADE_OF, USED_IN, SUPPLIED_BY;
+# - after going UP: only further up (USED_IN); a finished product reached going up shows its own sales bands (that
+#   product only), and the sales steps after it filter by it as a normal sales drill (a new run of sales steps);
+# - ACROSS (SHARES_PARTS) only from a product that is the first step; the other product shows its own sales bands +
+#   MADE_OF / SUPPLIED_BY;
+# - a supplier as the first step: SUPPLIES, then the item goes UP only; a supplier reached from an item ends the path;
+# - an item or supplier has no sales: a sales step right after one is 400; every step must be a real link of the
+#   step before it (400), an unknown item / supplier code is 404. The sales types keep their old rules (each once,
+#   FIXED_BY) within each run of sales steps.
+CONTEXT_START, CONTEXT_SALES = "start", "sales"
+CONTEXT_LIFE = "lifecycle"   # 17-Dec: a card reached from a lifecycle card (graph_lifecycle.py)
+BOM_BANDS_TEXT = ("The sales end here: these are the numbers of this exact combination in {period}. The bands below "
+                  "are the bill of materials of this product.")
+
+
+def bom_offered(kind, context):
+    """The BOM bands offered at a card of this type, by how the path reached it (CONTEXT_START = the first step,
+    CONTEXT_SALES = a sales step, else the BOM move), in graph_bom.EDGES order."""
+    if kind == "supplier":
+        bands = {"SUPPLIES"} if context == CONTEXT_START else set()
+    elif kind == "item":
+        bands = {CONTEXT_START: {"MADE_OF", "USED_IN", "SUPPLIED_BY"}, graph_bom.DOWN: {"MADE_OF", "SUPPLIED_BY"},
+                 graph_bom.UP: {"USED_IN"}, graph_bom.SUPPLIES: {"USED_IN"}}.get(context, set())
+    elif kind == "product":
+        bands = {CONTEXT_START: {"MADE_OF", "USED_IN", "SUPPLIED_BY", "SHARES_PARTS"},
+                 CONTEXT_SALES: {"MADE_OF", "SUPPLIED_BY"}, CONTEXT_LIFE: {"MADE_OF", "SUPPLIED_BY"},
+                 graph_bom.ACROSS: {"MADE_OF", "SUPPLIED_BY"},
+                 graph_bom.DOWN: {"MADE_OF", "SUPPLIED_BY"}, graph_bom.UP: {"USED_IN"},
+                 graph_bom.SUPPLIES: {"USED_IN"}}.get(context, set())
+    else:
+        bands = set()
+    return [edge for edge in graph_bom.EDGES if edge in bands]
+
+
+def _bom_key(kind, value):
+    """An item code / supplier id as the data writes it ('sa-tph-123l' -> 'SA-TPH-123L'), else BadRequest."""
+    key = str(value or "").strip()
+    if key.lower().startswith(f"{kind}:"):
+        key = key[len(kind) + 1:].strip()
+    if not key:
+        raise BadRequest("Give the node's id.")
+    code = graph_bom.clean_code(key)
+    if code is None:
+        raise BadRequest(f"A{'n' if kind == 'item' else ''} {kind} code is letters, digits and - . _ / "
+                         f"(e.g. {'item:SA-TPH-123L' if kind == 'item' else 'supplier:SUP01'}).")
+    return code
+
+
+def _life_key(kind, value):
+    """A lifecycle number as the data writes it ('sn-tp-0001-001' -> 'SN-TP-0001-001'), else BadRequest."""
+    if not str(value or "").strip():
+        raise BadRequest("Give the node's id.")
+    key = graph_lifecycle.clean_key(kind, value)
+    if key is None:
+        raise BadRequest(f"A{'n' if TYPE_NAMES[kind][0] in 'AEIOU' else ''} {TYPE_NAMES[kind].lower()} number is "
+                         "letters, digits and - . _ / (e.g. serial:SN-TP-0001-001).")
+    return key
+
+
+def _step_name(kind, key):
+    return f"{TYPE_NAMES[kind].lower()} {key}"
+
+
+def _refusal(move, kind, context):
+    """The 400 text for a BOM move the card does not offer (only related information)."""
+    if move == graph_bom.ACROSS:
+        return "Shares parts (across) is offered only from a product that is the first step of the path."
+    if context in (graph_bom.UP, graph_bom.SUPPLIES):
+        return ("After going up (Used in), the path only goes further up: it does not turn back down or to the "
+                "suppliers (only related information).")
+    if move == graph_bom.UP and context == CONTEXT_SALES:
+        return ("A product reached through its sales shows only its own makeup (Made of, Supplied by), not where it "
+                "is used.")
+    if move == graph_bom.UP:
+        return ("After going down (Made of), the path only goes further down and to the suppliers: it does not turn "
+                "back up (only related information).")
+    if move == graph_bom.SUPPLIES or kind == "supplier":
+        return "A supplier's items are offered only when the supplier is the first step of the path."
+    return "That step is not offered here (only related information)."
+
+
+def parse_drill(values):
+    """drill()'s path: {path: [(type, key)], contexts: [how each step was reached], moves: [BOM moves], run_start:
+    where the last run of sales steps starts}. 1..MAX_PATH steps 'type:key' of DRILL_TYPES (a document only as the
+    single step); an item step that is a finished product becomes its product card. BadRequest / NotFound as the
+    rules above say; a path with no BOM step reads no BOM."""
+    steps = _steps(values, MAX_PATH)
+    path = []
+    for text in steps:
+        kind, rest = _step_type(text, DRILL_TYPES + ("document",), len(steps))
+        if kind in BOM_TYPES:
+            path.append((kind, _bom_key(kind, rest)))
+        elif kind in LIFE_TYPES:
+            path.append((kind, _life_key(kind, rest)))
+        else:
+            path.append((kind, parse_key(kind, rest)))
+    needs_bom = (any(kind in BOM_TYPES for kind, _ in path)
+                 or any(a[0] == b[0] == "product" for a, b in zip(path, path[1:])))
+    bom_ready = needs_bom and graph_bom.ready()
+    for i, (kind, key) in enumerate(path):
+        if kind in BOM_TYPES:
+            if not bom_ready:
+                raise NotFound(f"{graph_bom.NOT_READY_NOTE.split(', so')[0]}, so {_step_name(kind, key)} cannot be "
+                               "shown.")
+            if not graph_bom.known(kind, key):
+                raise NotFound(f"No {_step_name(kind, key)} in the bill of materials.")
+            if kind == "item":
+                path[i] = graph_bom.card(key)  # a finished product is always its product card
+        elif kind in LIFE_TYPES:
+            graph_lifecycle.check_known(kind, key)  # NotFound: not generated, or no such number
+    contexts, moves, run_start = [CONTEXT_START], [], 0
+    seen = {path[0][0]} if path[0][0] in PATH_TYPES else set()
+    for i in range(1, len(path)):
+        (pk, pkey), (ck, ckey) = path[i - 1], path[i]
+        before = contexts[i - 1]
+        if pk in LIFE_TYPES or ck in LIFE_TYPES:  # 17-Dec: a lifecycle step (graph_lifecycle.link: a real link)
+            if pk in BOM_TYPES:
+                raise BadRequest(f"{TYPE_NAMES[pk]} {pkey} has no customer lifecycle: a "
+                                 f"{TYPE_NAMES[ck].lower()} cannot follow it.")
+            if ck in PATH_TYPES:
+                _sales_rule(ck, set(seen))  # the old rules first (their own words)
+            graph_lifecycle.link(path[:i], run_start, ck, ckey)
+            if ck in PATH_TYPES:
+                _sales_rule(ck, seen)
+                contexts.append(CONTEXT_LIFE)
+            elif ck in BOM_TYPES:
+                contexts.append(graph_bom.DOWN)  # a planned build's / a claim's item: its makeup, further down
+            else:
+                contexts.append(CONTEXT_LIFE)
+            continue
+        if not (pk in BOM_TYPES or ck in BOM_TYPES or (pk == ck == "product" and bom_ready)):
+            if pk == "product" and before == graph_bom.DOWN:
+                raise BadRequest("After going down the bill of materials the path shows only components and "
+                                 "suppliers, not sales.")
+            _sales_rule(ck, seen)  # a sales step: the old rules within this run of sales steps
+            contexts.append(CONTEXT_SALES)
+            continue
+        if pk in PATH_TYPES and pk != "product":
+            raise BadRequest(f"A {TYPE_NAMES[pk].lower()} has no bill of materials: {_step_name(ck, ckey)} is not "
+                             "linked to it. Open a product, an item or a supplier first.")
+        if ck in PATH_TYPES and ck != "product":
+            raise BadRequest(f"{TYPE_NAMES[pk]} {pkey} has no sales: a {TYPE_NAMES[ck].lower()} cannot follow it. "
+                             "Sales steps follow a product.")
+        if pk == "supplier" and before != CONTEXT_START:
+            raise BadRequest("A supplier reached from an item ends the path.")
+        prev_ref = (pk if pk == "supplier" else "item", graph_bom.code_of(pk, pkey))
+        cur_ref = (ck if ck == "supplier" else "item", graph_bom.code_of(ck, ckey))
+        move = graph_bom.relation(prev_ref, cur_ref) if prev_ref[1] and cur_ref[1] else None
+        if move is None:
+            raise BadRequest(f"{TYPE_NAMES[ck]} {cur_ref[1] or ckey} is not linked to {_step_name(pk, prev_ref[1] or pkey)}"
+                             ": each step must be a component, a parent, a supplier or a product sharing parts with "
+                             "the step before it.")
+        if graph_bom.MOVE_BAND[move] not in bom_offered(pk, before):
+            raise BadRequest(_refusal(move, pk, before))
+        moves.append(move)
+        contexts.append(move)
+        if ck == "product":  # a product reached in the BOM starts a new run of sales steps
+            run_start, seen = i, {"product"}
+    return {"path": path, "contexts": contexts, "moves": moves, "run_start": run_start}
+
+
+def _item_node(code):
+    node = _node("item", code, *graph_bom.item_label(code))
+    node.update(simulated=True, item_type=graph_bom.item_type(code))
+    return node
+
+
+def _supplier_node(sid):
+    node = _node("supplier", sid, *graph_bom.supplier_label(sid))
+    node.update(simulated=True, item_type=graph_bom.supplier_type(sid))
+    return node
+
+
+def _bom_card(code):
+    """The card of a BOM item in a band: a finished product's product card, else its item card. Every card carries
+    item_type (sim_items.item_type; 'Supplier' / 'Subcontractor' for a supplier) - the 3D view's layers."""
+    kind, key = graph_bom.card(code)
+    if kind == "product":
+        label, _ = graph_bom.item_label(code)
+        node = _node("product", key, label, f"{code} · Finished product")
+        node["item_type"] = graph_bom.item_type(code) or graph_bom.FINISHED
+        return node
+    return _item_node(code)
+
+
+def _drill_nodes(path):
+    """The steps as nodes: the sales steps from their own rows (_path_nodes), the items and suppliers from the BOM."""
+    nodes = []
+    for kind, key in path:
+        if kind == "item":
+            nodes.append(_item_node(key))
+        elif kind == "supplier":
+            nodes.append(_supplier_node(key))
+        elif kind in LIFE_TYPES:
+            nodes.append(graph_lifecycle.step_node(kind, key))
+        else:
+            nodes += _path_nodes([(kind, key)])
+    return nodes
+
+
+def _bom_bands(top_id, code, offered, limit):
+    """(neighbours, edges, groups) of the offered BOM bands of the item `code` (a band with no card is left out).
+    Each group carries band = its edge and type = its cards' type ('item' when a band mixes items and products)."""
+    neighbours, edges, groups, seen = [], [], [], set()
+    mine = graph_bom.machined_count(code) if "SHARES_PARTS" in offered else 0
+    for edge in offered:
+        rows = graph_bom.band_rows(edge, code)
+        if not rows:
+            continue
+        if edge == "SUPPLIED_BY":
+            kinds = {"supplier"}
+        else:
+            kinds = {graph_bom.card(other)[0] for other, _ in rows}
+        for other, value in rows[:limit]:
+            card = _supplier_node(other) if edge == "SUPPLIED_BY" else _bom_card(other)
+            if card["id"] not in seen:
+                seen.add(card["id"])
+                neighbours.append(card)
+            extra = {"simulated": True}
+            if edge in ("MADE_OF", "USED_IN") and value is not None:
+                qty = round(float(value), 4)
+                extra.update(qty_per=qty, qty_text=f"{qty:g} per")
+            if edge == "SHARES_PARTS":
+                # machined components in common (graph_bom.shared): "4 of 4 machined parts"
+                extra.update(shared=int(value), shared_of=mine,
+                             shared_text=f"{int(value)} of {mine} machined part{'' if mine == 1 else 's'}")
+            edges.append(_edge(top_id, card["id"], edge, **extra))
+        groups.append({"edge": edge, "band": edge, "type": kinds.pop() if len(kinds) == 1 else "item",
+                       "shown": min(len(rows), limit), "total": len(rows), "simulated": True})
+    return neighbours, edges, groups
+
+
+def _bom_part(reply, product_id, offered, when, limit):
+    """Adds a product top card's BOM bands to its sales reply (state 'open' when they have cards); the BOM not
+    generated: no BOM bands and a note, never an error."""
+    if not offered:
+        return
+    if not graph_bom.ready():
+        reply["notes"].append(graph_bom.NOT_READY_NOTE)
+        return
+    code = graph_bom.code_of("product", product_id)
+    if not code:
+        return
+    top = reply["node"]
+    top["item_type"] = graph_bom.item_type(code) or graph_bom.FINISHED
+    if graph_bom.has_bom(code):
+        top["bom_facts"] = graph_bom.facts("item", code)
+    neighbours, edges, groups = _bom_bands(top["id"], code, offered, limit)
+    if not groups:
+        return
+    reply["neighbours"] += neighbours
+    reply["edges"] += edges
+    reply["groups"] += groups
+    reply["bom_left"] = [g["band"] for g in groups]
+    if reply["state"] == "end":
+        reply["notes"] = [note for note in reply["notes"] if not note.startswith(END_TEXT)]
+        reply["notes"].insert(0, BOM_BANDS_TEXT.format(period=when["text"]))
+    elif reply["state"] == "empty":
+        reply["notes"] = [note for note in reply["notes"] if not note.startswith(EMPTY_TEXT)]
+        reply["notes"].insert(0, f"{EMPTY_TEXT} in {when['text']}. The bands below are the bill of "
+                                 "materials of this product.")
+    reply["state"] = "open"
+    reply["notes"].append(graph_bom.SIMULATED_NOTE)
+
+
+def _sales_end(reply, when):
+    """A sales card reached from a lifecycle card (an RFQ's product, a shipment's customer): the numbers of its run of
+    sales steps, no more sales bands (only related information - the lifecycle bands follow)."""
+    lines = reply["node"]["lines"]
+    reply.update(neighbours=[], edges=[], groups=[], left=[], state="end" if lines else "empty")
+    reply["notes"] = [f"{END_TEXT}: these are the numbers of this exact combination in {when['text']}." if lines
+                      else f"{EMPTY_TEXT} in {when['text']}."]
+
+
+def _life_part(reply, path, run_start, when, limit):
+    """17-Dec: adds a sales top card's lifecycle bands (RFQS; a product's PLANNED_BUILDS, SHIPPED, SERVICE, WARRANTY)
+    and lifecycle_facts (customer / product / sales person), all within the path. Not generated: those bands are
+    absent with one note, never an error."""
+    top = reply["node"]
+    if top["type"] in graph_lifecycle.FACT_TYPES:
+        top["lifecycle_facts"] = copy.deepcopy(graph_lifecycle.sales_facts(path, run_start))
+    if not graph_lifecycle.offered(path, run_start):
+        return
+    neighbours, edges, groups, notes = copy.deepcopy(graph_lifecycle.bands(path, run_start, top["id"], limit))
+    if groups:
+        known = {n["id"] for n in reply["neighbours"]}
+        reply["neighbours"] += [n for n in neighbours if n["id"] not in known]
+        reply["edges"] += edges
+        reply["groups"] += groups
+        reply["lifecycle_left"] = [g["band"] for g in groups]
+        bom_text = BOM_BANDS_TEXT.format(period=when["text"])
+        if bom_text in reply["notes"]:  # the BOM bands came first: one note for both
+            reply["notes"][reply["notes"].index(bom_text)] = bom_text.replace(
+                "the bill of materials of", "the bill of materials and customer lifecycle of")
+        if reply["state"] == "end":
+            reply["notes"] = [note for note in reply["notes"] if not note.startswith(END_TEXT)]
+            reply["notes"].insert(0, graph_lifecycle.BANDS_TEXT.format(period=when["text"]))
+        elif reply["state"] == "empty":
+            reply["notes"] = [note for note in reply["notes"] if not note.startswith(EMPTY_TEXT)]
+            reply["notes"].insert(0, f"{EMPTY_TEXT} in {when['text']}. The bands below follow the customer "
+                                     "lifecycle.")
+        reply["state"] = "open"
+        notes.append(graph_lifecycle.SIMULATED_NOTE)
+    reply["notes"] += notes
+
+
+def _bom_top(path, nodes, context, offered, when, limit):
+    """The reply of a path whose top card is an item or a supplier: its facts and its BOM bands (no sales)."""
+    kind, key = path[-1]
+    top = dict(nodes[-1])
+    top.update(amount=None, amount_text="", quantity=0.0, quantity_text="0", invoices=0, invoices_text="0", lines=0,
+               data_from="", data_to="", last_invoice="", within=" › ".join(n["label"] for n in nodes[:-1]),
+               ask="", simulated=True, bom_facts=graph_bom.facts(kind, key))
+    neighbours, edges, groups = _bom_bands(top["id"], key, offered, limit)
+    notes = [graph_bom.SIMULATED_NOTE]
+    if groups:
+        state = "open"
+    else:
+        state = "end"
+        why = ("a supplier reached from an item ends the path - open the supplier on its own to see all it supplies"
+               if kind == "supplier" else "nothing further in this direction")
+        notes.insert(0, f"{END_TEXT}: {why}.")
+    top["path_state"] = state
+    return {"node": top, "path": nodes, "period": when, "neighbours": neighbours, "edges": edges, "groups": groups,
+            "notes": notes, "state": state, "left": [], "fixed": [], "bom_left": [g["band"] for g in groups]}
 
 
 def _drill(path, nodes, fy, limit, when):

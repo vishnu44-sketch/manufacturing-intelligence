@@ -96,7 +96,7 @@ function FeatureCard({ feature }: { feature: Feature }) {
   const { title, text, points, to, button, icon: Icon, picture, look } = feature
   return (
     <Card data-feature={feature.key}
-      className="@container relative overflow-hidden transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[0_22px_40px_-26px_color-mix(in_srgb,var(--brand)_45%,transparent)] motion-reduce:hover:translate-y-0">
+      className="@container relative overflow-hidden">
       {/* a soft colour glow in the top right corner */}
       <div aria-hidden="true" className={cn('pointer-events-none absolute -top-24 -right-16 size-64 rounded-full', look.glow)} />
 

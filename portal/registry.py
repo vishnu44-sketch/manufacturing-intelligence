@@ -1,8 +1,9 @@
 """14-Dec: the production document registry - storing files, versions, approval, links and the synthetic placeholder
 PDFs (stage 3 of the production digital thread, docs_design/production_thread_data_model.md section 6).
 
-Not the /documents page (the company PDFs the chat reads): this is the registry of production documents. The API is
-registry_api.py, the records are Document / DocumentVersion / DocumentLink in models.py.
+Not the /documents page (the company PDFs the chat reads): this is the registry of production documents. The records
+are Document / DocumentVersion / DocumentLink in models.py. Its page and API were removed on 18-Dec: what is left is
+used by manage.py seed_production_documents (writes the synthetic documents) and production.py (the release check).
 
 The files: <app data folder>/documents/<document id>/v<version no>/<safe name> (cost.app_data_dir(): APP_DATA_DIR, the
 same folder as the Cost Estimator's STEP files). A version's file is written once and never overwritten: a new file is
@@ -20,7 +21,6 @@ import re
 import uuid
 
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from .cost import app_data_dir
@@ -41,7 +41,6 @@ CONTENT_TYPES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".txt": "text/plain; charset=utf-8",
 }
-INLINE = (".pdf", ".png", ".jpg", ".jpeg")    # opened in the browser; the rest is always a download
 ALLOWED_TEXT = "PDF, STEP (.step / .stp), PNG, JPG, Word (.docx), Excel (.xlsx) or text (.txt)"
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 # a target key / document number: letters, digits and . _ - / : # (no spaces), at most 60
@@ -174,32 +173,6 @@ def add_version(document, name, chunks, user=None, note="", effective_from=None)
         temp.unlink(missing_ok=True)
 
 
-def remove_file(version):
-    """Only for a version whose database row was rolled back (an upload that failed after the file was written)."""
-    try:
-        stored_path(version).unlink(missing_ok=True)
-    except (OSError, Rejected):
-        pass
-
-
-def stored_path(version):
-    """The absolute path of a version's file - always inside <data>/documents (Rejected if the stored path would lead
-    anywhere else)."""
-    root = documents_dir().resolve()
-    path = (app_data_dir() / version.file_path).resolve()
-    if root not in path.parents:
-        raise Rejected("The stored path is outside the registry folder.")
-    return path
-
-
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 # ---------- approval ----------
 
 def approve(version, user=None):
@@ -231,39 +204,6 @@ def approve(version, user=None):
 
 # ---------- links ----------
 
-def clean_target(kind, key, op_no=None):
-    """(kind, key, op_no) checked: a known kind, a key of letters / digits / . _ - / : # (at most 60), an op_no (a
-    whole number 1 - 99999) only for a route operation. Rejected otherwise."""
-    if not isinstance(kind, str) or kind not in KINDS:
-        raise Rejected(f"kind must be one of: {', '.join(KINDS)}.")
-    if not isinstance(key, str) or not KEY_PATTERN.match(key.strip()):
-        raise Rejected("key must be 1-60 letters, digits or . _ - / : # (no spaces).")
-    key = key.strip()
-    if op_no in (None, ""):
-        return kind, key, None
-    if kind != "route_operation":
-        raise Rejected("op_no is only for a route operation.")
-    if isinstance(op_no, bool):
-        raise Rejected("op_no must be a whole number.")
-    if isinstance(op_no, str):
-        if not op_no.strip().isdigit():
-            raise Rejected("op_no must be a whole number.")
-        op_no = int(op_no.strip())
-    if not isinstance(op_no, int) or not 1 <= op_no <= 99999:
-        raise Rejected("op_no must be a whole number from 1 to 99999.")
-    return kind, key, op_no
-
-
-def target_filter(kind, key=None, op_no=None):
-    """The Q for the links of one target. A route operation with an op_no also matches the links to the whole route
-    (no op_no); without an op_no it matches the route and all its operations."""
-    q = Q(target_kind=kind)
-    if key is not None:
-        q &= Q(target_key=key)
-    if op_no is not None:
-        q &= Q(op_no=op_no) | Q(op_no__isnull=True)
-    return q
-
 
 def add_link(document, kind, key, op_no=None, version=None, user=None, note=""):
     """One link row; the same link twice is a Conflict."""
@@ -282,13 +222,6 @@ def latest_approved(document_versions):
     """The approved version with the highest number from a list of versions (None when none is approved)."""
     approved = [v for v in document_versions if v.status == "approved"]
     return max(approved, key=lambda v: v.version_no) if approved else None
-
-
-def resolve_link(link, document_versions):
-    """The version a link points to: its pinned version, else the latest approved one (None when none)."""
-    if link.version_id:
-        return next((v for v in document_versions if v.pk == link.version_id), link.version)
-    return latest_approved(document_versions)
 
 
 # ---------- the synthetic placeholder PDF (no PDF library: a minimal valid PDF written by hand) ----------
@@ -334,11 +267,3 @@ def placeholder_pdf(title, lines=()):
             f"startxref\n{xref}\n%%EOF\n").encode()
     return bytes(out)
 
-
-def new_doc_no():
-    """A free automatic document number DOC-000001 ... (for an upload without one)."""
-    last = Document.objects.filter(doc_no__regex=r"^DOC-[0-9]{6}$").order_by("-doc_no").values_list("doc_no", flat=True)
-    number = int(last[0][4:]) + 1 if last else 1
-    while Document.objects.filter(doc_no=f"DOC-{number:06d}").exists():
-        number += 1
-    return f"DOC-{number:06d}"

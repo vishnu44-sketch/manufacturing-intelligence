@@ -1,7 +1,10 @@
 // Home (/, every user): the first page after signing in. From the top:
 // - the welcome banner (HomeHero.tsx): the greeting, the India-time clock, the sales month we are in and the
-//   FY, the 4 headline numbers a manager looks at first (FY so far, last month, open orders, the ML forecast of
-//   the next month) and a quick start with example questions;
+//   FY and a quick start with example questions;
+// - 21-Dec: the FY target card (HomeTarget.tsx): this FY's net sales so far with a bar to last FY's full year (no
+//   invented target) and the same-dates change, then last month, open orders and the ML forecast as small tiles - the
+//   4 headline numbers live here now, and the KPI cards with the same numbers (fy_sales, month_sales, open_orders)
+//   are left out of "Key numbers", so every number shows once;
 // - the KPI cards (HomeKpiCards.tsx, each with its own look: net sales, customers, products, open orders,
 //   stock, the top customer and product - never after today): the number counting up the first time it
 //   shows, a small picture of the last sales months (or a few short facts as chips), the change; a click opens
@@ -27,8 +30,11 @@ import { AuthError, api, problemText } from '../api'
 import { Link, questionPath } from '../router'
 import HomeFeatures from './HomeFeatures'
 import HomeHero from './HomeHero'
+import HomeTarget, { SHOWN_IN_TARGET } from './HomeTarget'
 import { KpiCard, KpiSkeleton } from './HomeKpiCards'
 import type { HomeData, HomeRecent, Me } from '../types'
+import { usePageHelpContext } from '../pageHelp'
+import type { PageHelpContext } from '../pageHelpApi'
 
 // the small type styles the page repeats
 export const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
@@ -239,6 +245,21 @@ function Recent({ data, examples }: { data: HomeData; examples: string[] }) {
 
 // ------------------------------------------------------------------------------------------------ the page
 
+/** 18-Dec: what Home shows, for the page assistant (pageHelp.tsx): the headline numbers and the key number cards. */
+export function homeHelpContext(data: HomeData | null): PageHelpContext {
+  const title = 'Home'
+  if (!data) return { title }
+  const summary = [
+    ...(data.headline ?? []).map((h) => `${h.label}: ${h.text}${h.change_pct != null ? ` (${h.change_pct > 0 ? '+' : ''}${h.change_pct}% ${h.change_note})` : ''}`),
+    // 21-Dec: the FY target card - only the comparisons the data really has
+    ...(data.fy_progress?.ok && data.fy_progress.last_fy_total != null
+      ? [`${data.fy_progress.fy_label} so far: ${data.fy_progress.pct_of_last_fy}% of ${data.fy_progress.last_fy_label}'s full year (${data.fy_progress.last_fy_total_text})`]
+      : []),
+    ...(data.kpi_error ? [] : data.kpis.map((k) => `${k.label}: ${k.text}${k.name ? ` - ${k.name}` : ''}${k.note ? ` (${k.note})` : ''}`)),
+  ]
+  return { title, selection: { today: data.today }, summary }
+}
+
 export default function HomePage({ me }: { me: Me }) {
   const [data, setData] = useState<HomeData | null>(null)
   const [error, setError] = useState('')
@@ -250,15 +271,21 @@ export default function HomePage({ me }: { me: Me }) {
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The Home page can't be read right now.")) })
     return () => { gone = true }
   }, [])
+  usePageHelpContext('home', homeHelpContext(data)) // 18-Dec: the page assistant
 
   const loading = !data && !error
   const name = data?.first_name || me.name.split(' ')[0] || me.username
   const examples = me.examples.slice(0, 3)
+  // 21-Dec: the numbers the target card shows are not repeated as KPI cards (only when the card can show them)
+  const kpis = (data?.kpis ?? []).filter((kpi) => !(data?.headline?.length && SHOWN_IN_TARGET.has(kpi.key)))
 
   return (
     <div className="mi-home ui-scope flex min-w-0 flex-col gap-7">
-      {/* 1. welcome, with the 4 headline numbers and the quick start */}
-      <HomeHero name={name} calendar={data?.calendar} loading={loading} examples={examples} headline={data?.headline} />
+      {/* 1. welcome: the greeting, the clock, the month / FY and the quick start */}
+      <HomeHero name={name} calendar={data?.calendar} loading={loading} examples={examples} />
+
+      {/* 21-Dec: the FY target card - FY so far against last FY (same dates, full year), then 3 small tiles */}
+      {!error && <HomeTarget progress={data?.fy_progress} headline={data?.headline} kpis={data?.kpis} loading={loading} />}
 
       {/* the two big feature cards: the Assistant and the Knowledge graph (no data needed, so always shown) */}
       <HomeFeatures />
@@ -269,12 +296,12 @@ export default function HomePage({ me }: { me: Me }) {
       {!error && (
         <Section title="Key numbers" aside="Up to today · net sales = invoices minus credit notes, before GST">
           {loading ? (
-            <CardGrid count={8} most={4} className="gap-3.5">{Array.from({ length: 8 }, (_, i) => <KpiSkeleton key={i} />)}</CardGrid>
+            <CardGrid count={5} most={5} className="gap-3.5">{Array.from({ length: 5 }, (_, i) => <KpiSkeleton key={i} />)}</CardGrid>
           ) : data?.kpi_error ? (
             <PartError>The key numbers can't be read right now. {data.kpi_error}</PartError>
           ) : (
-            <CardGrid count={data?.kpis.length ?? 0} most={4} className="gap-3.5" grid="kpis">
-              {data?.kpis.map((kpi) => <KpiCard key={kpi.key} kpi={kpi} />)}
+            <CardGrid count={kpis.length} most={kpis.length === 5 ? 5 : 4} className="gap-3.5" grid="kpis">
+              {kpis.map((kpi) => <KpiCard key={kpi.key} kpi={kpi} />)}
             </CardGrid>
           )}
         </Section>

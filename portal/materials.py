@@ -1,4 +1,6 @@
-"""The Material planning page (10-Dec): read-only replies from the SYNTHETIC bill-of-materials demo.
+"""The material plan (10-Dec): read-only replies from the SYNTHETIC bill-of-materials demo. No page or address of its
+own since 18-Dec: the Product Lifecycle page (lifecycle_v2.py) calls overview() (19-Dec: the Analytics & ML Insights
+page that also did is removed); cost_links.py uses its date helpers.
 
 ml/bom_demo.py (its own command, not a step of run_ml) writes the synthetic item master, family templates, BOMs,
 planning data and synthetic stock into ss_gold as sim_* tables. This module only READS them, together with the
@@ -11,10 +13,8 @@ written - and works the plan out with ml/material_plan.py (pure Python; the rule
     -> minus usable stock and incoming supply, month by month -> shortages
     -> one suggested order per month with its need-by and order-by date.
 
-overview(scenario)        /api/materials: the months, the products (forecast, range, planned production) and every
-                          component, most urgent first, + the demand model, its performance and the input checks
-detail(item, scenario)    /api/materials?item=...: one component, the finished products that drive it and the
-                          drilldown (demand -> finished stock -> production -> BOM -> stock -> net -> order)
+overview(scenario)        the months, the products (forecast, range, planned production) and every component, most
+                          urgent first, + the demand model, its performance and the input checks
 
 ONE demand source, ONE month definition. The demand is ml_demand_forecast only (calendar months). The sales-month
 forecast (ml_sales_forecast, 21st to 20th) is never used in its place: without ml_demand_forecast the reply is
@@ -45,18 +45,17 @@ upper bound at once: a planning case, NOT an 80 % range of a component's require
 The BOM is the same in every scenario: its quantities are fixed project assumptions. Every reply says
 "synthetic": true.
 
-MySQL down raises Unavailable (the view answers 503 with MYSQL_DOWN - never a 500); a scenario / item code that
-cannot be one raises BadRequest (400); an item that is no component NotFound (404).
+MySQL down raises Unavailable (MYSQL_DOWN - never a 500); a scenario that cannot be one raises BadRequest.
 """
 import datetime
 import decimal
 import logging
-import re
 import threading
 import time
 
 from ml import material_plan
 
+from . import production
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
@@ -72,14 +71,8 @@ SCENARIOS = tuple(material_plan.SCENARIOS)          # expected, low, high
 STALE_STOCK_DAYS = 45       # the stock report may be this many days older than the forecast's data, not more
 FG_DEFAULT_LEAD = 30        # days until a finished product's open quantity arrives when the master has no lead time
 MYSQL_DOWN = "The material planning data (MySQL) can't be read right now - please try again in a minute."
-NOT_READY = ("No material planning data yet - an admin must generate the synthetic BOM demo "
-             "(python ml/bom_demo.py) and the product demand forecast (python manage.py run_ml).")
 BAD_SCENARIO = "Choose a scenario: expected, low or high."
-BAD_ITEM = "Type an item code, e.g. RM0001."
-NO_ITEM = "{item} is not a component of the material plan."
-ITEM_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,39}")
 MAX_ROWS = 200_000          # the whole scope (about 1,100 products) is under 20,000 BOM lines
-MADE_TYPES = ("Subassembly", "Machined component")
 CACHE_SECONDS = 600         # 14-Dec: the plan of a scenario is kept 10 minutes (about 1,100 products take ~10 s)
 
 _cache = {}
@@ -148,10 +141,6 @@ class Unavailable(Exception):
 
 class BadRequest(Exception):
     """A scenario or item code that cannot be one."""
-
-
-class NotFound(Exception):
-    """No such component (or no planning data yet)."""
 
 
 class NotReady(Exception):
@@ -349,6 +338,14 @@ def _performance(found):
     return {"accuracy": accuracy, "coverage": coverage}
 
 
+def _together(*makes):
+    """These reads side by side (production.together); MySQL down / refused -> Unavailable."""
+    try:
+        return production.together(*makes)
+    except production.Unavailable as exc:
+        raise Unavailable(MYSQL_DOWN) from exc
+
+
 def _read():
     """Everything the plan needs. Raises NotReady when an input of the whole plan is missing, Unavailable."""
     found = tables()
@@ -363,16 +360,23 @@ def _read():
     missing = [name for name in FORECAST_NEEDS if name not in have]
     if missing:
         raise NotReady("forecast_shape", missing=", ".join(missing))
-    forecast = _rows(_forecast_sql(have))
+    # 18-Dec: the reads below do not depend on each other - side by side (production.together: one read-only
+    # connection each; one after the other when the warehouse is faked in tests)
+    (forecast, count, performance, sold_rows, item_rows, line_rows, header_rows, substitute_rows, sim_stock,
+     stock_date, supply_rows, master_rows, fg_master_rows) = _together(
+        lambda: _rows(_forecast_sql(have)), lambda: _rows(FORECAST_COUNT_SQL), lambda: _performance(found),
+        lambda: _rows(SOLD_SQL) if SALES_TABLE in found else None, lambda: _rows(ITEMS_SQL), lambda: _rows(LINES_SQL),
+        lambda: _rows(HEADERS_SQL), lambda: _rows(SUBSTITUTES_SQL), lambda: _rows(SIM_STOCK_SQL),
+        lambda: _rows(STOCK_DATE_SQL, (today().isoformat(),)), lambda: _rows(SIM_SUPPLY_SQL),
+        lambda: _rows(MASTER_SQL), lambda: _rows(FG_MASTER_SQL))
     if not forecast:
         raise NotReady("missing_forecast")
-    forecast_products = int(_rows(FORECAST_COUNT_SQL)[0]["n"] or 0)
-    performance = _performance(found)
+    forecast_products = int(count[0]["n"] or 0)
     # None = the sales are not known (no invoice table): a product without a forecast stays an input missing
-    sold = {r["product_code"] for r in _rows(SOLD_SQL)} if SALES_TABLE in found else None
+    sold = {r["product_code"] for r in sold_rows} if sold_rows is not None else None
 
     items, planning = {}, {}
-    for row in _rows(ITEMS_SQL):
+    for row in item_rows:
         code = row["item_code"]
         items[code] = {**row, "unit_cost_inr": _num(row["unit_cost_inr"])}
         if row["lead_time_days"] is not None:          # a bought item without planning data is named, not guessed
@@ -380,46 +384,48 @@ def _read():
                               "min_order_qty": _num(row["min_order_qty"]),
                               "order_multiple": _num(row["order_multiple"]) or 1.0}
     lines = {}
-    for row in _rows(LINES_SQL):
+    for row in line_rows:
         lines.setdefault(row["bom_id"], []).append({
             "component": row["component_item_code"], "qty": _num(row["qty_per"]),
             "scrap_pct": _num(row["scrap_pct"]), "uom": row["uom"] or "?"})     # no unit on a line is an error
     boms = {}
-    for row in _rows(HEADERS_SQL):
+    for row in header_rows:
         if not material_plan.is_approved(row):      # a proposed revision is never planned (15-Dec)
             continue
         boms.setdefault(row["parent_item_code"], []).append({
             "revision": row["revision"], "effective_from": _day(row["effective_from"]),
             "effective_to": _day(row["effective_to"]), "lines": lines.get(row["bom_id"], [])})
     substitutes = {}
-    for row in _rows(SUBSTITUTES_SQL):
+    for row in substitute_rows:
         substitutes.setdefault(row["component_item_code"], []).append(
             {"item_code": row["substitute_item_code"], "ratio": _num(row["ratio"]) or 1.0})
 
     # stock on hand and incoming supply - the reorder plan's definitions for the existing items
-    sim_stock = _rows(SIM_STOCK_SQL)
-    as_of = _day(_rows(STOCK_DATE_SQL, (today().isoformat(),))[0]["d"])
+    as_of = _day(stock_date[0]["d"])
     report = as_of is not None
     if as_of is None:
         as_of = max((_day(r["stock_date"]) for r in sim_stock), default=None)
     on_hand = {r["item_code"]: _num(r["on_hand_qty"]) for r in sim_stock}
     finished_stock, finished_rows = {}, 0
     if report:
-        on_hand.update({r["item_code"]: _num(r["qty"]) for r in _rows(LEDGER_STOCK_SQL, (as_of.isoformat(),))})
-        finished_stock = {r["product_code"]: _num(r["qty"]) for r in _rows(FG_STOCK_SQL, (as_of.isoformat(),))}
-        finished_rows = int(_rows(FG_REPORT_SQL, (as_of.isoformat(),))[0]["n"] or 0)
+        day = (as_of.isoformat(),)
+        ledger, fg_stock, fg_report = _together(lambda: _rows(LEDGER_STOCK_SQL, day), lambda: _rows(FG_STOCK_SQL, day),
+                                                lambda: _rows(FG_REPORT_SQL, day))
+        on_hand.update({r["item_code"]: _num(r["qty"]) for r in ledger})
+        finished_stock = {r["product_code"]: _num(r["qty"]) for r in fg_stock}
+        finished_rows = int(fg_report[0]["n"] or 0)
     stock_known = set(on_hand) | {code for code, item in items.items() if item["make_or_buy"] == material_plan.MAKE}
     incoming, reserved = {}, {}
-    for row in _rows(SIM_SUPPLY_SQL):
+    for row in supply_rows:
         incoming.setdefault(row["item_code"], []).append((_day(row["due_date"]), _num(row["open_qty"])))
-    for row in _rows(MASTER_SQL):
+    for row in master_rows:
         code = row["item_code"]
         reserved[code] = max(0.0, _num(row["reserved"]))
         if _num(row["incoming"]) > 0:
             lead = datetime.timedelta(days=planning.get(code, {}).get("lead_time_days", 0))
             incoming.setdefault(code, []).append((as_of + lead if as_of else None, _num(row["incoming"])))
     finished = {}
-    for row in _rows(FG_MASTER_SQL):
+    for row in fg_master_rows:
         code = row["product_code"]
         lead = datetime.timedelta(days=int(row["lead_time_days"] or FG_DEFAULT_LEAD))
         finished[code] = {
@@ -708,7 +714,7 @@ def _months(months):
 
 
 def overview(scenario="expected"):
-    """The /api/materials reply (see the module text). Raises BadRequest / Unavailable."""
+    """The material plan (see the module text). Raises BadRequest / Unavailable."""
     scenario = scenario_of(scenario)
     try:
         data, calc, products, items = _build(scenario)
@@ -731,103 +737,3 @@ def overview(scenario="expected"):
         "products": products, "items": items,
     }
 
-
-def _drilldown(code, item, calc, data, products):
-    """The recommendation of one component step by step; every step's numbers lead to the next
-    (the 'checks' say so, each with the two numbers compared)."""
-    months, result = calc["months"], calc["run"]["items"][code]
-    rows = material_plan.trace(calc["run"], months, data["boms"], code, data["items"])
-    by_code = {p["product_code"]: p for p in products}
-    names = [m["month"] for m in months]
-    demand = []
-    for product in sorted({row["product_code"] for row in rows}):
-        p = by_code[product]
-        demand.append({"product_code": product, "description": p["description"], "method": p["method"],
-                       "volume_class": p["volume_class"],
-                       "model_version": p["model_version"], "is_fallback": p["is_fallback"],
-                       "finished_stock": p["finished_stock"], "finished_reserved": p["finished_reserved"],
-                       "finished_incoming": p["finished_incoming"],
-                       "per_month": [{k: m[k] for k in ("month", "forecast_id", "forecast_units", "low_units",
-                                                        "high_units", "demand", "scheduled_receipts", "stock_used",
-                                                        "planned_production", "bom_revision")}
-                                     for m in p["per_month"]]})
-    bom = [{"product_code": row["product_code"], "path": row["path"],
-            "levels": [{**step, "qty_per": round(step["qty_per"], 6), "gross_qty_per": round(step["gross_qty_per"], 6)}
-                       for step in row["levels"]],
-            "qty_per_unit": None if row["qty_per_unit"] is None else round(row["qty_per_unit"], 6),
-            "qty_change": row["qty_change"], "planned_production": _qty(row["planned_production"]),
-            "requirement": _qty(row["requirement"]),
-            "per_month": [{"month": names[m], "planned_production": _qty(r["planned_production"]),
-                           "revisions": r["revisions"],
-                           "qty_per_unit": None if r["qty_per_unit"] is None else round(r["qty_per_unit"], 6),
-                           "gross": _qty(r["gross"]), "covered_by_made_stock": _qty(r["covered_by_made_stock"]),
-                           "requirement": _qty(r["requirement"])} for m, r in enumerate(row["per_month"])]}
-           for row in rows]
-    safety = data["planning"].get(code, {}).get("safety_stock", 0.0)
-    netting, stock = [], result["usable"]
-    for m, name in enumerate(names):
-        after = result["stock_after_orders"][m]
-        netting.append({"month": name, "stock_start": _qty(stock), "incoming": _qty(result["receipts"][m]),
-                        "available": _qty(stock + result["receipts"][m]),
-                        "requirement": _qty(result["requirement"][m]), "safety_stock": _qty(safety),
-                        "net_requirement": _qty(result["net_requirement"][m]),
-                        "planned_order": _qty(result["planned_orders"][m]), "stock_end": _qty(after),
-                        "shortage_without_order": _qty(result["shortage"][m])})
-        stock = after
-    close = lambda a, b: abs(a - b) < 0.01          # noqa: E731 - the replies are rounded to 3 decimals
-    traced = [sum(row["per_month"][m]["requirement"] for row in rows) for m in range(len(months))]
-    checks = [
-        {"text": "For every product and month: demand - finished stock used = planned production.",
-         "ok": all(close(m["demand"] - m["stock_used"], m["planned_production"])
-                   for p in demand for m in p["per_month"])},
-        {"text": "For every product, path and month: planned production x quantity per unit - what the stock of "
-                 "made items covers = requirement.",
-         "ok": all(close(r["planned_production"] * (r["qty_per_unit"] or 0) - r["covered_by_made_stock"],
-                         r["requirement"]) for row in rows for r in row["per_month"])},
-        {"text": "The requirements of all products and paths add up to the component's requirement of each month.",
-         "ok": all(close(a, b) for a, b in zip(traced, result["requirement"])),
-         "left": _qty(sum(traced)), "right": _qty(sum(result["requirement"]))},
-        {"text": "Usable stock = stock on hand - reserved.",
-         "ok": close(max(0.0, result["on_hand"] - result["reserved"]), result["usable"]),
-         "left": _qty(max(0.0, result["on_hand"] - result["reserved"])), "right": _qty(result["usable"])},
-        {"text": "For every month: stock at the start + incoming + suggested order - requirement = stock at the end.",
-         "ok": all(close(n["stock_start"] + n["incoming"] + n["planned_order"] - n["requirement"], n["stock_end"])
-                   for n in netting) if not item["blocked"] and item["action"] == "Buy" else None},
-        {"text": "The suggested orders of the months add up to the suggested order quantity.",
-         "ok": close(sum(o["qty"] for o in item["orders"]), item["suggested_order_qty"]),
-         "left": _qty(sum(o["qty"] for o in item["orders"])), "right": item["suggested_order_qty"]},
-    ]
-    return {"demand": demand, "bom": bom,
-            "stock": {"as_of": _iso(data["as_of"]), "on_hand": item["on_hand"], "reserved": item["reserved"],
-                      "usable": item["usable"], "incoming": item["incoming"], "safety_stock": item["safety_stock"],
-                      "min_order_qty": _qty(data["planning"].get(code, {}).get("min_order_qty")),
-                      "order_multiple": _qty(data["planning"].get(code, {}).get("order_multiple")),
-                      "lead_time_days": item["lead_time_days"], "offset_days": item["offset_days"]},
-            "netting": netting, "orders": item["orders"], "checks": checks}
-
-
-def detail(item_code, scenario="expected"):
-    """The /api/materials?item=... reply: {"item", "used_in", "drilldown", "demand", "error": None}. BadRequest
-    for a value that cannot be an item code, NotFound for an item that is no component (or no plan yet)."""
-    scenario = scenario_of(scenario)
-    code = (item_code or "").strip().upper()
-    if not ITEM_CODE.fullmatch(code):
-        raise BadRequest(BAD_ITEM)
-    try:
-        data, calc, products, items = _build(scenario)
-    except NotReady as exc:
-        raise NotFound(str(exc)) from exc
-    item = next((i for i in items if i["item_code"] == code), None)
-    if item is None:
-        raise NotFound(NO_ITEM.format(item=code))
-    drilldown = _drilldown(code, item, calc, data, products)
-    names = {v["product_code"]: v["product_description"] for v in data["variants"]}
-    used_in = [{"product_code": row["product_code"], "description": names.get(row["product_code"]),
-                "qty_per_unit": row["qty_per_unit"], "forecast_units": round(by["forecast_units"], 1),
-                "planned_production": row["planned_production"], "requirement": row["requirement"],
-                "path": row["path"], "qty_change": row["qty_change"]}
-               for row in drilldown["bom"]
-               for by in [next(p for p in products if p["product_code"] == row["product_code"])]]
-    return {"item": item, "used_in": used_in, "drilldown": drilldown, "synthetic": True,
-            **_scenario_fields(scenario), "as_of": _iso(data["as_of"]), "month_definition": MONTH_DEFINITION,
-            "months": _months(calc["months"]), "demand": calc["meta"], "error": None}

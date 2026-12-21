@@ -10,6 +10,9 @@
 - only its own sim_* tables inside ss_gold; --dry-run writes nothing; a failed check writes nothing
 - 15-Dec: frozen order requirements (a later or proposed BOM revision never changes them), serials and as-built of
   the finished pumps, deviations, labelled inspection limits, calibrated instruments, the release gate (rules 7 - 10)
+- 18-Dec: every family (each with its route, its turning cell and the checks it has), simulated anchors for sold
+  products without a real SI receipt, the 14-Dec rows unchanged when the other families are added, the same checks
+  chunk by chunk (Checker), staging tables swapped in only after every check held
 
 A small fake warehouse: the BOM demo built from a made-up item master (ml/bom_demo.build) and made-up SI lines.
 No MySQL, no AI call. Run with:  python -m pytest -q portal/tests/test_production_demo.py
@@ -382,6 +385,30 @@ def test_table_definitions_for_the_documentation():
         assert d["comment"].startswith("SYNTHETIC") and all(c[2] for c in d["columns"])
 
 
+def test_the_indexes_of_the_app_reads_are_in_the_table_definitions():
+    """18-Dec (speed): the composite / covering indexes the app's page reads use (production.py, thread_metrics.py)
+    are declared with the tables, so every run (DROP + CREATE) makes them again."""
+    table = {t.name: t for t in demo.TABLES}
+    defs = {name: dict(t.index_defs()) for name, t in table.items()}
+    cover = defs["sim_material_issues"]["ix_sim_material_issues_lot_no_cover"]
+    assert cover[:2] == ["lot_no", "order_no"] and {"reason", "cost_inr", "item_code", "qty", "issued_at"} <= set(cover)
+    cover = defs["sim_operation_logs"]["ix_sim_operation_logs_order_no_cover"]
+    assert cover[:2] == ["order_no", "op_no"] and {"work_centre_code", "input_qty", "good_qty", "scrap_qty",
+                                                   "rework_qty", "downtime_min"} <= set(cover)
+    assert defs["sim_inspection_results"]["ix_sim_inspection_results_order_no_attempt_result"] == \
+        ["order_no", "attempt", "result"]
+    assert defs["sim_as_built_lines"]["ix_sim_as_built_lines_deviation_no"] == ["deviation_no"]
+    for name, t in table.items():
+        names = [n for n, _ in t.index_defs()]
+        assert len(names) == len(set(names)) and all(len(n) <= 64 for n in names), name      # MySQL's limit
+        for _n, columns in t.index_defs():
+            assert set(columns) <= set(t.column_names), (name, columns)
+    sql = table["sim_inspection_results"].create_sql()
+    assert "KEY `ix_sim_inspection_results_order_no_attempt_result` (`order_no`, `attempt`, `result`)" in sql
+    assert "KEY `ix_sim_inspection_results_order_no` (`order_no`)" in sql          # the single ones stay
+    assert "KEY `ix_sim_material_issues_lot_no_cover` (`lot_no`, `order_no`, " in table["sim_material_issues"].create_sql()
+
+
 # ---------- writing ----------
 
 class _Conn:
@@ -434,17 +461,37 @@ def test_dry_run_writes_nothing_and_a_failed_check_stops_the_run(monkeypatch):
     engine = _Engine()
     monkeypatch.setattr(demo, "gold_engine", lambda: engine)
     monkeypatch.setattr(demo, "read_inputs", lambda e: (_bom(), SI_LINES, MACHINES, RUNS, STOCK_DATE))
-    monkeypatch.setattr(demo, "write_tables", lambda *a: pytest.fail("a dry run must not write"))
+    monkeypatch.setattr(demo, "read_scope", lambda e: ({"FG00849", "FG01241"}, [], D(2024, 4, 1)))
+    monkeypatch.setattr(demo, "_Stage", lambda *a: pytest.fail("a dry run must not write"))
     said = []
     demo.run(dry_run=True, out=said.append)
     text = "\n".join(said)
     assert "rules 1-10 hold" in text and "nothing written" in text and engine.disposed
     assert "Finished product orders: 8" in text and "Machined component orders: 32" in text
-    monkeypatch.setattr(demo, "verify", lambda *a: ["rule 3: lot X: issued 2 > received 1"])
+    monkeypatch.setattr(demo.Checker, "finish", lambda self: ["rule 3: lot X: issued 2 > received 1"])
+    stages = []
+
+    class Stage:                      # the staging tables: written chunk by chunk, dropped (never swapped in)
+        def __init__(self, engine):
+            stages.append(self)
+            self.dropped = self.swapped = False
+            self.parts = 0
+
+        def write(self, part):
+            self.parts += 1
+
+        def swap(self):
+            self.swapped = True
+
+        def drop(self):
+            self.dropped = True
+
+    monkeypatch.setattr(demo, "_Stage", Stage)
     said.clear()
     with pytest.raises(SystemExit, match="nothing written"):
         demo.run(dry_run=False, out=said.append)
     assert any("rule 3" in line for line in said)
+    assert stages and stages[0].parts >= 2 and stages[0].dropped and not stages[0].swapped
 
 
 # ---------- 14-Dec: every trochoid pump with real receipts, the medium frame ----------
@@ -580,7 +627,7 @@ def break_limit_label(t):                  # rule 10: a limit presented as appro
     (break_issue_line, 7, "not a requirement line"),
     (break_as_built_qty, 8, "as-built + assembly losses"),
     (break_motor_twice, 8, "used twice"),
-    (break_no_pump_head, 8, "pump heads"),
+    (break_no_pump_head, 8, "subassemblies"),
     (break_substitute_deviation, 9, "without an approved deviation"),
     (break_concession, 9, "needs one concession"),
     (break_insulation, 10, "released without a final Pass"),
@@ -823,3 +870,148 @@ def test_a_proposed_revision_is_left_out_with_or_without_the_approval_column(bom
     assert "MBOM-FG00849-D" in {r["bom_id"] for r in maps["FG00849"]}
     has_column = any(h.get("approval_status") is not None for h in bom["sim_bom_headers"])
     assert all(("approval_status" in r) == has_column for r in demo._bom_maps(bom)["FG00849"])
+
+
+# ---------- 18-Dec: every family, simulated anchors, the 14-Dec rows unchanged, chunk by chunk ----------
+
+FAMILY_PRODUCTS = [   # one made-up product of each other family (+ a second spare part: frame 615 -> option 6, a motor)
+    (1002, "FG02001", "Coolant pump CP-110-2C 0.75kW (415V 50Hz)", "Coolant pumps"),
+    (1003, "FG02002", "Hydraulic motor HM-210-2C 7.5kW (415V 50Hz)", "Hydraulic motors"),
+    (1004, "FG02003", "GCI GC-310-2C 0.75kW (415V 50Hz)", None),
+    (1005, "FG02004", "Procon Pump PP-410-2C 7.5kW (415V 50Hz)", "Procon Pumps"),
+    (1006, "FG02005", "Coolant Unit CU-510-2C 0.75kW (415V 50Hz)", "Coolant Units"),
+    (1007, "FG02006", "YTH-PARTS YP-610-2C 0.75kW (415V 50Hz)", "YTH-PARTS"),
+    (1008, "FG02007", "YTH-PARTS YP-615-2C 7.5kW (415V 50Hz)", None),
+]
+
+
+def _all_bom():
+    products = _products()
+    for product_id, code, description, category in FAMILY_PRODUCTS:
+        products.append({"product_id": product_id, "product_code": code, "product_description": description,
+                         "item_group": "Finished goods", "product_category": category, "amount": 9000.0,
+                         "lead_time_days": 15, "minimum_inventory_qty": 20.0, "ledger_unit_cost": 77.0})
+    for n, description in ((16, "Cast iron housing blank 16"), (17, "Cast iron housing blank 17")):
+        products.append({"product_id": n, "product_code": f"RM{n:04d}", "product_description": description,
+                         "item_group": "Raw material", "product_category": None, "amount": 600.0,
+                         "lead_time_days": 15, "minimum_inventory_qty": 20.0, "ledger_unit_cost": 77.0})
+    products.append({"product_id": 505, "product_code": "CO00005", "product_description": "Hydraulic oil 5",
+                     "item_group": "Consumables", "product_category": None, "amount": 90.0, "lead_time_days": 15,
+                     "minimum_inventory_qty": 20.0, "ledger_unit_cost": 77.0})
+    codes = ("FG01241", "FG00849", *(code for _, code, _, _ in FAMILY_PRODUCTS))
+    tables = bom_demo.build(products, {code: 20.0 for code in codes}, STOCK_DATE, codes)
+    return {name: tables[name] for name in demo.READS}
+
+
+OTHER_LINES = [   # real SI lines of the other families (one product per family; GC and the motor spare part get none)
+    {"product_code": "FG02001", "document_no": "SI 40", "doc_row": 1, "posting_date": D(2024, 5, 20), "quantity": 14.0, "warehouse_code": "03"},
+    {"product_code": "FG02002", "document_no": "SI 41", "doc_row": 1, "posting_date": D(2024, 6, 3), "quantity": 6.0, "warehouse_code": "03"},
+    {"product_code": "FG02004", "document_no": "SI 300", "doc_row": 2, "posting_date": D(2025, 2, 10), "quantity": 9.0, "warehouse_code": "03"},
+    {"product_code": "FG02005", "document_no": "SI 301", "doc_row": 4, "posting_date": D(2025, 3, 4), "quantity": 5.0, "warehouse_code": "03"},
+    {"product_code": "FG02006", "document_no": "SI 302", "doc_row": 1, "posting_date": D(2025, 3, 6), "quantity": 40.0, "warehouse_code": "03"},
+    {"product_code": "FG02001", "document_no": "SI 700", "doc_row": 1, "posting_date": D(2026, 8, 11), "quantity": 12.0, "warehouse_code": "03"},
+]
+INVOICED = [      # real invoiced units per quarter: FG02001 has SI receipts (left out), the others none
+    {"product_code": "FG02003", "quarter": "2024-Q3", "units": 7.0, "first_invoice": D(2024, 7, 9)},
+    {"product_code": "FG02003", "quarter": "2024-Q4", "units": 4.0, "first_invoice": D(2024, 10, 1)},
+    {"product_code": "FG02003", "quarter": "2025-Q3", "units": 11.0, "first_invoice": D(2025, 7, 14)},
+    {"product_code": "FG02007", "quarter": "2025-Q1", "units": 3.0, "first_invoice": D(2025, 1, 20)},
+    {"product_code": "FG02001", "quarter": "2024-Q2", "units": 14.0, "first_invoice": D(2024, 5, 27)},
+]
+
+
+@pytest.fixture(scope="module")
+def all_bom():
+    return _all_bom()
+
+
+@pytest.fixture(scope="module")
+def everything(all_bom):
+    sims = demo.sim_anchors(INVOICED, {line["product_code"] for line in [*SI_LINES, *OTHER_LINES]}, D(2024, 4, 1))
+    tables = demo.build(all_bom, [*SI_LINES, *OTHER_LINES], RUNS, STOCK_DATE, MACHINES, sim_lines=sims,
+                        first_codes={"FG00849", "FG01241"}, chunk_orders=2)
+    tables.pop("_summary")
+    return tables, sims
+
+
+def test_simulated_anchors_one_per_invoiced_quarter_before_its_first_invoice():
+    sims = demo.sim_anchors(INVOICED, {"FG02001"}, D(2024, 4, 1))
+    assert [(a["product_code"], a["quarter"], a["quantity"]) for a in sims] == [
+        ("FG02003", "2024-Q3", 7.0), ("FG02003", "2024-Q4", 4.0), ("FG02003", "2025-Q3", 11.0),
+        ("FG02007", "2025-Q1", 3.0)]
+    for a in sims:
+        assert a["anchor_kind"] == demo.SIM_ANCHOR and a["document_no"] is None and a["warehouse_code"] == "03"
+        assert 1 <= (a["first_invoice"] - a["posting_date"]).days <= 9 and a["posting_date"].weekday() != 6
+    assert len({(a["product_code"], a["posting_date"]) for a in sims}) == len(sims)
+    assert demo.sim_anchors(INVOICED, {"FG02003", "FG02007", "FG02001"}) == []
+    with pytest.raises(SystemExit, match="whole number"):
+        demo.sim_anchors([{**INVOICED[0], "units": 2.5}], set())
+
+
+def test_every_family_is_made_and_every_rule_holds_chunk_by_chunk(everything, all_bom):
+    tables, sims = everything
+    assert demo.verify(tables, all_bom, [*SI_LINES, *OTHER_LINES, *sims], MACHINES, RUNS) == []
+    finished = [o for o in tables["sim_production_orders"] if o["order_level"] == demo.FINISHED]
+    families = {o["order_no"].split("-")[1] for o in finished}
+    assert families == {"TP", "CP", "HM", "GC", "PP", "CU", "YP"}
+    sim_orders = [o for o in finished if o["anchor_kind"] == demo.SIM_ANCHOR]
+    assert len(sim_orders) == len(sims) and all(o["source_document_no"] is None for o in sim_orders)
+    receipts = {r["order_no"]: r for r in tables["sim_production_receipts"]}
+    assert all(receipts[o["order_no"]]["receipt_doc_no"] == "SIM-FGR-" + o["order_no"][3:] for o in sim_orders)
+    assert {o["anchor_kind"] for o in finished if o["source_document_no"]} == {demo.REAL_ANCHOR}
+    # each family turns its parts on the lathes of its own cell; the 14-Dec orders only on MC01 / MC02
+    centres = {w["work_centre_code"]: w for w in tables["sim_work_centres"]}
+    for log in tables["sim_operation_logs"]:
+        centre = centres[log["work_centre_code"]]
+        if centre["kind"] in demo.LATHE_KINDS:
+            family = log["order_no"].split("-")[1]
+            assert centre["cell_code"] == f"CNC-{family}"
+            if family == "TP" and int(log["order_no"].split("-")[2]) <= len(SI_LINES):
+                assert log["machine_id"] in ("MC01", "MC02")
+    # a hydraulic motor has no insulation check, a spare part no run test and no subassembly
+    serials = tables["sim_serials"]
+    hm = [s for s in serials if s["item_code"] == "FG02002"]
+    yp = [s for s in serials if s["item_code"] in ("FG02006", "FG02007")]
+    assert hm and all(s["insulation_result"] == "Not required" and s["run_test_result"] != "Not required" for s in hm)
+    assert yp and all((s["run_test_result"], s["insulation_result"], s["leak_test_result"]) ==
+                      ("Not required",) * 3 for s in yp)
+    assert any(s["status"] == "Released" for s in yp) and any(s["status"] == "Released" for s in hm)
+    motor_part = [a for a in tables["sim_as_built_lines"] if a["serial_no"].startswith("SN-YP-")
+                  and a["role"] == "Motor"]
+    assert motor_part and all(a["component_serial"] for a in motor_part)
+
+
+def test_the_14_dec_rows_do_not_change_when_the_other_families_are_added(everything, dataset):
+    tables, _ = everything
+    for table in demo.TABLES:
+        if table.name in ("sim_work_centres", "sim_routings", "sim_routing_operations", "sim_inspection_plans",
+                          "sim_instruments", "sim_instrument_calibrations"):
+            mine = {tuple(r[c] for c in table.primary_key): r for r in tables[table.name]}
+            for row in dataset[table.name]:
+                key = tuple(row[c] for c in table.primary_key)
+                assert {k: v for k, v in mine[key].items() if k != "cell_code"} == \
+                    {k: v for k, v in row.items() if k != "cell_code"}, (table.name, key)
+            continue
+        old = dataset[table.name]
+        assert tables[table.name][:len(old)] == old, table.name
+
+
+def test_the_checker_finds_problems_across_chunks(everything, all_bom):
+    tables, sims = everything
+    lines = [*SI_LINES, *OTHER_LINES, *sims]
+    # an anchor without an order (found only at the end) and an order of the same SI line twice
+    problems = demo.verify(tables, all_bom, [*lines, {**OTHER_LINES[0], "doc_row": 99}], MACHINES, RUNS)
+    assert any(p.startswith("rule 6:") and "without an order" in p for p in problems)
+    broken = copy.deepcopy(tables)
+    lots = {lot["lot_no"]: lot for lot in broken["sim_material_lots"]}
+    issue = next(i for i in broken["sim_material_issues"] if i["lot_no"].startswith("LOT-"))
+    lots[issue["lot_no"]]["received_qty"] = 0.0001
+    assert any(p.startswith("rule 3:") and "> received" in p for p in demo.verify(broken, all_bom, lines, MACHINES, RUNS))
+    check = demo.Checker(all_bom, lines, MACHINES, RUNS)
+    master = {t: tables[t] for t in ("sim_work_centres", "sim_routings", "sim_routing_operations",
+                                     "sim_inspection_plans", "sim_instruments", "sim_instrument_calibrations")}
+    assert check.master(master) == []
+    chunk = {t.name: tables[t.name] for t in demo.TABLES if t.name not in master}
+    assert check.chunk(chunk) == []
+    again = check.chunk(chunk)                       # the same orders in a second chunk
+    assert any(p.startswith("rule 0:") for p in again)

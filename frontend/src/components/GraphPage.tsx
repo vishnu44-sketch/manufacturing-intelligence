@@ -48,8 +48,41 @@
 // 19-Nov: "Explain this" in the panel is the page's only AI call - only on a click: the server reads the node's
 // facts itself and the AI writes 3-5 sentences from them (graphExplain); a node explained once is kept for the
 // session (graphData.graphExplanations), so going back to it costs no tokens.
-import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, Info, LayoutGrid, MousePointerClick, Search, Sparkles, X } from 'lucide-react'
-import { type KeyboardEvent, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// 17-Dec (Vishnu: "if I click a product it shows nothing ... bring raw materials, drill down, drill up, drill across -
+// only what is related to what I select"): the simulated BOM in the same path. A product's tree adds the BOM bands
+// the server offers (Made of = down to its components, Used in = up, Supplied by / Supplies, Shares parts with =
+// across to other products); an item (sub-assembly, part, raw material) and a supplier are cards of their own
+// (graphData: 'item', 'supplier'). Opening a card of a BOM band extends the path like a sales band does (the server
+// decides what may follow and says why not with a 400, shown as any error is); a product reached up the BOM shows
+// its sales bands again and the sales drill goes on filtered by it. The BOM is a simulated record: its bands, an
+// item's / supplier's card and the panel say so (a small muted badge); an item / supplier has no sales numbers -
+// the panel shows its BOM facts (node.bom_facts) instead, a product with a BOM shows both. "See all" is never
+// offered for a BOM band, and an item / supplier has no "Explain this" (its facts are already all there is).
+// 17-Dec (Vishnu: "customer, then RFQ, then sales person, product category and names, BOM, raw, pre-plan, actual plan,
+// shipment, warranty and service - the same for all"): the customer lifecycle in the same path. Six more card types
+// (graphData: RFQ, planned build, shipment, serial, service ticket, warranty claim - simulated records) and the
+// lifecycle bands (RFQs, Planned builds, Shipped, Service tickets, Warranty claims, Built, Carried, Built by, Shipped
+// in) keyed by group.band like the BOM's, with the badge and no "See all"; opening a lifecycle card extends the path
+// (a 400 from the server is shown as any error is). A customer / product / sales person top card shows its
+// "Lifecycle" block (node.lifecycle_facts; 21-Dec owner: no tag says where a value comes from); a planned
+// build shows planned vs actual side by side. A lifecycle card has no sales numbers and no "Explain this".
+// 17-Dec (Vishnu: "click a customer -> only its RFQs; an RFQ -> only its sales person; ... -> shipment -> service /
+// warranty - only what is related to all the steps before"; then "no new mode - the existing page"): THE PAGE IS THE
+// GUIDED CHAIN. A search hit (any type) or a Browse card opens the chain at its own stage (GraphGuided, GET
+// /api/graph/lifecycle with the steps): the top card and ONLY its next band, the stepper of the reply's stages, a
+// reason card when a stage has nothing, the side panel with the facts and their source. The steps are the address
+// (/graph?step=customer:14&step=...; an old ?mode=lifecycle address opens the same chain), so Back / Forward walk it,
+// and /graph alone (the menu) opens the last chain of this tab again. The all-bands tree above (Similar customers,
+// "See all", Explain this, the FY of a path, full screen) is no longer shown; the search and the Browse lists stay
+// (the Period is the Browse lists'), and a document page still shows its own links. Only cards that can reach a bill
+// of materials are offered: a hit / Browse card the server marks has_bom: false is left out.
+// 19-Dec (the owner's traceability plan, step 3): "Trace" (next to Browse) opens the TRACE search (GraphTrace, the
+// address /graph?trace=...): type a serial, lot, supplier, work centre, order, claim, ticket or NC and see where it came
+// from / where it went, hop by hop, a big result grouped into one card, the path with its counts, and the ranking of
+// suppliers / work centres / lots by NCs and claims. Its own search card replaces this one; Browse comes back to the
+// chain kept in this tab.
+import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, GitBranch, LayoutGrid, Search, X } from 'lucide-react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -57,33 +90,25 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
-import { Link } from '../router'
+import { Link, useRouter } from '../router'
 import { TYPE_ICONS } from '../charts/graphLook'
 import { wantsMotion } from '../charts/chartOption'
 import { motion } from 'motion/react'
 import { CountText, ICON_POP, MotionCard, ShareBar } from './MotionCard'
-import type {
-  GraphBrowseItem, GraphBrowseReply, GraphEdge, GraphExplainReply, GraphGroup, GraphNode, GraphNodeReply, GraphNodeType,
-  GraphPeriod, GraphSimilarReply, GraphTypesReply,
-} from '../types'
-import { Loading } from './common'
+import type { GraphBrowseItem, GraphBrowseReply, GraphGroup, GraphNode, GraphNodeType, GraphTypesReply } from '../types'
 import {
-  type BrowseOrigin, EMPTY_GRAPH, FIXED_BY, type GraphData, MAX_NODES, NEIGHBOURS, TYPE_COLOURS, TYPE_NAMES, bandName,
-  canBrowseInPath, canExtendPath, forgetGraphPage, graphExplanations, graphReplies, groupTitle, loadGraphPage, mergeGraph,
-  pathKey, saveGraphPage, splitId,
+  BOM_CHECKED, type BrowseOrigin, bomAnswers, TYPE_COLOURS, TYPE_NAMES, bandName, guidedAddress, guidedReplies, hasBom, isLinkBand,
+  keepGuidedSteps, lastGuidedSteps, splitId,
 } from './graphData'
-
-const GraphChart = lazy(() => import('../charts/GraphChart'))
-const Graph3D = lazy(() => import('../charts/Graph3D'))
+import GraphGuided from './GraphGuided'
+import GraphTrace from './GraphTrace'
+import { type TraceAddress, NO_TRACE, traceAddressPath } from './traceData'
 
 // the small type styles the page repeats
 const LABEL = 'block h-4 text-[11px] leading-4 font-semibold tracking-[.06em] uppercase text-muted-foreground'
 const HINT = 'flex min-h-4 items-center gap-1.5 text-[11.5px] leading-4 text-muted-foreground'
 const CAPTION = 'text-[10.5px] font-semibold tracking-[.07em] uppercase text-muted-foreground'
 const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-danger-soft px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
-// a name in the panel that selects that node: a button that reads like a link
-const NODE_LINK = 'min-w-0 cursor-pointer rounded-sm text-left font-medium text-foreground [overflow-wrap:anywhere] '
-  + 'hover:text-primary hover:underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/40'
 // app.css styles every <select> outside a cascade layer: the properties it sets are marked important (!)
 const SELECT = 'h-9 w-full cursor-pointer rounded-md! border! border-input! bg-card! px-2.5! py-0! text-[13px]! '
   + 'text-foreground! shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-primary! '
@@ -91,11 +116,6 @@ const SELECT = 'h-9 w-full cursor-pointer rounded-md! border! border-input! bg-c
 
 export const FY_CHOICES: [string, string][] = [['', 'All data'], ['2526', 'FY 2025-26'], ['2627', 'FY 2026-27']]
 const SEARCH_WAIT = 250 // ms after the last key before the search runs
-const PANEL_LINKS = 10 // links listed per group in the side panel
-
-function tooMany(left: number, label: string): string {
-  return left > 0 ? `The graph shows at most ${MAX_NODES} nodes: ${left} more links of ${label} were left out. Reset or search to start again.` : ''
-}
 
 /** The coloured dot of a node type (the same colours as the graph). */
 function Dot({ node, className }: { node: GraphNode; className?: string }) {
@@ -103,43 +123,23 @@ function Dot({ node, className }: { node: GraphNode; className?: string }) {
     style={{ background: TYPE_COLOURS[node.type] }} />
 }
 
-function TypeDot({ node }: { node: GraphNode }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-[10.5px] leading-none font-semibold tracking-[.07em] uppercase text-muted-foreground">
-      <Dot node={node} className="size-2" />
-      {node.type_name || TYPE_NAMES[node.type]}
-    </span>
-  )
+/** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): the cards that can start a chain - a card
+ *  marked has_bom: false is left out; a product / category / customer / sales person without the field is asked
+ *  about (GET /api/graph/lifecycle/has_bom, the answers kept: graphData.bomAnswers). If that cannot be read, the
+ *  cards stay (the chain itself says "No products with a BOM"). */
+function bomOnly<T extends { id: string; type: GraphNodeType; has_bom?: boolean }>(cards: T[]): Promise<T[]> {
+  const known = cards.filter(hasBom)
+  const ask = [...new Set(known.filter((card) => card.has_bom === undefined && BOM_CHECKED.includes(card.type)
+    && !bomAnswers.has(card.id)).map((card) => card.id))].slice(0, 50)
+  const keep = () => known.filter((card) => card.has_bom !== undefined || bomAnswers.get(card.id) !== false)
+  if (!ask.length) return Promise.resolve(keep())
+  return api.graphHasBom(ask)
+    .then((reply) => {
+      for (const id of ask) if (typeof reply.has_bom?.[id] === 'boolean') bomAnswers.set(id, reply.has_bom[id])
+      return keep()
+    })
+    .catch(() => keep())
 }
-
-/** One number of the selected node (Net sales, Quantity, ...). */
-function Fact({ label, wide, big, children }: { label: string; wide?: boolean; big?: boolean; children: ReactNode }) {
-  return (
-    <div className={cn('min-w-0 rounded-lg border border-border bg-muted px-3 py-2', wide && 'col-span-2')}>
-      <dt className={CAPTION}>{label}</dt>
-      <dd className={cn('m-0 mt-0.5 font-semibold text-heading tabular-nums [overflow-wrap:anywhere]',
-        big ? 'text-[15px]' : 'text-[13px]')}>{children}</dd>
-    </div>
-  )
-}
-
-/** A heading and a list of linked nodes in the panel (the links of one type, or the similar customers); action: a
- *  small button at the heading's end ("See all"). */
-function LinkGroup({ title, action, children }: { title: ReactNode; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="mt-4">
-      <div className="mb-1.5 flex items-center gap-2">
-        <div className={cn(CAPTION, 'min-w-0 flex-1')}>{title}</div>
-        {action}
-      </div>
-      {children}
-    </section>
-  )
-}
-
-const GROUP_LIST = 'overflow-hidden rounded-lg border border-border divide-y divide-border'
-const GROUP_ROW = 'flex items-baseline justify-between gap-2.5 px-3 py-1.5 text-[12.5px] transition-colors hover:bg-muted max-[700px]:flex-wrap'
-const GROUP_VALUE = 'whitespace-nowrap text-xs text-muted-foreground tabular-nums'
 
 export const SEARCH_HINT = 'Type a name, or a word like customer, product, category, sales person or state'
 export const MAX_HITS = 50 // "Show more" stops here (the server never gives more)
@@ -150,7 +150,8 @@ export const AT_MAX = `Showing ${MAX_HITS} - type more to narrow`
  * ("customers") lists the top ones by net sales, a small spelling mistake gives "Did you mean" hits, and only when
  * nothing is found does "Ask the Assistant instead" offer the chat - it fills the question box, it does not send it.
  * The note says how many there are in all ("Top 10 of 4,982 customers ..."); "Show more" at the bottom of the
- * list (a click, or the arrow keys + Enter) adds 10 more of the same search, up to 50. */
+ * list (a click, or the arrow keys + Enter) adds 10 more of the same search, up to 50. 17-Dec: a hit the server marks
+ * has_bom: false (no record that reaches a bill of materials) is left out - the chain could not go anywhere. */
 function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<GraphNode[]>([])
@@ -181,6 +182,7 @@ function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
     const timer = window.setTimeout(() => {
       setBusy(true)
       api.graphSearch(text)
+        .then((answer) => bomOnly(answer.results).then((results) => ({ ...answer, results })))
         .then((reply) => {
           if (gone) return
           setSearched(text)
@@ -209,6 +211,7 @@ function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
     const from = hits.length
     setMoreBusy(true)
     api.graphSearch(text, '', { offset: from, limit: Math.min(MORE_STEP, MAX_HITS - from) })
+      .then((answer) => bomOnly(answer.results).then((results) => ({ ...answer, results, came: answer.results.length })))
       .then((reply) => {
         if (mine !== turn.current) return
         setHits((old) => {
@@ -216,7 +219,7 @@ function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
           return [...old, ...reply.results.filter((n) => !seen.has(n.id))]
         })
         // nothing came: there is nothing more to show
-        setTotal(reply.results.length && reply.total !== undefined ? reply.total : from)
+        setTotal(reply.came && reply.total !== undefined ? reply.total : from)
         setActive((i) => (i >= from ? from : i)) // from the "Show more" row: on the first new hit
         if (reply.note) setNote(reply.note)
         setError('')
@@ -455,10 +458,11 @@ function BrowseList({ type, within, fy, onPick, onStart, onWithin, back }: Brows
     setMoreBusy(false)
     setError('')
     api.graphBrowse({ type, fy, q: text, steps: stepIds ? stepIds.split('\n') : [], limit: BROWSE_PAGE })
-      .then((answer) => {
+      .then((answer) => bomOnly(answer.items).then((kept) => ({ answer, kept })))
+      .then(({ answer, kept }) => {
         if (mine !== turn.current) return
         setReply(answer)
-        setItems(answer.items)
+        setItems(kept) // 17-Dec: never a card with no bill of materials to reach
       })
       .catch((err) => {
         if (mine !== turn.current || err instanceof AuthError) return
@@ -474,12 +478,13 @@ function BrowseList({ type, within, fy, onPick, onStart, onWithin, back }: Brows
     const mine = turn.current
     setMoreBusy(true)
     api.graphBrowse({ type, fy, q: text, steps: stepIds ? stepIds.split('\n') : [], offset: items.length, limit: BROWSE_PAGE })
-      .then((answer) => {
+      .then((answer) => bomOnly(answer.items).then((kept) => ({ answer, kept })))
+      .then(({ answer, kept }) => {
         if (mine !== turn.current) return
         setReply(answer)
         setItems((old) => {
           const seen = new Set(old.map((item) => item.id))
-          return [...old, ...answer.items.filter((item) => !seen.has(item.id))]
+          return [...old, ...kept.filter((item) => !seen.has(item.id))]
         })
         if (!answer.items.length) setReply({ ...answer, total: items.length }) // nothing came: nothing more
       })
@@ -584,241 +589,8 @@ function BrowseList({ type, within, fy, onPick, onStart, onWithin, back }: Brows
   )
 }
 
-/** "Explain this" of one node: not asked yet, the AI is writing, its sentences, or a friendly error. */
-export type ExplainState = { state: 'idle' } | { state: 'loading' } | { state: 'done'; reply: GraphExplainReply }
-  | { state: 'failed'; message: string }
-const NOT_EXPLAINED: ExplainState = { state: 'idle' }
-export const EXPLAIN_FAILED = 'The explanation could not be made - please try again.'
-
-/** What the AI wrote about the node (or the wait / the error), under the panel's buttons. */
-function Explanation({ explain, label }: { explain: ExplainState; label: string }) {
-  if (explain.state === 'loading') {
-    return (
-      <div className={cn(HINT, 'mt-2.5')} role="status">
-        <Spinner className="size-3" />The AI is writing about {label}…
-      </div>
-    )
-  }
-  if (explain.state === 'failed') {
-    return (
-      <div className={cn(ERROR_BOX, 'mt-2.5 text-[12.5px]')} role="alert">
-        <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />{explain.message}
-      </div>
-    )
-  }
-  if (explain.state !== 'done') return null
-  const { reply } = explain
-  const about = [`AI · ${reply.model_label || reply.model}`, reply.model_note,
-    reply.tokens ? `${reply.tokens.toLocaleString('en-IN')} tokens` : ''].filter(Boolean).join(' · ')
-  return (
-    <Card role="region" aria-label="AI explanation" className="mt-2.5 bg-muted px-3 py-2.5 shadow-none">
-      <p className="m-0 text-[12.5px] leading-relaxed text-body">{reply.text}</p>
-      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-        <Sparkles aria-hidden="true" className="size-3 flex-none text-primary" />{about}
-      </div>
-    </Card>
-  )
-}
-
-interface PanelProps {
-  selected: GraphNode | null
-  detail: GraphNodeReply | null
-  loading: boolean
-  error: string
-  inMiddle: boolean // this node is the top card of the graph now
-  // 10-Dec: the path as a filter
-  pathTypes: GraphNodeType[] // the types of the path's steps ("See all" of the top card's groups follows the path)
-  pathLength: number
-  canGoIn: boolean // Open adds this card to the path
-  pathLink?: GraphEdge // this card's link to the top card: its numbers in this path
-  topLabel: string
-  onAlone: () => void // "Open on its own": a new path from this card alone
-  similar: GraphSimilarReply | null
-  similarBusy: boolean
-  explain: ExplainState // "Explain this" of the node shown, in this period
-  onExplain: () => void
-  onOpen: () => void
-  onSimilar: () => void
-  onSelect: (node: GraphNode) => void
-  onSeeAll: (type: GraphNodeType, within: GraphNode | null) => void // the Browse list within the path (null) / this node
-}
-
-/** The details of the selected node: its totals, its top links, and what can be done with it. */
-function Panel({ selected, detail, loading, error, inMiddle, pathTypes, pathLength, canGoIn, pathLink, topLabel, onAlone,
-  similar, similarBusy, explain, onExplain, onOpen, onSimilar, onSelect, onSeeAll }: PanelProps) {
-  if (!selected) {
-    return (
-      <div className="rounded-lg border border-dashed border-input px-4 py-6 text-center text-[12.5px] leading-relaxed text-muted-foreground">
-        Click a card on the graph to see its details here.
-      </div>
-    )
-  }
-  const node = detail && detail.node.id === selected.id ? detail.node : selected
-  const byId = new Map((detail?.neighbours ?? []).map((n) => [n.id, n]))
-  const other = (source: string, target: string) => byId.get(source === node.id ? target : source)
-  const pathTop = inMiddle && Boolean(detail?.state) // the top card of a path: the numbers of the whole combination
-  const finished = pathTop && (detail?.state === 'end' || detail?.state === 'empty')
-  // the link's numbers in this path (what this card did with the top one), above its own totals
-  const linkFacts = !inMiddle && pathLink?.amount_text
-    ? [`INR ${pathLink.amount_text}`, pathLink.quantity_text ? `qty ${pathLink.quantity_text}` : '',
-      pathLink.invoices_text ? `${pathLink.invoices_text} invoice${pathLink.invoices === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
-    : ''
-  const browsable = (type: GraphNodeType) => canBrowseInPath(type, inMiddle ? pathTypes : [node.type])
-  return (
-    <>
-      <TypeDot node={node} />
-      <div className="mt-2.5 text-base leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{node.label}</div>
-      {node.sub && <div className="mt-0.5 text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">{node.sub}</div>}
-      {pathTop && node.within && (
-        <div className="mt-1 text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">
-          Within <span className="font-medium text-foreground">{node.within}</span>
-        </div>
-      )}
-      {linkFacts && (
-        <div className="mt-3 rounded-lg border border-border bg-muted px-3 py-2 text-[12.5px] leading-snug">
-          <div className={CAPTION}>In this path · with {topLabel}</div>
-          <div className="mt-0.5 font-semibold text-heading tabular-nums">{linkFacts}</div>
-        </div>
-      )}
-      {detail && detail.node.id === node.id ? (
-        <>
-          {finished && (
-            <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-[12.5px] leading-snug font-medium text-heading">
-              <Info aria-hidden="true" className="mt-px size-4 flex-none text-info" />
-              {/* the server's own line: "End of this path: these are the numbers of ..." / "No sales for this combination in ..." */}
-              <span>{detail.notes[0] ?? (detail.state === 'end' ? 'End of this path' : 'No sales for this combination')}</span>
-            </div>
-          )}
-          {linkFacts && <div className={cn(CAPTION, 'mt-3.5')}>On its own (all its sales)</div>}
-          <dl className={cn('m-0 grid grid-cols-2 gap-2', linkFacts ? 'mt-1.5' : 'mt-3.5')}>
-            {node.amount_text && detail.state !== 'empty' && <Fact label="Net sales" wide big>INR {node.amount_text}</Fact>}
-            {node.quantity_text !== undefined && node.type !== 'document' && detail.state !== 'empty' && <Fact label="Quantity">{node.quantity_text}</Fact>}
-            {node.invoices_text !== undefined && detail.state !== 'empty' && <Fact label="Invoices">{node.invoices_text}</Fact>}
-            {pathTop && node.last_invoice && <Fact label="Last invoice" wide>{node.last_invoice}</Fact>}
-            {node.data_from && <Fact label="Lines dated" wide>{node.data_from} to {node.data_to}</Fact>}
-          </dl>
-          <div className="mt-2 text-xs leading-relaxed text-muted-foreground">{detail.period.text}</div>
-          {node.text && (
-            <blockquote className="mx-0 mt-3 mb-0 rounded-r-lg border-l-[3px] bg-muted px-3 py-2 text-xs leading-relaxed text-body"
-              style={{ borderLeftColor: TYPE_COLOURS.document }}>
-              {node.text}…
-            </blockquote>
-          )}
-          {(finished ? detail.notes.slice(1) : detail.notes).map((note) => <div key={note} className="mt-2 text-xs leading-relaxed text-muted-foreground">{note}</div>)}
-          <div className="mt-3.5 flex flex-wrap gap-2">
-            {(inMiddle || canGoIn) && (
-              <Button type="button" variant="outline" size="sm" onClick={onOpen} disabled={inMiddle}
-                title={inMiddle ? undefined : 'Add it to the path: the next row shows only what matches the whole path'}>
-                {inMiddle ? 'At the top' : 'Open'}
-              </Button>
-            )}
-            {(!inMiddle || pathLength > 1) && (
-              <Button type="button" variant="outline" size="sm" onClick={onAlone}
-                title="A new path from this card alone: its own links, not filtered by the path">
-                Open on its own
-              </Button>
-            )}
-            {node.type === 'customer' && (
-              <Button type="button" variant="outline" size="sm" onClick={onSimilar} aria-busy={similarBusy || undefined}
-                className={cn(similarBusy && 'pointer-events-none opacity-80')}>
-                {similarBusy && <Spinner />}Similar customers
-              </Button>
-            )}
-            {explain.state !== 'done' && (
-              // only on a click: the AI writes a few sentences from the server's facts (uses AI tokens)
-              <Button type="button" variant="outline" size="sm" onClick={onExplain} disabled={explain.state === 'loading'}
-                title={pathTop && pathLength > 1
-                  ? `The AI explains ${node.label} on its own (all its sales in the period, not only this path), from its numbers (uses AI tokens)`
-                  : 'The AI explains this node in a few sentences, from its numbers (uses AI tokens)'}>
-                <Sparkles aria-hidden="true" />Explain this
-              </Button>
-            )}
-            {node.ask && (
-              // app.css colours every <a> outside a cascade layer: the link's own colours are marked important (!)
-              <Link to={`/new?q=${encodeURIComponent(node.ask)}`}
-                className={cn(buttonVariants({ size: 'sm' }), 'text-primary-foreground! hover:text-primary-foreground!')}>
-                Ask about this
-              </Link>
-            )}
-          </div>
-          <Explanation explain={explain} label={node.label} />
-          {similar && similar.customer.id === node.id && (
-            <LinkGroup title={<>Buys like this customer ({similar.products} products in {similar.period.label})</>}>
-              {similar.similar.length ? (
-                <ul className={GROUP_LIST}>
-                  {similar.similar.map((friend) => (
-                    <li key={friend.id} className={GROUP_ROW}>
-                      <button type="button" className={NODE_LINK} onClick={() => onSelect(friend)}>{friend.label}</button>
-                      <span className={GROUP_VALUE}>{friend.shared_products} shared · {friend.score_text}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : <div className="text-[12.5px] text-muted-foreground">No other customer bought the same products in this period.</div>}
-            </LinkGroup>
-          )}
-          {detail.groups.filter((group) => group.shown > 0).map((group) => (
-            <LinkGroup key={`${group.edge}-${group.type}`} title={groupTitle(group.edge, group.type, group.shown, group.total)}
-              action={browsable(group.type) && group.edge !== 'BUYS_LIKE' && group.total > Math.min(group.shown, PANEL_LINKS) ? (
-                <Button type="button" variant="link" size="xs" className="h-4 flex-none px-0 text-[11.5px] font-semibold"
-                  onClick={() => onSeeAll(group.type, inMiddle ? null : node)} aria-label={`See all ${group.total} ${bandName(group.type).toLowerCase()}`}>
-                  See all<ArrowRight aria-hidden="true" className="size-3" />
-                </Button>
-              ) : undefined}>
-              <ul className={GROUP_LIST}>
-                {detail.edges.filter((edge) => edge.type === group.edge && other(edge.source, edge.target)?.type === group.type)
-                  .slice(0, PANEL_LINKS).map((edge) => {
-                    const neighbour = other(edge.source, edge.target)
-                    if (!neighbour) return null
-                    const value = edge.amount_text ?? (edge.model ? `model ${edge.model}` : edge.mentions ? `${edge.mentions} mentions` : '')
-                    return (
-                      <li key={edge.id} className={GROUP_ROW}>
-                        <button type="button" className={NODE_LINK} onClick={() => onSelect(neighbour)}>{neighbour.label}</button>
-                        <span className={GROUP_VALUE}>{value}</span>
-                      </li>
-                    )
-                  })}
-              </ul>
-            </LinkGroup>
-          ))}
-        </>
-      ) : error ? (
-        <div className={cn(ERROR_BOX, 'mt-3 text-[12.5px]')}>
-          <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />{error}
-        </div>
-      ) : loading ? (
-        <div className="mt-3.5">
-          <Loading>Reading its links…</Loading>
-          <div className="mt-2 grid grid-cols-2 gap-2" aria-hidden="true">
-            <Skeleton className="col-span-2 h-12" />
-            <Skeleton className="h-12" />
-            <Skeleton className="h-12" />
-          </div>
-        </div>
-      ) : null}
-    </>
-  )
-}
-
-/** A node's own neighbourhood as the whole graph (the node first). */
-function neighbourhood(reply: GraphNodeReply): { graph: GraphData; left: number } {
-  return mergeGraph(EMPTY_GRAPH, [reply.node, ...reply.neighbours], reply.edges)
-}
-
-// after going back, the rest of a double-click (a 2nd click, the dblclick) must not go back or in again
-const BACK_QUIET = 500 // ms
-const PANEL_KEY = 'mi.graphPanel' // 'hidden' when the user hid the details panel
-const FULL_ROOM = 150 // px of the screen above and under the graph in full screen (path, title, note)
 const VIEW_KEY = 'mi.graphView' // '3d' when the user picked the 3D view
 export const NO_WEBGL = '3D needs WebGL, which this browser does not have.'
-
-/** Did the user hide the details panel in this browser? (No storage: shown.) */
-function readPanelHidden(): boolean {
-  try {
-    return window.localStorage.getItem(PANEL_KEY) === 'hidden'
-  } catch {
-    return false
-  }
-}
 
 /** Does this browser have WebGL? (Checked before the 3D code is fetched; the test context is let go at once.) */
 export function hasWebGL(): boolean {
@@ -845,519 +617,125 @@ function readView(): { three: boolean; missing: boolean } {
   return { three, missing: wanted && !three }
 }
 
-/** How many links each band of the tree has in all, from a node reply's groups ('similar': the "buys like" ones). */
+/** Keeps the view picked (2D / 3D) in this browser. */
+function keepView(is3d: boolean) {
+  try {
+    if (is3d) window.localStorage.setItem(VIEW_KEY, '3d')
+    else window.localStorage.removeItem(VIEW_KEY)
+  } catch {
+    // storage blocked: this view until the page is loaded again
+  }
+}
+
+/** How many links each band of the tree has in all, from a node reply's groups ('similar': the "buys like" ones;
+ *  17-Dec: a BOM / lifecycle band by its band - MADE_OF, RFQS ...). */
 export function bandTotals(groups: GraphGroup[]): Record<string, number> {
   const totals: Record<string, number> = {}
   for (const group of groups) {
-    const key = group.edge === 'BUYS_LIKE' ? 'similar' : group.type
+    const key = group.edge === 'BUYS_LIKE' ? 'similar' : isLinkBand(group.band) ? (group.band as string) : group.type
     totals[key] = (totals[key] ?? 0) + group.total
   }
   return totals
 }
 
-/** What the page shows under the search: the graph, or the Browse start page / one of its lists (10-Dec: within a
- *  path - "See all"). */
-interface BrowseAt { type: GraphNodeType | null; within: BrowseStep[] }
+const NO_STEPS: string[] = []
+const GUIDED_VIEW = { start: readView, keep: keepView, webgl: hasWebGL, missing: NO_WEBGL }
 
-/** A path step as a node (a Browse list's path: what goTo needs - the reply brings the rest). */
-function stepNode(step: BrowseStep): GraphNode {
-  return { id: step.id, type: step.type, type_name: TYPE_NAMES[step.type], key: splitId(step.id)[1], label: step.label,
-    sub: '', amount: null, amount_text: '' }
-}
-
-const asStep = (node: GraphNode): BrowseStep => ({ id: node.id, type: node.type, label: node.label })
-
-/** The hint under the path: what the next row shows, and the types a step fixes (left out). */
-function pathHint(trail: GraphNode[]): string {
-  const fixed = trail.flatMap((step) => (FIXED_BY[step.type] ?? [])
-    .filter((type) => !trail.some((other) => other.type === type))
-    .map((type) => `${TYPE_NAMES[type]} is fixed by the ${TYPE_NAMES[step.type].toLowerCase()}`))
-  return fixed.length ? ` · ${fixed.join(' · ')}` : ''
-}
-
+/** The Knowledge graph page (17-Dec: the guided chain, one stage at a time): the search (every type) and the Browse
+ *  start page / lists to begin; a hit or a card opens the chain at its own stage (GraphGuided), the steps in the
+ *  address (/graph?step=...). /graph alone after leaving the page: the last chain of this tab again. */
 export default function GraphPage() {
-  // back on the page: the graph as the user left it (graphData.loadGraphPage), else the Browse start page
-  const [saved] = useState(loadGraphPage)
-  const [fy, setFy] = useState(saved?.fy ?? '')
-  const [graph, setGraph] = useState<GraphData>(saved?.graph ?? EMPTY_GRAPH)
-  const [trail, setTrail] = useState<GraphNode[]>(saved?.trail ?? []) // the nodes gone into: the last is the top card
-  const [origin, setOrigin] = useState<BrowseOrigin | null>(saved?.origin ?? null) // the Browse list the path began in
-  const [totals, setTotals] = useState<Record<string, number>>(saved?.totals ?? {})
-  const [selected, setSelected] = useState<GraphNode | null>(saved?.selected ?? null)
-  const [detail, setDetail] = useState<GraphNodeReply | null>(saved?.detail ?? null)
-  const [detailError, setDetailError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [similar, setSimilar] = useState<GraphSimilarReply | null>(saved?.similar ?? null)
-  const [similarBusy, setSimilarBusy] = useState(false)
-  // "Explain this" per `${fy}|${id}`: the kept replies come back with the page (no AI call again)
-  const [explains, setExplains] = useState<Record<string, ExplainState>>(() => Object.fromEntries(
-    [...graphExplanations].map(([at, reply]) => [at, { state: 'done', reply } as ExplainState])))
-  const [period, setPeriod] = useState<GraphPeriod | null>(saved?.period ?? null)
-  const [message, setMessage] = useState(saved?.message ?? '')
-  const [error, setError] = useState('')
-  // the graph, or Browse (the start page, or a list); with no graph Browse shows anyway
-  const [view, setView] = useState<'graph' | 'browse'>(saved?.graph.nodes.length ? 'graph' : 'browse')
-  const [browse, setBrowse] = useState<BrowseAt>({ type: null, within: [] })
-  const replies = useRef(graphReplies) // `${fy}|${id}` -> the API's reply (kept while the app is open)
-  const turn = useRef(0) // only the latest request may change the page
-  const drawn = useRef<GraphData>(saved?.graph ?? EMPTY_GRAPH) // the graph as it is now (Similar customers merge into it)
-  const selectedId = useRef<string | null>(saved?.selected?.id ?? null)
-  const wentBack = useRef({ at: 0, from: '' })
-  const layout = useRef<HTMLDivElement>(null)
-  const [panelHidden, setPanelHidden] = useState(readPanelHidden)
-  const [full, setFull] = useState(false)
-  const [screenHeight, setScreenHeight] = useState(() => window.innerHeight)
-  const [startView] = useState(readView)
-  const [three, setThree] = useState(startView.three) // the 3D view is shown
-  const [noWebGL, setNoWebGL] = useState(startView.missing)
+  const { route, navigate } = useRouter()
+  const trace = route.kind === 'graph' ? route.trace : undefined
+  const tracing = trace !== undefined
+  const steps = route.kind === 'graph' && route.steps && !tracing ? route.steps : NO_STEPS
+  const key = steps.join('\n')
+  const [fy, setFy] = useState('')
+  // Browse over a chain (the chain is kept behind it); with no steps the Browse start page shows anyway
+  const [browse, setBrowse] = useState<{ type: GraphNodeType | null } | null>(null)
+  const first = useRef(true)
+  // /graph alone with a chain kept in this tab: nothing is shown until its address is back (no Browse flash)
+  const [restoring, setRestoring] = useState(() => !tracing && !steps.length && lastGuidedSteps().length > 0)
 
-  const center = trail.length ? trail[trail.length - 1].id : null
-  const pathTypes = useMemo(() => trail.map((step) => step.type), [trail])
-
-  // keep the page as it is now, so leaving it and coming back (or a refresh) shows the same graph
+  // the steps of the chain shown, kept for this tab: /graph alone (the menu's link) opens the last chain again
+  // (19-Dec: not while the trace is shown - the chain kept stays for Browse)
   useEffect(() => {
-    saveGraphPage(graph.nodes.length ? { fy, graph, trail, selected, detail, similar, period, message, origin, totals } : null)
-  }, [fy, graph, trail, selected, detail, similar, period, message, origin, totals])
-
-  const draw = useCallback((next: GraphData) => {
-    drawn.current = next
-    setGraph(next)
-  }, [])
-
-  const pickNode = useCallback((node: GraphNode | null) => {
-    selectedId.current = node?.id ?? null
-    setSelected(node)
-  }, [])
-
-  const fetchNode = useCallback((id: string, year: string) => {
-    const cached = replies.current.get(`${year}|${id}`)
-    if (cached) return Promise.resolve(cached)
-    const [type, key] = splitId(id)
-    return api.graphNode(type, key, year, NEIGHBOURS).then((reply) => {
-      replies.current.set(`${year}|${id}`, reply)
-      return reply
-    })
-  }, [])
-
-  /** 10-Dec: the tree of a path (every step a filter), kept like a node's reply. */
-  const fetchPath = useCallback((ids: string[], year: string) => {
-    const at = pathKey(year, ids)
-    const cached = replies.current.get(at)
-    if (cached) return Promise.resolve(cached)
-    return api.graphPath(ids, year, NEIGHBOURS).then((reply) => {
-      replies.current.set(at, reply)
-      return reply
-    })
-  }, [])
-
-  const failed = useCallback((err: unknown, fallback: string) => {
-    if (!(err instanceof AuthError)) setError(problemText(err, fallback))
-  }, [])
-
-  /** The last node of the path as the top card, with under it only what matches the WHOLE path (10-Dec: the path
-   *  is a filter - GET /api/graph/path); the graph before it goes away. */
-  const goTo = useCallback((path: GraphNode[], year: string, fallback: string, from?: BrowseOrigin | null) => {
-    const mine = ++turn.current
-    setError('')
-    setLoading(true)
-    fetchPath(path.map((step) => step.id), year)
-      .then((reply) => {
-        if (mine !== turn.current) return
-        const { graph: next, left } = neighbourhood(reply)
-        draw(next)
-        setTrail([...(reply.path ?? path).slice(0, -1), reply.node])
-        if (from !== undefined) setOrigin(from)
-        setTotals(bandTotals(reply.groups))
-        setSimilar(null)
-        setMessage(tooMany(left, reply.node.label))
-        setPeriod(reply.period)
-        pickNode(reply.node)
-        setDetail(reply)
-        setDetailError('')
-      })
-      .catch((err) => { if (mine === turn.current) failed(err, fallback) })
-      .finally(() => { if (mine === turn.current) setLoading(false) })
-  }, [fetchPath, draw, pickNode, failed])
-
-  /** A search hit, a Browse card or "Open on its own": a new path that starts with it (from: the Browse list it was
-   *  picked in) - its own links, not filtered by any other step. */
-  const start = useCallback((node: GraphNode, from: BrowseOrigin | null = null) => {
-    pickNode(node)
-    setDetail(null)
-    setView('graph')
-    goTo([node], fy, 'The graph could not be drawn - please try again.', from)
-  }, [fy, goTo, pickNode])
-
-  /** Back to the node at this place on the path. */
-  const back = useCallback((index: number) => {
-    if (index < 0 || index >= trail.length - 1) return
-    wentBack.current = { at: Date.now(), from: center ?? '' }
-    goTo(trail.slice(0, index + 1), fy, 'The graph could not be drawn again.')
-  }, [trail, center, fy, goTo])
-
-  /** A double-click or Open: into that node - it is added to the path, the next row is filtered by every step (a
-   *  node already on the path: back to it). A node the path cannot take (its type is in the path or fixed by it,
-   *  the path ended, a document page) opens on its own: a new path. A double-click on the top card goes back one
-   *  step. */
-  const open = useCallback((id: string) => {
-    if (Date.now() - wentBack.current.at < BACK_QUIET && id === wentBack.current.from) return
-    if (id === center) {
-      back(trail.length - 2)
-      return
+    if (tracing) return
+    if (first.current) {
+      first.current = false
+      const last = lastGuidedSteps()
+      if (!key && last.length) {
+        navigate(guidedAddress(last), { replace: true })
+        return
+      }
     }
-    const node = graph.nodes.find((n) => n.id === id)
-    if (!node) return
-    const at = trail.findIndex((n) => n.id === id)
-    if (at >= 0) {
-      goTo(trail.slice(0, at + 1), fy, `The links of ${node.label} could not be read.`)
-    } else if (canExtendPath(trail, node, graph.nodes.find((n) => n.id === center)?.path_state)) {
-      goTo([...trail, node], fy, `The links of ${node.label} could not be read.`)
-    } else {
-      start(node)
-    }
-  }, [center, graph, trail, fy, goTo, back, start])
+    keepGuidedSteps(key ? key.split('\n') : [])
+    if (key) setRestoring(false)
+  }, [key, navigate, tracing])
 
-  /** A click in the panel: the node's details (the graph stays as it is). */
-  const select = useCallback((node: GraphNode) => {
-    pickNode(node)
-    setDetailError('')
-    if (detail?.node.id === node.id) return
-    setDetail(null)
-    setLoading(true)
-    // the top card: the numbers of the whole path; any other card: its own (GET /api/graph/node)
-    const reading = node.id === center ? fetchPath(trail.map((step) => step.id), fy) : fetchNode(node.id, fy)
-    reading
-      .then((reply) => { if (selectedId.current === node.id) setDetail(reply) })
-      .catch((err) => {
-        if (selectedId.current === node.id && !(err instanceof AuthError)) setDetailError(problemText(err, 'Its details could not be read.'))
-      })
-      .finally(() => setLoading(false))
-  }, [detail, fetchNode, fetchPath, center, trail, fy, pickNode])
+  /** A search hit, a Browse card or a card of the chain that starts a new one: the chain from it. */
+  const open = useCallback((next: string[]) => {
+    setBrowse(null)
+    setRestoring(false)
+    navigate(guidedAddress(next))
+  }, [navigate])
 
-  /** A click on the graph: the card's details in the panel (the top card's too - a double-click on it goes back). */
-  const clickNode = useCallback((id: string) => {
-    const node = graph.nodes.find((n) => n.id === id)
-    if (node) select(node)
-  }, [graph, select])
-
-  const showSimilar = useCallback(() => {
-    if (!selected || selected.type !== 'customer') return
-    setSimilarBusy(true)
-    api.graphSimilar(selected.key, fy)
-      .then((reply) => {
-        setSimilar(reply)
-        const merged = mergeGraph(drawn.current, [reply.customer, ...reply.similar], reply.edges)
-        draw(merged.graph)
-        setMessage(tooMany(merged.left, reply.customer.label))
-      })
-      .catch((err) => failed(err, 'The similar customers could not be found.'))
-      .finally(() => setSimilarBusy(false))
-  }, [selected, fy, failed, draw])
-
-  /** "Explain this": one AI call for the selected node in this period - never again for a node already explained. */
-  const explainNode = useCallback(() => {
-    if (!selected) return
-    const at = `${fy}|${selected.id}`
-    const kept = graphExplanations.get(at)
-    if (kept) {
-      setExplains((old) => ({ ...old, [at]: { state: 'done', reply: kept } }))
-      return
-    }
-    const set = (state: ExplainState | null) => setExplains((old) => {
-      const next = { ...old }
-      if (state) next[at] = state
-      else delete next[at]
-      return next
-    })
-    set({ state: 'loading' })
-    const [type, key] = splitId(selected.id)
-    api.graphExplain(type, key, fy)
-      .then((reply) => {
-        graphExplanations.set(at, reply)
-        set({ state: 'done', reply })
-      })
-      .catch((err) => set(err instanceof AuthError ? null : { state: 'failed', message: problemText(err, EXPLAIN_FAILED) }))
-  }, [selected, fy])
-
-  /** Another FY: the top card drawn again with that year's numbers (the path stays); the Browse lists follow. */
-  const changeFy = (year: string) => {
-    setFy(year)
-    setSimilar(null)
-    if (trail.length) goTo(trail, year, 'The graph could not be drawn for that year.')
-  }
-
-  const togglePanel = () => {
-    const next = !panelHidden
-    setPanelHidden(next)
-    try {
-      if (next) window.localStorage.setItem(PANEL_KEY, 'hidden')
-      else window.localStorage.removeItem(PANEL_KEY)
-    } catch {
-      // storage blocked: hidden until the page is loaded again
-    }
-  }
-
-  const rememberView = (is3d: boolean) => {
-    try {
-      if (is3d) window.localStorage.setItem(VIEW_KEY, '3d')
-      else window.localStorage.removeItem(VIEW_KEY)
-    } catch {
-      // storage blocked: this view until the page is loaded again
-    }
-  }
-
-  const toggleView = () => {
-    if (!three && !hasWebGL()) {
-      setNoWebGL(true)
-      return
-    }
-    setNoWebGL(false)
-    setThree(!three)
-    rememberView(!three)
-  }
-
-  // the 3D view could not start WebGL after all: back to 2D, with the message
-  const lost3d = useCallback(() => {
-    setThree(false)
-    setNoWebGL(true)
-    rememberView(false)
-  }, [])
-
-  /** Full screen: the graph part on the whole page, and the browser's own full screen when it allows it. */
-  const enterFull = () => {
-    setFull(true)
-    setScreenHeight(window.innerHeight)
-    layout.current?.requestFullscreen?.()?.catch(() => {}) // not allowed: the page-wide view is enough
-  }
-
-  const exitFull = useCallback(() => {
-    setFull(false)
-    if (document.fullscreenElement) document.exitFullscreen?.()?.catch(() => {})
-  }, [])
-
-  // in full screen: Esc comes back (the browser's own Esc too), and the graph follows the screen's height
-  useEffect(() => {
-    if (!full) return
-    const keys = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') exitFull() }
-    const changed = () => {
-      if (!document.fullscreenElement) setFull(false)
-      setScreenHeight(window.innerHeight)
-    }
-    const resized = () => setScreenHeight(window.innerHeight)
-    window.addEventListener('keydown', keys)
-    document.addEventListener('fullscreenchange', changed)
-    window.addEventListener('resize', resized)
-    return () => {
-      window.removeEventListener('keydown', keys)
-      document.removeEventListener('fullscreenchange', changed)
-      window.removeEventListener('resize', resized)
-    }
-  }, [full, exitFull])
-
-  // leaving the page in full screen: the browser leaves it too
-  useEffect(() => () => {
-    if (document.fullscreenElement) document.exitFullscreen?.()?.catch(() => {})
-  }, [])
-
-  /** Browse: the start page (type null) or a list (within a path: "See all"); the graph is kept behind it. */
-  const openBrowse = useCallback((type: GraphNodeType | null = null, within: BrowseStep[] = []) => {
-    exitFull()
-    setBrowse({ type, within })
-    setView('browse')
-  }, [exitFull])
-
-  /** "See all" of a band (on the graph) or of the top card's link group (in the panel): its Browse list within the
-   *  whole path (10-Dec); of another card's link group (within): within that card alone. */
-  const seeAll = useCallback((type: string, within?: GraphNode | null) => {
-    const steps = within ? [within] : trail
-    if (!canBrowseInPath(type, steps.map((step) => step.type))) return
-    openBrowse(type as GraphNodeType, steps.map(asStep))
-  }, [trail, openBrowse])
-
-  /** A card of a Browse list: within a path it goes on with that path (the path nav keeps where it began when the
-   *  list is within the path drawn now; else the path's steps are the whole nav); else a new path that starts with
-   *  it. */
-  const pickInList = useCallback((node: GraphNode) => {
-    const { type, within } = browse
-    if (!type) return
-    if (!within.length) {
-      start(node, { type, parent: null })
-      return
-    }
-    const same = within.every((step, i) => trail[i]?.id === step.id)
-    pickNode(node)
-    setDetail(null)
-    setView('graph')
-    goTo([...within.map(stepNode), node], fy, 'The graph could not be drawn - please try again.', same ? undefined : null)
-  }, [browse, trail, fy, start, goTo, pickNode])
-
-  const reset = () => {
-    exitFull()
-    turn.current += 1
-    forgetGraphPage()
-    draw(EMPTY_GRAPH)
-    setTrail([])
-    setOrigin(null)
-    setTotals({})
-    pickNode(null)
-    setDetail(null)
-    setSimilar(null)
-    setExplains({})
-    setPeriod(null)
-    setMessage('')
-    setError('')
-    setLoading(false)
-    setBrowse({ type: null, within: [] })
-    setView('browse')
-  }
-
-  const centerNode = graph.nodes.find((node) => node.id === center)
-  const title = centerNode ? `${centerNode.label} · ${period?.label ?? ''}` : ''
-  const showGraph = view === 'graph' && graph.nodes.length > 0
-  // on a Browse page while a graph is kept: the way back to it
-  const backToGraph = graph.nodes.length > 0 && centerNode ? (
-    <Button type="button" variant="outline" size="sm" onClick={() => setView('graph')} title="Back to the graph as you left it">
-      <ArrowLeft aria-hidden="true" />Back to {centerNode.label.length > 28 ? `${centerNode.label.slice(0, 27)}…` : centerNode.label}
+  const openBrowse = (type: GraphNodeType | null = null) => setBrowse({ type })
+  const browsing = !steps.length || browse !== null
+  const browseType = browse?.type ?? null
+  const topLabel = steps.length ? guidedReplies.get(key)?.node.label ?? '' : ''
+  const backToGraph = steps.length > 0 ? (
+    <Button type="button" variant="outline" size="sm" onClick={() => setBrowse(null)} title="Back to the chain as you left it">
+      <ArrowLeft aria-hidden="true" />Back to {topLabel ? (topLabel.length > 28 ? `${topLabel.slice(0, 27)}…` : topLabel) : 'the chain'}
     </Button>
   ) : null
-  const PATH_LINK = 'cursor-pointer rounded-md px-1.5 py-0.5 text-left font-medium text-muted-foreground underline-offset-2 '
-    + 'transition-colors [overflow-wrap:anywhere] outline-none hover:bg-accent hover:text-primary hover:underline '
-    + 'focus-visible:ring-3 focus-visible:ring-ring/40'
+
+  // 19-Dec: the trace search (its own search card); a new start / direction is a new history entry, an opened group
+  // or the ranking's choice the same one
+  if (trace) {
+    return (
+      <GraphTrace address={trace} onAddress={(next: TraceAddress, replace?: boolean) => navigate(traceAddressPath(next), { replace })}
+        onExplore={() => { setBrowse(null); navigate(guidedAddress(lastGuidedSteps())) }} />
+    )
+  }
 
   return (
     <>
       {/* the search card is above the graph (z-20), so its suggestion list opens over the graph */}
       <Card className="ui-scope relative z-20 flex flex-wrap items-start gap-x-4 gap-y-3 px-5 py-4 max-[760px]:px-3.5">
-        <GraphSearch onPick={start} />
-        <div className="flex flex-[0_0_180px] flex-col gap-1.5 max-[700px]:flex-[1_1_140px]">
-          <label className={LABEL} htmlFor="graph-fy">Period</label>
-          <select id="graph-fy" className={SELECT} value={fy} onChange={(event) => changeFy(event.target.value)}>
-            {FY_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-          <div className={HINT}>{period ? `${period.from} to ${period.to}` : 'Never after today'}</div>
-        </div>
+        <GraphSearch onPick={(node) => open([node.id])} />
+        {browsing && (
+          // the period of the Browse lists (the chain itself has no period)
+          <div className="flex flex-[0_0_180px] flex-col gap-1.5 max-[700px]:flex-[1_1_140px]">
+            <label className={LABEL} htmlFor="graph-fy">Period</label>
+            <select id="graph-fy" className={SELECT} value={fy} onChange={(event) => setFy(event.target.value)}>
+              {FY_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <div className={HINT}>Of the Browse lists</div>
+          </div>
+        )}
         {/* pt-[22px]: the height of a label and its gap, so the buttons line up with the fields */}
         <div className="flex flex-none gap-2 pt-[22px]">
-          <Button type="button" variant={showGraph ? 'outline' : 'secondary'} className="h-9" onClick={() => openBrowse()}
-            aria-pressed={!showGraph && browse.type === null} title="The lists: customers, products, categories, ...">
+          <Button type="button" variant={browsing ? 'secondary' : 'outline'} className="h-9" onClick={() => openBrowse()}
+            aria-pressed={browsing && browseType === null} title="The lists: customers, products, categories, ...">
             <LayoutGrid aria-hidden="true" />Browse
           </Button>
-          <Button type="button" variant="outline" className="h-9" onClick={reset} disabled={!graph.nodes.length && !error}>
+          <Button type="button" variant="outline" className="h-9" onClick={() => open([])} disabled={!steps.length}
+            title="Leave the chain: back to the Browse start page">
             Reset
+          </Button>
+          <Button type="button" variant="outline" className="h-9" onClick={() => navigate(traceAddressPath(NO_TRACE))}
+            title="Trace a serial, lot, supplier, work centre, order, claim, ticket or NC: where it came from, where it went">
+            <GitBranch aria-hidden="true" />Trace
           </Button>
         </div>
       </Card>
 
-      {error && (
-        <div className={cn('ui-scope', ERROR_BOX)} role="alert">
-          <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />{error}
-        </div>
-      )}
-      {message && showGraph && (
-        <div className="ui-scope flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[12.5px] leading-snug text-muted-foreground" role="status">
-          <Info aria-hidden="true" className="mt-px size-4 flex-none text-info" />{message}
-        </div>
-      )}
-
-      {showGraph ? (
-        <div ref={layout}
-          className={cn('graph-layout ui-scope grid items-start gap-3.5',
-            panelHidden ? 'no-panel grid-cols-[minmax(0,1fr)]'
-              : 'grid-cols-[minmax(0,1fr)_340px] max-[1100px]:grid-cols-[minmax(0,1fr)]',
-            full && 'full fixed inset-0 z-[1000] m-0 overflow-auto bg-background px-4 py-3.5')}
-          role={full ? 'dialog' : undefined} aria-label={full ? 'Knowledge graph, full screen' : undefined}>
-          <div className="min-w-0">
-            <nav className="graph-path mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5" aria-label="Path">
-              {trail.length > 1 && (
-                <Button type="button" variant="outline" size="sm" onClick={() => back(trail.length - 2)}
-                  title="Back one step (or double-click the top card)">↩ Back</Button>
-              )}
-              <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[13px]">
-                <li className="flex items-center">
-                  <button type="button" onClick={() => openBrowse()} className={PATH_LINK}>Browse</button>
-                </li>
-                {origin && (
-                  <li className="flex min-w-0 items-center gap-1">
-                    <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-faint" />
-                    <button type="button" onClick={() => openBrowse(origin.type, origin.parent ? [origin.parent] : [])} className={PATH_LINK}>
-                      {bandName(origin.type)}{origin.parent ? ` of ${origin.parent.label}` : ''}
-                    </button>
-                  </li>
-                )}
-                {trail.map((node, i) => (
-                  <li key={node.id} className="flex min-w-0 items-center gap-1">
-                    <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-faint" />
-                    {i < trail.length - 1
-                      ? <button type="button" onClick={() => back(i)} className={PATH_LINK}>{node.label}</button>
-                      : (
-                        <b aria-current="step" className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 font-semibold text-heading [overflow-wrap:anywhere]">
-                          <span aria-hidden="true" className="size-2 flex-none rounded-full" style={{ background: TYPE_COLOURS[node.type] }} />
-                          {node.label}
-                        </b>
-                      )}
-                  </li>
-                ))}
-              </ol>
-              <span className="ml-auto flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={toggleView} aria-pressed={three}
-                  title={three ? 'Back to the flat tree' : 'The same graph in 3D: drag to turn it'}>
-                  {three ? '2D view' : '3D view'}
-                </Button>
-                <Button type="button" variant={full ? 'default' : 'outline'} size="sm" onClick={full ? exitFull : enterFull}>
-                  {full ? 'Exit full screen' : '⛶ Full screen'}
-                </Button>
-                <Button type="button" variant="outline" size="sm" onClick={togglePanel} aria-expanded={!panelHidden}>
-                  {panelHidden ? '« Show details' : 'Hide details »'}
-                </Button>
-              </span>
-              <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground">
-                <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
-                {centerNode?.path_state === 'end' || centerNode?.path_state === 'empty'
-                  ? `${centerNode.path_state === 'end' ? 'End of this path' : 'No sales for this combination'} · go back a step, or open a card on its own`
-                  : `Double-click a card to go inside - the next row shows only what matches the whole path${pathHint(trail)}`}
-                {trail.length > 1 ? ' · Double-click the top card to go back' : ''}
-              </span>
-              {noWebGL && (
-                <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">
-                  <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{NO_WEBGL}
-                </span>
-              )}
-            </nav>
-            <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
-              {three ? (
-                <Graph3D data={graph} center={center} selected={selected?.id ?? null} title={title}
-                  subtitle={period?.text ?? ''} onSelect={clickNode} onOpen={open} onNoWebGL={lost3d}
-                  height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
-              ) : (
-                <GraphChart data={graph} center={center} selected={selected?.id ?? null} title={title}
-                  subtitle={period?.text ?? ''} onSelect={clickNode} onOpen={open} onSeeAll={seeAll} totals={totals} pathTypes={pathTypes}
-                  height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
-              )}
-            </Suspense>
-          </div>
-          {!panelHidden && (
-            <aside aria-label="Node details"
-              className={cn('min-w-0 overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-[0_10px_26px_-24px_rgba(17,16,16,.35)] dark:shadow-none',
-                full ? 'max-h-[calc(100vh-28px)]' : 'max-h-[700px] max-[1100px]:max-h-none')}>
-              <Panel selected={selected} detail={detail} loading={loading} error={detailError}
-                inMiddle={selected?.id === center} pathTypes={pathTypes} pathLength={trail.length}
-                canGoIn={Boolean(selected) && canExtendPath(trail, selected as GraphNode, centerNode?.path_state)}
-                pathLink={selected && selected.id !== center ? graph.edges.find((edge) => (edge.source === center && edge.target === selected.id)
-                  || (edge.target === center && edge.source === selected.id)) : undefined}
-                topLabel={centerNode?.label ?? ''} onAlone={() => selected && start(selected)}
-                similar={similar} similarBusy={similarBusy}
-                explain={(selected && explains[`${fy}|${selected.id}`]) || NOT_EXPLAINED} onExplain={explainNode}
-                onOpen={() => selected && open(selected.id)} onSimilar={showSimilar} onSelect={select}
-                onSeeAll={(type, within) => seeAll(type, within)} />
-            </aside>
-          )}
-        </div>
-      ) : loading && view === 'graph' ? (
-        <Loading>Reading the links…</Loading>
-      ) : browse.type ? (
-        <BrowseList key={`${browse.type}|${browse.within.map((step) => step.id).join('|')}`} type={browse.type} within={browse.within}
-          fy={fy} onPick={pickInList} onStart={() => openBrowse()} onWithin={(within) => openBrowse(browse.type, within)}
-          back={backToGraph} />
+      {restoring && !steps.length ? null : !browsing ? (
+        <GraphGuided steps={steps} onSteps={open} onBrowse={() => openBrowse()} view={GUIDED_VIEW} />
+      ) : browseType ? (
+        <BrowseList key={browseType} type={browseType} within={[]} fy={fy} onPick={(node) => open([node.id])}
+          onStart={() => openBrowse()} onWithin={() => {}} back={backToGraph} />
       ) : (
         <BrowseStart fy={fy} onList={(type) => openBrowse(type)} back={backToGraph} />
       )}

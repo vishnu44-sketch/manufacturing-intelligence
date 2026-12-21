@@ -1,6 +1,7 @@
 # Customer order to sale - handoffs, gates and the records behind them
 
-16-Dec-2026. Design note for the order-to-sale chain of the in-scope trochoid pumps. It lives in `docs_design/`, NOT
+16-Dec-2026. Design note for the order-to-sale chain of the in-scope trochoid pumps (since 18-Dec: of every sold
+product of the seven families). It lives in `docs_design/`, NOT
 in `docs/`, so it is not put into the AI's document store.
 
 Code: `ml/order_to_sale_demo.py` (the generator and its checks), `portal/tests/test_order_to_sale_demo.py` (the tests).
@@ -10,7 +11,8 @@ release gate), `docs_design/supply_paths_data_model.md` (purchasing and subcontr
 ## 1. What this is, and what it is not
 
 - **The chain from a customer order to the sale and back**, for the finished pumps that have simulated serials
-  (`sim_serials`: the 77 TP trochoid pumps of the production demo), with the handoff between the roles at each step
+  (`sim_serials`: 16-Dec the 77 TP trochoid pumps of the production demo; since 18-Dec every sold product of the
+  seven families), with the handoff between the roles at each step
   and the gate (approval or acceptance rule) that must hold before the next role works.
 - **Real data stays real.** The sales order lines (`fact_sales_order_lines`), invoice lines and credit notes
   (`fact_invoice_lines`) are read, never copied or changed. The new rows only reference real keys
@@ -260,7 +262,8 @@ All in `ss_gold`; every column has a MySQL COMMENT (the texts are in `ml/order_t
 ## 8. Assumptions (all `Unverified`; `ASSUMPTIONS` in the code)
 
 - OTS-01 Data: only orders, invoices and credit notes are real; every other record here is generated.
-- OTS-02 Scope: the finished products with simulated serials (77 trochoid pumps); all their real lines, nothing else.
+- OTS-02 Scope: the finished products with simulated serials (16-Dec: 77 trochoid pumps; 18-Dec: every sold product
+  of the seven families, 3,972 products); all their real lines, nothing else.
 - OTS-03 Roles: 12 labels, no departments; the existing role texts map to them.
 - OTS-04 Configuration: catalogue variant + voltage from the description; gate = approved MBOM on the order date.
 - OTS-05 Capacity: hours per day x Monday - Saturday days, no holidays; load in the month the setup starts.
@@ -307,6 +310,43 @@ All in `ss_gold`; every column has a MySQL COMMENT (the texts are in `ml/order_t
   sim_serial_allocations 19,867, sim_shipments 5,959, sim_returns_warranty 38, sim_field_feedback 0,
   sim_maintenance_work_orders 52, sim_cost_calibration 77, sim_order_margins 6,494.
 
+### 18-Dec run: every sold product (data to 31-Oct-2026)
+
+`ml/order_to_sale_demo.py` needed only scale changes (the production demo now covers all seven families): it reads
+the full production orders only for the example product's trees, one cost row per finished-product order, the
+operation load grouped by MySQL, and the as-built rows only of the example. All rules 0 - 9 hold, including "a
+simulated shipment is never dated before its real invoice". About 5 minutes (3 to build and check), about 1.3 GB of
+RAM at the peak.
+
+- Real data checks: 99,515 of 99,515 invoice lines link to one SO line; 242 of 242 credit note lines find their
+  original invoice line.
+- Configurations: 98,643 SO lines of 3,972 products (all passed the gate).
+- Allocations: 99,515 invoice lines on 32,003 invoices, 314,964 units = 298,678 released serials + 16,286 units without
+  a serial (4,883 lines, sold from stock made before the simulated records start); 16,456 released serials still in
+  stock at the stock date. 303,561 allocation rows.
+- Shipments: 32,003 (31,859 delivered, 144 in transit); on time 66.75 %.
+- Returns: 242 credit note lines, 624 units (590 linked to a serial); 601 rows. Field feedback still 0 (no quality
+  claim among the credit notes).
+- Maintenance: 62 work orders. Cost calibration: 3,965 of 3,972 products have a factor (median 1.75; 7 have none -
+  no invoiced unit has a released serial); calibrated margin 30.0 % by construction (OTS-13).
+- Capacity: 1,248 work-centre months, 338 over capacity (highest ASSY-PH Apr 2026, 691 % planned). The manual
+  benches and test rigs are still one per work centre and shared by every family, so the plan shows them far over
+  capacity at the new volume (open point below).
+
+### 18-Dec: how the app reads it (speed)
+
+The order-to-sale page and `/api/order-to-sale/*` are gone since 18-Dec; `portal/order_to_sale.py` is called by the
+Product Lifecycle page (journey.py: a product's sales order lines) and `manage.py validate_thread` (overview). The
+Analytics & ML Insights page that also read the overview was removed on 19-Dec.
+With about 99,000 order lines, invoice lines and margin rows the big tables are no longer read whole:
+
+- The KPIs and gate checks are worked out by MySQL (GROUP BY / COUNT / SUM, one query per KPI family: configurations,
+  order lines, margins, invoice links, shipments, as-built counts). Only the small tables (roles, handoffs, capacity
+  plan, returns, feedback, work orders, calibration, credit notes) and the few shipment columns the shipping rules
+  need are read. `overview(checks=False)` leaves the gate checks out (the removed Analytics page asked for it that way).
+- One product: its allocations (`sim_serial_allocations.product_code`) and the shipments they name, by key.
+- The 30 s limit per SELECT is unchanged; reads and replies are kept `CACHE_SECONDS` (300 s).
+
 ### The example: one order of FG00849 through the whole chain (ids only)
 
 `examples()` picks the first FG00849 invoice line whose units all have serials, that is delivered, and whose serial's
@@ -344,6 +384,10 @@ Run it again after `ml/production_demo.py` (the serials and costs change) and af
 invoices and credit notes).
 
 ## 11. Open points
+
+- 18-Dec: the shared manual benches and test rigs (ASSY-PH, ASSY-FIN, TEST-RUN ...) are far over capacity now that
+  every family is made. Either give each family its own benches (a production demo change) or a number of stations
+  per work centre; until then the capacity plan of the manual centres is not meaningful.
 
 - The calibrated margin is about 30 % by construction (OTS-13). A real cost (or a real target margin per product
   family) would replace the 70 % assumption; until then a margin is never a business number.

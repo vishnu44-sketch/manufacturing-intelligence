@@ -288,6 +288,10 @@ The generator checks these before anything is written and stops if one fails; th
 
 ## 8. The six analytics views (Production page and chat)
 
+*18-Dec: the Production page is gone; the views live on in the Product Lifecycle and Analytics & ML Insights pages
+(section 13.5). 19-Dec: Analytics & ML Insights is removed too - the Product Lifecycle's stage popups carry its
+numbers.*
+
 1. **Material variance** - per order and product: planned (good output x BOM qty) versus issued, qty and INR, by
    component; plus the real-data check: real `MR` issue value versus real `SI` receipt value per month.
 2. **Yield and scrap** - per operation and product: first-pass yield, scrap %, top scrap reasons.
@@ -517,3 +521,88 @@ lines; 21,070 serials (20,841 released, 72 held, 157 scrapped); 147,186 as-built
 deviations (136 substitute, 520 concession; 4 pending); 12 instruments, 36 calibrations; 478 inspection plans (77
 insulation plans added) and 161,720 results. The random draws changed with the added check, so the scrap, rework
 and NC numbers differ a little from 14-Dec (4,809 NCs, 44 open).
+
+## 13. 18-Dec: every sold product of the seven families
+
+The owner chose on 18-Dec to build the full set, not a sample. `ml/production_demo.py` (default `--scope all`) now
+makes production records for every sold product of the BOM demo: TP trochoid pumps, CP coolant pumps, HM hydraulic
+motors, GC gear pumps (GCI), PP vane pumps (Procon Pumps), CU coolant units and YP spare parts (YTH-PARTS).
+`--scope family` = the 77 trochoid pumps of 14-Dec, `--scope pilot` = FG00849 and FG01241.
+
+### 13.1 Anchors
+
+- **Real SI receipt** (`anchor_kind` 'Real SI receipt'): one finished-product order per real `SI` line of any
+  finished product (14,024 lines), as before.
+- **Simulated: invoiced quarter**: a sold product with NO real SI receipt (the stock ledger has SI receipts for
+  about 820 of the 3,972 sold products) gets one order per calendar quarter it was invoiced in, for the real units
+  invoiced in that quarter (document_type 'INVOICE', qty > 0), received 1 - 8 days (a working day) before the
+  quarter's first invoice and never before the first invoice day of the data; one anchor per product and day (a day
+  earlier if taken). source_document_no / source_doc_row are NULL; the receipt document is 'SIM-FGR-<family>-NNNN'
+  (PRD-19). 15,951 such anchors.
+- So a simulated unit always exists before the invoice it is shipped on (the order-to-sale rule "never shipped
+  before its real invoice" keeps holding).
+
+### 13.2 Routes, cells and checks per family (PRD-20 - PRD-22)
+
+- GC and PP use the trochoid pump's routes. CP and CU: a close-coupled pump run test (no coupling). HM: a torque check
+  of the rotating group (TEST-TRQ) and a hydraulic run test (TEST-HYD; no motor, no insulation check). YP: the
+  machined part is made like any machined component; the spare part itself gets only final inspection and packing.
+- Each family turns its parts in its own cell of 4 CNC lathes (`sim_work_centres.cell_code` 'CNC-<family>'; YP 2
+  lathes, kind 'cnc'). The trochoid cell is CNC-MC01, CNC-MC02 (the Machine Health lathes), CNC-TP03, CNC-TP04; the
+  14-Dec orders still use MC01 / MC02 only.
+- A check a family does not have is 'Not required' on the serial (insulation for HM and YP; the run test and the
+  subassembly lot test for YP); every check it has must pass before release.
+- New defects and instruments for the new checks (torque meter TQM-01, flow meter FLOW-02, leak tester LEAK-02,
+  micrometer MIC-03).
+
+### 13.3 How it is built (scale)
+
+- Order numbers per family: 'PO-<family>-NNNN' (TP first, then CP, HM, GC, PP, CU, YP). Batch 1 = the 1,316 SI lines
+  of the 77 trochoid pumps, built exactly as on 14-Dec (PO-TP-0001 ... PO-TP-1316); then chunks of 400 finished
+  orders per family. Running numbers (lots, NCs, results, logs, deviations, receipts) continue across chunks.
+- Supplier lots after batch 1: an open lot received by the issue time, else a new delivery sized for the next 45
+  days of the chunk's demand.
+- Each chunk is checked (rules 0 - 10) and written to staging tables (`<table>_stage`); the real tables are swapped in
+  with one RENAME only after the last check held, so a failed run leaves the old tables as they were. The checks that
+  need the whole set (lot use over all chunks, lathe overlaps, Machine Health runs, anchors without orders) run at
+  the end.
+- Indexes added: `sim_serials.item_code`, `sim_as_built_lines.component_item_code`.
+
+### 13.4 Numbers (laptop, data to 31-Oct-2026, 18-Dec)
+
+All rules 1 - 10 hold. 3,972 finished products with orders; 29,975 finished-product orders (316,751 units received),
+25,243 subassembly orders, 90,964 machined-component orders; 124,707 lots (8,500 supplier deliveries); 659,806
+issues; 550,021 operation logs (90,964 CNC turning); 20,700 inspection plans; 2,150,283 inspection results (34,148
+failed); 64,215 NCs (983 open); 493,348 requirement lines; 318,645 serials (315,134 released, 1,617 held, 1,894
+scrapped); 2,283,264 as-built lines; 12,789 deviations. About 11 minutes to build and check, about 1.1 GB of RAM
+at the peak; writing adds a few minutes.
+
+The 77 trochoid pumps: every order, lot, issue, result, NC, serial and as-built row of 15-Dec exists again with the
+same keys. 33 machined orders were re-timed, because the Machine Health runs were regenerated after the 15-Dec
+production run (the 15-Dec CNC logs overlapped 15 of the current runs - a rule 4 breach the new run removes); that
+shifts the running numbers of the later issues, logs and NCs and some lot prices and costs. On the same inputs the
+new code gives exactly the old rows.
+
+### 13.5 How the app reads it (18-Dec, speed)
+
+At this size the pages can no longer read the sim_ tables whole (the Production page did; it is gone since 18-Dec -
+its views live on in the Product Lifecycle page, which calls `portal/production.py`, `bom.py` and `journey.py`; the
+Analytics & ML Insights page that also called `thread_metrics.py` and `order_to_sale.py` was removed on 19-Dec).
+
+- One product / order / serial: only its order trees (`top_order_no` of its finished-product orders), the lots their
+  issues used and the orders that made those lots, its serials and as-built lines, by key (WHERE ... IN, chunks of
+  400 keys, driver parameters).
+- All products: MySQL works out the counts and sums (GROUP BY / COUNT / SUM, one query per KPI family); the reconciliation
+  checks are SQL too. At most 4 of these heavy sums run at a time in the process, so they do not push each other's
+  pages out of MySQL's buffer pool and each stays under the warehouse's 30 s limit per SELECT (unchanged).
+- Short in-process caches as before (`CACHE_SECONDS` 300 s per module, `clear_cache()`).
+- Four indexes for these reads, declared in `ml/production_demo.py` (MlTable `indexes`; a tuple = one index over
+  several columns, a name over 64 characters becomes `ix_<table>_<first column>_cover`):
+  - `sim_material_issues`: `ix_sim_material_issues_lot_no_cover` (lot_no, order_no, reason, cost_inr, item_code,
+    qty, issued_at) - the material cost split and lot checks;
+  - `sim_operation_logs`: `ix_sim_operation_logs_order_no_cover` (order_no, op_no, routing_id, work_centre_code, the
+    quantities, planned / actual minutes and costs) - the operation cost split and cycle times;
+  - `sim_inspection_results`: (order_no, attempt, result) - the first-pass sums;
+  - `sim_as_built_lines`: deviation_no.
+  They are already on the laptop (18-Dec); on the office PC they come with the next generator run (the tables are
+  created with them). Without them the all-products sums are slow and may hit the 30 s limit.

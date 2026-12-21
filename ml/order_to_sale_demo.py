@@ -1,5 +1,6 @@
-"""order_to_sale_demo.py - the customer-order-to-sale chain of the in-scope trochoid pumps (16-Dec), with the
-handoff gates between the roles: SYNTHETIC records built on REAL sales orders, invoices and credit notes.
+"""order_to_sale_demo.py - the customer-order-to-sale chain of the products with simulated serials (16-Dec: the
+trochoid pumps; 18-Dec: every sold product of every family), with the handoff gates between the roles: SYNTHETIC
+records built on REAL sales orders, invoices and credit notes.
 
 SS Manufacturing's real data has the customer side only: sales order lines (fact_sales_order_lines, with the PROMISED
 delivery date) and invoice / credit note lines (fact_invoice_lines). It has no configuration check, no allocation of
@@ -76,7 +77,8 @@ FACTOR_FLAG = (0.2, 5.0)         # the summary names pumps whose factor is below
 QUALITY_WORDS = ("warranty", "defect", "damage", "leak", "fail", "noise", "vibration", "broken", "not working",
                  "quality", "complaint", "seized", "burnt", "burned", "insulation", "rejected")
 COMMERCIAL_WORDS = ("return", "rate difference", "price", "discount", "excess", "short supply", "wrong item")
-# quality claim reason word -> the as-built role suspected first (else the pump head)
+# quality claim reason word -> the as-built role suspected first (else the pump head; 18-Dec: the unit's
+# subassembly - SUBASSEMBLY_ROLES - when it has no pump head)
 SUSPECT_ROLE_WORDS = (
     (("motor", "burnt", "burned", "insulation", "electrical", "winding"), "Motor"),
     (("coupling", "misalign", "run-out", "runout"), "Coupling"),
@@ -93,6 +95,7 @@ SPARE_PARTS = {
                         ("SP-CLT-02", "Coolant concentrate 5 L (synthetic spare)", 1, 1500.0)),
 }
 FAULT = "Fault flagged"
+SUBASSEMBLY_ROLES = ("Pump head", "Pump end", "Pump module", "Rotating group")   # 18-Dec: the subassembly of each family
 
 # ---------- the 12 roles and the handoffs ----------
 
@@ -467,7 +470,8 @@ ALLOCATIONS_TABLE = MlTable("sim_serial_allocations", (
     ("allocated_at", "DATETIME NOT NULL", "When the unit was picked and packed (= the shipment's packed_at) - event time."),
     ("shipment_no", "VARCHAR(12) NOT NULL", "-> sim_shipments.shipment_no."),
     SOURCE, SYNTHETIC,
-], primary_key=["allocation_id"], indexes=["invoice_line_id", "serial_no", "invoice_number", "product_code"])
+], primary_key=["allocation_id"], indexes=["invoice_line_id", "serial_no", "invoice_number", "product_code",
+                                           "customer_id"])
 
 SHIPMENTS_TABLE = MlTable("sim_shipments", (
     "SYNTHETIC shipments: one per REAL invoice with in-scope pump lines - packing, carrier, dispatch, delivery and "
@@ -824,18 +828,28 @@ def _configurations(so_lines, variants, boms, descriptions):
     return rows
 
 
-def _capacity(op_logs, work_centres):
-    centres = {w["work_centre_code"]: w for w in work_centres}
+def op_load(op_logs):
+    """[{work_centre_code, year, month, operations, planned_min, actual_min}] of operation logs (18-Dec: read_inputs
+    gets the same grouped by MySQL, not the 700,000 logs)."""
     load = {}
-    months = set()
     for log in op_logs:
         start = log["setup_start"] or log.get("run_start")
-        key = (log["work_centre_code"], start.year, start.month)
-        months.add((start.year, start.month))
-        cell = load.setdefault(key, [0, 0.0, 0.0])
+        cell = load.setdefault((log["work_centre_code"], start.year, start.month), [0, 0.0, 0.0])
         cell[0] += 1
         cell[1] += _num(log.get("planned_setup_min")) + _num(log.get("planned_run_min"))
         cell[2] += _num(log.get("actual_setup_min")) + _num(log.get("actual_run_min")) + _num(log.get("downtime_min"))
+    return [{"work_centre_code": k[0], "year": k[1], "month": k[2], "operations": v[0], "planned_min": v[1],
+             "actual_min": v[2]} for k, v in sorted(load.items())]
+
+
+def _capacity(op_logs, work_centres, grouped=None):
+    centres = {w["work_centre_code"]: w for w in work_centres}
+    load = {}
+    months = set()
+    for g in (grouped if grouped is not None else op_load(op_logs)):
+        key = (g["work_centre_code"], int(g["year"]), int(g["month"]))
+        months.add(key[1:])
+        load[key] = (int(g["operations"]), _num(g["planned_min"]), _num(g["actual_min"]))
     if not months:
         return []
     first, last = min(months), max(months)
@@ -999,7 +1013,7 @@ def _feedback(returns, serial_info, as_built):
         mine = sorted(lines_of.get(r["serial_no"], []), key=lambda a: a.get("line") or 0)
         role, rule = suspected_role(r["reason"])
         line = next((a for a in mine if a.get("role") == role), None) or \
-            next((a for a in mine if a.get("role") == "Pump head"), None)
+            next((a for a in mine if a.get("role") in SUBASSEMBLY_ROLES), None)
         if line is None and mine:
             line = mine[0]
         if line is not None and line.get("role") != role:
@@ -1097,7 +1111,7 @@ def build(inputs):
     valid_from = min((s["order_date"] for s in so_lines), default=stock_date)
     roles, handoffs = _roles_and_handoffs(valid_from)
     configs = _configurations(so_lines, variants, inputs["boms"], descriptions)
-    capacity = _capacity(inputs["op_logs"], inputs["work_centres"])
+    capacity = _capacity(inputs["op_logs"], inputs["work_centres"], inputs.get("op_load"))
 
     lines = [line for line in inputs["invoice_lines"] if line["product_code"] in in_scope]
     sales = sorted((line for line in lines if line["document_type"] == "INVOICE" and _num(line["net_quantity"]) > 0),
@@ -1131,11 +1145,14 @@ def build(inputs):
         originals_of.setdefault((line["invoice_number"], line["product_code"]), []).append(line)
     returns = _returns(notes, originals_of, alloc_rows, shipments)
     serial_info = {s["serial_no"]: s for s in serials}
-    feedback = _feedback(returns, serial_info, inputs.get("as_built", []))
+    as_built = inputs.get("as_built", [])
+    if callable(as_built):           # 18-Dec: read only the as-built of the serials that came back
+        as_built = as_built(sorted({r["serial_no"] for r in returns if r["serial_no"]}))
+    feedback = _feedback(returns, serial_info, as_built)
     mwos = _maintenance(inputs["events"], inputs["machines"], inputs["runs"], inputs["work_centres"],
                         inputs["op_logs"])
 
-    cost_of = serial_costs(inputs["orders"])
+    cost_of = serial_costs(inputs.get("costs") or inputs["orders"])
     credits = {}
     for note in notes:
         key = (note.get("original_invoice_number") or note["invoice_number"], note["product_code"])
@@ -1330,9 +1347,8 @@ def verify(tables, inputs):
 
     # rule 3
     per_wc = {}
-    for log in inputs["op_logs"]:
-        per_wc[log["work_centre_code"]] = per_wc.get(log["work_centre_code"], 0.0) + \
-            _num(log.get("planned_setup_min")) + _num(log.get("planned_run_min"))
+    for g in (inputs.get("op_load") if inputs.get("op_load") is not None else op_load(inputs["op_logs"])):
+        per_wc[g["work_centre_code"]] = per_wc.get(g["work_centre_code"], 0.0) + _num(g["planned_min"])
     got_wc = {}
     centres = {w["work_centre_code"]: w for w in inputs["work_centres"]}
     for c in tables[CAPACITY_TABLE.name]:
@@ -1524,7 +1540,7 @@ def verify(tables, inputs):
 
     # rule 9
     margins = tables[MARGINS_TABLE.name]
-    cost_of = serial_costs(inputs["orders"])
+    cost_of = serial_costs(inputs.get("costs") or inputs["orders"])
     serial_cost = {}
     for a in allocs:
         if a["serial_no"]:
@@ -1661,7 +1677,7 @@ def examples(tables, inputs):
                  "motor_invoices": inv_of_lot.get(tree["motor_lot"], []),
                  "order": next((o for o in inputs["orders"] if o["order_no"] == serial["order_no"]), None),
                  "requirements": [r for r in trace.get("requirements", []) if r["order_no"] == serial["order_no"]],
-                 "cost_per_pump": serial_costs(inputs["orders"]).get(serial["order_no"])}
+                 "cost_per_pump": serial_costs(inputs.get("costs") or inputs["orders"]).get(serial["order_no"])}
         order = found["order"] or {}
         month = (order.get("released_at") or datetime.combine(line["invoice_date"], time())).strftime("%Y-%m")
         tree_orders = {o["order_no"] for o in inputs["orders"] if o.get("top_order_no") == serial["order_no"]}
@@ -1914,15 +1930,39 @@ def read_inputs(engine):
     variants = q(f"SELECT * FROM sim_product_variants WHERE product_code IN {scope}")
     boms = _plain(q(f"SELECT * FROM sim_bom_headers WHERE parent_item_code IN {scope}"),
                   dates=("effective_from", "effective_to", "approved_at"))
-    orders = _plain(q("""
+    # 18-Dec: not every order and operation log (180,000 / 700,000 rows at full size): the orders and logs of the
+    # example product's trees, the logs on the Machine Health machines (maintenance), the cost of each finished
+    # order's tree and the monthly load per work centre grouped by MySQL
+    example_tree = ("(SELECT o.order_no FROM sim_production_orders o JOIN sim_production_orders t "
+                    "ON t.order_no = o.top_order_no WHERE t.item_code = :ex)")
+    orders = _plain(q(f"""
         SELECT order_no, order_level, item_code, parent_order_no, top_order_no, bom_id, planned_qty, good_qty,
                order_date, released_at, actual_material_cost_inr, actual_operation_cost_inr
-        FROM sim_production_orders"""), datetimes=("released_at",), dates=("order_date",))
+        FROM sim_production_orders WHERE order_no IN {example_tree}""", {"ex": EXAMPLE_PRODUCT}),
+                    datetimes=("released_at",), dates=("order_date",))
     _floats(orders, "actual_material_cost_inr", "actual_operation_cost_inr", "good_qty")
-    op_logs = _plain(q("""
+    costs = q("""
+        SELECT f.order_no, f.order_level, f.order_no AS top_order_no, f.good_qty, f.actual_material_cost_inr,
+               t.ops AS actual_operation_cost_inr
+        FROM sim_production_orders f
+        JOIN (SELECT top_order_no, SUM(actual_operation_cost_inr) AS ops FROM sim_production_orders
+              GROUP BY top_order_no) t ON t.top_order_no = f.order_no
+        WHERE f.order_level = 'Finished product'""")
+    _floats(costs, "actual_material_cost_inr", "actual_operation_cost_inr", "good_qty")
+    op_logs = _plain(q(f"""
         SELECT log_id, order_no, op_no, work_centre_code, machine_id, setup_start, run_start, run_end,
                planned_setup_min, planned_run_min, actual_setup_min, actual_run_min, downtime_min, good_qty, scrap_qty
-        FROM sim_operation_logs"""), datetimes=("setup_start", "run_start", "run_end"))
+        FROM sim_operation_logs WHERE machine_id IS NOT NULL OR order_no IN {example_tree}""",
+                       {"ex": EXAMPLE_PRODUCT}), datetimes=("setup_start", "run_start", "run_end"))
+    load = q("""
+        SELECT work_centre_code, YEAR(COALESCE(setup_start, run_start)) AS year,
+               MONTH(COALESCE(setup_start, run_start)) AS month, COUNT(*) AS operations,
+               SUM(COALESCE(planned_setup_min, 0) + COALESCE(planned_run_min, 0)) AS planned_min,
+               SUM(COALESCE(actual_setup_min, 0) + COALESCE(actual_run_min, 0) + COALESCE(downtime_min, 0))
+                   AS actual_min
+        FROM sim_operation_logs
+        GROUP BY work_centre_code, YEAR(COALESCE(setup_start, run_start)), MONTH(COALESCE(setup_start, run_start))""")
+    _floats(load, "planned_min", "actual_min")
     work_centres = q("SELECT * FROM sim_work_centres")
     machines = q("SELECT * FROM sim_machines")
     events = _plain(q("SELECT * FROM sim_machine_events"), datetimes=("event_time",))
@@ -1947,19 +1987,30 @@ def read_inputs(engine):
     if hasattr(stock_date, "to_pydatetime"):
         stock_date = stock_date.to_pydatetime()
     stock_date = stock_date.date() if isinstance(stock_date, datetime) else stock_date
-    # the example's trace: as-built of the example product and of the pumps with credit notes, the lots and issues,
-    # the requirements of the example product's orders, and the supply records if the supply demo was run
-    note_codes = sorted({line["product_code"] for line in invoice_lines if line["document_type"] == "CREDIT_NOTE"}
-                        | {EXAMPLE_PRODUCT})
-    codes = ", ".join(f"'{c}'" for c in note_codes if re.fullmatch(r"[A-Za-z0-9_-]+", c))
+    # the example's trace: as-built of the example product, the lots and issues of its trees, the requirements of
+    # its orders, and the supply records if the supply demo was run (18-Dec: only the example product's trees; the
+    # as-built of the returned serials is read after the returns are known - as_built_of)
+    def as_built_of(serial_nos):
+        out = []
+        for k in range(0, len(serial_nos), 2000):
+            part = ", ".join(f"'{s}'" for s in serial_nos[k:k + 2000] if re.fullmatch(r"[A-Za-z0-9_-]+", s))
+            if part:
+                out += q(f"""SELECT serial_no, line, role, component_item_code, lot_no, qty, component_serial
+                             FROM sim_as_built_lines WHERE serial_no IN ({part})""")
+        return out
+    has_issues = "sim_material_issues" in have
     trace = {
-        "as_built": _plain(q(f"""SELECT a.serial_no, a.line, a.role, a.component_item_code, a.lot_no, a.qty,
-                                        a.component_serial
-                                 FROM sim_as_built_lines a JOIN sim_serials s ON s.serial_no = a.serial_no
-                                 WHERE s.item_code IN ({codes})""")) if "sim_as_built_lines" in have else [],
-        "lots": q("SELECT lot_no, item_code, lot_kind, source_order_no, supplier_id FROM sim_material_lots")
-        if "sim_material_lots" in have else [],
-        "issues": q("SELECT order_no, item_code, lot_no FROM sim_material_issues") if "sim_material_issues" in have else [],
+        "as_built": _plain(q("""SELECT a.serial_no, a.line, a.role, a.component_item_code, a.lot_no, a.qty,
+                                       a.component_serial
+                                FROM sim_as_built_lines a JOIN sim_serials s ON s.serial_no = a.serial_no
+                                WHERE s.item_code = :ex""", {"ex": EXAMPLE_PRODUCT}))
+        if "sim_as_built_lines" in have else [],
+        "lots": q(f"""SELECT lot_no, item_code, lot_kind, source_order_no, supplier_id FROM sim_material_lots
+                      WHERE source_order_no IN {example_tree}
+                         OR lot_no IN (SELECT lot_no FROM sim_material_issues WHERE order_no IN {example_tree})""",
+                  {"ex": EXAMPLE_PRODUCT}) if "sim_material_lots" in have and has_issues else [],
+        "issues": q(f"SELECT order_no, item_code, lot_no FROM sim_material_issues WHERE order_no IN {example_tree}",
+                    {"ex": EXAMPLE_PRODUCT}) if has_issues else [],
         "requirements": q(f"""SELECT r.order_no, r.line_no, r.component_item_code, r.required_qty
                               FROM sim_order_requirements r JOIN sim_production_orders o ON o.order_no = r.order_no
                               WHERE o.item_code = '{EXAMPLE_PRODUCT}'""") if "sim_order_requirements" in have else [],
@@ -1975,7 +2026,8 @@ def read_inputs(engine):
     return {"stock_date": stock_date, "serials": serials, "so_lines": so_lines, "invoice_lines": invoice_lines,
             "variants": variants, "boms": boms, "orders": orders, "op_logs": op_logs, "work_centres": work_centres,
             "machines": machines, "events": events, "runs": runs, "role_texts": role_texts, "known_tables": have,
-            "as_built": trace["as_built"], "trace": trace}
+            "as_built": as_built_of if "sim_as_built_lines" in have else [], "trace": trace, "costs": costs,
+            "op_load": load}
 
 
 def write_tables(tables, engine):
@@ -2001,7 +2053,7 @@ def run(dry_run=False, out=print):
     try:
         inputs = read_inputs(engine)
         out(f"Read ss_gold: {len(inputs['serials']):,} serials of {len({s['item_code'] for s in inputs['serials']})} "
-            f"pumps, {len(inputs['so_lines']):,} real SO lines, {len(inputs['invoice_lines']):,} real invoice / note "
+            f"products, {len(inputs['so_lines']):,} real SO lines, {len(inputs['invoice_lines']):,} real invoice / note "
             f"lines, {len(inputs['events'])} machine events; stock date {inputs['stock_date']}")
         tables = build(inputs)
         for line in summary(tables, inputs, clock.time() - started):

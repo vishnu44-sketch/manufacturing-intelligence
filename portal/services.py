@@ -72,10 +72,30 @@ def answer_in_chat(user, chat, question, mode="", model=""):
 
     model = the AI model to try first (an admin's choice, checked by the API; '' = the chain's own order).
     Returns (the saved Question, the chat)."""
+    result, chat = ask_in_chat(user, chat, question, mode, model)
+    return result.question, chat
+
+
+def ask_in_chat(user, chat, question, mode="", model=""):
+    """answer_in_chat() that also gives the whole AskResult (its rows): (the AskResult, the chat). 18-Dec: the page
+    chat assistant (page_help.py) hands a data question over through here - saved exactly as on the Assistant page."""
     context = ChatHistory.for_chat(chat) if chat else None  # follow-ups ("and for Sep?") see the chat so far
     mode = chat_mode(chat, mode)
     chosen = {"model": model} if model else {}  # only when chosen: auto is ask()'s own default
-    return _put_in_chat(user, chat, agent.ask(question, user, context=context, mode=mode, **chosen).question, mode)
+    result = agent.ask(question, user, context=context, mode=mode, **chosen)
+    result.question, chat = _put_in_chat(user, chat, result.question, mode)
+    return result, chat
+
+
+def ask_in_chat_streamed(user, chat, question, mode="", model=""):
+    """ask_in_chat() streamed (19-Dec, the page chat assistant): a generator that yields agent.ask_events' progress
+    (steps, pieces of the answer) and returns (the AskResult, the chat) - saved the same as on the Assistant page."""
+    context = ChatHistory.for_chat(chat) if chat else None
+    mode = chat_mode(chat, mode)
+    chosen = {"model": model} if model else {}
+    result = yield from agent.ask_events(question, user, context=context, mode=mode, **chosen)
+    result.question, chat = _put_in_chat(user, chat, result.question, mode)
+    return result, chat
 
 
 def answer_in_chat_streamed(user, chat, question, mode="", model=""):

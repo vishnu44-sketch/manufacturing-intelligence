@@ -11,8 +11,9 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - `load_log`: load history, one row per table per load run (a full load; incremental batches are possible): rows read / inserted / updated / skipped, Unknown keys, cleaning fixes.
 - ML results (estimates made by models on the data, rebuilt by `run_ml` after each load; no foreign keys): `ml_sales_forecast` (sales forecast of the next sales months), `ml_forecast_coverage` (how often that forecast's 80 % / 95 % ranges held the actual sales in the backtest), `ml_customer_risk` (customers who might stop buying), `ml_customer_segments` (customer groups by buying behaviour), `ml_cross_sell` (cross-sell: up to 5 products to suggest with each product, from products bought on the same invoice), `ml_cross_sell_backtest` (how accurate those suggestions are), `ml_reorder_plan` (raw-material reorder plan: which raw materials run out, what to reorder), `ml_material_forecast` (raw-material use forecast of the next 3 months), `ml_material_models` (the models compared for that forecast), `ml_demand_forecast` (product demand forecast in units per CALENDAR month for material planning - not the sales forecast, which is in sales months), `ml_demand_models` (the methods compared for it: MAE, WAPE, bias), `ml_demand_coverage` (how often its ranges held the actual units), `ml_run_log` (the ML runs).
 - Machine health (Predictive Maintenance, SIMULATED demo data made by `run_ml`, not real machines): `sim_machines`, `sim_production_runs` (which machine made which real product when), `sim_machine_readings`, `sim_machine_events`; the model's results `ml_maintenance_scores` (each reading judged) and `ml_maintenance_models` (its accuracy); since 15-Dec the unusual readings of the Isolation Forest `ml_maintenance_anomaly_scores`, its alarms `ml_maintenance_alarms` and its alarm levels `ml_maintenance_alarm_levels`.
-- Production records (SIMULATED demo data made by `python ml/production_demo.py` for the 77 trochoid pumps that have real production receipts, not real production data; only each finished-product order's quantity and date come from a real 'SI' production receipt line of `fact_stock_ledger`): `sim_production_orders`, `sim_production_receipts` (finished lots), `sim_operation_logs`, `sim_material_issues`, `sim_material_lots`, `sim_inspection_results`, `sim_nonconformances`, `sim_routings`, `sim_routing_operations`, `sim_work_centres`, `sim_inspection_plans`; since 15-Dec also `sim_order_requirements` (the frozen BOM of each production order), `sim_serials` (one row per finished pump with its release status), `sim_as_built_lines` (which lot and motor serial went into each pump), `sim_deviations` (substitutes and concessions), `sim_instruments` and `sim_instrument_calibrations`.
+- Production records (SIMULATED demo data made by `python ml/production_demo.py`, not real production data; 18-Dec: for every sold product of the seven families - TP, CP, HM, GC, PP, CU, YP - before: the 77 trochoid pumps; a finished-product order's quantity and date come from a real 'SI' production receipt line of `fact_stock_ledger`, or, for a sold product without any SI receipt, from its real invoiced units of a calendar quarter (anchor_kind 'Simulated: invoiced quarter')): `sim_production_orders`, `sim_production_receipts` (finished lots), `sim_operation_logs`, `sim_material_issues`, `sim_material_lots`, `sim_inspection_results`, `sim_nonconformances`, `sim_routings`, `sim_routing_operations`, `sim_work_centres`, `sim_inspection_plans`; since 15-Dec also `sim_order_requirements` (the frozen BOM of each production order), `sim_serials` (one row per finished unit with its release status), `sim_as_built_lines` (which lot and motor serial went into each unit), `sim_deviations` (substitutes and concessions), `sim_instruments` and `sim_instrument_calibrations`.
 - Engineering and purchasing records (SYNTHETIC demo data, not real data of any company): the BOM demo's `sim_items`, `sim_bom_headers` (BOM revisions with their approval), `sim_engineering_changes`, `sim_ebom_mbom_map` (made by `python ml/bom_demo.py`), and the supply paths behind every supplier lot (made by `python ml/supply_demo.py`): `sim_subcontractors`, `sim_supplier_parts`, `sim_purchase_orders`, `sim_purchase_order_lines`, `sim_goods_receipts`, `sim_incoming_inspections`, `sim_outside_process_orders`, `sim_vendor_stock_moves`, `sim_supplier_invoices`.
+- Customer lifecycle records (SIMULATED demo data made by `python ml/lifecycle_demo.py`, not real data; 17-Dec): `sim_rfqs` (RFQs and quotes: one won line per real sales order line plus made-up lost / open / not-quoted enquiries), `sim_customer_payments` (one simulated payment per real invoice), `sim_warranty_terms`, `sim_service_tickets` and `sim_warranty_claims` (the delivered units with simulated serials; 18-Dec: every family, before: the trochoid pumps).
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
 - The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
@@ -984,10 +985,10 @@ Columns:
 ## sim_production_orders - SIMULATED production orders: finished pumps, subassemblies and machined parts (scrap, yield, rework, planned vs actual cost)
 
 Table `sim_production_orders` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `order_no`.
-What one row is: Simulated production orders (order view): one row per order. A finished-product order is anchored on one real 'SI' receipt line of fact_stock_ledger (same quantity and date); its subassembly and machined-component orders feed it (parent_order_no). Use it for 'scrap / yield / rework of the production orders', 'planned vs actual material or operation cost', 'which orders fed PO-TP-0001' (parent_order_no, top_order_no). Join sim_production_receipts on order_no for the finished lot; the real SI line is fact_stock_ledger.document_no = source_document_no AND doc_row = source_doc_row.
+What one row is: Simulated production orders (order view): one row per order. A finished-product order is anchored on one real 'SI' receipt line of fact_stock_ledger (same quantity and date) or, for a sold product without any SI receipt (18-Dec), on its real invoiced units of one calendar quarter (anchor_kind 'Simulated: invoiced quarter', source_document_no NULL); its subassembly and machined-component orders feed it (parent_order_no). Use it for 'scrap / yield / rework of the production orders', 'planned vs actual material or operation cost', 'which orders fed PO-TP-0001' (parent_order_no, top_order_no). Join sim_production_receipts on order_no for the finished lot; the real SI line is fact_stock_ledger.document_no = source_document_no AND doc_row = source_doc_row.
 
 Columns:
-- `order_no` VARCHAR(20) (primary key): Order number: 'PO-TP-0001' (finished product), 'PO-TP-0001-SA' (its pump head), 'PO-TP-0001-CS' / -RT / -SH / -CV (its machined casing, rotor set, shaft, cover plate).
+- `order_no` VARCHAR(20) (primary key): Order number 'PO-<family>-NNNN' (finished product, e.g. 'PO-TP-0001'; family TP, CP, HM, GC, PP, CU or YP), 'PO-TP-0001-SA' (its subassembly), 'PO-TP-0001-CS' / -RT / -SH / -CV / -HS (its machined casing, rotor set, shaft, cover plate, housing).
 - `order_level` VARCHAR(20): 'Finished product', 'Subassembly' or 'Machined component'.
 - `item_code` VARCHAR(40): -> sim_items.item_code: the item made.
 - `parent_order_no` VARCHAR(20): -> sim_production_orders.order_no of the order this one feeds; NULL for a finished-product order.
@@ -1006,7 +1007,8 @@ Columns:
 - `actual_start` DATETIME: Setup start of the first operation.
 - `actual_finish` DATETIME: Run end of the last operation.
 - `status` VARCHAR(12): 'Closed' (received and settled) or 'Completed' (received in the last 30 days before the stock date or an NC still open).
-- `source_document_no` VARCHAR(50): Finished-product order: the real fact_stock_ledger document_no of the SI line, e.g. 'SI 7'; NULL for other orders.
+- `anchor_kind` VARCHAR(30): 18-Dec: what the tree's finished-product order is anchored on: 'Real SI receipt' (a real fact_stock_ledger SI line: quantity and date) or 'Simulated: invoiced quarter' (a sold product without any real SI receipt: the units it invoiced in a calendar quarter, received 1 - 8 days before the quarter's first invoice - no real receipt exists). The same for every order of the tree.
+- `source_document_no` VARCHAR(50): Finished-product order: the real fact_stock_ledger document_no of the SI line, e.g. 'SI 7'; NULL for other orders and for a simulated anchor.
 - `source_doc_row` INT: Finished-product order: the real doc_row of that SI line; NULL for other orders.
 - `planned_material_cost_inr` DECIMAL(15,2): Good output x gross MBOM quantity x sim_items.std_cost_inr, over the order's BOM lines (material only).
 - `actual_material_cost_inr` DECIMAL(15,2): Sum of the order's issues at their lot prices (material only; a made component at its order's material cost per unit).
@@ -1028,7 +1030,7 @@ Columns:
 - `order_level` VARCHAR(20): 'Finished product', 'Subassembly' or 'Machined component'.
 - `qty_received` INT: Units received = good output of the order's last operation.
 - `received_at` DATETIME: When it was received (event time of the row); a finished product: on the real SI posting date.
-- `receipt_doc_no` VARCHAR(50): Receipt document: the real SI document_no (finished product) or 'SIM-GR-00001' (internal receipt).
+- `receipt_doc_no` VARCHAR(50): Receipt document: the real SI document_no (finished product anchored on a real SI line), 'SIM-FGR-<family>-NNNN' (18-Dec: a finished-product order with a simulated anchor - no real receipt document) or 'SIM-GR-00001' (internal receipt).
 - `receipt_doc_row` INT: Row of the receipt document (the real doc_row for a finished product).
 - `warehouse_code` VARCHAR(10): Store received into: the SI line's warehouse_code, or 'WIP' (made parts).
 - `unit_material_cost_inr` DECIMAL(15,2): Actual material cost per unit received.
@@ -1201,8 +1203,9 @@ What one row is: Simulated work centres of the production demo: one row per work
 Columns:
 - `work_centre_code` VARCHAR(12) (primary key): Work centre code, e.g. 'CNC-MC01', 'ASSY-PH', 'TEST-LEAK'.
 - `work_centre_name` VARCHAR(80): What it is.
-- `kind` VARCHAR(12): 'machine' (a CNC lathe of sim_machines), 'manual', 'test' or 'inspection'.
+- `kind` VARCHAR(12): 'machine' (a CNC lathe of sim_machines), 'cnc' (18-Dec: a CNC lathe of a family's turning cell without Machine Health data), 'manual', 'test' or 'inspection'.
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id for a machine work centre (MC01 / MC02); NULL otherwise.
+- `cell_code` VARCHAR(12): 18-Dec: the CNC turning cell of a lathe, 'CNC-<family>' (e.g. 'CNC-TP' = MC01, MC02, TP03, TP04): an order may turn on any lathe of its family's cell; NULL for other work centres.
 - `hourly_rate_inr` DECIMAL(10,2): Cost of one hour of the work centre, INR (operation cost = minutes / 60 x this rate).
 - `hours_per_day` DECIMAL(5,2): Hours available per working day (two shifts, Monday - Saturday).
 - `rate_source` VARCHAR(160): Where the rate comes from: the Cost Estimator's demo rate or an assumption.
@@ -1263,7 +1266,7 @@ Columns:
 ## sim_serials - SIMULATED pump serial numbers: one row per finished pump with its test results and release status (Released / Held / Scrapped)
 
 Table `sim_serials` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `serial_no`.
-What one row is: SYNTHETIC serial numbers of the finished pumps: one row per pump started at final assembly (a scrapped pump keeps its serial), with its release decision. Released = every required check passed and no open NC of its order; Held = in stock (received) but not released. Use it for 'how many pumps were released, held or scrapped', 'the release status of SN-TP-0015-001', 'which pumps failed the run test or the insulation check', 'where is pump SN-...' (location_code). Join sim_as_built_lines on serial_no for what the pump is made of and sim_inspection_results on serial_no for its measured values. Status 'Released' means the recorded checks passed; whether its documents exist is checked in the document registry of the app, not in this table.
+What one row is: SYNTHETIC serial numbers of the finished units (18-Dec: every family - pumps, hydraulic motors, coolant units, spare parts): one row per unit started at final assembly (a scrapped pump keeps its serial), with its release decision. Released = every required check passed and no open NC of its order; Held = in stock (received) but not released. Use it for 'how many pumps were released, held or scrapped', 'the release status of SN-TP-0015-001', 'which pumps failed the run test or the insulation check', 'where is pump SN-...' (location_code). Join sim_as_built_lines on serial_no for what the pump is made of and sim_inspection_results on serial_no for its measured values. Status 'Released' means the recorded checks passed; whether its documents exist is checked in the document registry of the app, not in this table.
 
 Columns:
 - `serial_no` VARCHAR(24) (primary key): Serial number 'SN-' + the order number without 'PO-' + unit number, e.g. 'SN-TP-0001-001'.
@@ -1276,10 +1279,10 @@ Columns:
 - `released_at` DATETIME: When it was released (after the receipt and after the order's last NC was closed); NULL when Held or Scrapped.
 - `scrap_op_no` SMALLINT: The operation it was scrapped at; NULL when not scrapped.
 - `nc_no` VARCHAR(12): -> sim_nonconformances.nc_no behind the status: the scrap NC of a Scrapped pump, the first open NC of its order for a Held one; NULL when Released.
-- `run_test_result` VARCHAR(12): Its last run test result over flow, pressure and vibration: 'Pass' or 'Fail'.
-- `insulation_result` VARCHAR(12): Its last insulation check result (every pump, at the run test): 'Pass' or 'Fail'.
-- `final_inspection_result` VARCHAR(20): 'Pass', 'Pass by concession' (sampled coupling run-out out of limits, accepted with a deviation), 'Fail' (scrapped at final inspection) or 'Not reached'.
-- `leak_test_result` VARCHAR(12): Leak test of its pump head LOT (lot level: pump heads have no serial): 'Pass' = every pump head received in the lot passed its last leak test; else 'Fail'.
+- `run_test_result` VARCHAR(12): Its last run test result over the every-unit characteristics of its finished-product route except insulation (flow, pressure, vibration; a hydraulic motor: efficiency and leakage): 'Pass', 'Fail', 'Not reached' or 'Not required' (18-Dec: spare parts have no run test).
+- `insulation_result` VARCHAR(12): Its last insulation check result (every motor-driven unit, at the run test): 'Pass', 'Fail', 'Not reached' or 'Not required' (18-Dec: hydraulic motors and spare parts have no insulation check).
+- `final_inspection_result` VARCHAR(20): 'Pass', 'Pass by concession' (a sampled characteristic of final inspection - e.g. the coupling run-out - out of limits, accepted with a deviation), 'Fail' (scrapped at final inspection) or 'Not reached'.
+- `leak_test_result` VARCHAR(12): The every-unit test of its subassembly LOT (lot level: subassemblies have no serial; the leak test of a pump head / pump end / pump module, 18-Dec the torque check of a hydraulic motor's rotating group): 'Pass' = every unit received in the lot passed its last test; else 'Fail'; 'Not required' for a spare part (no subassembly).
 - `release_note` VARCHAR(255): Why it has its status, in words.
 - `required_documents` TEXT: Documents a release needs, '; '-separated: DRG-<item>, the WI- documents of its route, the MTC- certificates of the lots in its as-built (down to the raw stock, lot level) and its test report TR-<serial_no>; NULL when Scrapped.
 - `test_report_doc` VARCHAR(30): Document number of its test report 'TR-<serial_no>'; NULL when Scrapped.
@@ -1290,7 +1293,7 @@ Columns:
 ## sim_as_built_lines - SIMULATED as-built BOM per pump serial: which lot (and which motor serial) went into each pump
 
 Table `sim_as_built_lines` (SIMULATED demo production records made by `python ml/production_demo.py`, not real production data - business rule 'Production records'). Primary key: `serial_no`, `line`.
-What one row is: SYNTHETIC as-built BOM of every finished pump serial: one row per part (and lot) it consumed, allocated from its order's issues first in, first out. Per order, item and lot: as-built + assembly losses = issued. Use it for 'which pumps contain lot LOT-PP-MOT-0750-012', 'what is pump SN-TP-0015-001 made of', 'the motor serial of a pump'. A raw-material lot reaches the pumps through made lots: sim_material_issues.lot_no -> its order_no -> that order's finished lot (sim_production_receipts.finished_lot_no) -> issued again ... up to the pump head lot, which is the lot_no of the 'Pump head' line here. Below the pump head the trace is at lot level.
+What one row is: SYNTHETIC as-built BOM of every finished pump serial: one row per part (and lot) it consumed, allocated from its order's issues first in, first out. Per order, item and lot: as-built + assembly losses = issued. Use it for 'which pumps contain lot LOT-PP-MOT-0750-012', 'what is pump SN-TP-0015-001 made of', 'the motor serial of a pump'. A raw-material lot reaches the pumps through made lots: sim_material_issues.lot_no -> its order_no -> that order's finished lot (sim_production_receipts.finished_lot_no) -> issued again ... up to the subassembly lot, which is the lot_no of the 'Pump head' line here (18-Dec other families: 'Pump end', 'Pump module', 'Rotating group'; a spare part has no subassembly). Below the subassembly the trace is at lot level.
 
 Columns:
 - `serial_no` VARCHAR(24): -> sim_serials.serial_no.
@@ -1434,7 +1437,7 @@ Columns:
 - `uom` VARCHAR(5): Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit).
 - `item_origin` VARCHAR(15): 'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables.
 - `product_id` INT: -> dim_products.product_id of an existing item; NULL for a synthetic item.
-- `family_code` VARCHAR(4): Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM' (-> sim_product_families); NULL for bought items (shared).
+- `family_code` VARCHAR(4): Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP' (-> sim_product_families); NULL for bought items (shared).
 - `role` VARCHAR(40): The template role the item fills, e.g. 'Rotor set', 'Motor', 'Packing tape' (the raw stock of a machined component: 'Raw stock of <role>').
 - `material` VARCHAR(100): Material type: of an existing item its description without the number ('Rotor FC200'); of a machined component the type of its raw stock.
 - `size_class` VARCHAR(1): 'S', 'M' or 'L' when the item belongs to one size class, else NULL.
@@ -1662,3 +1665,138 @@ Columns:
 - `match_note` VARCHAR(255): The differences between PO, receipt and invoice, in words; NULL when none.
 - `source` VARCHAR(160): Where the row comes from: the sim_material_lots lot it is built behind, or the generator rule of ml/supply_demo.py that made it.
 - `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated purchasing record, not real data of any company), always.
+
+## sim_rfqs - SIMULATED RFQs (enquiries) and quotes: won, lost, open and not quoted, with the quoted price, estimated cost and margin
+
+Table `sim_rfqs` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'Customer lifecycle'). Primary key: `rfq_no`, `rfq_line_no`.
+What one row is: SYNTHETIC RFQs (enquiries) and quotes, one row per RFQ LINE: every REAL sales order line has exactly one 'Won' line (same customer, sales person, product, quantity and price before discount); made-up enquiries of the same customers that were 'Lost', 'Open' or got 'No quote' bring the win rate to about 35 - 40 %. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'win rate of a sales person / category / customer' (status 'Won' / decided lines, where decided = status <> 'Open'), 'why did we lose quotes' (lost_reason), 'quoted value', 'open RFQs', 'the RFQ behind sales order 1087'. A won line is the real SO line (sales_order_line_id -> fact_sales_order_lines); lost, open and 'No quote' lines are made up for the same customers and sales people.
+
+Columns:
+- `rfq_no` VARCHAR(16) (primary key): RFQ number 'RFQ-2526-000001' (financial year of the enquiry date + running number in enquiry date order). A won RFQ groups the lines of one real sales order; a lost one is a made-up enquiry.
+- `rfq_line_no` SMALLINT (primary key): Line of the RFQ (1, 2 ...); a won RFQ in the order of the real SO lines.
+- `customer_id` INT: -> dim_customers.customer_id (real key).
+- `sales_person_id` INT: -> dim_sales_people.sales_person_id (real key): the sales person of the customer's real order.
+- `product_id` INT: -> dim_products.product_id (real key).
+- `product_code` VARCHAR(30): -> dim_products.product_code.
+- `category` VARCHAR(50): The product's category as the Knowledge graph shows it: COALESCE(product_category, sap_segment, 'Not classified') of dim_products.
+- `qty` DECIMAL(15,3): Quantity asked for (a won line: the real ordered quantity).
+- `enquiry_date` DATE: When the customer asked - event time of the row (won: 3 - 30 days before the real order date).
+- `quote_no` VARCHAR(16): Quote number 'QT-2526-000001' (the RFQ's number); NULL when status = 'No quote'.
+- `quote_date` DATE: When we quoted (1 - 7 days after the enquiry); NULL when status = 'No quote'.
+- `quoted_unit_price_inr` DECIMAL(15,2): Quoted price per unit, INR. Won: the REAL unit_price of the SO line (before its discount); lost / open: the product's reference price x 0.97 - 1.10 (1.06 - 1.20 when lost on price); NULL for 'No quote'.
+- `estimated_unit_cost_inr` DECIMAL(15,2): Estimated cost per unit, INR (see cost_basis); NULL for 'No quote'.
+- `cost_basis` VARCHAR(40): 'Simulated order cost' (a won line whose order has calibrated serial costs in sim_order_margins: their cost per serial unit) or 'Assumed margin by category' (the product's reference price x (1 - the category's assumed margin)); NULL for 'No quote'.
+- `quoted_margin_pct` DECIMAL(9,2): (quoted_unit_price_inr - estimated_unit_cost_inr) / quoted_unit_price_inr x 100; NULL for 'No quote' or a zero price.
+- `status` VARCHAR(10): 'Won' (became the real SO line), 'Lost', 'Open' (no decision yet; only enquiries of the last 60 days before the newest order date) or 'No quote' (we declined to quote).
+- `lost_reason` VARCHAR(30): Why it was lost: 'Price', 'Lead time', 'Specification', 'No response' or 'Lost to competitor'; NULL unless status = 'Lost'.
+- `decision_date` DATE: When it was decided (won: the real order date); NULL while 'Open'.
+- `so_number` INT: Real sales order number of a won line (restarts every financial year: with the order date it names the order); NULL otherwise.
+- `sales_order_line_id` INT: -> fact_sales_order_lines.sales_order_line_id of a won line (REAL line); NULL otherwise.
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+
+## sim_customer_payments - SIMULATED customer payments per real invoice: due date from the real payment terms, paid date, days late, outstanding
+
+Table `sim_customer_payments` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'Customer lifecycle'). Primary key: `invoice_number`.
+What one row is: SYNTHETIC customer payments: one row per REAL invoice (document_type 'INVOICE'; credit and debit notes are left out), with the due date from the real payment terms of its sales order and a simulated payment. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'outstanding amount of a customer' (SUM(invoice_amount_inr - paid_amount_inr) WHERE status IN ('Outstanding', 'Part paid')), 'paid on time %', 'average days late', 'overdue invoices' (status IN ('Outstanding', 'Part paid') AND due_date < the as-of date). The payments are simulated: the real data has NO payments.
+
+Columns:
+- `invoice_number` VARCHAR(30) (primary key): -> fact_invoice_lines.invoice_number (REAL invoice).
+- `customer_id` INT: -> dim_customers.customer_id (real key).
+- `invoice_date` DATE: Real invoice date - event time of the row.
+- `invoice_amount_inr` DECIMAL(15,2): REAL amount due: SUM(net_line_total_incl_gst) of the invoice's lines (net value incl. GST), net_taxable_value where that is missing.
+- `payment_terms` VARCHAR(50): The REAL payment_terms text of the invoice's sales order, e.g. 'Net-45', '100% ADVANCE', 'Immediate Against Supply'; NULL when the order is not found.
+- `terms_days` SMALLINT: Days to pay read from payment_terms: 'Net-N' = N, advance and immediate = 0, anything else or no terms = 30 (default).
+- `due_date` DATE: invoice_date + terms_days.
+- `paid_date` DATE: When it was paid in full (Part paid: when the part was paid); NULL = nothing paid yet. Never after the as-of date (the newest invoice date).
+- `paid_amount_inr` DECIMAL(15,2): Amount received, INR (0 when Outstanding).
+- `days_late` SMALLINT: Days paid after the due date (0 when on time); NULL unless paid in full.
+- `status` VARCHAR(14): 'Paid on time', 'Paid late', 'Part paid' or 'Outstanding' (as of the newest invoice date). Outstanding INR = invoice_amount_inr - paid_amount_inr.
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+
+## sim_warranty_terms - SIMULATED warranty terms per product family: warranty months and when the warranty starts
+
+Table `sim_warranty_terms` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'Customer lifecycle'). Primary key: `family_code`.
+What one row is: SYNTHETIC warranty terms: one row per product family of the BOM demo (sim_product_families). Assumed terms, not real contract terms. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'how long is the warranty of a trochoid pump'. Join sim_product_variants.family_code for a product's family. Assumed terms, not real contract terms.
+
+Columns:
+- `family_code` VARCHAR(4) (primary key): -> sim_product_families.family_code ('TP', 'CP', 'HM').
+- `category` VARCHAR(50): The family's product category, e.g. 'Trochoid pumps'.
+- `warranty_months` SMALLINT: Warranty period in months (assumed: trochoid, gear and vane pumps 18, spare parts 6, others 12).
+- `starts_from` VARCHAR(20): When the warranty starts: 'Delivery date' (sim_shipments.delivered_at).
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+
+## sim_service_tickets - SIMULATED service tickets of delivered pumps: category, severity, first response, site visit, closing and warranty status
+
+Table `sim_service_tickets` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'Customer lifecycle'). Primary key: `ticket_no`.
+What one row is: SYNTHETIC service tickets of delivered pumps (serials of sim_serial_allocations in a 'Delivered' sim_shipments row): about 4 - 6 % of the delivered pumps get a ticket, a few two. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'service tickets of a customer / pump / serial', 'open tickets', 'average first response hours', 'tickets in warranty'. Only the delivered units with simulated serials (18-Dec: every family; before: the 77 trochoid pumps) have tickets; join sim_shipments on shipment_no for the delivery.
+
+Columns:
+- `ticket_no` VARCHAR(10) (primary key): Ticket number 'TKT-00001' (opened_at order).
+- `serial_no` VARCHAR(24): -> sim_serials.serial_no of the pump.
+- `product_code` VARCHAR(30): The pump (product code).
+- `customer_id` INT: -> dim_customers.customer_id (real key): the customer it was delivered to.
+- `shipment_no` VARCHAR(12): -> sim_shipments.shipment_no that delivered the pump.
+- `invoice_number` VARCHAR(30): Real invoice the pump was sold on.
+- `opened_at` DATETIME: When the customer reported it - event time of the row (after delivery).
+- `channel` VARCHAR(20): 'Phone', 'Email', 'Field visit request' or 'Portal'.
+- `category` VARCHAR(30): 'Noise', 'Leak', 'Low flow', 'Motor trip', 'Overheating' (product faults), 'Installation query' or 'Spare parts request'.
+- `severity` VARCHAR(8): 'Low', 'Medium' or 'High'.
+- `first_response_hours` DECIMAL(6,1): Hours from opened_at to the first answer.
+- `visit_required` CHAR(1): 'Y' = a service engineer visits the site, 'N' = solved remotely.
+- `visit_date` DATE: Day of the visit; NULL without a visit or when the visit is still to come.
+- `closed_at` DATETIME: When it was closed; NULL = still open on the as-of date.
+- `resolution` VARCHAR(200): What was done, in words; NULL while open.
+- `in_warranty` CHAR(1): 'Y' when opened within warranty_months of sim_warranty_terms (the pump's family) after the delivery date, else 'N'.
+- `claim_no` VARCHAR(10): -> sim_warranty_claims.claim_no raised from this ticket; NULL when none.
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+
+## sim_warranty_claims - SIMULATED warranty claims: failure mode, suspected item and lot of the pump, decision, repair action and cost
+
+Table `sim_warranty_claims` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'Customer lifecycle'). Primary key: `claim_no`.
+What one row is: SYNTHETIC warranty claims: raised from in-warranty service tickets that point at a product fault (about half of them), with the suspected item of the pump's as-built and the decision. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'warranty claims of a product / customer', 'accepted claims and their cost', 'which item fails most' (suspected_item_code), 'claims on lot LOT-...'. Join sim_service_tickets on ticket_no, sim_items on suspected_item_code, sim_returns_warranty on return_id.
+
+Columns:
+- `claim_no` VARCHAR(10) (primary key): Claim number 'CLM-00001' (claim date order).
+- `ticket_no` VARCHAR(10): -> sim_service_tickets.ticket_no it was raised from.
+- `serial_no` VARCHAR(24): -> sim_serials.serial_no.
+- `product_code` VARCHAR(30): The pump (product code).
+- `customer_id` INT: -> dim_customers.customer_id (real key).
+- `claim_date` DATE: When the claim was raised (on or after the ticket's day) - event time.
+- `failure_mode` VARCHAR(60): The failure, e.g. 'Shaft seal leak', 'Motor winding fault (trips)'.
+- `suspected_item_code` VARCHAR(40): -> sim_items.item_code suspected: the unit's motor or coupling (sim_as_built_lines), a seal / bearing / rotor set built right into the unit (18-Dec: a hydraulic motor's seal, a spare part), or the seal, bearing or rotor set of its subassembly (the issues of the subassembly's subassembly order).
+- `suspected_lot_no` VARCHAR(40): -> sim_material_lots.lot_no of that item when traceable: the as-built lot (motor, coupling), or the one lot of that item issued to the pump head's order; NULL when more than one lot was issued (not traceable to one).
+- `decision` VARCHAR(14): 'Accepted', 'Rejected' or 'Under review' (claims of the last 30 days).
+- `reject_reason` VARCHAR(80): Why it was rejected; NULL unless decision = 'Rejected'.
+- `repair_action` VARCHAR(20): 'Repair on site', 'Replace part' or 'Replace unit'; NULL unless Accepted.
+- `claim_cost_inr` DECIMAL(15,2): Cost of the accepted claim, INR (assumed part / labour prices; a replaced unit at the pump's calibrated cost of sim_cost_calibration); 0 when Rejected, NULL while Under review.
+- `return_id` VARCHAR(12): -> sim_returns_warranty.return_id when the same serial came back on a real credit note; NULL otherwise.
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+## sim_service_visits - SIMULATED after-sale site visits of every delivered unit: installation and commissioning, preventive maintenance, warranty inspection and complaint visits, done or scheduled
+
+Table `sim_service_visits` (SIMULATED demo customer lifecycle records made by `python ml/lifecycle_demo.py`, not real data - business rule 'After-sale visits'). Primary key: `visit_no`.
+What one row is: SYNTHETIC after-sale site visits (18-Dec): every unit of sim_serial_allocations whose shipment was delivered (sim_shipments.delivered_at) has at least one visit - installation and commissioning 1 - 10 days after the delivery, preventive maintenance every 6 months up to the data end plus the next one 'Scheduled', one warranty inspection shortly before an ended warranty, and one complaint visit per service ticket with a visit. Units in transit have none. Spare parts (family YP) get only the fitment check (an installation visit) and complaint visits. SYNTHETIC demonstration data made by ml/lifecycle_demo.py (simulated customer lifecycle records, not real data of any company); real rows are only referenced by their keys. Use it for 'service history of a serial / customer', 'next maintenance due', 'visits done this month', 'units not yet commissioned', 'maintenance results'. Every delivered unit has at least one row; a unit in transit has none (its shipment has no delivered_at). Done visits are dated up to the data end (the newest invoice date, 31-Oct-2026); 'Scheduled' rows are planned after it. Join sim_service_tickets on ticket_no (complaint visits), sim_shipments on shipment_no, sim_warranty_terms through the product's family.
+
+Columns:
+- `visit_no` VARCHAR(12) (primary key): Visit number 'SV-0000001' (serial_no order, then visit date order).
+- `serial_no` VARCHAR(30): -> sim_serials.serial_no of the delivered unit.
+- `product_code` VARCHAR(30): The unit's product (product code).
+- `customer_id` INT: -> dim_customers.customer_id (real key): the customer it was delivered to.
+- `shipment_no` VARCHAR(12): -> sim_shipments.shipment_no that delivered the unit.
+- `invoice_number` VARCHAR(30): Real invoice the unit was sold on.
+- `visit_type` VARCHAR(32): 'Installation and commissioning' (one per unit; for spare parts the fitment check), 'Preventive maintenance' (every 6 months after commissioning; not for spare parts), 'Warranty inspection' (7 - 21 days before a warranty end that lies before the data end) or 'Complaint visit' (the site visit of a service ticket, see ticket_no).
+- `status` VARCHAR(10): 'Done' (visit_date on or before the data end, the newest invoice date) or 'Scheduled' (planned after the data end: the next maintenance, a commissioning or a ticket visit still to come).
+- `visit_date` DATE: Day of the visit (planned day when 'Scheduled') - event time of the row; always after the delivery day.
+- `engineer` VARCHAR(24): Made-up service engineer label, e.g. 'Service engineer 07' (no real person); mostly the customer's regular engineer.
+- `result` VARCHAR(14): 'OK', 'Adjusted' or 'Part replaced' (routine visits about 85 / 12 / 3 %; a complaint visit follows its ticket and warranty claim); NULL when 'Scheduled'.
+- `running_hours` DECIMAL(9,1): Estimated running hours of the unit at the visit: days since commissioning x an assumed duty of 4 - 16 hours a day per unit; 0 at commissioning; NULL when 'Scheduled'.
+- `next_due_date` DATE: The next preventive maintenance due after this visit (commissioning + 6, 12 ... months); NULL for spare parts (no maintenance plan).
+- `ticket_no` VARCHAR(10): -> sim_service_tickets.ticket_no of a 'Complaint visit' (its visit_date is the ticket's visit_date); NULL for the other visit types.
+- `in_warranty` CHAR(1): 'Y' when visit_date is within warranty_months of sim_warranty_terms (the unit's family) after the delivery date, else 'N'.
+- `source` VARCHAR(200): Where the row comes from: the real row it is built on (by key), or the generator rule of ml/lifecycle_demo.py that made it.
+- `synthetic` CHAR(1): 'Y' = this row was generated for the demonstration (simulated record, not real data of any company), always.
+

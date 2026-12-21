@@ -54,7 +54,3 @@ export function Panel({ title, note, label, action, children, className }:
   )
 }
 
-/** A small 'Simulated' mark for a section's title row. */
-export function SimulatedTag() {
-  return <span className="inline-flex rounded-md border border-warning/60 bg-card px-1.5 py-px text-[10.5px] font-bold tracking-[.08em] text-warning" data-simulated-tag="">SIMULATED</span>
-}

@@ -21,20 +21,32 @@ from django.utils import timezone
 from . import cost, cost_links
 from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
+from .page_help import no_demo_words
 
 HISTORY_SIZE = 50
 FILE_CODE = re.compile(r"([A-Za-z]{2}\d{4})(?![0-9])")   # 16-Dec: RM0002 in RM0002_revA.step
 STEP_WARNING_TOLERANCE = 0.02   # 2 %: the uploaded solid vs the part's stored volume
+# 18-Dec owner rule: the stored sources of the seeded records (cost_demo) as the page shows them - no demo words
+SHOWN_PHRASES = {"Simulated demo rate": "Reference rate", "Simulated demo times and rates": "Reference times and rates"}
+REFERENCE_NOTE = "Rates, times and drawings used here are reference values - confirm them with the company's approved ones."
 
 
 def _num(value):
     return None if value is None else round(float(value), 4)
 
 
+def _shown(text):
+    """A stored text (a rate's / route's source, a model note) as the page shows it: no demo / simulated / synthetic."""
+    text = str(text or "")
+    for phrase, words in SHOWN_PHRASES.items():
+        text = text.replace(phrase, words)
+    return no_demo_words(text)
+
+
 def _material(rate):
     return {"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg,
-            "rate_date": rate.rate_date.isoformat(), "source": rate.source, "simulated": rate.simulated,
-            "description": rate.description}
+            "rate_date": rate.rate_date.isoformat(), "source": _shown(rate.source), "simulated": rate.simulated,
+            "description": _shown(rate.description)}
 
 
 def _current_rates():
@@ -77,8 +89,13 @@ def parts(request):
     rates = _current_rates()
     rows = list(CadPart.objects.all())
     found = cost_links.links([part.product_code for part in rows])     # one read for all parts (cached)
+    for link in found.values():   # 18-Dec: the BOM's product names and families without the generators' tags
+        for product in (link.get("used_in") or {}).get("products") or []:
+            for key in ("description", "family", "category"):
+                if product.get(key):
+                    product[key] = _shown(product[key]) or product[key]
     return JsonResponse({"parts": [{
-        "part_id": part.pk, "product_code": part.product_code, "description": part.description,
+        "part_id": part.pk, "product_code": part.product_code, "description": _shown(part.description) or part.description,
         "drawing_no": part.drawing_no, "revision": part.revision, "material_grade": part.material_grade,
         "has_step": bool(part.step_file), "geometry": _geometry(part), "route_id": part.route_id,
         "engineering_confirmed": part.engineering_confirmed, "simulated": part.simulated,
@@ -95,7 +112,7 @@ def _model_summary():
     current = metrics.get("schema") == cost.MODEL_SCHEMA
     return {"trained_at": timezone.localtime(run.trained_at).isoformat(), "cases": run.cases,
             "designs": run.designs, "test_designs": run.test_designs,
-            "mae_inr_per_part": run.mae_inr_per_part if current else None, "note": run.note,
+            "mae_inr_per_part": run.mae_inr_per_part if current else None, "note": _shown(run.note),
             # 16-Dec: the STEP-based model's own words and its held-out result (retrain_needed: an older model file)
             "label": cost.ML_LABEL, "retrain_needed": not current,
             "mae_pct": metrics.get("mae_pct_of_label") if current else None,
@@ -262,12 +279,11 @@ def estimate(request):
             result["assumptions"].append(rescaled)
         if rate:
             result["assumptions"].append(f"Material rate {rate.grade}: {rate.inr_per_kg:g} INR/kg dated "
-                                         f"{rate.rate_date:%d-%b-%Y} ({rate.source or 'no source given'}).")
+                                         f"{rate.rate_date:%d-%b-%Y} ({_shown(rate.source) or 'no source given'}).")
         if route:
-            result["assumptions"].append(f"Route: {route.name} ({route.source or 'no source given'}).")
+            result["assumptions"].append(f"Route: {route.name} ({_shown(route.source) or 'no source given'}).")
         if simulated:
-            result["assumptions"].append("Simulated demo values are used (marked simulated) - not approved company "
-                                         "rates, times or drawings.")
+            result["assumptions"].append(REFERENCE_NOTE)
     reply = {"ok": result["ok"], "missing": result["missing"],
              "message": "" if result["ok"] else "No estimate yet - missing: " + "; ".join(result["missing"]) + ".",
              "inputs": inputs, "material": result["material"], "operations": result["operations"],

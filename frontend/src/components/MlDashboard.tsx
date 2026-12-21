@@ -5,8 +5,8 @@
 // At the top: which data the estimates are made from and when they ran; then the cards, each with a small
 // "Ask about this" button - it opens the Assistant and asks the card's question there once, in a new chat
 // (/new?ask=<question>; 09-Dec: the ML Insights chat page is gone, the Assistant answers the ML questions):
-// 1. Sales forecast - the last 12 sales months and the next 6 (a dashed line over a soft low-high band), the first 3
-//    forecast numbers in INR Cr with their range, the model's error on the last 6 months, and (24-Nov) the top-10
+// 1. Sales forecast - the last 12 sales months and the next 6 (a dashed line over a soft low-high band), the model's
+//    error on the last 6 months, and (24-Nov) the top-10
 //    products by forecast units and the top-10 customers by forecast INR (tables that open on a click);
 //    10-Dec: every forecast has its lower and upper bound beside it, named by the level the range is made for
 //    ("80% range", and the wider "95% range" when the run has one), and a block says how the ranges did in past
@@ -14,6 +14,11 @@
 //    54 tested forecasts"), per months ahead too; a sample that is too small shows its counts and no percentage. The
 //    MAPE line is the point forecast's backtest error - a different thing from the range's coverage. Nothing here
 //    is called a confidence, and no coverage is promised for the future;
+//    19-Dec: a row of KPI tiles above the chart (the next 6 months against the last 6 actual, the last actual month
+//    against the month before, the best and the weakest forecast month with its range - they replace the 3 month
+//    tiles, whose numbers are now in the tooltip and the table of all months), and in the chart a faint "Last year"
+//    line, a dashed 12-month average, the "Data to" / "Today" lines, value labels and a richer tooltip (with the top
+//    3 product categories of a forecast month, /api/insights?forecast_categories=1);
 // 2. Customers at risk - how many High / Medium / Low, and the customers most likely to stop buying;
 // 3. Customer groups - a donut of the customers in each group, and a short line per group;
 // 4. Cross-sell suggestions (25-Nov, replaces "Bought together") - the market-basket analysis of the invoices: how many
@@ -40,11 +45,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
 import { readColours, shortValue } from '../charts/chartOption'
-import { rangeNames } from '../charts/insightsOption'
+import { averageName, forecastSummary, pctText, rangeNames } from '../charts/insightsOption'
 import useThemeName from '../charts/useThemeName'
+import { usePageHelpContext } from '../pageHelp'
+import type { PageHelpContext } from '../pageHelpApi'
 import { askPath, useRouter } from '../router'
 import type {
-  CrossSellLookup, InsightsCoverage, InsightsCrossSell, InsightsData, InsightsForecast, InsightsInterval, InsightsReorder,
+  CrossSellLookup, ForecastCategoryMonth, InsightsCoverage, InsightsCrossSell, InsightsData, InsightsForecast, InsightsInterval, InsightsReorder,
   InsightsReorderItem, InsightsRiskCustomer, InsightsSegment,
 } from '../types'
 
@@ -349,6 +356,8 @@ function ForecastTable({ id, what, rows, months, total, note }: {
  *  beside it the lower and upper bound of its range (it widens further ahead); 10-Dec: the wider range too. */
 function AllMonths({ months, names }: { months: InsightsForecast['months']; names: RangeNames }) {
   const [open, setOpen] = useState(false)
+  // 19-Dec: the actual of the same sales month one year earlier, when the data has it
+  const lastYear = months.some((m) => Number.isFinite(m.last_year))
   return (
     <div className="flex flex-col gap-2.5">
       <Button type="button" variant="outline" size="sm" className="self-start" aria-expanded={open}
@@ -367,6 +376,7 @@ function AllMonths({ months, names }: { months: InsightsForecast['months']; name
                   <TableHead className="text-right">Forecast</TableHead>
                   <TableHead className="text-right">{names.main} (low – high)</TableHead>
                   {names.wide && <TableHead className="text-right">{names.wide} (low – high)</TableHead>}
+                  {lastYear && <TableHead className="text-right">Last year (actual)</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -379,6 +389,11 @@ function AllMonths({ months, names }: { months: InsightsForecast['months']; name
                     {names.wide && (
                       <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
                         {crore(m.low_wide as number)} – {crore(m.high_wide as number)} Cr
+                      </TableCell>
+                    )}
+                    {lastYear && (
+                      <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums" data-last-year="">
+                        {Number.isFinite(m.last_year) ? `INR ${crore(m.last_year as number)} Cr` : '-'}
                       </TableCell>
                     )}
                   </TableRow>
@@ -501,45 +516,137 @@ function RangeTrust({ interval, wideName }: { interval: InsightsInterval | null;
   )
 }
 
-function ForecastCard({ forecast }: { forecast: InsightsForecast | null | undefined }) {
+/** 19-Dec: a change in % with its arrow (status colour + icon + the sign, never colour alone). */
+function Delta({ pct, what }: { pct: number | null; what: string }) {
+  if (pct === null || !Number.isFinite(pct)) return <span className="text-muted-foreground">no {what} to compare</span>
+  const text = pctText(pct)
+  const down = text.startsWith('-')
+  const flat = text === '0%'
+  const Icon = down ? TrendingDown : TrendingUp
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className={cn('inline-flex items-center gap-0.5 font-semibold tabular-nums', flat ? 'text-muted-foreground' : down ? 'text-destructive' : 'text-success')}>
+        {!flat && <Icon aria-hidden="true" className="size-3.5" />}{text}
+      </span>{' '}
+      <span className="text-muted-foreground">{what}</span>
+    </span>
+  )
+}
+
+/** 19-Dec: one small KPI tile of the forecast card: a caption, the value and a line (or two) under it. */
+function KpiTile({ id, caption, value, title, children }: { id: string; caption: string; value: string; title?: string; children: ReactNode }) {
+  return (
+    <li data-kpi={id} className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-muted px-3 py-2.5">
+      <span className={CAPTION}>{caption}</span>
+      <span className="text-[18px] leading-tight font-semibold text-heading tabular-nums" title={title}>{value}</span>
+      <span className="flex flex-col gap-0.5 text-xs leading-snug text-muted-foreground tabular-nums">{children}</span>
+    </li>
+  )
+}
+
+/** 19-Dec: the summary of the forecast in one row of small tiles: the next 6 months against the last 6 actual
+ *  months, the latest actual month against the month before, the best and the weakest forecast month (with its
+ *  range and dates). Each number is on the card once - the per-month numbers are in the chart and the table. */
+function ForecastKpis({ forecast, names }: { forecast: InsightsForecast; names: RangeNames }) {
+  const k = forecastSummary(forecast)
+  const month = (m: NonNullable<typeof k.best>) => (
+    <>
+      <span data-range="main">{names.main}: {crore(m.low)} – {crore(m.high)} Cr</span>
+      {names.wide && Number.isFinite(m.low_wide) && Number.isFinite(m.high_wide) && (
+        <span data-range="wide">{names.wide}: {crore(m.low_wide as number)} – {crore(m.high_wide as number)} Cr</span>
+      )}
+      <span>{dayText(m.period_start)} to {dayText(m.period_end)}</span>
+    </>
+  )
+  return (
+    <ul className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 @min-[420px]:grid-cols-2 @min-[860px]:grid-cols-4" aria-label="Forecast summary">
+      {k.nextTotal !== null && k.lastTotal !== null && (
+        <KpiTile id="next" caption={`Next ${k.count} months (forecast)`} value={`INR ${crore(k.nextTotal)} Cr`} title={inrFull(k.nextTotal)}>
+          <Delta pct={k.nextChangePct} what={`vs last ${k.count} months actual`} />
+          <span>Last {k.count} months actual: INR {crore(k.lastTotal)} Cr</span>
+        </KpiTile>
+      )}
+      {k.lastMonth && (
+        <KpiTile id="last-month" caption={`Last actual month · ${k.lastMonth.month}`} value={`INR ${crore(k.lastMonth.actual)} Cr`}
+          title={inrFull(k.lastMonth.actual)}>
+          <Delta pct={k.lastMonth.changePct} what={k.lastMonth.previous ? `vs ${k.lastMonth.previous}` : 'month before'} />
+        </KpiTile>
+      )}
+      {k.best && (
+        <KpiTile id="best" caption={`Best forecast month · ${k.best.month}`} value={`INR ${crore(k.best.forecast)} Cr`} title={inrFull(k.best.forecast)}>
+          {month(k.best)}
+        </KpiTile>
+      )}
+      {k.weakest && (
+        <KpiTile id="weakest" caption={`Weakest forecast month · ${k.weakest.month}`} value={`INR ${crore(k.weakest.forecast)} Cr`}
+          title={inrFull(k.weakest.forecast)}>
+          {month(k.weakest)}
+        </KpiTile>
+      )}
+    </ul>
+  )
+}
+
+/** 19-Dec: the top product categories of each forecast month for the chart's tooltip (/api/insights?
+ *  forecast_categories=1, read once when the card shows a forecast; no AI call). null while unknown or on a failure:
+ *  the tooltip then has no category lines. */
+function useForecastCategories(on: boolean): ForecastCategoryMonth[] | null {
+  const [months, setMonths] = useState<ForecastCategoryMonth[] | null>(null)
+  useEffect(() => {
+    if (!on) return
+    let live = true
+    api.forecastCategories()
+      .then((reply) => { if (live && Array.isArray(reply?.months)) setMonths(reply.months) })
+      .catch(() => { /* no category lines in the tooltip */ })
+    return () => { live = false }
+  }, [on])
+  return months
+}
+
+/** Today as 'YYYY-MM-DD' in the local time (India) - for the chart's "Today" line. */
+const localToday = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** The sentence a screen reader gets instead of the chart (19-Dec: with the KPIs and the comparison lines). */
+export function forecastLabel(forecast: InsightsForecast, names: RangeNames): string {
+  const months = forecast.months ?? []
+  const history = forecast.history ?? []
+  const k = forecastSummary(forecast)
+  const parts = [`Net sales of the last ${history.length} sales months and the forecast for the next ${months.length}: `
+    + months.map((m) => `${m.month} INR ${crore(m.forecast)} Cr (${names.main} ${crore(m.low)} to ${crore(m.high)} Cr`
+      + `${names.wide ? `, ${names.wide} ${crore(m.low_wide as number)} to ${crore(m.high_wide as number)} Cr` : ''})`).join(', ') + '.']
+  if (k.nextTotal !== null && k.lastTotal !== null) {
+    parts.push(`Next ${k.count} months INR ${crore(k.nextTotal)} Cr against INR ${crore(k.lastTotal)} Cr in the last ${k.count} actual months (${pctText(k.nextChangePct)}).`)
+  }
+  if (k.lastMonth) parts.push(`Last actual month ${k.lastMonth.month} INR ${crore(k.lastMonth.actual)} Cr (${pctText(k.lastMonth.changePct)}${k.lastMonth.previous ? ` vs ${k.lastMonth.previous}` : ''}).`)
+  if (k.best && k.weakest) parts.push(`Best forecast month ${k.best.month} INR ${crore(k.best.forecast)} Cr, weakest ${k.weakest.month} INR ${crore(k.weakest.forecast)} Cr.`)
+  if (k.average !== null) parts.push(`${averageName(k.averageMonths)} of the actual sales INR ${crore(k.average)} Cr (dashed line).`)
+  if ([...history, ...months].some((m) => Number.isFinite(m.last_year))) parts.push('A faint line shows the same months one year earlier.')
+  return parts.join(' ')
+}
+
+function ForecastCard({ forecast, dataTo }: { forecast: InsightsForecast | null | undefined; dataTo?: string | null }) {
   const tables = useMemo(() => (forecast ? forecastTables(forecast)
     : { months: [] as string[], products: [] as ForecastRow[], customers: [] as ForecastRow[], key: '' }), [forecast])
   const months = forecast?.months ?? []
-  const history = forecast?.history ?? []
   // 10-Dec: the range is named by the level it is made for ('80% range'); the wider one only when the run has it
   const names = useMemo(() => (forecast ? rangeNames(forecast) : { main: 'Estimated range', wide: null }), [forecast])
-  const label = forecast
-    ? `Net sales of the last ${history.length} sales months and the forecast for the next ${months.length}: `
-      + months.map((m) => `${m.month} INR ${crore(m.forecast)} Cr (${names.main} ${crore(m.low)} to ${crore(m.high)} Cr`
-        + `${names.wide ? `, ${names.wide} ${crore(m.low_wide as number)} to ${crore(m.high_wide as number)} Cr` : ''})`).join(', ')
-    : ''
+  const label = forecast ? forecastLabel(forecast, names) : ''
+  const categories = useForecastCategories(months.length > 0)
+  const extras = useMemo(() => ({ categories, dataTo: dataTo ?? null, today: localToday() }), [categories, dataTo])
   return (
     <InsightCard id="forecast" icon={TrendingUp} tone="brand" title="Sales forecast" wide ask="forecast"
       note={`Net sales of the last 12 sales months (21st to 20th) and the expected next ${months.length || 3}, each with a lower and an upper bound`}>
       {!forecast || !months.length ? <NoResults /> : (
         <>
-          <Suspense fallback={<ChartWait height={280} />}>
-            <InsightsChart kind="forecast" forecast={forecast} label={label} />
+          {/* 19-Dec: the KPIs above the chart; the per-month numbers (dates, ranges) are in the chart's tooltip and
+              the table of all forecast months, so no number is shown twice */}
+          <ForecastKpis forecast={forecast} names={names} />
+          <Suspense fallback={<ChartWait height={310} />}>
+            <InsightsChart kind="forecast" forecast={forecast} label={label} extras={extras} />
           </Suspense>
-          {/* the next 3 months as tiles; all the forecast months (12 since 18-Nov) in the table below */}
-          <ul className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-3" aria-label="The next 3 sales months">
-            {months.slice(0, 3).map((m) => (
-              <li key={m.month} data-forecast-month={m.month}
-                className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-muted px-3.5 py-3">
-                <span className={CAPTION}>{m.month}</span>
-                <span className="text-[11.5px] text-muted-foreground">{dayText(m.period_start)} to {dayText(m.period_end)}</span>
-                <span className="mt-1 text-[22px] leading-tight font-semibold text-heading tabular-nums" title={inrFull(m.forecast)}>
-                  INR {crore(m.forecast)} Cr
-                </span>
-                <span className="text-xs text-muted-foreground tabular-nums" data-range="main">{names.main}: {crore(m.low)} – {crore(m.high)} Cr</span>
-                {names.wide && (
-                  <span className="text-xs text-muted-foreground tabular-nums" data-range="wide">
-                    {names.wide}: {crore(m.low_wide as number)} – {crore(m.high_wide as number)} Cr
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
           <RangeTrust interval={forecast.interval ?? null} wideName={names.wide} />
           {/* 10-Dec: the MAPE is the error of the single forecast number in the backtest - not the range's coverage */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -556,7 +663,7 @@ function ForecastCard({ forecast }: { forecast: InsightsForecast | null | undefi
               This is how far the single forecast number was from the actual sales. It is a different measure from how often the range held them.
             </div>
           )}
-          {months.length > 3 && <AllMonths months={months} names={names} />}
+          <AllMonths months={months} names={names} />
           <ForecastTable id="insights-products" what="product" rows={tables.products} months={tables.months}
             total={(n) => `${qty(n)} units`} note={tables.key} />
           <ForecastTable id="insights-customers" what="customer" rows={tables.customers} months={tables.months}
@@ -1085,6 +1192,39 @@ function PageSkeleton() {
 
 // ------------------------------------------------------------------------------------------------ the page
 
+/** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the run, the next forecast months with their
+ *  range and error, the customers at risk, the groups, the cross-sell rules and the reorder plan - one line each. */
+export function mlHelpContext(data: InsightsData | null): PageHelpContext {
+  const title = 'ML Dashboard'
+  if (!data) return { title }
+  if (!data.ready) return { title, summary: ['The machine-learning results are not ready yet'] }
+  const summary = [`Data up to ${dayText(data.data_to)} · last run ${runText(data.run_at)}`]
+  const f = data.forecast
+  if (f) {
+    summary.push(`Sales forecast (${f.model}): ${f.months.slice(0, 3).map((m) => `${m.month} INR ${crore(m.forecast)} Cr (${crore(m.low)} to ${crore(m.high)} Cr)`).join(', ')}`)
+    summary.push(`Forecast error on the last 6 months (MAPE): ${f.mape_pct}%`)
+    const last = f.history[f.history.length - 1]
+    if (last) summary.push(`Last actual month ${last.month}: INR ${crore(last.actual)} Cr`)
+  }
+  if (data.risk) {
+    summary.push(`Customers at risk: ${Object.entries(data.risk.counts).map(([level, n]) => `${level} ${n}`).join(', ')}`)
+    const top = data.risk.customers.slice(0, 3).map((c) => `${c.customer_name} (${c.risk_level}, score ${Math.round(c.risk_score)})`)
+    if (top.length) summary.push(`Most at risk: ${top.join('; ')}`)
+  }
+  if (data.segments?.length) {
+    summary.push(`Customer groups: ${data.segments.map((g) => `${g.segment_name} ${g.customers} customers, ${inr(g.sales_inr)}`).join('; ')}`)
+  }
+  const cs = data.cross_sell
+  if (cs) summary.push(`Cross-sell: ${cs.products} products with suggestions, ${cs.suggestions} suggestions, ${cs.strong} strong`)
+  const r = data.reorder
+  if (r) {
+    summary.push(`Reorder plan: ${r.total.materials} materials to reorder, ${inr(r.total.reorder_value)}; priorities ${r.priorities.map((p) => `${p.priority} ${p.materials}`).join(', ')}`)
+    const urgent = r.items.slice(0, 3).map((i) => `${i.material_code} ${i.risk_priority}${i.order_by_date ? ` order by ${i.order_by_date}` : ''}`)
+    if (urgent.length) summary.push(`Most urgent materials: ${urgent.join('; ')}`)
+  }
+  return { title, summary }
+}
+
 export default function MlDashboard() {
   const [data, setData] = useState<InsightsData | null>(null)
   const [error, setError] = useState('')
@@ -1096,6 +1236,7 @@ export default function MlDashboard() {
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The insights can't be read right now.")) })
     return () => { gone = true }
   }, [])
+  usePageHelpContext('ml-dashboard', mlHelpContext(data)) // 18-Dec: the page assistant
 
   return (
     <section aria-label="ML results" className="ui-scope @container flex min-w-0 flex-col gap-4" data-ml-dashboard="">
@@ -1116,7 +1257,7 @@ export default function MlDashboard() {
         <><span className="sr-only" role="status">Loading…</span><PageSkeleton /></>
       ) : !data.ready ? <NotReady /> : (
         <div className="grid grid-cols-1 gap-4 @min-[980px]:grid-cols-2">
-          <ForecastCard forecast={data.forecast} />
+          <ForecastCard forecast={data.forecast} dataTo={data.data_to} />
           <RiskCard risk={data.risk} />
           <SegmentsCard segments={data.segments ?? []} />
           <CrossSellCard crossSell={data.cross_sell} />

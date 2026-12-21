@@ -1,5 +1,6 @@
 """Material planning (10-Dec): the SYNTHETIC bill-of-materials demo of ml/bom_demo.py, the material-requirements sums
-of ml/material_plan.py and the read-only API of the Material planning page (portal/materials.py, materials_api.py).
+of ml/material_plan.py and the material plan of portal/materials.py (18-Dec: its page and /api/materials were removed;
+the Product Lifecycle page calls materials.overview).
 
 - the dataset: the same rows every time and for every scope, only real product codes, every row marked synthetic,
   BOM integrity (every component in the item master, positive quantities, valid units, a revision and effective
@@ -7,9 +8,9 @@ of ml/material_plan.py and the read-only API of the Material planning page (port
   substitutes, the item-picking rule, verify() finds a broken dataset, only sim_* tables in ss_gold
 - the sums: a hand-worked multi-level example with scrap, netting against stock and incoming supply, stock of a made
   item used first, the BOM revision of each month, the lot-size rule, the need-by / order-by dates, the statuses
-- the API: sign-in, GET only, ready false before the data is generated, the reply shapes of the contract, the three
-  scenarios, one component with the products that drive it, 400 / 404, 503 when MySQL is down - on an in-memory
-  SQLite copy of the tables (the SQL is the module's own; the real MySQL is never used)
+- materials.overview: ready false before the data is generated, the reply shape, the three scenarios, BadRequest for
+  a wrong scenario, Unavailable when MySQL is down - on an in-memory SQLite copy of the tables (the SQL is the
+  module's own; the real MySQL is never used)
 
 No MySQL, no AI call. Run with:  python -m pytest -q portal/tests/test_materials.py
 """
@@ -22,7 +23,6 @@ import pytest
 from ml import bom_demo, db, material_plan
 from portal import materials
 from portal.rag import warehouse
-from portal.tests.test_views_ask import api_get, api_post
 
 STOCK_DATE = datetime.date(2026, 10, 31)
 D = datetime.date
@@ -240,7 +240,9 @@ def test_the_item_of_a_role_is_picked_by_the_frame_number_never_by_a_similar_nam
         roles = [line["role"] for line in bom_demo.TEMPLATES[v["family_code"]]["lines"]]
         made = [role for (parent, role) in lines if parent in (v["product_code"], v["subassembly_code"])]
         assert sorted(made) == sorted(roles)
-    assert len(dataset["sim_family_template_lines"]) == sum(len(t["lines"]) for t in bom_demo.TEMPLATES.values())
+    # 18-Dec: an option line (the spare part's part, picked by frame) gives one template row per option
+    assert len(dataset["sim_family_template_lines"]) == sum(len(line.get("options") or [None])
+                                                            for t in bom_demo.TEMPLATES.values() for line in t["lines"])
 
 
 def test_planning_data_says_what_is_real_and_what_is_assumed(dataset):
@@ -725,7 +727,7 @@ def test_low_and_high_are_planning_cases_not_a_range_of_the_component():
         assert "confidence" not in text.lower() and "range of the component" not in text.lower()
 
 
-# ---------- the API ----------
+# ---------- materials.overview (the plan on a copy of the tables) ----------
 
 def _iso(value):
     return value.isoformat() if isinstance(value, (datetime.date, datetime.datetime)) else value
@@ -854,25 +856,15 @@ def _no_order(item):
         m["planned_order"] == 0 and m["shortage"] == 0 for m in item["per_month"])
 
 
-def _plan(client, **data):
-    return api_get(client, "api_materials", data=data).json()
+def _plan(scenario=""):
+    """The material plan of a scenario (materials.overview; 18-Dec: its /api/materials view was removed)."""
+    return materials.overview(scenario)
 
 
-def test_a_stranger_must_sign_in_and_only_get_is_allowed(client, user, mysql_copy):
-    mysql_copy()
-    assert api_get(client, "api_materials").status_code == 401
-    assert api_get(client, "api_materials", data={"item": "RM0008"}).status_code == 401
-    client.force_login(user)
-    assert api_post(client, "api_materials", {}).status_code == 405
-
-
-def test_without_the_demand_forecast_or_the_bom_nothing_is_shown_and_it_says_why(client, user, mysql_copy, dataset):
-    client.force_login(user)
-
+def test_without_the_demand_forecast_or_the_bom_nothing_is_shown_and_it_says_why(mysql_copy, dataset):
     def not_ready(code):
-        r = api_get(client, "api_materials", data={"scenario": "low"})
-        body = r.json()
-        assert r.status_code == 200 and set(body) == PLAN_FIELDS
+        body = _plan(scenario="low")
+        assert set(body) == PLAN_FIELDS
         assert (body["ready"], body["synthetic"], body["error"], body["scenario"]) == (False, True, None, "low")
         assert body["items"] == [] and body["products"] == [] and body["months"] == [] and body["as_of"] is None
         assert body["summary"] == {"products": 0, "components": 0, "shortages": 0, "order_now": 0, "overdue": 0,
@@ -885,8 +877,6 @@ def test_without_the_demand_forecast_or_the_bom_nothing_is_shown_and_it_says_why
     # no sim_ tables of the demo
     mysql_copy({"ml_demand_forecast": _forecast(), **_loaded_tables(dataset)})
     assert "bom_demo" in not_ready("missing_bom_data")
-    r = api_get(client, "api_materials", data={"item": "RM0008"})
-    assert r.status_code == 404 and r.json()["item"] is None and "bom_demo" in r.json()["error"]
     # no demand forecast table - the sales-month forecast being there changes nothing: it is never used instead
     sales = [{"level": "PRODUCT", "product_code": code, "sales_month": "Nov 2026", "period_start": D(2026, 10, 21),
               "period_end": D(2026, 11, 20), "forecast_units": 50.0, "low_units": 40.0, "high_units": 60.0,
@@ -895,8 +885,6 @@ def test_without_the_demand_forecast_or_the_bom_nothing_is_shown_and_it_says_why
     text = not_ready("missing_forecast")
     assert text == materials.ISSUE_TEXT["missing_forecast"] and "is not used in its place" in text
     assert not any("ml_sales_forecast" in sql for sql, _ in fake.calls)
-    r = api_get(client, "api_materials", data={"item": "RM0008"})
-    assert r.status_code == 404 and r.json()["error"] == text
     # the table is there but has no row of a product in scope
     mysql_copy({**dataset, **_loaded_tables(dataset),
                 "ml_demand_forecast": [row for row in _forecast() if row["product_code"] == "FG09002"]})
@@ -909,68 +897,55 @@ def test_without_the_demand_forecast_or_the_bom_nothing_is_shown_and_it_says_why
     # the optional columns may be missing: the plan still works, the fields are empty
     mysql_copy(change={"ml_demand_forecast": [
         {k: v for k, v in row.items() if k in materials.FORECAST_NEEDS} for row in _forecast()]})
-    body = _plan(client)
+    body = _plan()
     assert body["ready"] is True and body["demand"]["model_version"] is None and body["demand"]["run_at"] is None
     # the evaluation tables are read by name: without them the plan is the same, the performance is empty
     fake = mysql_copy()
     fake.names = [name for name in fake.names if name not in ("ml_demand_models", "ml_demand_coverage")]
-    assert _plan(client)["model_performance"] is None
+    assert _plan()["model_performance"] is None
     fake.names.append("ml_demand_coverage")
-    assert _plan(client)["model_performance"] == {"accuracy": [], "coverage": [COVERAGE[0]]}
+    assert _plan()["model_performance"] == {"accuracy": [], "coverage": [COVERAGE[0]]}
     assert body["products"][0]["per_month"][0]["low_units_95"] is None and body["forecast_to"] is None
     assert body["inputs"]["stock"]["stale"] is False and body["inputs"]["stock"]["days_older_than_forecast"] is None
 
 
-def test_sales_months_in_the_demand_forecast_are_refused_never_mixed(client, user, mysql_copy):
-    client.force_login(user)
+def test_sales_months_in_the_demand_forecast_are_refused_never_mixed(mysql_copy):
     for months in (SALES_MONTHS, [MONTHS[0], SALES_MONTHS[1], MONTHS[2]]):     # all, or one among calendar months
         mysql_copy(months=months)
-        body = _plan(client)
+        body = _plan()
         assert body["ready"] is False and body["items"] == [] and body["products"] == []
         issue = body["inputs"]["issues"][0]
         assert issue["code"] == "month_definition" and "not a calendar month" in issue["text"]
         assert "calendar months and sales months (21st to 20th) are never mixed" in issue["text"]
-        assert api_get(client, "api_materials", data={"item": "RM0008"}).status_code == 404
     mysql_copy()
-    assert _plan(client)["month_definition"] == "calendar"
+    assert _plan()["month_definition"] == "calendar"
 
 
-def test_mysql_down_is_a_503_with_a_plain_sentence_not_a_500(client, user, monkeypatch):
+def test_mysql_down_is_unavailable_never_a_crash(monkeypatch):
     def down(*args, **kwargs):
         raise warehouse.WarehouseUnavailable("no MySQL")
     monkeypatch.setattr(warehouse, "run_select_params", down)
-    client.force_login(user)
-    r = api_get(client, "api_materials")
-    body = r.json()
-    assert r.status_code == 503 and body["ready"] is False and body["synthetic"] is True
-    assert body["error"] == materials.MYSQL_DOWN == body["detail"] and body["items"] == [] and body["products"] == []
-    r = api_get(client, "api_materials", data={"item": "RM0008"})
-    assert r.status_code == 503 and r.json()["error"] == materials.MYSQL_DOWN and r.json()["used_in"] == []
+    with pytest.raises(materials.Unavailable):
+        _plan()
 
     def refused(*args, **kwargs):
         raise warehouse.QueryError("(1146) Table doesn't exist")
     monkeypatch.setattr(warehouse, "run_select_params", refused)
-    assert api_get(client, "api_materials").status_code == 503
+    with pytest.raises(materials.Unavailable):
+        _plan()
 
 
-def test_a_wrong_scenario_or_item_code_is_a_400(client, user, mysql_copy):
+def test_a_wrong_scenario_is_a_bad_request(mysql_copy):
     mysql_copy()
-    client.force_login(user)
-    r = api_get(client, "api_materials", data={"scenario": "worst"})
-    assert r.status_code == 400 and r.json()["error"] == materials.BAD_SCENARIO and r.json()["items"] == []
-    for item in ("", "x' OR 1=1 --", "a" * 60):
-        r = api_get(client, "api_materials", data={"item": item})
-        assert r.status_code == 400 and r.json()["error"] == materials.BAD_ITEM and r.json()["item"] is None
-    r = api_get(client, "api_materials", data={"item": "RM0008", "scenario": "worst"})
-    assert r.status_code == 400 and r.json()["error"] == materials.BAD_SCENARIO
+    with pytest.raises(materials.BadRequest) as exc:
+        _plan(scenario="worst")
+    assert str(exc.value) == materials.BAD_SCENARIO
 
 
-def test_the_plan(client, user, mysql_copy, dataset):
+def test_the_plan(mysql_copy, dataset):
     fake = mysql_copy()
-    client.force_login(user)
-    r = api_get(client, "api_materials")
-    body = r.json()
-    assert r.status_code == 200 and set(body) == PLAN_FIELDS
+    body = _plan()
+    assert set(body) == PLAN_FIELDS
     assert (body["ready"], body["synthetic"], body["error"], body["scenario"]) == (True, True, None, "expected")
     # the stock date = the newest stock report up to today (not the report dated after today)
     assert body["as_of"] == "2026-10-31" and body["forecast_to"] == "2026-10-31" and body["today"] == "2026-12-10"
@@ -1117,10 +1092,9 @@ def test_the_plan(client, user, mysql_copy, dataset):
     assert not any("sim_ebom_lines" in sql or "ml_sales_forecast" in sql for sql, _ in fake.calls)
 
 
-def test_the_three_scenarios_change_the_demand_not_the_bom(client, user, mysql_copy):
+def test_the_three_scenarios_change_the_demand_not_the_bom(mysql_copy):
     mysql_copy()
-    client.force_login(user)
-    plans = {s: _plan(client, scenario=s) for s in ("low", "expected", "high")}
+    plans = {s: _plan(scenario=s) for s in ("low", "expected", "high")}
     assert [plans[s]["scenario"] for s in plans] == ["low", "expected", "high"]
     # what a scenario is called and what it is NOT: a planning case, never a range of the component's requirement
     assert [plans[s]["scenario_label"] for s in plans] == ["Lower demand", "Expected demand", "Higher demand"]
@@ -1153,115 +1127,21 @@ def test_the_three_scenarios_change_the_demand_not_the_bom(client, user, mysql_c
             <= plans["high"]["summary"]["purchase_value_inr"])
     # a product without a range in a month: the expected forecast is used there, and the product says so
     mysql_copy(low_units=None)
-    body = _plan(client, scenario="low")
+    body = _plan(scenario="low")
     pump = next(p for p in body["products"] if p["product_code"] == "FG00849")
     assert pump["forecast_units"] == 120.0 and [i["code"] for i in pump["issues"]] == ["product_no_range"]
     assert ("product_no_range", "warning") in [(i["code"], i["severity"]) for i in body["inputs"]["issues"]]
 
 
-def test_one_component_step_by_step_and_the_numbers_add_up(client, user, mysql_copy):
-    mysql_copy()
-    client.force_login(user)
-    plan = _plan(client)
-    r = api_get(client, "api_materials", data={"item": "rm0008", "scenario": "expected"})
-    body = r.json()
-    assert r.status_code == 200 and set(body) == {
-        "item", "used_in", "drilldown", "error", "synthetic", "scenario", "scenario_label", "scenario_meaning",
-        "scenario_note", "scenarios", "as_of", "month_definition", "months", "demand"}
-    assert body["error"] is None and body["item"] == next(i for i in plan["items"] if i["item_code"] == "RM0008")
-    assert body["demand"] == plan["demand"] and body["months"] == plan["months"]
-    assert body["used_in"] == [
-        {"product_code": "FG02344", "description": "Hydraulic motor TX-123-2C 3.7kW (415V 50Hz)", "qty_per_unit": 1.04,
-         "forecast_units": 360.0, "planned_production": 351.0, "requirement": 365.04,
-         "path": ["FG02344", "SA-HMR-123L", "MC-HMRT-RM0008"], "qty_change": None},
-        {"product_code": "FG00849", "description": "Trochoid pump PR-123-2C 7.5kW (415V 50Hz)", "qty_per_unit": 1.04,
-         "forecast_units": 120.0, "planned_production": 90.0, "requirement": 93.6,
-         "path": ["FG00849", "SA-TPH-123L", "MC-TPRT-RM0008"], "qty_change": None}]
-    assert sum(u["requirement"] for u in body["used_in"]) == pytest.approx(body["item"]["requirement"])
-    drill = body["drilldown"]
-    assert set(drill) == {"demand", "bom", "stock", "netting", "orders", "checks"}
-    # 1-3. product demand -> finished stock -> planned production, with the forecast row behind every number
-    pump = next(p for p in drill["demand"] if p["product_code"] == "FG00849")
-    assert (pump["method"], pump["model_version"], pump["finished_stock"]) == ("Seasonal naive", "demand-v1", 30.0)
-    assert pump["per_month"] == [
-        {"month": "Nov 2026", "forecast_id": 4, "forecast_units": 20.0, "low_units": 10.0, "high_units": 30.0,
-         "demand": 20.0, "scheduled_receipts": 0.0, "stock_used": 20.0, "planned_production": 0.0,
-         "bom_revision": None},
-        {"month": "Dec 2026", "forecast_id": 5, "forecast_units": 40.0, "low_units": 20.0, "high_units": 60.0,
-         "demand": 40.0, "scheduled_receipts": 0.0, "stock_used": 10.0, "planned_production": 30.0,
-         "bom_revision": "A"},
-        {"month": "Jan 2027", "forecast_id": 6, "forecast_units": 60.0, "low_units": 30.0, "high_units": 90.0,
-         "demand": 60.0, "scheduled_receipts": 0.0, "stock_used": 0.0, "planned_production": 60.0,
-         "bom_revision": "B"}]
-    # 4. the BOM: the revision, quantity and scrap of every level of the path
-    way = next(b for b in drill["bom"] if b["product_code"] == "FG00849")
-    assert way["path"] == ["FG00849", "SA-TPH-123L", "MC-TPRT-RM0008"] and way["qty_per_unit"] == 1.04
-    assert way["levels"] == [
-        {"parent": "FG00849", "component": "SA-TPH-123L", "revision": "A", "qty_per": 1.0, "scrap_pct": 0.0,
-         "gross_qty_per": 1.0},
-        {"parent": "SA-TPH-123L", "component": "MC-TPRT-RM0008", "revision": "A", "qty_per": 1.0, "scrap_pct": 0.0,
-         "gross_qty_per": 1.0},
-        {"parent": "MC-TPRT-RM0008", "component": "RM0008", "revision": "A", "qty_per": 1.0, "scrap_pct": 4.0,
-         "gross_qty_per": 1.04}]
-    assert [(m["planned_production"], m["revisions"], m["gross"], m["requirement"]) for m in way["per_month"]] == [
-        (0.0, ["A", "A", "A"], 0.0, 0.0), (30.0, ["A", "A", "A"], 31.2, 31.2), (60.0, ["B", "A", "A"], 62.4, 62.4)]
-    for m in range(3):
-        assert sum(b["per_month"][m]["requirement"] for b in drill["bom"]) == pytest.approx(
-            body["item"]["per_month"][m]["requirement"])
-    # 5. stock, reserved and incoming supply
-    assert drill["stock"] == {"as_of": "2026-10-31", "on_hand": 100.0, "reserved": 0.0, "usable": 100.0,
-                              "incoming": 40.0, "safety_stock": 28.0, "min_order_qty": 50.0, "order_multiple": 50.0,
-                              "lead_time_days": 15, "offset_days": 10}
-    # 6. the net requirement of every month, 7. the orders
-    assert drill["netting"] == [
-        {"month": "Nov 2026", "stock_start": 100.0, "incoming": 40.0, "available": 140.0, "requirement": 53.04,
-         "safety_stock": 28.0, "net_requirement": 0.0, "planned_order": 0.0, "stock_end": 86.96,
-         "shortage_without_order": 0.0},
-        {"month": "Dec 2026", "stock_start": 86.96, "incoming": 0.0, "available": 86.96, "requirement": 156.0,
-         "safety_stock": 28.0, "net_requirement": 97.04, "planned_order": 100.0, "stock_end": 30.96,
-         "shortage_without_order": 69.04},
-        {"month": "Jan 2027", "stock_start": 30.96, "incoming": 0.0, "available": 30.96, "requirement": 249.6,
-         "safety_stock": 28.0, "net_requirement": 246.64, "planned_order": 250.0, "stock_end": 31.36,
-         "shortage_without_order": 249.6}]
-    for step in drill["netting"]:
-        assert step["stock_start"] + step["incoming"] == pytest.approx(step["available"])
-        assert max(0.0, step["requirement"] + step["safety_stock"] - step["available"]) == pytest.approx(
-            step["net_requirement"])
-        assert step["available"] + step["planned_order"] - step["requirement"] == pytest.approx(step["stock_end"])
-    assert drill["orders"] == body["item"]["orders"]
-    assert len(drill["checks"]) == 6 and all(c["ok"] is True for c in drill["checks"])
-    # a revision that changes the quantity is said
-    kit = _plan(client, item="PP-FKM-L")
-    by_product = {u["product_code"]: u for u in kit["used_in"]}
-    assert by_product["FG00849"]["qty_per_unit"] == 1.01 and by_product["FG00849"]["path"] == ["FG00849"]
-    assert by_product["FG00849"]["qty_change"] == "2.02 per unit from Jan 2027"
-    assert sum(u["requirement"] for u in kit["used_in"]) == pytest.approx(kit["item"]["requirement"])
-    assert all(c["ok"] is not False for c in kit["drilldown"]["checks"])
-    # a made item: the quantity to make, no purchase - the check of the months' orders does not apply
-    head = _plan(client, item="SA-TPH-123L")
-    assert head["item"]["action"] == "Make" and head["drilldown"]["orders"] == []
-    assert [c["ok"] for c in head["drilldown"]["checks"]] == [True, True, True, True, None, True]
-    # the scenario reaches the detail too
-    low = _plan(client, item="RM0008", scenario="low")
-    assert low["scenario"] == "low" and low["scenario_label"] == "Lower demand"
-    assert low["used_in"][0]["forecast_units"] == 180.0 and low["used_in"][0]["planned_production"] == 171.0
-    # not a component of the plan: a finished product, a substitute nothing uses, an unknown code
-    for item in ("FG00849", "RM9999"):
-        r = api_get(client, "api_materials", data={"item": item})
-        assert r.status_code == 404 and r.json()["item"] is None and r.json()["used_in"] == []
-        assert r.json()["error"] == materials.NO_ITEM.format(item=item)
-
-
-def test_a_stale_stock_report_shows_requirements_but_no_order(client, user, mysql_copy):
-    client.force_login(user)
+def test_a_stale_stock_report_shows_requirements_but_no_order(mysql_copy):
     # the forecast's data goes to 15-Dec, the stock report is of 31-Oct: exactly 45 days is still accepted
     mysql_copy(data_to=D(2026, 12, 15))
-    body = _plan(client)
+    body = _plan()
     assert body["inputs"]["stock"]["days_older_than_forecast"] == 45 and body["inputs"]["stock"]["stale"] is False
     assert body["summary"]["blocked"] == 0 and body["summary"]["purchase_value_inr"] > 0
     # one day more: out of date
     mysql_copy(data_to=D(2026, 12, 16))
-    body = _plan(client)
+    body = _plan()
     assert body["ready"] is True and body["inputs"]["ok"] is False
     issue = body["inputs"]["issues"][0]
     assert (issue["code"], issue["severity"]) == ("stale_stock", "blocking")
@@ -1274,13 +1154,10 @@ def test_a_stale_stock_report_shows_requirements_but_no_order(client, user, mysq
     assert body["summary"]["blocked"] == len(bought) and body["summary"]["purchase_value_inr"] == 0
     assert (body["summary"]["shortages"], body["summary"]["order_now"], body["summary"]["overdue"]) == (0, 0, 0)
     assert body["items"][0]["status"] == "Input missing"               # on top of the list
-    one = _plan(client, item="RM0008")
-    assert _no_order(one["item"]) and one["drilldown"]["orders"] == []
-    assert all(n["planned_order"] == 0 for n in one["drilldown"]["netting"])
     # no stock report at all (every report is dated after today): the existing items' stock is unknown
     fake = mysql_copy()
     fake.conn.execute("UPDATE fact_stock_ledger SET report_date = '2027-06-30'")
-    body = _plan(client)
+    body = _plan()
     codes = [i["code"] for i in body["inputs"]["issues"]]
     assert "missing_stock_report" in codes and "missing_stock" in codes and body["inputs"]["ok"] is False
     items = {i["item_code"]: i for i in body["items"]}
@@ -1292,14 +1169,13 @@ def test_a_stale_stock_report_shows_requirements_but_no_order(client, user, mysq
     assert all(p["planned_production"] == p["forecast_units"] - p["finished_incoming"] for p in body["products"])
 
 
-def test_a_missing_bom_item_or_forecast_is_shown_and_gets_no_order(client, user, mysql_copy, dataset):
-    client.force_login(user)
+def test_a_missing_bom_item_or_forecast_is_shown_and_gets_no_order(mysql_copy, dataset):
     mysql_copy()
-    full = {i["item_code"]: i for i in _plan(client)["items"]}
+    full = {i["item_code"]: i for i in _plan()["items"]}
     # 1. a forecast product without a bill of materials (its BOM headers are gone)
     headers = [h for h in dataset["sim_bom_headers"] if h["parent_item_code"] != "FG00653"]
     mysql_copy(change={"sim_bom_headers": headers})
-    body = _plan(client)
+    body = _plan()
     coolant = next(p for p in body["products"] if p["product_code"] == "FG00653")
     assert [i["code"] for i in coolant["issues"]] == ["product_missing_bom"]
     assert coolant["issues"][0]["text"] == materials.ISSUE_TEXT["product_missing_bom"]
@@ -1309,7 +1185,7 @@ def test_a_missing_bom_item_or_forecast_is_shown_and_gets_no_order(client, user,
     assert "SA-CPE-166L" not in {i["item_code"] for i in body["items"]}          # its own subassembly: not planned
     # 2. a BOM component that is missing from the item master
     mysql_copy(change={"sim_items": [i for i in dataset["sim_items"] if i["item_code"] != "PP-MOT-0750"]})
-    body = _plan(client)
+    body = _plan()
     items = {i["item_code"]: i for i in body["items"]}
     motor = items["PP-MOT-0750"]
     assert _no_order(motor) and [b["code"] for b in motor["blocked"]] == ["missing_item"]
@@ -1318,24 +1194,23 @@ def test_a_missing_bom_item_or_forecast_is_shown_and_gets_no_order(client, user,
     issue = next(i for i in body["inputs"]["issues"] if i["code"] == "missing_item")
     assert issue["items"] == ["PP-MOT-0750"] and body["summary"]["blocked"] == 1 and body["items"][0] == motor
     assert items["RM0008"] == full["RM0008"]                            # the others are planned as before
-    assert _plan(client, item="PP-MOT-0750")["item"] == motor
     # 3. a bought item without planning data (no lead time)
     mysql_copy(change={"sim_item_planning": [p for p in dataset["sim_item_planning"] if p["item_code"] != "RM0008"]})
-    rotor = next(i for i in _plan(client)["items"] if i["item_code"] == "RM0008")
+    rotor = next(i for i in _plan()["items"] if i["item_code"] == "RM0008")
     assert _no_order(rotor) and [b["code"] for b in rotor["blocked"]] == ["missing_planning"]
     assert rotor["lead_time_days"] is None and rotor["requirement"] == full["RM0008"]["requirement"]
     # 4. a BOM line in a unit that is not the item's unit
     lines = [{**line, "uom": "KG"} if line["component_item_code"] == "RM0008" else line
              for line in dataset["sim_mbom_lines"]]
     mysql_copy(change={"sim_mbom_lines": lines})
-    rotor = next(i for i in _plan(client)["items"] if i["item_code"] == "RM0008")
+    rotor = next(i for i in _plan()["items"] if i["item_code"] == "RM0008")
     assert _no_order(rotor) and [b["code"] for b in rotor["blocked"]] == ["unit_mismatch"]
     assert "the BOM line is in 'KG', the item in 'EA'" in rotor["blocked"][0]["text"] and rotor["requirement"] == 0
     # 5. a product of the plan without forecast rows, and one with a month missing
     rows = [row for row in _forecast() if row["product_code"] != "FG01241"
             and not (row["product_code"] == "FG01581" and row["forecast_month"] == "Dec 2026")]
     mysql_copy(change={"ml_demand_forecast": rows})
-    body = _plan(client)
+    body = _plan()
     products = {p["product_code"]: p for p in body["products"]}
     assert [i["code"] for i in products["FG01241"]["issues"]] == ["product_missing_forecast"]
     assert (products["FG01241"]["forecast_units"], products["FG01241"]["planned_production"],
@@ -1349,17 +1224,16 @@ def test_a_missing_bom_item_or_forecast_is_shown_and_gets_no_order(client, user,
     line = next(line for line in dataset["sim_mbom_lines"] if line["bom_id"] == "MBOM-MC-TPRT-RM0008-A")
     loop = [*dataset["sim_mbom_lines"], {**line, "line_no": 99, "component_item_code": "FG00849"}]
     mysql_copy(change={"sim_mbom_lines": loop})
-    body = _plan(client)
+    body = _plan()
     assert body["ready"] is False and body["items"] == [] and body["inputs"]["issues"][0]["code"] == "bom_cycle"
     assert "FG00849 -> SA-TPH-123L -> MC-TPRT-RM0008 -> FG00849" in body["inputs"]["issues"][0]["text"]
 
 
-def test_a_month_that_ended_before_the_stock_date_is_not_planned_again(client, user, mysql_copy):
-    client.force_login(user)
+def test_a_month_that_ended_before_the_stock_date_is_not_planned_again(mysql_copy):
     fake = mysql_copy()
     # a newer stock report, of 30-Nov: November's demand is already in that stock figure
     fake.conn.execute("UPDATE fact_stock_ledger SET report_date = '2026-11-30' WHERE report_date = '2026-10-31'")
-    body = _plan(client)
+    body = _plan()
     assert body["as_of"] == "2026-11-30" and body["months_skipped"] == ["Nov 2026"]
     assert [m["month"] for m in body["months"]] == ["Dec 2026", "Jan 2027"]
     pump = next(p for p in body["products"] if p["product_code"] == "FG00849")
@@ -1368,40 +1242,36 @@ def test_a_month_that_ended_before_the_stock_date_is_not_planned_again(client, u
     fake.conn.execute("UPDATE fact_stock_ledger SET report_date = '2026-12-09' WHERE report_date = '2026-11-30'")
     fake.conn.execute("UPDATE ml_demand_forecast SET month_start = '2026-11-01', month_end = '2026-11-30', "
                       "forecast_month = 'Nov 2026'")
-    body = _plan(client)
+    body = _plan()
     assert body["ready"] is False and body["inputs"]["issues"][0]["code"] == "no_months"
 
 
-def test_the_plan_is_kept_a_while_and_read_again_after_it(client, user, mysql_copy, monkeypatch):
+def test_the_plan_is_kept_a_while_and_read_again_after_it(mysql_copy, monkeypatch):
     """14-Dec: about 1,100 products take some seconds - a scenario's plan is kept CACHE_SECONDS per day."""
-    client.force_login(user)
     fake = mysql_copy()
     monkeypatch.setattr(materials, "CACHE_SECONDS", 600)
-    first = _plan(client)
+    first = _plan()
     reads = len(fake.calls)
-    assert _plan(client) == first and len(fake.calls) == reads                     # kept: nothing read again
-    r = api_get(client, "api_materials", data={"item": "RM0008"})
-    assert r.status_code == 200 and len(fake.calls) == reads                       # the detail uses the same plan
-    _plan(client, scenario="high")
+    assert _plan() == first and len(fake.calls) == reads                     # kept: nothing read again
+    _plan(scenario="high")
     assert len(fake.calls) > reads                                                  # another scenario: read
     reads = len(fake.calls)
     materials.clear_cache()
-    assert _plan(client) == first and len(fake.calls) > reads                      # cleared: read again
+    assert _plan() == first and len(fake.calls) > reads                      # cleared: read again
     reads = len(fake.calls)
     monkeypatch.setattr(materials, "CACHE_SECONDS", 0)
-    _plan(client)
+    _plan()
     assert len(fake.calls) > reads                                                  # older than CACHE_SECONDS: read
 
 
-def test_a_product_without_a_forecast_that_never_sold_is_only_a_note(client, user, mysql_copy, dataset):
+def test_a_product_without_a_forecast_that_never_sold_is_only_a_note(mysql_copy, dataset):
     """14-Dec: 41 of the 1,101 products never sold, so the demand forecast has no row for them - nothing is missing.
     A product without a forecast that did sell stays an input missing; without the invoice table nothing changes."""
-    client.force_login(user)
     ids = {p["product_code"]: p["product_id"] for p in _products()}
     rows = [row for row in _forecast() if row["product_code"] not in ("FG01241", "FG01581")]
     sales = [{"invoice_line_id": 1, "product_id": ids["FG01581"], "quantity": 3.0}]      # FG01581 sold, FG01241 never
     mysql_copy(change={"ml_demand_forecast": rows, "fact_invoice_lines": sales})
-    body = _plan(client)
+    body = _plan()
     products = {p["product_code"]: p for p in body["products"]}
     assert [i["code"] for i in products["FG01241"]["issues"]] == ["product_never_sold"]
     assert products["FG01241"]["issues"][0]["text"].startswith("Never sold (no invoice line in the data)")
@@ -1413,6 +1283,6 @@ def test_a_product_without_a_forecast_that_never_sold_is_only_a_note(client, use
     # only never-sold products: the plan's inputs are fine
     mysql_copy(change={"ml_demand_forecast": [r for r in _forecast() if r["product_code"] != "FG01241"],
                        "fact_invoice_lines": sales})
-    body = _plan(client)
+    body = _plan()
     assert body["inputs"]["ok"] is True and [i["code"] for i in body["inputs"]["issues"]
                                              if i["severity"] != "info"] == []

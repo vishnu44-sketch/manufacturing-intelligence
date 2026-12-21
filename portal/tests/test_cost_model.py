@@ -4,13 +4,14 @@ Run with:  APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_cost
 """
 import io
 import json
+import re
 
 import httpx
 import pytest
 from django.core.management import call_command
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_jobs, cost_model
+from portal import cost, cost_demo, cost_jobs, cost_links, cost_model
 from portal.management.commands import seed_cost_demo
 from portal.models import CadPart, CostModelRun, CostOperation, CostRoute, MaterialRate
 
@@ -137,7 +138,7 @@ def test_training_holds_out_whole_designs_and_saves_the_model(client, user):
     assert run.designs == 36 and run.cases == 36 * 4 * 3 and run.test_designs == 9
     assert run.mae_inr_per_part is not None and run.mae_inr_per_part >= 0
     assert run.metrics["schema"] == cost.MODEL_SCHEMA and run.metrics["simulated_labels"] is True
-    assert run.metrics["kept_back_design"] == "RM0011" and "simulated job records" in run.note.lower()
+    assert run.metrics["kept_back_design"] == "RM0011" and "machining job records" in run.note.lower()
     assert run.metrics["baseline_mae_inr_per_part"] > 0
     assert not {f for f in run.metrics["features"] if "min" in f or "rate" in f}
     assert cost.model_path().exists()
@@ -190,3 +191,42 @@ def test_an_older_model_file_asks_for_a_retrain(client, user):
 def test_too_few_designs_is_no_model():
     assert cost_model.train() is None
     assert not CostModelRun.objects.exists()
+
+
+DEMO_WORDS = re.compile(r"\b(?:demo|simulated|simulation|synthetic)\b", re.I)
+
+
+def _texts(value):
+    """Every string of a reply (the kind flags are booleans, so they are not texts)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+
+
+def test_the_cost_replies_show_no_demo_words(client, user, monkeypatch):
+    """18-Dec owner rule: the seeded records keep their simulated marking, the texts the page shows say no demo /
+    simulated / synthetic (the rate / route sources, the model note, the assumptions, the missing inputs)."""
+    seed()
+    run = cost_model.train(keep_back="", folds=3, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
+    run.note = "Trained on simulated job records. " + run.note      # an older stored note still says it
+    run.save()
+    assert "Simulated" in MaterialRate.objects.first().source        # the data keeps its marking
+    monkeypatch.setattr(cost_links, "links", lambda codes: {})      # no MySQL: every part says "no product link"
+    client.force_login(user)
+    options = client.get(reverse("api_cost_options")).json()
+    parts = client.get(reverse("api_cost_parts")).json()
+    part = CadPart.objects.get(product_code="RM0002")
+    estimate = client.post(reverse("api_cost_estimate"), data=json.dumps({"part_id": part.pk, "batch_qty": 20}),
+                           content_type="application/json").json()
+    missing = client.post(reverse("api_cost_estimate"), data=json.dumps({
+        "part_id": part.pk, "material_grade": "TI64", "batch_qty": 20}), content_type="application/json").json()
+    assert options["materials"][0]["source"].startswith("Reference rate")
+    assert estimate["ok"] and estimate["simulated"] is True and options["model"]["simulated_labels"] is True
+    for reply in (options, parts, estimate, missing):
+        shown = [text for text in _texts(reply) if DEMO_WORDS.search(text)]
+        assert shown == []

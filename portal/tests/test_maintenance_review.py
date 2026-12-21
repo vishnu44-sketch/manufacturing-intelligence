@@ -465,3 +465,34 @@ def test_other_questions_do_not_pick_them(question):
     from portal.tests.test_ml_questions import ALLOWED
     chosen = agent.tables_for_question(question, [], ALLOWED | set(pages.ANOMALY_TABLES)) or set()
     assert not chosen & set(pages.ANOMALY_TABLES)
+
+
+# ---------- 18-Dec owner rule: no demo words in the texts shown ----------
+
+def _texts(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+
+
+def test_the_machine_health_replies_show_no_demo_words(client, user, mysql_copy):
+    """The seeded reviews' note ("Demo review (SIMULATED data).") and an event text with the word are not shown; the
+    reply keeps its flags ("simulated": true, a review's "demo": true)."""
+    import re
+    mysql_copy()
+    call_command("seed_maintenance_reviews", stdout=io.StringIO())
+    assert MachineAlarmReview.objects.filter(note__icontains="demo").exists()     # the data keeps its marking
+    client.force_login(user)
+    overview = api_get(client, "api_maintenance").json()
+    alarms = api_get(client, "api_maintenance_alarms", data={"status": "all"}).json()
+    runs = [api_get(client, "api_maintenance_run", data={"id": run_id}).json() for run_id in ("r0088", "r0089", "r0002")]
+    assert overview["simulated"] is True and any(a["review"] and a["review"]["demo"] for a in alarms["alarms"])
+    assert any(run["events"] for run in runs)
+    words = re.compile(r"\b(?:demo|simulated|simulation|synthetic)\b", re.I)
+    for reply in (overview, alarms, *runs):
+        assert [text for text in _texts(reply) if words.search(text)] == []

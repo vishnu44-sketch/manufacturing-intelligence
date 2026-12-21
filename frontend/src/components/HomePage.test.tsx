@@ -1,4 +1,6 @@
-// Home: the welcome banner (greeting, the clock, sales month / FY badges, the 4 headline numbers, the quick start),
+// Home: the welcome banner (greeting, the clock, sales month / FY badges, the quick start), 21-Dec: the FY target card
+// (FY so far, the bar to last FY's full year, the same-dates change, 3 small tiles; "Data unavailable" with the reason,
+// never 0) and the KPI cards without the numbers the target card shows,
 // the KPI cards (icon, counting number, small line of the last months, change badge, a click opens the Ask page),
 // the recent questions, the usage bar colours; skeletons while it loads; MySQL down (only the data parts say so),
 // the whole call failing, and an older server without headline / trend / ask / facts / name / recent. The
@@ -36,6 +38,12 @@ const HOME: HomeData = {
     { key: 'next_forecast', label: 'Forecast Nov 2026', value: 130000000, text: '13.0 Cr', change_pct: 8.3,
       change_note: 'vs Oct 2026', note: 'Machine-learning estimate, not actual sales' },
   ],
+  fy_progress: {
+    ok: true, reason: '', fy_label: 'FY 2026-27', as_of: '31-Oct-2026', so_far: 3360017609.08, so_far_text: '336.0 Cr',
+    last_fy_label: 'FY 2025-26', same_dates: 2798457848.67, same_dates_text: '279.8 Cr', same_dates_note: '01-Apr-2025 to 31-Oct-2025',
+    change_pct: 20.1, compare_reason: '', last_fy_total: 5169611634.51, last_fy_total_text: '517.0 Cr',
+    last_fy_note: '01-Apr-2025 to 31-Mar-2026', last_fy_reason: '', pct_of_last_fy: 65, same_dates_pct: 54.1,
+  },
   kpis: [
     { key: 'month_sales', label: 'Net sales Oct 2026', money: true, value: 1200000, text: 'INR 1,200,000.00',
       note: '21-Sep-2026 to 20-Oct-2026 (last complete sales month)', change: { pct: 20, direction: 'up', text: '20.0% vs Sep 2026' },
@@ -73,9 +81,12 @@ const HOME: HomeData = {
   recent_error: '',
 }
 
+/** 21-Dec: without the headline (so no target card numbers) every KPI card shows - for the tests of the cards themselves. */
+const ALL_CARDS: HomeData = { ...HOME, headline: undefined, fy_progress: undefined }
+
 /** What an older server sends: the first 6 KPI cards only, no trend, ask, facts or name, no recent. */
 function oldServer(): HomeData {
-  const { recent: _recent, recent_error: _error, headline: _headline, ...rest } = HOME
+  const { recent: _recent, recent_error: _error, headline: _headline, fy_progress: _progress, ...rest } = HOME
   return { ...rest, kpis: HOME.kpis.slice(0, 6).map(({ trend: _trend, ask: _ask, facts: _facts, name: _name, ...kpi }) => kpi) }
 }
 
@@ -130,53 +141,133 @@ describe('HomePage', () => {
     expect(window.location.pathname + window.location.search).toBe('/new?q=Open%20orders%3F')   // nothing asked yet
   })
 
-  it('shows the 4 headline numbers inside the banner: label, text, the +/- change chip, the note', async () => {
+  it('the banner no longer repeats the headline numbers: they are in the FY target card under it (21-Dec)', async () => {
     fakeFetch({ '/api/home': { body: HOME } })
 
     renderAt('/', <HomePage me={ME} />)
 
+    const card = await screen.findByRole('region', { name: 'Sales this financial year' })
     const hero = screen.getByRole('region', { name: 'Welcome' })
-    await screen.findByText('336.0 Cr')
-    const tiles = within(hero).getByRole('list', { name: 'Headline numbers' })
-    expect(within(tiles).getAllByRole('listitem').map((li) => li.getAttribute('data-headline')))
-      .toEqual(['fy_so_far', 'last_month', 'open_orders', 'next_forecast'])          // in the server's order
-    const tile = (key: string) => tiles.querySelector(`[data-headline="${key}"]`) as HTMLElement
-    expect(within(tile('fy_so_far')).getByText('Net sales FY 2026-27 so far')).toBeInTheDocument()
-    expect(tile('fy_so_far').querySelector('[data-slot="headline-value"]')).toHaveTextContent('336.0 Cr')
-    expect(within(tile('fy_so_far')).getByText('01-Apr-2026 to 05-Nov-2026')).toBeInTheDocument()
+    expect(within(hero).queryByRole('list', { name: 'Headline numbers' })).toBeNull()
+    expect(hero.querySelector('[data-headline]')).toBeNull()
+    expect(hero.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()   // right under the banner
+    const features = screen.getByRole('region', { name: 'The Assistant and the Knowledge graph' })
+    expect(card.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 
-    const up = tile('fy_so_far').querySelector('[data-change]') as HTMLElement
+  it('the FY target card: FY so far, the change against the same dates of last FY, the bar to last FY\'s full year', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    const card = await screen.findByRole('region', { name: 'Sales this financial year' })
+    expect(within(card).getByText('FY 2026-27 · net sales so far')).toBeInTheDocument()
+    expect(within(card).getByText('INR 336.0 Cr')).toBeInTheDocument()
+    expect(card.querySelector('[data-slot="target-as-of"]')).toHaveTextContent('up to 31-Oct-2026')
+    const up = card.querySelector('[data-change]') as HTMLElement
     expect(up).toHaveAttribute('data-change', 'up')
-    expect(up).toHaveTextContent('+20.1% vs same dates last year')
-    expect(up).toHaveClass('text-success')                                            // a rise is green
-    expect(up.querySelector('svg.lucide-trending-up')).toBeInTheDocument()
-    const down = tile('last_month').querySelector('[data-change]') as HTMLElement
-    expect(down).toHaveAttribute('data-change', 'down')
-    expect(down).toHaveTextContent('-5.0% vs Sep 2026')
-    expect(down.className).toMatch(/text-destructive/)                                // a fall is red
-    expect(tile('open_orders').querySelector('[data-change]')).toBeNull()             // change_pct null: no chip
-    expect(tile('open_orders').querySelector('[data-slot="headline-value"]')).toHaveTextContent('53.4 L')
+    expect(up).toHaveTextContent('+20.1% vs same dates of FY 2025-26 (INR 279.8 Cr)')
+    // the bar: honestly labelled - last FY's full year, not a target
+    const bar = within(card).getByRole('progressbar')
+    expect(bar).toHaveAttribute('aria-valuenow', '65')
+    expect(bar).toHaveAccessibleName("FY 2026-27 so far against FY 2025-26's full year")
+    expect((card.querySelector('[data-slot="target-fill"]') as HTMLElement).style.width).toBe('65%')
+    expect(card.querySelector('[data-slot="target-pct"]')).toHaveTextContent("65.0% of FY 2025-26's full year")
+    expect(card.querySelector('[data-slot="target-end"]')).toHaveTextContent('Last FY full year (FY 2025-26) INR 517.0 Cr')
+    expect((card.querySelector('[data-slot="target-mark"]') as HTMLElement).style.left).toBe('54.1%')   // last FY on the same dates
+    expect(card.querySelector('[data-slot="target-mark-note"]')).toHaveTextContent('FY 2025-26 on the same dates (01-Apr-2025 to 31-Oct-2025): INR 279.8 Cr (54.1% of its year)')
+    expect(card.textContent).not.toMatch(/target of|sales target/i)                // no invented target
+  })
 
-    // the forecast is marked as an ML estimate (dashed border and a tag); the others are not
+  it('the FY target card\'s 3 tiles: last month, open orders and the ML forecast - each opens its page and lifts on hover', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    const tiles = await screen.findByRole('list', { name: 'This FY at a glance' })
+    expect(within(tiles).getAllByRole('listitem').map((li) => li.getAttribute('data-headline'))).toEqual(['last_month', 'open_orders', 'next_forecast'])
+    const tile = (key: string) => tiles.querySelector(`[data-headline="${key}"]`) as HTMLElement
+    expect(tile('last_month').querySelector('[data-slot="headline-value"]')).toHaveTextContent('12.0 Cr')
+    const down = tile('last_month').querySelector('[data-change]') as HTMLElement
+    expect(down).toHaveTextContent('-5.0% vs Sep 2026')
+    expect(down.className).toMatch(/text-destructive/)
+    expect(tile('open_orders').querySelector('[data-slot="headline-value"]')).toHaveTextContent('53.4 L')
+    expect(tile('open_orders').querySelector('[data-change]')).toBeNull()
+
+    // last month asks its KPI card's question; open orders has an empty ask: a plain tile, no lift
+    const month = tile('last_month').querySelector('a') as HTMLElement
+    expect(month).toHaveAttribute('href', '/new?q=What%20were%20the%20net%20sales%20in%20Oct%202026%3F')
+    expect(month).toHaveClass('mi-lift')
+    expect(tile('open_orders').querySelector('a')).toBeNull()
+    expect(tile('open_orders').querySelector('.mi-lift')).toBeNull()
+    // the forecast: dashed, "Predicted (ML)", opens the ML Dashboard
     const forecast = tile('next_forecast')
     expect(forecast).toHaveAttribute('data-estimate')
-    expect(forecast).toHaveClass('border-dashed')
-    expect(within(forecast).getByText('ML estimate')).toHaveAttribute('data-slot', 'estimate-tag')
-    expect(forecast.querySelector('[data-slot="headline-value"]')).toHaveTextContent('13.0 Cr')
-    for (const key of ['fy_so_far', 'last_month', 'open_orders']) {
-      expect(tile(key)).not.toHaveAttribute('data-estimate')
-      expect(tile(key)).not.toHaveClass('border-dashed')
-      expect(within(tile(key)).queryByText('ML estimate')).toBeNull()
-    }
+    expect(within(forecast).getByText('Predicted (ML)')).toHaveAttribute('data-slot', 'estimate-tag')
+    expect(forecast.querySelector('a')).toHaveAttribute('href', '/ml-dashboard')
+    expect(forecast.querySelector('a')).toHaveClass('border-dashed', 'mi-lift')
+    // the big card itself is not a link (a static card: no lift)
+    expect(screen.getByRole('region', { name: 'Sales this financial year' })).not.toHaveClass('mi-lift')
+  })
 
-    // 4 across on a wide banner, 2 x 2 from 460 px, 1 a row on a phone (the banner is the container)
-    expect(tiles).toHaveClass('grid', 'grid-cols-1', '@min-[460px]:grid-cols-2', '@min-[880px]:grid-cols-4')
-    expect(hero).toHaveClass('@container')
-    // the tiles sit between the greeting and the quick start
-    const greetingLine = within(hero).getByRole('heading', { name: /, Asha/ })
-    const quick = within(hero).getByText('Try a question')
-    expect(greetingLine.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(tiles.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  it('every number shows once: the KPI cards the target card already shows are left out (5 cards, 5 a row)', async () => {
+    fakeFetch({ '/api/home': { body: HOME } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    await screen.findByText('2,063')
+    expect([...document.querySelectorAll('[data-kpi]')].map((el) => el.getAttribute('data-kpi')))
+      .toEqual(['customers', 'products', 'stock', 'top_customer', 'top_product'])
+    expect(grid('kpis')).toHaveAttribute('data-columns', '5')
+    expect(screen.getAllByText('336.0 Cr', { exact: false })).toHaveLength(1)
+  })
+
+  it('the FY target card never shows a 0 for missing data: "Data unavailable" with the reason', async () => {
+    const progress = { ...HOME.fy_progress!, same_dates: null, same_dates_text: '', change_pct: null, same_dates_pct: null,
+      compare_reason: 'The invoices start on 21-Dec-2025, after last FY began', last_fy_total: null, last_fy_total_text: '',
+      pct_of_last_fy: null, last_fy_reason: 'The invoices start on 21-Dec-2025, after FY 2025-26 began' }
+    fakeFetch({ '/api/home': { body: { ...HOME, fy_progress: progress } } })
+
+    renderAt('/', <HomePage me={ME} />)
+
+    const card = await screen.findByRole('region', { name: 'Sales this financial year' })
+    expect(within(card).getByText('INR 336.0 Cr')).toBeInTheDocument()
+    expect(within(card).queryByRole('progressbar')).toBeNull()
+    expect(card.querySelector('[data-slot="target-no-compare"]')).toHaveTextContent('No comparison with last FY: The invoices start on 21-Dec-2025, after last FY began')
+    const missing = card.querySelector('[data-unavailable]') as HTMLElement
+    expect(missing).toHaveTextContent('Data unavailable - no full-year comparison: The invoices start on 21-Dec-2025, after FY 2025-26 began')
+    expect(card.textContent).not.toMatch(/INR 0\b|0\.0%/)
+  })
+
+  it('the FY target card when nothing can be read, and on a server without it', async () => {
+    const down = { ...HOME.fy_progress!, ok: false, reason: "MySQL can't be read right now", so_far: null, so_far_text: '',
+      last_fy_total: null, pct_of_last_fy: null }
+    fakeFetch({ '/api/home': { body: { ...HOME, fy_progress: down } } })
+    const first = renderAt('/', <HomePage me={ME} />)
+    const card = await screen.findByRole('region', { name: 'Sales this financial year' })
+    expect(card.querySelector('[data-unavailable]')).toHaveTextContent("Data unavailable - MySQL can't be read right now")
+    expect(within(card).queryByRole('progressbar')).toBeNull()
+    first.unmount()
+
+    // a server with the headline but without fy_progress: the FY number from the headline, the bar says why it is missing
+    fakeFetch({ '/api/home': { body: { ...HOME, fy_progress: undefined } } })
+    renderAt('/', <HomePage me={ME} />)
+    const older = await screen.findByRole('region', { name: 'Sales this financial year' })
+    expect(within(older).getByText('INR 336.0 Cr')).toBeInTheDocument()
+    expect(older.querySelector('[data-unavailable]')).toHaveTextContent("Data unavailable - no full-year comparison: this server does not send last FY's total yet")
+  })
+
+  it('the FY target card in less motion: the bar is drawn at once (no fill animation) and the number does not count', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query.includes('reduce') })) as unknown as typeof window.matchMedia
+    try {
+      fakeFetch({ '/api/home': { body: HOME } })
+      renderAt('/', <HomePage me={ME} />)
+      const card = await screen.findByRole('region', { name: 'Sales this financial year' })
+      expect((card.querySelector('[data-slot="target-fill"]') as HTMLElement).style.width).toBe('65%')
+      expect(within(card).getByText('INR 336.0 Cr')).not.toHaveAttribute('aria-hidden')   // no counting
+    } finally {
+      delete (window as Partial<Window>).matchMedia
+    }
   })
 
   it('no longer shows Connected, Our data or How it works (they are on the System page)', async () => {
@@ -201,7 +292,7 @@ describe('HomePage', () => {
   })
 
   it('shows the KPI cards: short and full amounts, the change badges, the small line only with a trend', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
+    fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -231,7 +322,7 @@ describe('HomePage', () => {
   })
 
   it('a KPI card with a question opens the Ask page with it filled in; one without is not a link', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
+    fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -250,7 +341,7 @@ describe('HomePage', () => {
   it('the KPI numbers count up and end with exactly the text from the server', async () => {
     const motion = controlledMotion()
     try {
-      fakeFetch({ '/api/home': { body: HOME } })
+      fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
       renderAt('/', <HomePage me={ME} />)
 
@@ -277,7 +368,7 @@ describe('HomePage', () => {
   it('less motion asked for (or a browser that cannot say): the exact numbers at once', async () => {
     window.matchMedia = ((query: string) => ({ matches: query.includes('reduce') })) as unknown as typeof window.matchMedia
     try {
-      fakeFetch({ '/api/home': { body: HOME } })
+      fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
       renderAt('/', <HomePage me={ME} />)
 
@@ -290,7 +381,7 @@ describe('HomePage', () => {
   })
 
   it('8 KPI cards: 4 a row on a wide screen (2 on a tablet, 1 on a phone)', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
+    fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -304,7 +395,7 @@ describe('HomePage', () => {
   })
 
   it('6 KPI cards (an older server): 3 a row on a wide screen', async () => {
-    fakeFetch({ '/api/home': { body: { ...HOME, kpis: HOME.kpis.slice(0, 6) } } })
+    fakeFetch({ '/api/home': { body: { ...ALL_CARDS, kpis: HOME.kpis.slice(0, 6) } } })
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -344,7 +435,7 @@ describe('HomePage', () => {
   })
 
   it('cards without a small line show their facts as chips; none when there are no facts', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
+    fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -365,7 +456,7 @@ describe('HomePage', () => {
   })
 
   it('the KPI label is never cut: it wraps, next to the icon', async () => {
-    fakeFetch({ '/api/home': { body: HOME } })
+    fakeFetch({ '/api/home': { body: ALL_CARDS } })   // every card (no target card)
 
     renderAt('/', <HomePage me={ME} />)
 
@@ -487,7 +578,7 @@ describe('HomePage', () => {
 
     await screen.findByText('2,063')
     expect(document.querySelectorAll('[data-kpi]')).toHaveLength(6)
-    expect(screen.queryByRole('list', { name: 'Headline numbers' })).not.toBeInTheDocument()   // no headline: no tiles
+    expect(screen.queryByRole('region', { name: 'Sales this financial year' })).not.toBeInTheDocument()   // no headline: no target card
     expect(document.querySelectorAll('a[data-kpi]')).toHaveLength(0)
     expect(document.querySelectorAll('[data-slot="sparkline"]')).toHaveLength(0)
     expect(document.querySelectorAll('[data-slot="kpi-facts"], [data-slot="kpi-name"]')).toHaveLength(0)
@@ -504,23 +595,26 @@ describe('HomePage', () => {
     renderAt('/', <HomePage me={ME} />)
 
     expect(document.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(6)
-    const tiles = screen.getByRole('list', { name: 'Headline numbers' })   // 4 headline skeletons in the banner
-    expect(tiles.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(4)
+    const target = screen.getByRole('region', { name: 'Sales this financial year' })   // 21-Dec: the target card's skeleton
+    expect(target).toHaveAttribute('aria-busy', 'true')
+    expect(target.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(6)
     expect(screen.getByRole('region', { name: 'Welcome' })).toBeInTheDocument()
   })
 
   it('MySQL down: only the data parts say so, the rest of the page works', async () => {
     const down = 'The company data (MySQL) can\'t be read right now - please try again in a minute.'
-    const headline = HOME.headline!.map((item) => ({ ...item, value: null, text: '-', change_pct: null }))
-    fakeFetch({ '/api/home': { body: { ...HOME, calendar: null, kpis: [], kpi_error: down, headline } } })
+    const headline = HOME.headline!.map((item) => ({ ...item, value: null, text: '-', change_pct: null, note: "MySQL can't be read right now" }))
+    const fyProgress = { ...HOME.fy_progress!, ok: false, reason: "MySQL can't be read right now", so_far: null }
+    fakeFetch({ '/api/home': { body: { ...HOME, calendar: null, kpis: [], kpi_error: down, headline, fy_progress: fyProgress } } })
 
     renderAt('/', <HomePage me={ME} />)
 
     expect(await screen.findByText(/The key numbers can't be read right now/)).toBeInTheDocument()
-    // the headline tiles stay, with a dash and no change chip
-    expect(document.querySelectorAll('[data-headline] [data-slot="headline-value"]')).toHaveLength(4)
-    for (const value of document.querySelectorAll('[data-slot="headline-value"]')) expect(value.textContent).toBe('-')
+    // 21-Dec: the target card's tiles stay, saying "Data unavailable" with the reason (never 0 or a bare dash), no chip
+    expect(document.querySelectorAll('[data-headline] [data-slot="headline-value"]')).toHaveLength(3)
+    for (const value of document.querySelectorAll('[data-slot="headline-value"]')) expect(value.textContent).toBe('Data unavailable')
     expect(document.querySelectorAll('[data-headline] [data-change]')).toHaveLength(0)
+    expect(screen.getAllByText("MySQL can't be read right now").length).toBeGreaterThanOrEqual(3)
     expect(document.querySelectorAll('[data-kpi]')).toHaveLength(0)
     expect(screen.queryByText(/Sales month/)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /, Asha/ })).toBeInTheDocument()
@@ -537,7 +631,7 @@ describe('HomePage', () => {
     expect(await screen.findByText('The server had a problem.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /, Asha/ })).toBeInTheDocument()             // the name from /api/me
     expect(screen.getByRole('region', { name: 'Welcome' })).toBeInTheDocument()
-    expect(screen.queryByRole('list', { name: 'Headline numbers' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Sales this financial year' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Top 5 customers?' })).toBeInTheDocument()       // the quick start
     expect(screen.queryByText('Key numbers')).not.toBeInTheDocument()
   })

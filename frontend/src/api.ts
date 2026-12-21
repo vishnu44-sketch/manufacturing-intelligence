@@ -3,7 +3,7 @@
 // the app then shows its Login page. A 403 on a staff page means "no access".
 import type {
   AiChartReply, AskResponse, AuditData, AuditFilters, ChatDetail, CrossSellLookup, ChatList, ForecastCategories, SalesCategories, Suggestions, ChatSummary, DataTables, DocumentsData, EditResponse,
-  GraphBrowseReply, GraphExplainReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, GraphTypesReply, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
+  GraphBrowseReply, GraphExplainReply, GraphLifecycleReply, GraphNodeReply, GraphSearchReply, GraphSimilarReply, GraphTypesReply, HistoryPage, HomeData, InsightsData, Me, ModelList, PeopleList, PersonReply, Rows, SavedAnswer, SqlResult, SqlSavedList, SqlSavedQuery, SqlSchema,
   StreamEvent, SystemData,
 } from './types'
 
@@ -48,7 +48,11 @@ export function csrfToken(): string {
 
 const UNREACHABLE = 'The server cannot be reached - check that Django is running.'
 
-async function send(method: 'GET' | 'POST', url: string, body?: unknown, accept = 'application/json'): Promise<Response> {
+// 19-Dec: exported for the page assistant's streamed ask (pageHelpApi.ts). signal (19-Dec, the Knowledge graph's trace):
+// a call the page no longer waits for (another trace started, Cancel) is stopped - its own AbortError is thrown then,
+// never the "cannot be reached" text.
+export async function send(method: 'GET' | 'POST', url: string, body?: unknown, accept = 'application/json',
+  signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { Accept: accept }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
@@ -60,8 +64,10 @@ async function send(method: 'GET' | 'POST', url: string, body?: unknown, accept 
       credentials: 'include',
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     })
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error
     throw new ApiError(0, UNREACHABLE)
   }
 }
@@ -82,8 +88,8 @@ export function check(response: Response, data: unknown) {
 }
 
 // 09-Dec: exported, so a page can keep its own API calls in its own file (costApi.ts)
-export async function request<T>(method: 'GET' | 'POST', url: string, body?: unknown): Promise<T> {
-  const response = await send(method, url, body)
+export async function request<T>(method: 'GET' | 'POST', url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await send(method, url, body, 'application/json', signal)
   let data: unknown = null
   try {
     data = await response.json()
@@ -290,6 +296,18 @@ export const api = {
   // 10-Dec: the path as a filter - every step (a node id) narrows the next level (?step=customer:16&step=...)
   graphPath: (steps: string[], fy: string, limit?: number) =>
     request<GraphNodeReply>('GET', `/api/graph/path${withSteps(query({ fy, limit }), steps)}`),
+  // 17-Dec: the guided Lifecycle mode - the top card and ONLY its next stage, filtered by every step before it
+  // (?step=customer:14&step=rfq:RFQ-2425-002078&...; the steps follow the fixed order, else a 400)
+  // page: more of the next band (offset, limit 1..50) and q, a part of a name to find in it
+  graphLifecycle: (steps: string[], page: { offset?: number; limit?: number; q?: string } = {}) =>
+    request<GraphLifecycleReply>('GET', `/api/graph/lifecycle${withSteps(query({ q: page.q, offset: page.offset, limit: page.limit }), steps)}`),
+  // 17-Dec: which of these cards (up to 50 ids 'product:879') reach a bill of materials - the search and the Browse
+  // lists leave out the others
+  graphHasBom: (ids: string[]) => {
+    const search = new URLSearchParams()
+    for (const id of ids) search.append('id', id)
+    return request<{ has_bom: Record<string, boolean> }>('GET', `/api/graph/lifecycle/has_bom?${search.toString()}`)
+  },
   graphSimilar: (customerId: string, fy: string, limit?: number) =>
     request<GraphSimilarReply>('GET', `/api/graph/similar${query({ customer_id: customerId, fy, limit })}`),
   // 09-Dec: the Browse start page (the lists, with how many and their net sales) and one page of a list, the

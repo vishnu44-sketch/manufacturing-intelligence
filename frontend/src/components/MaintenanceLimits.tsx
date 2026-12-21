@@ -15,7 +15,7 @@ import type {
   MaintenanceAlarmLevel, MaintenanceAnomaly, MaintenanceReviews, MaintenanceReviewsModel,
 } from '../maintenanceTypes'
 import { faultName } from './maintenanceData'
-import { CAPTION, Empty, NOTE, Panel, SimulatedTag, TILE, count, pct } from './maintenanceParts'
+import { CAPTION, Empty, NOTE, Panel, TILE, count, pct } from './maintenanceParts'
 import MaintenanceRealData from './MaintenanceRealData'
 
 /** The fewest reviewed readings a cause needs to be learned (the ML's rule). */
@@ -172,7 +172,6 @@ export function LimitsSection({ anomaly, levels, reviews }: {
   const repeat = anomaly.repeat_needed || 3
   return (
     <Panel title="Limits and how we handle them" label="Limits and how we handle them"
-      action={<SimulatedTag />}
       note="No model is perfect. These are the four limits of the Isolation Forest that matter on the shop floor, and what this page does about each.">
       <div className="flex min-w-0 flex-col gap-5">
         <Limit n={1} icon={ScanSearch} title="It says a reading is unusual, not why"
@@ -202,8 +201,8 @@ export function LimitsSection({ anomaly, levels, reviews }: {
           <ReviewLoop reviews={reviews} />
         </Limit>
 
-        <Limit n={4} icon={Database} title="The data here is simulated"
-          how="the machines, readings, faults and reviews are made up to show the method. For real use the plant needs to give its own data.">
+        <Limit n={4} icon={Database} title="It learns only from the data it is given"
+          how="the model is only as good as the readings and the maintenance log it learns from. The plant's own sensor data and log keep it right for its machines.">
           <MaintenanceRealData />
         </Limit>
       </div>

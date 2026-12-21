@@ -2,12 +2,14 @@
 // the left, top bar) by its address - Home (at /, the first page), Assistant, History, Knowledge graph, ML Dashboard, and for staff Users, Documents,
 // Data, SQL, Audit and System (anyone else gets "no access"). Any 401 from the API brings the Login page back; signing out goes to /login.
 // 09-Dec: the ML Insights page is gone - its chat is the Assistant's now (one chat answers data and ML questions);
-// an old /insights?chat=<id> (or ?new=1) address goes on to the Assistant; 16-Dec: /insights alone is Manufacturing insights.
+// an old /insights?chat=<id> (or ?new=1) address goes on to the Assistant. 18-Dec: Product Lifecycle (/lifecycle);
+// Production, Bill of materials, Supply, Order to sale, Manufacturing insights and the Document registry are removed
+// (their addresses are unknown). 19-Dec: Analytics & ML Insights is removed too - an old /analytics[?product=..]
+// address goes on to the Product Lifecycle (/lifecycle[?product=..]).
 import { useCallback, useEffect, useState } from 'react'
 import { ApiError, api, setUnauthorizedHandler } from './api'
 import AskPage from './components/AskPage'
 import AuditPage from './components/AuditPage'
-import BomPage from './components/BomPage' // 15-Dec: Bill of materials (/bom, every user)
 import CostPage from './components/CostPage' // 09-Dec: the Cost Estimator (/cost, every user)
 import DataPage from './components/DataPage'
 import DocumentsPage from './components/DocumentsPage'
@@ -15,21 +17,18 @@ import GraphPage from './components/GraphPage'
 import { forgetGraphPage } from './components/graphData'
 import HistoryPage from './components/HistoryPage'
 import HomePage from './components/HomePage'
-import InsightsPage from './components/InsightsPage' // 16-Dec: Manufacturing insights (/insights, every user)
+import LifecyclePage from './components/LifecyclePage' // 18-Dec: Product Lifecycle (/lifecycle, every user)
 import Login from './components/Login'
 import MaintenancePage from './components/MaintenancePage' // 09-Dec: Machine Health (/maintenance, every user)
-import { materialsPath } from './components/materialsData'
-import ProductionPage from './components/ProductionPage' // 14-Dec: Production (/production, every user), with the Material plan
-import RegistryPage from './components/RegistryPage' // 15-Dec: the Document registry (/registry, every user; staff edit)
 import MlDashboard from './components/MlDashboard'
 import Shell, { type MenuItem } from './components/Shell'
+import PageHelpWidget from './components/PageHelpWidget' // 18-Dec: the page assistant (robot button, chat panel)
+import { PageHelpProvider } from './pageHelp'
 import SqlPage from './components/SqlPage'
-import SupplyPage from './components/SupplyPage' // 15-Dec: Supply (/supply, every user)
-import OrderToSalePage from './components/OrderToSalePage' // 16-Dec: Order to sale (/order-to-sale, every user)
 import SystemPage from './components/SystemPage'
 import UsersPage from './components/UsersPage'
 import { NoAccess, NotFound } from './components/common'
-import { type Route, RouterProvider, oldInsightsPath, useRouter } from './router'
+import { type Route, RouterProvider, oldAnalyticsPath, oldInsightsPath, useRouter } from './router'
 import type { Me } from './types'
 
 type Auth = { state: 'loading' } | { state: 'out' } | { state: 'in'; me: Me } | { state: 'down'; message: string }
@@ -46,13 +45,7 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Health', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
-    case 'production': return ['Production', 'production']
-    case 'materials': return ['Production', 'production'] // on its way to the Production page's Material plan tab
-    case 'registry': return ['Document registry', 'registry']
-    case 'bom': return ['Bill of materials', 'bom']
-    case 'supply': return ['Supply', 'supply']
-    case 'ordertosale': return ['Order to sale', 'ordertosale']
-    case 'mfginsights': return ['Manufacturing insights', 'mfginsights']
+    case 'lifecycle': return ['Product Lifecycle', 'lifecycle'] // 18-Dec
     case 'users': return ['Users', 'users']
     case 'documents': return ['Documents', 'documents']
     case 'data': return ['Data', 'data']
@@ -72,30 +65,13 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'graph': return <GraphPage />
     case 'insights': return null // on its way to the Assistant
     case 'mldashboard': return <MlDashboard />
+    case 'oldAnalytics': return null // on its way to the Product Lifecycle
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} />
     case 'cost': return <CostPage />
-    case 'production':
-      return (
-        <ProductionPage tab={route.tab} product={route.product} level={route.level} from={route.from} to={route.to}
-          lot={route.lot} item={route.item} scenario={route.scenario} order={route.order} serial={route.serial}
-          status={route.status} q={route.q} />
-      )
-    case 'registry':
-      return <RegistryPage canEdit={me.is_staff} doc={route.doc} q={route.q} type={route.type} status={route.status} link={route.link} />
-    case 'bom': return <BomPage product={route.product} date={route.date} qty={route.qty} order={route.order} />
-    case 'supply': return <SupplyPage path={route.path} status={route.status} q={route.q} lot={route.lot} osp={route.osp} />
-    case 'ordertosale':
-      return (
-        <OrderToSalePage tab={route.tab} product={route.product} customer={route.customer} from={route.from} to={route.to}
-          status={route.status} q={route.q} line={route.line} so={route.so} fy={route.fy} invoice={route.invoice}
-          example={route.example} machine={route.machine} month={route.month} workCentre={route.workCentre} />
-      )
-    case 'mfginsights':
-      return (
-        <InsightsPage tab={route.tab} product={route.product} from={route.from} to={route.to} order={route.order}
-          serial={route.serial} item={route.item} area={route.area} status={route.status} module={route.module} q={route.q} />
-      )
-    case 'materials': return null // on its way to the Production page's Material plan tab
+    case 'lifecycle': {
+      const { kind: _kind, ...pick } = route // 19-Dec: the scope, the drill level and the open stage
+      return <LifecyclePage {...pick} />
+    }
     case 'users': return <UsersPage />
     case 'documents': return <DocumentsPage source={route.source} find={route.find} q={route.q} />
     case 'data': return <DataPage />
@@ -134,8 +110,8 @@ function Site() {
   // an old ML Insights address: on to the Assistant, in place of it (Back does not come back here)
   useEffect(() => {
     if (route.kind === 'insights') navigate(oldInsightsPath(route), { replace: true })
-    // 14-Dec: Material planning is the Production page's Material plan tab now
-    if (route.kind === 'materials') navigate(materialsPath({ item: route.item, scenario: route.scenario }), { replace: true })
+    // 19-Dec: an old Analytics & ML Insights address: on to the Product Lifecycle (a bookmark does not 404)
+    if (route.kind === 'oldAnalytics') navigate(oldAnalyticsPath(route), { replace: true })
   }, [route, navigate])
 
   // signed in on /login: on to Home
@@ -175,9 +151,14 @@ function Site() {
   return (
     // Home has no title row (its banner shows the greeting and the clock), nor has the Assistant (16-Nov: the
     // conversation gets the room; the browser tab shows the open chat's title)
-    <Shell me={auth.me} title={title} active={active} onSignOut={signOut} header={route.kind !== 'home' && active !== 'ask'}>
-      <Page route={route} me={auth.me} />
-    </Shell>
+    // 18-Dec: the page assistant on every signed-in page but the Assistant's own chat pages; pages publish their
+    // context to it (pageHelp.tsx), the conversation lives in the provider while moving between pages
+    <PageHelpProvider user={auth.me.username}>
+      <Shell me={auth.me} title={title} active={active} onSignOut={signOut} header={route.kind !== 'home' && active !== 'ask'}>
+        <Page route={route} me={auth.me} />
+      </Shell>
+      <PageHelpWidget me={auth.me} title={title} hidden={active === 'ask'} />
+    </PageHelpProvider>
   )
 }
 

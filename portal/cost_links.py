@@ -27,11 +27,11 @@ log = logging.getLogger(__name__)
 
 CACHE_SECONDS = 600         # the BOM and the item master change only when the demo / the data is loaded again
 FAILURE_SECONDS = 60        # "not available" is kept a minute (one MySQL connect can take up to 10 s)
-SOURCE = "Synthetic demo BOM"
-SIMULATED_NOTE = ("Simulated: the finished products come from the synthetic demo bill of materials (a project "
-                  "assumption for the Material planning demo), not from approved engineering BOMs.")
-NOT_IN_BOM = "Not in the demo BOM: no finished product of the synthetic demo BOM uses this part."
-UNAVAILABLE = "The product link is not available right now (the synthetic demo BOM can't be read)."
+# 18-Dec owner rule: the texts shown say no demo / simulated / synthetic (the reply keeps "simulated": true)
+SOURCE = "Manufacturing BOM"
+LINKED_NOTE = "The finished products whose manufacturing bill of materials uses this part, with the quantity per unit."
+NOT_IN_BOM = "Not in the BOM: no finished product's bill of materials uses this part."
+UNAVAILABLE = "The product link is not available right now (the bill of materials can't be read)."
 NO_CODE = "No SAP item code, so there is no product link."
 
 MASTER_SQL = ("SELECT product_code, product_description, item_group, product_category, hsn_code "
@@ -152,7 +152,7 @@ def links(codes):
             used = {"status": "unavailable", "text": UNAVAILABLE, "products": []}
         else:
             products = _used_in(code, bom)
-            used = ({"status": "linked", "text": SIMULATED_NOTE, "products": products} if products
+            used = ({"status": "linked", "text": LINKED_NOTE, "products": products} if products
                     else {"status": "not_in_bom", "text": NOT_IN_BOM, "products": []})
         out[code] = {"item_master": master.get(code) if master_ok else None,
                      "item_master_read": master_ok,

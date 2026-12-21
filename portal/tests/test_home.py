@@ -1,7 +1,7 @@
 """The Home page API (/api/home - home.py): sign-in, GET only, the shape of the reply, the KPI numbers only up to
 today, a part that cannot be read (MySQL down) gives a partial reply and never a 500, no secret in the JSON, the
 user's own usage numbers, the kept values, the KPI trends (whole sales months up to today) with their Ask-page
-questions, the user's own recent questions, and the 4 headline numbers (as of the data end).
+questions, the user's own recent questions, the 4 headline numbers (as of the data end) and the FY target card (21-Dec: real comparisons only).
 And the System page API (/api/system - home.system, staff only): the connections (Qdrant only on our own
 collections), the main tables and the model name.
 MySQL and Qdrant are faked here (no server is needed); there is no AI call anywhere.
@@ -63,6 +63,8 @@ class FakeMySQL:
         self.forecast = [["Nov 2026", datetime.date(2026, 10, 21), datetime.date(2026, 11, 20),
                           Decimal("534887655.19"), Decimal("498487638.37"), Decimal("571287672.01")]]
         self.no_forecast_table = False
+        # 21-Dec: last FY (the FY target card): label, first / last day, net sales
+        self.last_fy = [["FY 2025-26", datetime.date(2025, 4, 1), datetime.date(2026, 3, 31), Decimal("5169611634.51")]]
 
     def _check(self):
         if self.down:
@@ -91,6 +93,8 @@ class FakeMySQL:
             if self.no_forecast_table:
                 raise warehouse.QueryError("Table 'ss_gold.ml_sales_forecast' doesn't exist")
             return self.forecast
+        if "AS last_fy_sales" in sql:
+            return self.last_fy
         if "AS data_end" in sql:
             return [[self.data_from, self.data_end, "FY 2026-27", datetime.date(2026, 4, 1)]]
         if "ORDER BY m.sales_period_end DESC" in sql:   # the last two complete months up to the data end
@@ -749,3 +753,83 @@ def test_no_invoices_up_to_today(client, user, mysql, qdrant):
     for key in ("fy_so_far", "last_month"):
         assert (items[key]["value"], items[key]["text"], items[key]["note"]) == (None, "-", "No invoices up to today")
     assert items["open_orders"]["value"] == 5335415.0
+
+
+# ------------------------------------------------------------------ 21-Dec: the FY target card (fy_progress)
+PROGRESS_KEYS = {"ok", "reason", "fy_label", "as_of", "so_far", "so_far_text", "last_fy_label", "same_dates",
+                 "same_dates_text", "same_dates_note", "change_pct", "compare_reason", "last_fy_total",
+                 "last_fy_total_text", "last_fy_note", "last_fy_reason", "pct_of_last_fy", "same_dates_pct"}
+
+
+def test_the_fy_target_card_against_last_fy(client, user, mysql, qdrant):
+    mysql.data_from = datetime.date(2024, 4, 2)   # the invoices reach back past last FY's first day
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert set(card) == PROGRESS_KEYS
+    assert card == {
+        "ok": True, "reason": "", "fy_label": "FY 2026-27", "as_of": "31-Oct-2026",
+        "so_far": 3360017609.08, "so_far_text": "336.0 Cr", "last_fy_label": "FY 2025-26",
+        "same_dates": 2797350000.0, "same_dates_text": "279.7 Cr", "same_dates_note": "01-Apr-2025 to 31-Oct-2025",
+        "change_pct": 20.1, "compare_reason": "",
+        "last_fy_total": 5169611634.51, "last_fy_total_text": "517.0 Cr", "last_fy_note": "01-Apr-2025 to 31-Mar-2026",
+        "last_fy_reason": "", "pct_of_last_fy": 65.0, "same_dates_pct": 54.1,
+    }
+
+
+def test_the_fy_target_card_reads_last_fy_from_the_calendar_up_to_today(client, user, mysql, qdrant):
+    client.force_login(user)
+    get_home(client)
+    sql, params = next((s, p) for s, p in mysql.calls if "AS last_fy_sales" in s)
+    assert params == (datetime.date(2026, 3, 31),)                 # the day before this FY's first day
+    assert "SUM(l.net_taxable_value)" in sql and "l.invoice_date <= CURDATE()" in sql   # never a line after today
+    assert "d.financial_year = y.financial_year" in sql and "%s" in sql                   # FY via dim_calendar
+    assert sql == home.LAST_FY_SQL                                                        # fixed SQL
+
+
+def test_the_fy_target_card_never_compares_with_data_it_does_not_have(client, user, mysql, qdrant):
+    # the invoices start on 21-Dec-2025 (the fake's default): no same dates, no last FY total - with the reason
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert card["ok"] is True and card["so_far_text"] == "336.0 Cr"
+    assert (card["same_dates"], card["change_pct"], card["same_dates_pct"]) == (None, None, None)
+    assert card["compare_reason"] == "The invoices start on 21-Dec-2025, after last FY began"
+    assert (card["last_fy_total"], card["pct_of_last_fy"]) == (None, None)
+    assert card["last_fy_reason"] == "The invoices start on 21-Dec-2025, after FY 2025-26 began"
+
+
+def test_the_fy_target_card_last_fy_not_complete_or_empty(client, user, mysql, qdrant):
+    mysql.data_from = datetime.date(2024, 4, 2)
+    mysql.data_end = datetime.date(2026, 3, 1)
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert card["last_fy_total"] is None and card["last_fy_reason"] == "FY 2025-26 is not complete in the data yet"
+    home.clear_cache()
+    mysql.data_end = DATA_END
+    mysql.last_fy = [["FY 2025-26", datetime.date(2025, 4, 1), datetime.date(2026, 3, 31), None]]
+    card = get_home(client)["fy_progress"]
+    assert card["last_fy_total"] is None and card["last_fy_reason"] == "No sales in FY 2025-26"   # never 0
+
+
+def test_the_fy_target_card_without_last_fy_in_the_calendar(client, user, mysql, qdrant):
+    mysql.data_from = datetime.date(2024, 4, 2)
+    mysql.last_fy = []
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert card["ok"] is True and card["last_fy_total"] is None
+    assert card["last_fy_reason"] == "Last FY is not in the calendar of the data"
+    assert card["change_pct"] == 20.1                     # the same dates still compare
+
+
+def test_the_fy_target_card_when_mysql_is_down(client, user, mysql, qdrant):
+    mysql.down = True
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert card["ok"] is False and card["reason"] == "MySQL can't be read right now"
+    assert card["so_far"] is None and card["last_fy_total"] is None and card["pct_of_last_fy"] is None
+
+
+def test_no_invoices_up_to_today_on_the_fy_target_card(client, user, mysql, qdrant):
+    mysql.data_end = None
+    client.force_login(user)
+    card = get_home(client)["fy_progress"]
+    assert (card["ok"], card["reason"], card["so_far"]) == (False, "No invoices up to today", None)

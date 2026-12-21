@@ -269,7 +269,7 @@ def test_a_missing_rate_is_a_message_not_an_estimate(client, user, records):
     body = post(client, "api_cost_estimate", {"part_id": records["part"].pk, "material_grade": "TI64",
                                               "route_id": records["route"].pk, "batch_qty": 10}).json()
     assert body["ok"] is False and body["total_per_part"] is None
-    assert body["missing"] == ["material rate for TI64 (no approved or simulated INR/kg)"]
+    assert body["missing"] == ["material rate for TI64 (no INR/kg rate recorded)"]
     assert "missing" in body["message"]
     assert not CostEstimate.objects.exists()                             # only real estimates go to the history
 
@@ -435,8 +435,8 @@ def test_a_part_shows_its_item_master_and_the_products_that_use_it(client, user,
     assert part["item_master"] == {"description": "Rotor FC200 type 1", "item_group": "Raw material",
                                    "category": None, "hsn_code": "84139190"}
     used = part["used_in"]
-    assert used["status"] == "linked" and used["simulated"] is True and used["source"] == "Synthetic demo BOM"
-    assert used["text"].startswith("Simulated:") and "synthetic demo bill of materials" in used["text"]
+    assert used["status"] == "linked" and used["simulated"] is True and used["source"] == "Manufacturing BOM"
+    assert used["text"] == cost_links.LINKED_NOTE
     assert [p["product_code"] for p in used["products"]] == ["FG00001", "FG00002"]     # by category, then code
     first, second = used["products"]
     assert first == {"product_code": "FG00001", "description": "Coolant pump CP-1 0.4kW", "family": "Coolant pump",
@@ -445,10 +445,10 @@ def test_a_part_shows_its_item_master_and_the_products_that_use_it(client, user,
     assert second["qty_per_unit"] == 2.08 and second["category"] == "Hydraulic motors"   # 2 x 1.04 (4 % scrap)
 
 
-def test_a_part_in_no_bom_says_not_in_the_demo_bom(client, user, three_parts):
+def test_a_part_in_no_bom_says_not_in_the_bom(client, user, three_parts):
     client.force_login(user)
     used = _parts_by_code(client)["RM0002"]["used_in"]
-    assert used["status"] == "not_in_bom" and used["products"] == [] and "Not in the demo BOM" in used["text"]
+    assert used["status"] == "not_in_bom" and used["products"] == [] and used["text"].startswith("Not in the BOM")
 
 
 def test_a_product_that_uses_the_part_from_a_later_revision_says_from_when(client, user, three_parts):

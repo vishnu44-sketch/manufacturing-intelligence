@@ -527,3 +527,38 @@ assumptions of every module into one register table; this generator does not wri
 lines, 3 engineering changes (ECN-0001: 4,546 BOMs, ECN-0002: 766, ECN-0003: 2, proposed), 18,010 map rows
 (13,711 `Same item`, 4,299 `Manufacturing only`). Supply policy: 2,140 Assemble, 266 Make, 291 Buy,
 248 Buy + outside process, 2 Buy, direct to subcontractor.
+
+## 10. 18-Dec: every family (all sold products)
+
+The owner chose on 18-Dec to build the full set, not a sample: the BOM demo now covers every finished product of the
+seven categories, and the production, supply, order-to-sale and service records are made for every sold product.
+
+Four family templates were added to the three of section 4 (`FAMILIES` in `ml/bom_demo.py`):
+
+- **GC - Cast-iron gear pump** (category GCI): subassembly 'Gear pump head assembly' (tag GCH) with a machined
+  housing from a cast iron housing blank, the rotor set (gear pair), shaft, cover plate, seal and two bearings; the
+  finished pump adds the motor, coupling, nameplate and packing.
+- **PP - Rotary vane pump** (category Procon Pumps): subassembly tag PVH with a bought vane set and relief valve
+  besides the machined body, rotor, shaft and end plate.
+- **CU - Coolant unit** (category Coolant Units): subassembly 'Pump module assembly' (tag CUM); the finished unit
+  adds the motor, a tank, a filter, a level gauge and a hose kit (all bought).
+- **YP - Spare part** (category YTH-PARTS): no subassembly; one part picked by frame number mod 7 (rotor set, shaft,
+  casing, cover plate - machined; seal kit, bearing pair, motor - bought), plus a part tag, a carton and packing tape.
+
+A finished good without a category belongs to the family its description names (BOM-40). A seventh fictional
+supplier, SUP07, supplies tanks, filters and hoses. New assumptions BOM-39 - BOM-43 (all Unverified).
+
+Numbers of the 18-Dec run (data to 31-Oct-2026): 4,120 products in 7 families, 8,678 items, 101 template lines,
+16,451 BOM headers, 44,626 EBOM lines, 57,981 MBOM lines (and map rows), 8,614 substitutes, 4,558 planning rows;
+about 19 s. The rows of the 1,101 products of the first three families did not change, except the low-level codes
+(173 items now used deeper), the counts of the engineering changes, the nominal use and safety stock of shared
+bought items, and the renumbered incoming supply.
+
+### 10.1 How the app reads it (18-Dec, speed)
+
+The Bill of materials page and `/api/bom` are gone since 18-Dec; `portal/bom.py` is called by the Product Lifecycle
+page (through journey.py) and the Knowledge graph (`graph_bom.py`). With 16,451 headers and 57,981 MBOM lines,
+`explosion()` of one product reads only that product's BOM tree: the headers of the made items under it, their lines,
+substitutes and EBOM-MBOM map, and the items, variants and planning rows they name - by key, in chunks of 400 keys.
+The whole-table read is kept only for the product list and the Knowledge graph's BOM. The 30 s limit per SELECT is
+unchanged; reads are kept `CACHE_SECONDS` (300 s).

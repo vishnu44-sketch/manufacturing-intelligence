@@ -15,7 +15,7 @@ import type { MaintenanceAnomaly, MaintenanceMachine, MaintenanceReading } from 
 import {
   STATUS_KNOWN, STATUS_NORMAL, STATUS_UNKNOWN, deviationText, shareText, statusText, statusVariant,
 } from './maintenanceData'
-import { CAPTION, NOTE, Panel, SimulatedTag, TILE, count, pct } from './maintenanceParts'
+import { CAPTION, NOTE, Panel, TILE, count, pct } from './maintenanceParts'
 
 const share = (part: number | null | undefined, whole: number | null | undefined) =>
   (Number.isFinite(part) && Number.isFinite(whole) && (whole as number) > 0 ? ((part as number) / (whole as number)) * 100 : null)
@@ -73,7 +73,7 @@ function KeyMessage({ anomaly }: { anomaly: MaintenanceAnomaly }) {
       className="m-0 flex items-start gap-2.5 rounded-lg border border-info/30 bg-info-soft px-3.5 py-3 text-[13.5px] leading-relaxed text-foreground">
       <Sparkles aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-info" />
       <span>
-        On the held-out runs with a new, simulated spindle-bearing fault, <b>the Random Forest called
+        On the held-out runs with a new spindle-bearing fault, <b>the Random Forest called
         {' '}{count(rf.called_normal)} of {count(rf.readings)} unknown-fault readings normal</b> - it only knows the 4 faults
         it was taught{Number.isFinite(caught) ? <>; <b>the Isolation Forest caught {count(caught)}</b></> : null}.
         Together: the Random Forest names a known fault, the Isolation Forest raises a hand when something new is going on.
@@ -89,7 +89,6 @@ export function TwoModels({ anomaly, children }: { anomaly: MaintenanceAnomaly; 
       <div className="flex flex-wrap items-center gap-2">
         <ScanSearch aria-hidden="true" className="size-5 text-primary" />
         <h2 className="m-0 text-[16px] font-semibold text-heading">Two models, side by side</h2>
-        <SimulatedTag />
       </div>
       <p className={cn(NOTE, 'm-0')}>
         The Random Forest learned the 4 known faults from labelled examples and names them. The Isolation Forest learned

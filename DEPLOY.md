@@ -314,6 +314,77 @@ families).
 The chat and the data dictionary do not know these tables yet (stage 4), so no restart or `ingest_docs` is needed
 for them now.
 
+18-Dec: the simulated data covers EVERY sold product of the seven families (not only the 77 trochoid pumps).
+`ml/bom_demo.py` now makes 4,120 products in 7 families; `ml/production_demo.py` (default `--scope all`) makes one
+finished-product order per real `SI` line plus, for a sold product without any SI receipt, one order per invoiced
+calendar quarter (146,182 orders, 318,645 serials, 2.3 million as-built lines, 2.2 million inspection results). It
+builds in chunks, checks each one and writes into staging tables that replace the old tables only at the end, so a
+failed run leaves the old data as it was. ss_gold grows from about 0.6 GB to about 3.8 GB (have 5 GB free on the
+MySQL disk). Run the generators in this order, each after the one before has finished (laptop times; the office PC
+may differ); the dry runs are optional checks that write nothing:
+
+    docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py                  (about 20 s)
+    docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py --only maintenance (about 5 s)
+    docker compose --profile load run --rm --entrypoint python loader ml/production_demo.py --dry-run (about 11 min)
+    docker compose --profile load run --rm --entrypoint python loader ml/production_demo.py           (about 20 min)
+    docker compose --profile load run --rm --entrypoint python loader ml/supply_demo.py               (about 1.5 min)
+    docker compose --profile load run --rm --entrypoint python loader ml/order_to_sale_demo.py        (about 5 min)
+    docker compose --profile load run --rm --entrypoint python loader ml/lifecycle_demo.py            (about 6.5 min)
+    docker compose --profile load run --rm --entrypoint python loader ml/assumptions_register.py      (a few seconds)
+
+About 35 minutes in all; the largest step needs about 1.1 - 1.4 GB of RAM in the loader container. Then run
+`ingest_docs` (new data dictionary and business rule pieces) and `docker compose restart mi-web mi-mcp`.
+
+18-Dec (page speed, with the full data; 19-Dec: the Analytics & ML Insights page is removed, an old /analytics address
+opens the Product Lifecycle): the Product Lifecycle and Analytics & ML Insights pages no longer read the
+big sim_ tables whole. One product / order / serial reads only its own rows (its order trees, BOM tree, serials,
+allocations and shipments, by key on indexed columns); the company-wide numbers are worked out by MySQL as sums
+(GROUP BY / COUNT / SUM, one query per KPI family). The 30 s limit per SELECT is unchanged; each page module still
+keeps its reads a few minutes (in-process cache, 300 s). Four new indexes for these reads (`sim_material_issues`,
+`sim_operation_logs`, `sim_inspection_results`, `sim_as_built_lines`; list in
+`docs_design/production_thread_data_model.md` section 13.5) are part of `ml/production_demo.py`: on the office PC they
+come with the next generator run - nothing to add by hand.
+
+The new app code needs the full generator data: started before it, the pages show "not generated yet". So on the
+office PC update in this order:
+
+    git pull
+    docker compose build                (the new image; the running mi-web / mi-mcp keep the old code meanwhile)
+    (the eight generator steps above, in that order, each after the one before has finished)
+    docker compose up -d                (mi-web and mi-mcp now start with the new code)
+    docker compose exec mi-web python manage.py ingest_docs
+
+Have about 5 GB free on the MySQL disk and about 1.4 GB of free RAM for the loader container (the office PC shares
+Docker with other apps). The first page loads after the update are the slowest (the caches are empty).
+
+Customer lifecycle records (17-Dec, `docs_design/lifecycle_model.md`): `ml/lifecycle_demo.py` makes SIMULATED RFQs and
+quotes (one won line per real sales order line plus made-up lost / open / not-quoted enquiries, win rate about
+35 - 40 %), one simulated payment per real invoice, warranty terms per product family, and service tickets and
+warranty claims of the delivered trochoid pumps (18-Dec: of the delivered units of every family), as 5 `sim_` tables
+(`sim_rfqs`, `sim_customer_payments`, `sim_warranty_terms`, `sim_service_tickets`, `sim_warranty_claims`; every row
+`synthetic = 'Y'`; the same rows on every run). It is not a step of run_ml and writes nothing into `ml_run_log`. Run
+it AFTER `ml/order_to_sale_demo.py` (it reads sim_order_margins, sim_serial_allocations, sim_shipments,
+sim_returns_warranty and the production tables, never changes them), and again after a data load (new orders and
+invoices give new RFQs and payments). It checks its rules first and writes nothing when one fails; add `--dry-run` to
+check without writing. About 1 - 2 minutes (about 2.6 lakh RFQ lines).
+
+18-Dec: it also makes `sim_service_visits` - the after-sale visits of every delivered unit (installation and
+commissioning, preventive maintenance every 6 months with the next one 'Scheduled', a warranty inspection, the
+complaint visits of the tickets), about 11 lakh rows (~0.4 GB with its indexes). They are built, checked and inserted
+in chunks into `sim_service_visits_build`, which replaces `sim_service_visits` only when every check holds. The whole
+run now takes about 6.5 minutes on the laptop (dry run about 1.5 minutes), at most about 1 GB of RAM. The new index
+`ix_sim_serial_allocations_customer_id` is declared in `ml/order_to_sale_demo.py`: it comes with the next run of that
+generator (or once by hand: `ALTER TABLE sim_serial_allocations ADD INDEX ix_sim_serial_allocations_customer_id
+(customer_id)`, a few seconds).
+
+    venv\Scripts\python.exe ml\lifecycle_demo.py --dry-run
+    venv\Scripts\python.exe ml\lifecycle_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/lifecycle_demo.py
+
+The Knowledge graph reads these tables (RFQ, plan, shipment, serial, ticket and claim cards); without them it simply
+shows no lifecycle bands. After the first run on the office PC run `ingest_docs` (the new data dictionary and
+business rule pieces) and `docker compose restart mi-web mi-mcp`.
+
 ## 8. Before a demo: test each model
 
 The golden questions (`portal/evals/questions.py`) are asked with ONE model of the chain - as an admin's model
@@ -382,7 +453,8 @@ On the laptop:
 
 Records in the History database (migration 0024_document_registry); files in the app data folder under documents/
 (Docker: /app/data/documents on the app_data volume; laptop: data/documents). This is not the Documents page (the
-chat's company PDFs).
+chat's company PDFs). 18-Dec: the registry's own page and its /api/registry addresses were removed; the records and
+this seed stay, because the Product Lifecycle page checks a pump's test report in the registry.
 
 Office PC (after `ml/production_demo.py` has written its sim_ tables):
 
@@ -398,4 +470,27 @@ Run seed_cost_demo first, so the STEP files exist to copy in. Run the seed again
 written its sim_ tables, to add the work instructions, material certificates and the order and lot links. It is safe
 to repeat; after the records were generated again (14-Dec: all 77 trochoid pumps, the orders numbered anew) it moves
 its own order and lot links to the right drawing and says how many it removed. With all pumps it registers about
-1,100 placeholder documents and 16,000 links (a few minutes). --no-warehouse registers only the STEP files. Uploads are limited to 25 MB per file.
+1,100 placeholder documents and 16,000 links (a few minutes). --no-warehouse registers only the STEP files.
+
+## 11. Page chat assistant (18-Dec)
+
+The round robot button on every signed-in page (POST /api/page-help/start and /api/page-help/ask). Nothing to
+configure and no migration: it uses the same Groq keys and model chain (GROQ_API_KEY, GROQ_API_KEY_2,
+GROQ_FALLBACK_MODEL, AI_MODEL_CHAIN) as the Assistant. The greeting and its 3 suggestions cost 0 tokens; a question
+about the page is one short AI call (~700 tokens); a new data question is handed to the Assistant and costs what an
+Assistant question costs (it is saved in History). Each user may ask 10 times a minute. After an update just rebuild
+(`docker compose up -d --build`). Design: docs_design/page_help.md.
+
+19-Dec: the panel's answer is streamed word by word through `POST /api/page-help/ask/stream` (Server-Sent Events,
+`text/event-stream`); `/api/page-help/ask` stays and the panel falls back to it when the stream cannot be used. Nothing
+to configure: gunicorn sends each event as it is written, the reply says `X-Accel-Buffering: no` and
+`Cache-Control: no-cache`, and Django has no GZip middleware. A proxy in front of port 8094 must not buffer or
+compress `text/event-stream` either, e.g. nginx: `location /api/page-help/ask/stream { proxy_pass
+http://127.0.0.1:8094; proxy_buffering off; proxy_read_timeout 300s; }` (Apache: no `mod_deflate` on that address).
+A buffering proxy does no harm: the whole answer then appears at once at the end. One streamed question keeps one of
+mi-web's 8 threads busy until it ends (as on the Ask page); a question handed to the Assistant still runs to the end
+and is saved in History when the browser leaves during the stream.
+
+19-Dec: every suggested question (chip) is written by the AI through `POST /api/page-help/suggest` (one small call,
+~700-900 tokens, at most 20 a minute per user, apart from the 10 asks); the greeting itself still costs 0 tokens and
+nothing needs configuring - with no AI model answering, the panel simply shows no chips.

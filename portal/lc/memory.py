@@ -293,7 +293,9 @@ _EVERYDAY_WORD_TABLES = re.compile(r"^sim_(?:production_orders|production_receip
                                    r"instrument_calibrations|engineering_changes|ebom_mbom_map|bom_headers|items|"
                                    r"subcontractors|supplier_parts|purchase_orders|purchase_order_lines|"
                                    r"goods_receipts|incoming_inspections|outside_process_orders|vendor_stock_moves|"
-                                   r"supplier_invoices)$")
+                                   r"supplier_invoices|"
+                                   # 18-Dec: the after-sale visits (result, status, engineer, source)
+                                   r"service_visits)$")
 
 
 def _dictionary_columns():

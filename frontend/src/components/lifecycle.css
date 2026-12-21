@@ -1,0 +1,9 @@
+/* 19-Dec: the Product Lifecycle page's main screen fits ONE desktop window (1366 x 768 and up, with the menu; from 1240 px wide): on a
+   desktop that is tall enough, the page takes the height under the top bar and its title, and the footer is not
+   shown while it is open (like the Assistant). Smaller windows (tablet, phone) keep the normal page that scrolls. */
+@media (min-width: 1240px) and (min-height: 600px) {
+  body:has([data-lifecycle-fit]) .app-foot { display: none; }
+  body:has([data-lifecycle-fit]) .content { padding-top: 12px; padding-bottom: 12px; }
+  [data-lifecycle-fit] { height: calc(100dvh - var(--mi-shell-top, 56px) - 70px); min-height: 500px; }
+  [data-lifecycle-fit] [data-lifecycle-body] { min-height: 0; flex: 1 1 0; }
+}

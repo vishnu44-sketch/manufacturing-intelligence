@@ -12,6 +12,8 @@
   pump allocated, an operation cost that is not its logs, an invoice that does not match
 - missing documents are a GAP with the count (never hidden); missing tables are a GAP with the command
 - read-only: only SELECTs reach the warehouse
+- 18-Dec (speed): only the product's records are read (every read of a big table has a WHERE); the lots are followed
+  lot by lot into another product's tree for a shared part, and an unrelated lot is never read
 
 No MySQL, no AI call. Run with:
     APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_validate_thread.py -q -p no:cacheprovider
@@ -29,7 +31,7 @@ from ml import bom_demo
 from portal import bom, production
 from portal.management.commands import validate_thread as vt
 from portal.rag import warehouse
-from portal.tests.test_bom_api import SUBCONTRACTORS
+from portal.tests.test_bom import SUBCONTRACTORS
 from portal.tests.test_materials import SALES, STOCK_DATE, _products
 
 D = datetime.date
@@ -373,6 +375,53 @@ def test_a_broken_rule_fails_its_check_and_the_exit_code_is_1(thread, documents,
     assert check["status"] == vt.FAIL and check["detail"], check
     output, code = _run()
     assert code == 1 and "check(s) failed" in output
+
+
+def _shared_part(t):
+    """the pump head order uses a rotor made in another product's tree (free stock of a shared part), and the lots
+    table holds a lot of another product that has nothing to do with FG00849"""
+    rt = next(o for o in t["sim_production_orders"] if o["order_no"] == "PO-TP-0001-RT")
+    raw = next(i for i in t["sim_material_issues"] if i["order_no"] == "PO-TP-0001-RT")
+    t["sim_production_orders"].append({**rt, "order_no": "PO-CP-0009-RT", "top_order_no": "PO-CP-0009",
+                                       "parent_order_no": "PO-CP-0009-SA"})
+    t["sim_material_issues"].append({**raw, "issue_id": "MI-900001", "order_no": "PO-CP-0009-RT",
+                                     "lot_no": "LOT-SHARED-001"})
+    supplier = next(lot for lot in t["sim_material_lots"] if lot["lot_no"] == raw["lot_no"])
+    t["sim_material_lots"] += [
+        {**supplier, "lot_no": "LOT-SHARED-001"},
+        {"lot_no": "FL-CP-0009-RT", "item_code": rt["item_code"], "lot_kind": "Production receipt", "supplier_id": None,
+         "source_order_no": "PO-CP-0009-RT", "received_at": DT(2024, 5, 3, 18), "received_qty": QTY,
+         "unit_price_inr": 0.0},
+        {**supplier, "lot_no": "LOT-STRAY-001", "item_code": "RM0001"}]
+    t["sim_purchase_order_lines"].append({"po_no": "PO-SUP-00002", "line_no": 1, "po_kind": "Material",
+                                          "lot_no": "LOT-SHARED-001"})
+    t["sim_goods_receipts"].append({"grn_no": "GRN-09999", "lot_no": "LOT-SHARED-001", "creates_lot": "Y"})
+    t["sim_supplier_invoices"].append({**t["sim_supplier_invoices"][0], "invoice_no": "SINV-09999",
+                                       "lot_no": "LOT-SHARED-001"})
+    head = next(i for i in t["sim_material_issues"] if i["order_no"] == "PO-TP-0001-SA" and i["lot_no"] == "FL-TP-0001-RT")
+    head["lot_no"] = "FL-CP-0009-RT"
+
+
+def test_only_the_products_records_are_read_down_to_a_shared_part(thread, documents, monkeypatch):
+    """18-Dec (speed): the lots are read lot by lot down the tree - into another product's tree for a shared part -
+    and no read of a big table goes without a WHERE (only the counts of the gaps section and two tiny tables)."""
+    fake = thread(change=_shared_part)
+    documents(ALL_DOCS)
+    data = vt.read(PRODUCT)
+    whole = {vt.FEEDBACK_SQL, vt.ASSUMPTIONS_SQL, vt.PLANS_COUNT_SQL, vt.SUBCONTRACTORS_SQL}
+    reads = [sql for sql, _ in fake.calls if "information_schema" not in sql]
+    assert reads and all(" WHERE " in sql or sql in whole for sql in reads), [s for s in reads if " WHERE " not in s]
+    assert ("PO-CP-0009-RT",) in [p for sql, p in fake.calls if sql.startswith("SELECT order_no, lot_no")]
+    assert {"FL-CP-0009-RT", "LOT-SHARED-001", "FL-TP-0001-RT"} <= set(data["lot"])
+    assert "LOT-STRAY-001" not in data["lot"]
+    assert "LOT-SHARED-001" in data["walk"]["supplier"] and not data["walk"]["unresolved"]
+    monkeypatch.setattr(vt, "check_backends", lambda: vt._check("backend_checks", "skipped", vt.GAP, []))
+    report = vt.validate(PRODUCT)
+    assert all(c["status"] == vt.PASS for c in report["checks"] if c["key"] != "backend_checks"), report["checks"]
+    as_built = next(c for c in report["checks"] if c["key"] == "as_built")
+    assert any("other products' trees (free stock of shared parts): 1" in line for line in as_built["numbers"])
+    cost = next(c for c in report["checks"] if c["key"] == "cost")
+    assert any("lots without exactly one material invoice: 0" in line for line in cost["numbers"])
 
 
 def test_the_backend_checks_are_reported(thread, monkeypatch, db):

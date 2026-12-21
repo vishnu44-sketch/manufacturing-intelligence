@@ -6,8 +6,8 @@ simulated). Every row it writes has synthetic = 'Y'. The BOM quantities, scrap r
 suppliers and synthetic stock are PROJECT ASSUMPTIONS - not the engineering data of any real company. The whole
 model and every assumption: docs_design/bom_demo_data_model.md.
 
-    venv\\Scripts\\python.exe ml\\bom_demo.py                 every trochoid pump, coolant pump and hydraulic motor
-                                                             (1,101 products; the default since 14-Dec), into ss_gold
+    venv\\Scripts\\python.exe ml\\bom_demo.py                 every finished product of the 7 families (18-Dec: about
+                                                             4,120 products; 1,101 of 3 families from 14-Dec), into ss_gold
     venv\\Scripts\\python.exe ml\\bom_demo.py --dry-run       build and check, write nothing
     venv\\Scripts\\python.exe ml\\bom_demo.py --scope pilot   only the 6 pilot products (PILOT_CODES)
     docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py     (office Docker)
@@ -19,13 +19,20 @@ depends on the run or on the scope: each item's numbers come from SEED and its o
 
 How the data is made
 - Families and templates (TEMPLATES): one reviewed template per product family - Trochoid pump (TP), Coolant pump
-  (CP), Hydraulic motor (HM). A template names the component ROLES (casing, rotor set, shaft, cover plate, seal,
-  bearing, fasteners, motor, packaging ...), where each role sits (in the finished product or in its subassembly),
-  its quantity, unit, scrap and whether the design BOM has it.
+  (CP), Hydraulic motor (HM); 18-Dec also Cast-iron gear pump (GC, category 'GCI'), Rotary vane pump (PP, category
+  'Procon Pumps'), Coolant unit (CU, category 'Coolant Units') and Spare part (YP, category 'YTH-PARTS'). A template
+  names the component ROLES (casing, rotor set, shaft, cover plate, seal, bearing, fasteners, motor, packaging ...),
+  where each role sits (in the finished product or in its subassembly), its quantity, unit, scrap and whether the
+  design BOM has it. A spare part (YP) has no subassembly: it is ONE machined or bought part, labelled and packed -
+  which part is an option of the template picked by the frame number (SPARE_OPTIONS).
 - Variants: a finished good of dim_products whose description reads '<family> <series>-<frame>-<suffix> <kW>kW
-  (415V 50Hz)'. Its own description gives the series, the frame number, the suffix and the power; the power gives
-  the size class (S up to 0.75 kW, M 1.5 - 2.2 kW, L from 3.7 kW). A product that does not read like this is left
-  out (never guessed).
+  (415V 50Hz)' and whose product_category is the family's category or empty (18-Dec: about 1,500 finished goods
+  have no category; their description names the family). Its own description gives the series, the frame number,
+  the suffix and the power; the power gives the size class (S up to 0.75 kW, M 1.5 - 2.2 kW, L from 3.7 kW). A
+  product that does not read like this is left out (never guessed).
+- Order of the build (18-Dec): first the products of the categories Trochoid pumps, Coolant pumps and Hydraulic
+  motors (the 1,101 products of 14-Dec, unchanged), then every other product - so the rows of the first ones are the
+  same as before the families were added (only the planning numbers of shared bought parts change with the use).
 - The item of each role is picked by a fixed rule, never by a name that looks alike:
     * a role filled from the EXISTING item master names the material types it may use (e.g. the rotor set of a
       trochoid pump: 'Rotor FC200' or 'Rotor SPCC'); the pool = the loaded items of those types in code order; the
@@ -103,7 +110,7 @@ TP_REVISION_B_FROM = date(2027, 1, 1)
 # change number -> what the change is. The headers it released carry its number (sim_bom_headers.change_no).
 ENGINEERING_CHANGES = {
     "ECN-0001": {"title": "Initial release of every demo BOM (revision A)",
-                 "reason": "First issue of the design and production BOMs of the three families, valid from the "
+                 "reason": "First issue of the design and production BOMs of the product families, valid from the "
                            "start of the loaded data.",
                  "change_type": "Initial release", "approval_status": APPROVED, "approved_at": date(2024, 3, 25),
                  "effective_from": BASE_DATE},
@@ -150,7 +157,8 @@ SAME_ITEM, MANUFACTURING_ONLY = "Same item", "Manufacturing only"
 ALLOWED_COMPONENTS = {FINISHED: (SUBASSEMBLY, MACHINED, PURCHASED, CONSUMABLE),
                       SUBASSEMBLY: (MACHINED, PURCHASED, CONSUMABLE),
                       MACHINED: (RAW,)}
-DESCRIPTION = re.compile(r"^(?P<family>Trochoid pump|Coolant pump|Hydraulic motor) (?P<series>[A-Z]{2})-"
+DESCRIPTION = re.compile(r"^(?P<family>Trochoid pump|Coolant pump|Hydraulic motor|Procon Pump|Coolant Unit|GCI|"
+                         r"YTH-PARTS) (?P<series>[A-Z]{2})-"
                          r"(?P<frame>\d{3})-(?P<suffix>\d[A-Z]) (?P<kw>\d+(?:\.\d+)?)kW \((?P<supply>[^)]*)\)$")
 SIZE_LIMITS = (("S", 0.75), ("M", 2.2), ("L", float("inf")))        # size class = the first limit the kW fits under
 SIZE_NAMES = {"S": "small", "M": "medium", "L": "large"}
@@ -166,7 +174,8 @@ SUPPLIERS = (   # fictional - ss_gold has no supplier data
     ("SUP03", "Synthetic Supplier 03 - motors and couplings"),
     ("SUP04", "Synthetic Supplier 04 - bearings and seals"),
     ("SUP05", "Synthetic Supplier 05 - fasteners and nameplates"),
-    ("SUP06", "Synthetic Supplier 06 - packaging and consumables"))
+    ("SUP06", "Synthetic Supplier 06 - packaging and consumables"),
+    ("SUP07", "Synthetic Supplier 07 - fabricated tanks, filters and hoses"))      # 18-Dec: the coolant units
 # the start of an existing item's material type -> its supplier (every other raw material: SUP01)
 SUPPLIER_OF_TYPE = (("Shaft", "SUP02"), ("Seal kit", "SUP04"), ("Packing tape", "SUP06"), ("Grease", "SUP06"),
                     ("Hydraulic oil", "SUP06"), ("Gloves", "SUP06"))
@@ -200,6 +209,24 @@ NEW_PARTS = {
     "NPL": (None, "EA", "SUP05", 15, 500, 500, {None: ("01", "Nameplate, blank", 18)}),
     "CTN": ("size", "EA", "SUP06", 15, 100, 50, {
         "S": ("S", "Carton box, small", 70), "M": ("M", "Carton box, medium", 110), "L": ("L", "Carton box, large", 180)}),
+    # 18-Dec: the parts of the families added on 18-Dec (all assumptions)
+    "VNS": ("size", "SET", "SUP04", 30, 50, 50, {          # rotary vane pump
+        "S": ("S", "Carbon vane set, small frame", 240), "M": ("M", "Carbon vane set, medium frame", 340),
+        "L": ("L", "Carbon vane set, large frame", 520)}),
+    "RLV": ("size", "EA", "SUP03", 30, 20, 10, {
+        "S": ("S", "Pressure relief valve, small frame", 380), "M": ("M", "Pressure relief valve, medium frame", 520),
+        "L": ("L", "Pressure relief valve, large frame", 760)}),
+    "TNK": ("size", "EA", "SUP07", 30, 10, 5, {            # coolant unit
+        "S": ("S", "Coolant tank 60 L, fabricated steel", 3600), "M": ("M", "Coolant tank 120 L, fabricated steel", 5400),
+        "L": ("L", "Coolant tank 250 L, fabricated steel", 8900)}),
+    "FLT": ("size", "EA", "SUP07", 20, 20, 10, {
+        "S": ("S", "Coolant filter, small unit", 650), "M": ("M", "Coolant filter, medium unit", 900),
+        "L": ("L", "Coolant filter, large unit", 1400)}),
+    "LVG": (None, "EA", "SUP07", 20, 50, 50, {None: ("01", "Coolant level gauge", 260)}),
+    "HSE": ("size", "SET", "SUP07", 20, 20, 10, {
+        "S": ("S", "Hose and fitting kit, small unit", 420), "M": ("M", "Hose and fitting kit, medium unit", 610),
+        "L": ("L", "Hose and fitting kit, large unit", 880)}),
+    "TAG": (None, "EA", "SUP05", 15, 500, 500, {None: ("01", "Spare part tag, blank", 6)}),   # spare part
 }
 
 
@@ -300,8 +327,113 @@ TEMPLATES = {
             _line("SA", "Bearing", "NEW", part="BRG", qty=2),
         ],
     },
+    # ---- 18-Dec: the other four categories of the sold products (every quantity and material an assumption) ----
+    "GC": {
+        "name": "Cast-iron gear pump", "desc_name": "GCI", "category": "GCI", "sa_tag": "GCH",
+        "sa_name": "Gear pump head assembly",
+        "design": "External gear pump (the data's category GCI, read as a cast-iron gear pump - an assumption): a gear "
+                  "pair in a machined cast iron housing, driven by an electric motor through a shaft coupling.",
+        "lines": [
+            _line("FG", "Pump head", "SA"),
+            _line("FG", "Motor", "NEW", part="MOT"),
+            _line("FG", "Coupling", "NEW", part="CPL"),
+            *_common_fg_lines(),
+            _line("SA", "Housing", "MC", tag="HS", name="Machined gear pump housing", raw=("Cast iron housing blank",),
+                  raw_scrap=3),
+            _line("SA", "Rotor set", "MC", tag="RT", name="Finished gear pair", raw=("Rotor FC200", "Rotor SPCC"),
+                  raw_scrap=4, substitute=True),
+            _line("SA", "Shaft", "MC", tag="SH", name="Ground drive shaft", raw=("Shaft FC200",), raw_scrap=2),
+            _line("SA", "Cover plate", "MC", tag="CV", name="Machined end cover", raw=("Cover plate SUS304",),
+                  raw_scrap=2),
+            _line("SA", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
+            _line("SA", "Bearing", "NEW", part="BRG", qty=2),
+            _line("SA", "Assembly fasteners", "NEW", part="FKH", uom="SET", scrap=1),
+            _line("SA", "Assembly grease", "EXISTING", types=("Grease",), item_type=CONSUMABLE,
+                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
+        ],
+    },
+    "PP": {
+        "name": "Rotary vane pump", "desc_name": "Procon Pump", "category": "Procon Pumps", "sa_tag": "PVH",
+        "sa_name": "Vane pump head assembly",
+        "design": "Rotary vane pump (the data's category 'Procon Pumps'): a slotted rotor with carbon vanes turns in "
+                  "a cast pump body with a relief valve, driven by an electric motor through a shaft coupling.",
+        "lines": [
+            _line("FG", "Pump head", "SA"),
+            _line("FG", "Motor", "NEW", part="MOT"),
+            _line("FG", "Coupling", "NEW", part="CPL"),
+            *_common_fg_lines(),
+            _line("SA", "Casing", "MC", tag="CS", name="Machined vane pump body", raw=("Casing ADC12", "Casing FC200"),
+                  raw_scrap=3),
+            _line("SA", "Rotor set", "MC", tag="RT", name="Finished slotted vane rotor",
+                  raw=("Rotor SPCC", "Rotor FC200"), raw_scrap=4, substitute=True),
+            _line("SA", "Shaft", "MC", tag="SH", name="Ground rotor shaft", raw=("Shaft FC200",), raw_scrap=2),
+            _line("SA", "Cover plate", "MC", tag="CV", name="Machined end plate", raw=("Cover plate SUS304",),
+                  raw_scrap=2),
+            _line("SA", "Vane set", "NEW", part="VNS", uom="SET", scrap=1),
+            _line("SA", "Relief valve", "NEW", part="RLV"),
+            _line("SA", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
+            _line("SA", "Bearing", "NEW", part="BRG", qty=2),
+            _line("SA", "Assembly fasteners", "NEW", part="FKH", uom="SET", scrap=1),
+            _line("SA", "Assembly grease", "EXISTING", types=("Grease",), item_type=CONSUMABLE,
+                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
+        ],
+    },
+    "CU": {
+        "name": "Coolant unit", "desc_name": "Coolant Unit", "category": "Coolant Units", "sa_tag": "CUM",
+        "sa_name": "Pump module assembly",
+        "design": "Machine-tool coolant unit: a bought fabricated tank with a filter, a level gauge and a hose kit, "
+                  "and a pump module (impeller in an aluminium body) on a flange-mounted electric motor.",
+        "lines": [
+            _line("FG", "Pump module", "SA"),
+            _line("FG", "Motor", "NEW", part="MOT"),
+            _line("FG", "Tank", "NEW", part="TNK"),
+            _line("FG", "Filter", "NEW", part="FLT", scrap=1),
+            _line("FG", "Level gauge", "NEW", part="LVG", scrap=1),
+            _line("FG", "Hose kit", "NEW", part="HSE", uom="SET", scrap=1),
+            *_common_fg_lines(),
+            _line("SA", "Casing", "MC", tag="CS", name="Machined pump body", raw=("Casing ADC12",), raw_scrap=3),
+            _line("SA", "Rotor set", "MC", tag="RT", name="Finished impeller", raw=("Rotor ADC12",), raw_scrap=4,
+                  substitute=True),
+            _line("SA", "Shaft", "MC", tag="SH", name="Ground pump shaft", raw=("Shaft FC200",), raw_scrap=2),
+            _line("SA", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
+            _line("SA", "Bearing", "NEW", part="BRG", qty=2),
+            _line("SA", "Assembly fasteners", "NEW", part="FKH", uom="SET", scrap=1),
+            _line("SA", "Assembly grease", "EXISTING", types=("Grease",), item_type=CONSUMABLE,
+                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
+        ],
+    },
+    "YP": {
+        "name": "Spare part", "desc_name": "YTH-PARTS", "category": "YTH-PARTS", "sa_tag": None, "sa_name": None,
+        "design": "A spare part sold on its own (the data's category YTH-PARTS): ONE machined part made from raw "
+                  "stock, or one bought part, tagged and packed - no assembly. Which part: SPARE_OPTIONS by the frame "
+                  "number.",
+        "lines": [
+            _line("FG", "Spare part", "OPTION", options=[
+                _line("FG", "Rotor set", "MC", tag="RT", name="Spare rotor set", raw=("Rotor FC200", "Rotor SPCC"),
+                      raw_scrap=4, substitute=True),
+                _line("FG", "Shaft", "MC", tag="SH", name="Spare drive shaft", raw=("Shaft FC200",), raw_scrap=2),
+                _line("FG", "Casing", "MC", tag="CS", name="Spare pump casing", raw=("Casing FC200",), raw_scrap=3),
+                _line("FG", "Cover plate", "MC", tag="CV", name="Spare cover plate", raw=("Cover plate SUS304",),
+                      raw_scrap=2),
+                _line("FG", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
+                _line("FG", "Bearing", "NEW", part="BRG", qty=2),
+                _line("FG", "Motor", "NEW", part="MOT"),
+            ]),
+            _line("FG", "Part tag", "NEW", part="TAG", scrap=1),
+            _line("FG", "Carton", "NEW", part="CTN", scrap=2, ebom=False),
+            _line("FG", "Packing tape", "EXISTING", types=("Packing tape",), item_type=CONSUMABLE,
+                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False, substitute=True),
+        ],
+    },
 }
-FAMILY_OF_NAME = {t["name"]: code for code, t in TEMPLATES.items()}
+FAMILY_OF_NAME = {t.get("desc_name", t["name"]): code for code, t in TEMPLATES.items()}
+# 18-Dec: the categories of the 14-Dec dataset. Their products are built first, so their rows stay as they were.
+FIRST_CATEGORIES = ("Trochoid pumps", "Coolant pumps", "Hydraulic motors")
+
+
+def has_subassembly(family):
+    """False for a family without a subassembly (the spare parts, YP)."""
+    return bool(TEMPLATES[family].get("sa_tag"))
 
 
 def _assumption(number, area, statement, source="Project assumption"):
@@ -314,8 +446,9 @@ def _assumption(number, area, statement, source="Project assumption"):
 # source: 'Project assumption' (invented for the demo), 'Item master' / 'Stock ledger' / 'Sales history' (a rule
 # applied to loaded data). Nobody has checked them yet: approval_status 'Unverified'.
 ASSUMPTIONS = [
-    _assumption(1, "Product structure", "The three families are built as in their templates: pump head / pump end / "
-                "rotating group is the one subassembly, with the listed roles and no others."),
+    _assumption(1, "Product structure", "Every family is built as in its template: pump head / pump end / rotating "
+                "group / pump module is the one subassembly (a spare part has none), with the listed roles and no "
+                "others."),
     _assumption(2, "Product structure", "A hydraulic motor has no electric motor; the kW in its description is its "
                 "rated output and only sets its size class."),
     _assumption(3, "Product structure", "A coolant pump has no coupling (flange motor, extended shaft); a trochoid "
@@ -398,6 +531,23 @@ ASSUMPTIONS = [
                 "are 'Buy + outside process': bought, then sent to a vendor for stress relieving before machining."),
     _assumption(38, "Supply policy", "Shaft bar (Shaft FC200) is 'Buy, direct to subcontractor': the bar supplier "
                 "delivers straight to a heat-treat subcontractor, who anneals it and delivers it to the plant."),
+    # 18-Dec: every sold category
+    _assumption(39, "Product structure", "Seven families: the data's categories GCI, Procon Pumps, Coolant Units and "
+                "YTH-PARTS are read as a cast-iron gear pump, a rotary vane pump, a coolant unit (bought tank, filter, "
+                "level gauge and hose kit with a pump module on a motor) and spare parts. The data does not explain "
+                "these names; the readings are assumptions."),
+    _assumption(40, "Product structure", "A finished good without a product category belongs to the family its "
+                "description names ('Procon Pump PR-181-3A 1.5kW ...' -> rotary vane pump).", "Item master"),
+    _assumption(41, "Items and materials", "Materials per role of the families added 18-Dec: gear pump housing cast "
+                "iron blank, gear pair FC200 or SPCC, shaft FC200, end cover SUS304; vane pump body ADC12 or FC200, "
+                "rotor SPCC or FC200, shaft FC200, end plate SUS304; coolant unit pump body ADC12, impeller ADC12, "
+                "shaft FC200."),
+    _assumption(42, "Product structure", "A spare part is one part, picked by frame number mod 7: 0 rotor set, 1 "
+                "shaft, 2 casing, 3 cover plate (machined from raw stock), 4 seal kit, 5 bearing pair, 6 motor of the "
+                "product's power (bought); it gets a part tag, a carton and packing tape, and no subassembly."),
+    _assumption(43, "Supply", "Parts added 18-Dec (vane sets, relief valves, tanks, filters, level gauges, hose "
+                "kits, spare part tags): assumed prices, lead times 15 - 30 days, minimum orders and multiples; tanks, "
+                "filters and hoses come from a seventh fictional supplier."),
 ]
 
 # ---------- the tables ----------
@@ -418,7 +568,7 @@ ITEMS_TABLE = MlTable("sim_items", (
     ("uom", "VARCHAR(5) NOT NULL", "Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit)."),
     ("item_origin", "VARCHAR(15) NOT NULL", "'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables."),
     ("product_id", "INT", "-> dim_products.product_id of an existing item; NULL for a synthetic item."),
-    ("family_code", "VARCHAR(4)", "Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM' (-> sim_product_families); NULL for bought items (shared)."),
+    ("family_code", "VARCHAR(4)", "Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP' (-> sim_product_families); NULL for bought items (shared)."),
     ("role", "VARCHAR(40)", "The template role the item fills, e.g. 'Rotor set', 'Motor', 'Packing tape' (the raw stock of a machined component: 'Raw stock of <role>')."),
     ("material", "VARCHAR(100)", "Material type: of an existing item its description without the number ('Rotor FC200'); of a machined component the type of its raw stock."),
     ("size_class", "VARCHAR(1)", "'S', 'M' or 'L' when the item belongs to one size class, else NULL."),
@@ -429,11 +579,12 @@ ITEMS_TABLE = MlTable("sim_items", (
 
 FAMILIES_TABLE = MlTable("sim_product_families", (
     "SYNTHETIC product families of the BOM demo: one row per family template (TP trochoid pump, CP coolant pump, "
-    "HM hydraulic motor). " + MADE_BY), [
-    ("family_code", "VARCHAR(4) NOT NULL", "'TP', 'CP' or 'HM'."),
-    ("family_name", "VARCHAR(40) NOT NULL", "'Trochoid pump', 'Coolant pump' or 'Hydraulic motor'."),
+    "HM hydraulic motor; 18-Dec GC cast-iron gear pump, PP rotary vane pump, CU coolant unit, YP spare part). "
+    + MADE_BY), [
+    ("family_code", "VARCHAR(4) NOT NULL", "'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP'."),
+    ("family_name", "VARCHAR(40) NOT NULL", "'Trochoid pump', 'Coolant pump', 'Hydraulic motor', 'Cast-iron gear pump', 'Rotary vane pump', 'Coolant unit' or 'Spare part'."),
     ("product_category", "VARCHAR(50) NOT NULL", "The dim_products.product_category the family covers."),
-    ("subassembly_name", "VARCHAR(60)", "Name of the family's subassembly, e.g. 'Pump head assembly'."),
+    ("subassembly_name", "VARCHAR(60)", "Name of the family's subassembly, e.g. 'Pump head assembly'; NULL for the spare parts (YP: no subassembly)."),
     ("design_assumption", "VARCHAR(255)", "The assumed design of the family, in one sentence."),
     ("template_revision", "VARCHAR(4) NOT NULL", "Revision of the family template (the newest BOM revision it makes)."),
     ("variants", "INT NOT NULL", "Finished products of the family in this dataset."),
@@ -448,7 +599,7 @@ TEMPLATE_TABLE = MlTable("sim_family_template_lines", (
     ("parent_level", "VARCHAR(20) NOT NULL", "'Finished product' or 'Subassembly': where the role sits."),
     ("role", "VARCHAR(40) NOT NULL", "Component role, e.g. 'Casing', 'Rotor set', 'Shaft', 'Seal', 'Bearing', 'Motor', 'Carton'."),
     ("component_type", "VARCHAR(20) NOT NULL", "Item type of the role's item."),
-    ("pick_rule", "VARCHAR(255) NOT NULL", "How the item is chosen for a variant (never by a similar name)."),
+    ("pick_rule", "VARCHAR(255) NOT NULL", "How the item is chosen for a variant (never by a similar name). A spare part (YP) has one row per option of its 'Spare part' line: the option a variant uses is its frame number mod the number of options."),
     ("qty_s", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class S."),
     ("qty_m", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class M."),
     ("qty_l", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class L."),
@@ -474,7 +625,7 @@ VARIANTS_TABLE = MlTable("sim_product_variants", (
     ("suffix", "VARCHAR(4) NOT NULL", "Suffix of the description, e.g. '2C'."),
     ("power_kw", "DECIMAL(6,2) NOT NULL", "Power in kW from the description."),
     ("size_class", "VARCHAR(1) NOT NULL", "'S' (up to 0.75 kW), 'M' (1.5 - 2.2 kW) or 'L' (from 3.7 kW)."),
-    ("subassembly_code", "VARCHAR(40) NOT NULL", "-> sim_items.item_code of its subassembly."),
+    ("subassembly_code", "VARCHAR(40)", "-> sim_items.item_code of its subassembly; NULL for a spare part (family YP: one part, no subassembly)."),
     ("avg_monthly_sales_12m", "DECIMAL(15,2)", "Average net units invoiced per month in the 12 months before the stock date (sizes the synthetic stock)."),
     ("pilot", "CHAR(1) NOT NULL", "'Y' = one of the stage-1 pilot products."),
     SYNTHETIC,
@@ -702,7 +853,10 @@ def _number(value):
     return float(value)
 
 
-def pick_rule_text(line):
+def pick_rule_text(line, option=None, options=0):
+    if option is not None:
+        return (f"Spare part option {option} of {options}: used when the frame number mod {options} = {option}. "
+                + pick_rule_text(line))[:255]
     if line["kind"] == "SA":
         return "The family's subassembly: one per family, frame number and size class."
     if line["kind"] == "MC":
@@ -745,12 +899,19 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
     stock_date     the newest stock report date (the synthetic stock is 'as of' it)
     codes          the finished products in scope (a code that is missing or does not read like a variant of a
                    family is left out and named in the summary); None = every product of the families' categories
+                   and every finished good without a category whose description names a family (18-Dec), the
+                   FIRST_CATEGORIES first (their rows stay as they were before the other families were added)
     """
     by_code = {p["product_code"]: p for p in products}
     categories = {t["category"] for t in TEMPLATES.values()}
     if codes is None:
-        codes = sorted(p["product_code"] for p in products
-                       if p.get("item_group") == "Finished goods" and p.get("product_category") in categories)
+        found = [p for p in products if p.get("item_group") == "Finished goods" and (
+            p.get("product_category") in categories
+            or (not p.get("product_category") and parse_variant(p["product_description"]) is not None))]
+        codes = ([p["product_code"] for p in sorted(found, key=lambda p: p["product_code"])
+                  if p.get("product_category") in FIRST_CATEGORIES]
+                 + [p["product_code"] for p in sorted(found, key=lambda p: p["product_code"])
+                    if p.get("product_category") not in FIRST_CATEGORIES])
     # the pools of existing items per material type, in code order; the median lead time per item group
     pools, group_lead = {}, {}
     for p in sorted(products, key=lambda p: p["product_code"]):
@@ -872,6 +1033,8 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
     def resolve(line, v, family):
         """A template line for a variant -> (component, role, qty, uom, scrap, in_ebom, substitute, note)."""
         frame = v["frame_no"]
+        if line["kind"] == "OPTION":                 # 18-Dec, spare parts: option [frame number mod options]
+            line = line["options"][frame % len(line["options"])]
         qty = _qty(line, v["size_class"])
         if line["kind"] == "SA":
             return (v["subassembly_code"], line["role"], qty, "EA", line["scrap"], True, None, None)
@@ -911,21 +1074,25 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
     for code in codes:
         p = by_code.get(code)
         v = parse_variant(p["product_description"]) if p else None
-        if not p or v is None or p.get("product_category") != TEMPLATES[v["family_code"]]["category"]:
+        if not p or v is None or p.get("product_category") not in (TEMPLATES[v["family_code"]]["category"], None, ""):
             skipped.append(code)
             continue
         family, template = v["family_code"], TEMPLATES[v["family_code"]]
-        v["subassembly_code"] = f"SA-{template['sa_tag']}-{v['frame_no']:03d}{v['size_class']}"
+        v["subassembly_code"] = (f"SA-{template['sa_tag']}-{v['frame_no']:03d}{v['size_class']}"
+                                 if has_subassembly(family) else None)
         items[code] = {"item_code": code, "description": p["product_description"], "item_type": FINISHED,
                        "make_or_buy": MAKE, "uom": "EA", "item_origin": EXISTING, "product_id": int(p["product_id"]),
                        "family_code": family, "role": "Finished product", "material": None,
                        "size_class": v["size_class"]}
-        made_item(v["subassembly_code"], f"{template['sa_name']} {v['frame_no']:03d}{v['size_class']} "
-                  f"({template['name'].lower()}, {SIZE_NAMES[v['size_class']]} frame)", SUBASSEMBLY, family,
-                  next(line["role"] for line in template["lines"] if line["kind"] == "SA"), None, v["size_class"])
+        if v["subassembly_code"]:
+            made_item(v["subassembly_code"], f"{template['sa_name']} {v['frame_no']:03d}{v['size_class']} "
+                      f"({template['name'].lower()}, {SIZE_NAMES[v['size_class']]} frame)", SUBASSEMBLY, family,
+                      next(line["role"] for line in template["lines"] if line["kind"] == "SA"), None, v["size_class"])
         fg_lines = [resolve(line, v, family) for line in template["lines"] if line["parent"] == "FG"]
         sa_lines = [resolve(line, v, family) for line in template["lines"] if line["parent"] == "SA"]
-        if v["subassembly_code"] not in made_boms:
+        if not v["subassembly_code"]:
+            pass                                               # a spare part: no subassembly
+        elif v["subassembly_code"] not in made_boms:
             made_boms[v["subassembly_code"]] = sa_lines
             add_bom(v["subassembly_code"], family, sa_lines)
         elif made_boms[v["subassembly_code"]] != sa_lines:     # the rule makes shared subassemblies identical
@@ -1006,12 +1173,16 @@ def build(products, monthly_sales, stock_date, codes=PILOT_CODES):
 
     template_rows = []
     for family, template in TEMPLATES.items():
-        for n, line in enumerate(template["lines"], start=1):
+        flat = []                       # an OPTION line (spare parts) gives one row per option
+        for line in template["lines"]:
+            options = line.get("options") or [None]
+            flat += [(option or line, k if line.get("options") else None, len(options)) for k, option in enumerate(options)]
+        for n, (line, option, options) in enumerate(flat, start=1):
             component_type = {"SA": SUBASSEMBLY, "MC": MACHINED, "NEW": PURCHASED}.get(line["kind"]) or line["item_type"]
             template_rows.append({
                 "family_code": family, "line_no": n * 10,
                 "parent_level": FINISHED if line["parent"] == "FG" else SUBASSEMBLY, "role": line["role"],
-                "component_type": component_type, "pick_rule": pick_rule_text(line),
+                "component_type": component_type, "pick_rule": pick_rule_text(line, option, options),
                 "qty_s": _qty(line, "S"), "qty_m": _qty(line, "M"), "qty_l": _qty(line, "L"),
                 "uom": line["uom"], "scrap_pct": float(line["scrap"]),
                 "raw_material_types": ", ".join(line["raw"]) if line["kind"] == "MC" else None,
@@ -1261,8 +1432,11 @@ def verify(tables, known_codes=None):
             if item is None or item["item_origin"] != NEW or row[quantity] < 0:
                 problems.append(f"{name}: {row['item_code']} is not a synthetic item or has a negative quantity")
     for v in tables[VARIANTS_TABLE.name]:
-        if items.get(v["product_code"], {}).get("item_type") != FINISHED or v["subassembly_code"] not in items:
-            problems.append(f"{v['product_code']}: the variant is not a finished product with its subassembly")
+        sub = has_subassembly(v["family_code"]) if v["family_code"] in TEMPLATES else True
+        if items.get(v["product_code"], {}).get("item_type") != FINISHED or (
+                v["subassembly_code"] not in items if sub else v["subassembly_code"] is not None):
+            problems.append(f"{v['product_code']}: the variant is not a finished product with its subassembly "
+                            "(a spare part: without one)")
     return problems
 
 
@@ -1288,12 +1462,16 @@ def read_inputs(engine):
                    WHERE m.movement_type = 'Closing balance' AND sl.report_date = :stock_date
                    GROUP BY sl.product_id) cb ON cb.product_id = p.product_id
         WHERE p.item_group IN ('Raw material', 'Consumables')
-           OR (p.item_group = 'Finished goods' AND p.product_category IN ({names}))""", params)
+           OR (p.item_group = 'Finished goods' AND (p.product_category IN ({names})
+                                                   OR p.product_category IS NULL OR p.product_category = ''))""",
+        params)
     products = products.astype(object).where(products.notna(), None).to_dict("records")
     sales = read_frame(engine, f"""
         SELECT p.product_code, SUM(l.net_quantity) / 12 AS monthly
         FROM fact_invoice_lines l JOIN dim_products p ON p.product_id = l.product_id
-        WHERE p.product_category IN ({names}) AND l.invoice_date > DATE_SUB(:stock_date, INTERVAL 12 MONTH)
+        WHERE p.item_group = 'Finished goods'
+          AND (p.product_category IN ({names}) OR p.product_category IS NULL OR p.product_category = '')
+          AND l.invoice_date > DATE_SUB(:stock_date, INTERVAL 12 MONTH)
           AND l.invoice_date <= :stock_date
         GROUP BY p.product_code""", params)
     monthly_sales = {r.product_code: max(0.0, float(r.monthly)) for r in sales.itertuples()}
@@ -1347,7 +1525,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Make the SYNTHETIC bill-of-materials demo dataset (sim_* tables in ss_gold).")
     parser.add_argument("--scope", choices=("pilot", "all"), default="all",
-                        help="all = every trochoid pump, coolant pump and hydraulic motor (default since 14-Dec); "
+                        help="all = every finished product of the 7 families (default; 18-Dec all categories); "
                              "pilot = the 6 pilot products")
     parser.add_argument("--dry-run", action="store_true", help="build and check, write nothing into MySQL")
     args = parser.parse_args()

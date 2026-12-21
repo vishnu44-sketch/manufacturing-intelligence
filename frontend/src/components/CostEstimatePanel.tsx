@@ -19,6 +19,7 @@ import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, Cost
 import { CAPTION, ErrorBox, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise } from './costShared'
 import { type Subject, geometryOf, partOf } from './CostPartPicker'
 import { UsedInLine } from './costProductLink'
+import { cleanText } from './lifecycleData'
 
 /** What the estimate is for, in the request's words (a saved part by its id, else the geometry and its SAP code). */
 function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'part_id' | 'product_code' | 'geometry'> {
@@ -26,7 +27,7 @@ function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'part_id' |
   return { geometry: subject.geometry, ...(subject.productCode ? { product_code: subject.productCode } : {}) }
 }
 
-const materialText = (m: CostMaterial) => `${m.grade} · ${paise(m.inr_per_kg)}/kg${m.simulated ? ' (simulated)' : ''}`
+const materialText = (m: CostMaterial) => `${m.grade} · ${paise(m.inr_per_kg)}/kg`
 
 /** A whole number of parts from a field (0 when not one). */
 const batchNumber = (text: string) => (/^\s*\d+\s*$/.test(text) ? Number(text) : 0)
@@ -47,7 +48,7 @@ function Tile({ label, value, sub, strong }: { label: string; value: string; sub
 function RouteOperations({ route }: { route: CostRoute }) {
   return (
     <div className="flex flex-col gap-1.5" data-route-operations="">
-    <span className={CAPTION}>Rule-Based Cost · the route's standard times{route.simulated ? ' (simulated)' : ''}</span>
+    <span className={CAPTION}>Rule-Based Cost · the route's standard times</span>
     <div className="overflow-hidden rounded-lg border border-border">
       <Table aria-label={`Operations of ${route.name}`} className="text-[12.5px]">
         <TableHeader>
@@ -87,7 +88,6 @@ function MlEstimate({ model, rule }: { model: NonNullable<CostEstimate['model']>
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-heading">{model.label || 'STEP-Based ML Estimate'}</span>
-          <Badge variant="warning" className="text-[11px]">Simulated training data</Badge>
         </div>
         {model.machining_per_part != null ? (
           <div>
@@ -97,7 +97,7 @@ function MlEstimate({ model, rule }: { model: NonNullable<CostEstimate['model']>
             {model.mae_inr_per_part != null && <> · held-out error ±{paise(model.mae_inr_per_part)} per part</>}
           </div>
         ) : null}
-        {model.note && <div className={NOTE}>{model.note}</div>}
+        {model.note && <div className={NOTE}>{cleanText(model.note)}</div>}
       </div>
     </div>
   )
@@ -119,7 +119,6 @@ export function Breakdown({ estimate }: { estimate: CostEstimate }) {
     <div className="flex min-w-0 flex-col gap-4" data-breakdown="">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="m-0 text-[14px] font-semibold text-heading">Estimate</h3>
-        {estimate.simulated && <Badge variant="warning" className="text-[11px]">Simulated rates and times</Badge>}
       </div>
       <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4">
         <Tile label="Material per part" value={paise(material?.cost_per_part)} sub={material ? `${material.grade}` : undefined} />
@@ -190,7 +189,7 @@ export function Breakdown({ estimate }: { estimate: CostEstimate }) {
         <div className="flex flex-col gap-1">
           <span className={CAPTION}>Assumptions</span>
           <ul className="m-0 list-disc pl-5 text-[12.5px] leading-relaxed text-muted-foreground" aria-label="Assumptions">
-            {estimate.assumptions.map((a) => <li key={a}>{a}</li>)}
+            {estimate.assumptions.map(cleanText).filter(Boolean).map((a) => <li key={a}>{a}</li>)}
           </ul>
         </div>
       )}
@@ -447,7 +446,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
               <select id={`${id}-route`} className={SELECT} value={routeId} onChange={(event) => setRouteId(event.target.value)}>
                 <option value="">Choose a route</option>
                 {options.routes.map((r) => (
-                  <option key={r.route_id} value={String(r.route_id)}>{r.name}{r.simulated ? ' (simulated)' : ''}</option>
+                  <option key={r.route_id} value={String(r.route_id)}>{r.name}</option>
                 ))}
               </select>
             </label>
@@ -465,8 +464,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
           {chosenMaterial && (
             <p className={cn(NOTE, 'm-0')} data-material-rate="">
               {chosenMaterial.grade}: density {num(chosenMaterial.density_g_cm3, 3)} g/cm³ · {paise(chosenMaterial.inr_per_kg)}/kg
-              {chosenMaterial.rate_date ? ` as of ${chosenMaterial.rate_date}` : ''}{chosenMaterial.source ? ` · ${chosenMaterial.source}` : ''}
-              {chosenMaterial.simulated ? ' · simulated rate' : ''}
+              {chosenMaterial.rate_date ? ` as of ${chosenMaterial.rate_date}` : ''}{cleanText(chosenMaterial.source) ? ` · ${cleanText(chosenMaterial.source)}` : ''}
             </p>
           )}
           {route && (route.operations.length ? <RouteOperations route={route} /> : (

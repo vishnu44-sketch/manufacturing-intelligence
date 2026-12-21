@@ -393,7 +393,7 @@ MAINTENANCE_TABLES = ("ml_maintenance_scores", "ml_maintenance_models", "sim_mac
 # 10-Dec: the product demand forecast (calendar months), the methods compared for it and how its ranges held
 DEMAND_ML_TABLES = ("ml_demand_forecast", "ml_demand_models", "ml_demand_coverage")
 ML_TABLE_GROUPS = (RAW_MATERIAL_ML_TABLES, CROSS_SELL_ML_TABLES, MAINTENANCE_TABLES, DEMAND_ML_TABLES)
-# 14-Dec: the SIMULATED production records of ml/production_demo.py (the Production page). Not one group (11 tables
+# 14-Dec: the SIMULATED production records of ml/production_demo.py. Not one group (11 tables
 # would cost ~1,500 tokens a question): the words pick the tables, plus the hub every production table joins to
 PRODUCTION_TABLES = ("sim_production_orders", "sim_operation_logs", "sim_material_issues", "sim_material_lots",
                      "sim_inspection_results", "sim_nonconformances", "sim_production_receipts", "sim_routings",

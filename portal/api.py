@@ -35,7 +35,8 @@ from django.utils.text import Truncator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
-from . import audit, charts, graph_explain, home, insights, knowledge_graph, services, sql_page, suggestions
+from . import (audit, charts, graph_explain, graph_guided, home, insights, knowledge_graph, services, sql_page,
+               suggestions)
 from .lc import llm
 from .models import AuditLog, Question, SavedQuery
 from .rag import agent, warehouse
@@ -1262,14 +1263,17 @@ def _graph_reply(make):
 @api_view(["GET"])
 def graph_search(request):
     """?q=aur&types=customer,product -> up to 20 matching nodes (2 characters or more) and how many in all (total);
-    &offset=20&limit=10 -> the next ones in the same order ("Show more"; limit 1..10, never past the 50th)."""
+    &offset=20&limit=10 -> the next ones in the same order ("Show more"; limit 1..10, never past the 50th).
+    17-Dec: a number such as SN-TP-0065 or CLM-00003 also finds the simulated lifecycle records it starts."""
     return _graph_reply(lambda: knowledge_graph.search(request.GET.get("q", ""), request.GET.get("types", ""),
                                                        request.GET.get("offset"), request.GET.get("limit")))
 
 
 @api_view(["GET"])
 def graph_node(request):
-    """?type=customer&id=16&fy=2627&limit=25 -> the node, its totals in the period, its top neighbours and edges."""
+    """?type=customer&id=16&fy=2627&limit=25 -> the node, its totals in the period, its top neighbours and edges.
+    17-Dec: ?type=item&id=RM0002 / ?type=supplier&id=SUP01 -> the simulated BOM card as a one-step path; also
+    ?type=rfq|plan|shipment|serial|ticket|claim&id=<number> (the simulated customer lifecycle, graph_lifecycle.py)."""
     return _graph_reply(lambda: knowledge_graph.node(request.GET.get("type", ""), request.GET.get("id", ""),
                                                      request.GET.get("fy", ""), request.GET.get("limit")))
 
@@ -1303,10 +1307,34 @@ def graph_browse(request):
 def graph_path(request):
     """10-Dec: ?step=customer:16&step=sales_person:5&fy=2627&limit=25 -> the path as a filter: the last step as the
     top card with the numbers of the whole combination, and one band per type still left, each counted within the
-    combination (knowledge_graph.drill). 400 for a bad path (an unknown or repeated type, more than 6 steps, a type
-    the path fixes), 404 for an unknown node."""
+    combination (knowledge_graph.drill). 400 for a bad path (an unknown or repeated type, more than 12 steps, a type
+    the path fixes), 404 for an unknown node. 17-Dec: also item / supplier steps of the simulated BOM
+    (&step=product:879&step=item:SA-TPH-123L - drill down, up and across; a step that is not a link of the one before
+    it, or that turns the direction, is 400; an unknown item code 404; the BOM read when MySQL is down 503).
+    17-Dec: also the simulated customer lifecycle (&step=customer:14&step=product:879&step=shipment:SHP-00246 -
+    rfq / plan / shipment / serial / ticket / claim steps, every band filtered by the whole path; a step that is not
+    a card of a band of the one before it is 400, an unknown number or records not generated 404)."""
     get = request.GET
     return _graph_reply(lambda: knowledge_graph.drill(get.getlist("step"), get.get("fy", ""), get.get("limit")))
+
+
+@api_view(["GET"])
+def graph_lifecycle(request):
+    """17-Dec: ?step=customer:14&step=rfq:RFQ-2425-002078&...&limit=25 -> the guided Lifecycle chain (graph_guided.py):
+    the fixed order customer -> RFQ -> sales person -> category -> product -> BOM part -> raw material / supplier ->
+    pre-plan -> actual -> shipment, the last step as the top card and ONLY the band of the next stage (or a reason).
+    400 for a step out of order or not a card of the band under the step before it, 404 for an unknown key.
+    &offset=25&limit=25&q=0065: page / filter the next band only (q in a card's key or label, at most 40 characters)."""
+    get = request.GET
+    return _graph_reply(lambda: graph_guided.lifecycle(get.getlist("step"), get.get("limit"), get.get("offset"),
+                                                       get.get("q")))
+
+
+@api_view(["GET"])
+def graph_lifecycle_has_bom(request):
+    """17-Dec (CHANGE 2): ?id=customer:14&id=category:GCI&... (up to 50) -> {has_bom: {id: true|false}}: whether a
+    search / Browse card reaches a product with a bill of materials, so the chain page can leave the others out."""
+    return _graph_reply(lambda: graph_guided.has_bom(request.GET.getlist("id")))
 
 
 @api_view(["POST"])

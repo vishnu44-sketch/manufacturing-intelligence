@@ -3,7 +3,7 @@
 // goes back, Similar customers, the FY filter asks again, Reset, the 150-node cap, the option itself (09-Dec: the
 // tree - the top card in its own type's colour, the bands in their order, "+N more" / "See all", the org-chart
 // lines), the zoom buttons, Browse (the start page, a list, its filter and "Show more", "See all"), friendly errors.
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
@@ -12,17 +12,37 @@ import {
   BAND_LIMIT, BAND_LIMIT_NARROW, MAX_SIZE, MIN_SCALE, MIN_SIZE, bandsOf, buildGraphOption, edgeWidth, nodeSize, planTree,
 } from '../charts/graphOption'
 import { TYPE_ICONS } from '../charts/graphLook'
+import { PageHelpProvider } from '../pageHelp'
 import { parseRoute } from '../router'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, callsTo, fakeFetch as fakeFetchOnly } from '../test/fakeFetch'
-import { pathUrl, withPaths } from '../test/graphPaths'
+import { lifecycleUrl, pathUrl, withPaths } from '../test/graphPaths'
 import { ASHA, renderAt } from '../test/render'
-import type { GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
-import GraphPage, { AT_MAX, EXPLAIN_FAILED, MAX_HITS, SEARCH_HINT } from './GraphPage'
+import { sseStream } from '../test/sseStream'
+import type { GraphEdge, GraphLifecycleReply, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
+import GraphPage, { AT_MAX, MAX_HITS, SEARCH_HINT } from './GraphPage'
+import PageHelpWidget from './PageHelpWidget'
 import { EMPTY_GRAPH, TYPE_COLOURS, TYPE_ORDER, mergeGraph } from './graphData'
 
-// 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too
-const fakeFetch = (replies: Replies) => fakeFetchOnly(withPaths(replies))
+// 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too.
+// 17-Dec: the page is the guided chain (GET /api/graph/lifecycle): a chain the test does not give is its last
+// step's card alone (named by its key), so any hit or Browse card opens.
+const fakeFetch = (replies: Replies) => {
+  const all = withPaths(replies)
+  const fetch = fakeFetchOnly(all)
+  const given = fetch.getMockImplementation()!
+  fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!(url in all) && url.startsWith('/api/graph/lifecycle?')) {
+      const steps = new URLSearchParams(url.slice(url.indexOf('?'))).getAll('step')
+      const [type, ...key] = steps[steps.length - 1].split(':')
+      const top = node(type as GraphNode['type'], key.join(':'), key.join(':'), null)
+      return new Response(JSON.stringify(chain([top], 'RFQS', [], { next_band: null, groups: [] })),
+        { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return given(url, init)
+  })
+  return fetch
+}
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
@@ -31,7 +51,9 @@ afterEach(() => { charts.length = 0 })
 
 function node(type: GraphNode['type'], key: string, label: string, amount: number | null, extra: Partial<GraphNode> = {}): GraphNode {
   const names = { customer: 'Customer', product: 'Product', category: 'Category', sales_person: 'Sales person',
-    state: 'State / country', sale_type: 'Sale type', document: 'Document' }
+    state: 'State / country', sale_type: 'Sale type', document: 'Document', item: 'Item', supplier: 'Supplier',
+    rfq: 'RFQ', plan: 'Planned build', shipment: 'Shipment', serial: 'Serial', ticket: 'Service ticket', claim: 'Warranty claim',
+    visit: 'Service visit' }
   return { id: `${type}:${key}`, type, type_name: names[type], key, label, sub: '', amount,
     amount_text: amount === null ? '' : amount.toLocaleString('en-IN', { minimumFractionDigits: 2 }), ...extra }
 }
@@ -88,6 +110,22 @@ const TYPES = { period: PERIOD, types: [
   { type: 'sale_type', name: 'Sale types', count: 3, sales: 3280000000, sales_text: 'INR 328 Cr' },
 ] }
 
+// 17-Dec: the page is the guided chain - a hit opens GET /api/graph/lifecycle: the top card and only its next band
+const RFQ_A = node('rfq', 'RFQ-2425-000101', 'RFQ-2425-000101', null, { sub: 'Won · 2 lines · INR 4,20,000', simulated: true, stage: 'rfq' })
+const RFQ_B = node('rfq', 'RFQ-2425-000102', 'RFQ-2425-000102', null, { sub: 'Lost (Price)', simulated: true, stage: 'rfq' })
+const ROTOR = node('item', 'MC-ROTOR-01', 'MC-ROTOR-01', null, { sub: 'Machined component', simulated: true, item_type: 'Machined component' })
+function chain(path: GraphNode[], band: string, cards: GraphNode[], extra: Partial<GraphLifecycleReply> = {}): GraphLifecycleReply {
+  const top = path[path.length - 1]
+  return {
+    mode: 'lifecycle', node: top, path, period: PERIOD, neighbours: cards, state: 'open', notes: [],
+    edges: cards.map((card) => ({ id: `${top.id}|${band}|${card.id}`, source: top.id, target: card.id, type: band, simulated: true })),
+    groups: [{ edge: band, band, type: cards[0]?.type ?? 'rfq', shown: cards.length, total: cards.length, simulated: true }],
+    stage_index: 1, stages: [], next_band: band, reason: null, top_facts: [], ...extra,
+  }
+}
+const AURORA_CHAIN = chain([AURORA], 'RFQS', [RFQ_A, RFQ_B])
+const MOTOR_CHAIN = chain([MOTOR], 'BOM_PARTS', [ROTOR])
+
 const SEARCH_URL = '/api/graph/search?q=Aurora'
 const AURORA_URL = '/api/graph/node?type=customer&id=3680&limit=25'
 const MOTOR_URL = '/api/graph/node?type=product&id=45&limit=25'
@@ -101,6 +139,9 @@ function replies(extra = {}) {
     [pathUrl([AURORA.id, MOTOR.id])]: { body: MOTOR_REPLY },
     '/api/graph/similar?customer_id=3680': { body: SIMILAR },
     '/api/graph/types': { body: TYPES },
+    [lifecycleUrl([AURORA.id])]: { body: AURORA_CHAIN },
+    [lifecycleUrl([MOTOR.id])]: { body: MOTOR_CHAIN },
+    [lifecycleUrl(['customer:32'])]: { body: chain([node('customer', '32', 'Aurora Fluid Power Limited', null)], 'RFQS', [RFQ_B]) },
     ...extra,
   }
 }
@@ -137,118 +178,26 @@ describe('GraphPage', () => {
     expect(await screen.findByRole('button', { name: /Customers/ })).toBeInTheDocument()
   })
 
-  it('draws the tree of a search hit with the details in the panel', async () => {
+  it('a search hit opens the chain at its stage: the top card and only its next band, the steps in the address', async () => {
     const fetch = fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'A' } })  // 1 letter: no search yet
     const chart = await drawAurora()
     expect(fetch.mock.calls.some(([url]) => String(url).includes('q=A&') || String(url).endsWith('q=A'))).toBe(false)
+    expect(fetch.mock.calls.map(([url]) => String(url))).toContain(lifecycleUrl([AURORA.id]))
+    expect(fetch.mock.calls.some(([url]) => String(url).startsWith('/api/graph/path'))).toBe(false) // never the all-bands tree
+    expect(new URLSearchParams(window.location.search).getAll('step')).toEqual([AURORA.id])
 
-    const series = chart.option!.series[0]
-    expect(series.layout).toBe('none')                                           // the tree's own places: nothing wobbles
-    expect(nodeIds()).toEqual(['customer:3680', 'product:45', 'sales_person:4', 'state:Tamil Nadu'])
+    expect(chart.option!.series[0].layout).toBe('none')
+    expect(nodeIds()).toEqual([AURORA.id, RFQ_A.id, RFQ_B.id])                        // only its RFQs
     const [top, ...cards] = seriesData()
-    expect(top.id).toBe(AURORA.id)                                               // Aurora at the top ...
-    for (const card of cards) expect(card.y, card.id).toBeGreaterThan(top.y)     // ... everything under it
-    // the top card: its name, its type and place, its numbers
-    expect(cardOf(AURORA.id)).toContain('Aurora Hydraulics')                    // (on two lines when long)
-    expect(cardOf(AURORA.id)).toContain('Limited')
-    expect(cardOf(AURORA.id)).toContain('Customer · Chennai, Tamil Nadu')
-    expect(cardOf(AURORA.id)).toContain('INR 2.9 Cr · 61 invoices')
-    // a card under it: what Aurora bought of the motor (the link's numbers)
-    expect(cardOf(MOTOR.id)).toContain('Hydraulic motor')
-    expect(cardOf(MOTOR.id)).toContain('HM-346-1B')
-    expect(cardOf(MOTOR.id)).toContain('INR 12.5 L · 3 invoices')
-    // a caption per band, with how many there are in all (105 products: the node reply's groups)
-    expect(seriesData().filter((n) => n.id.startsWith('cap:')).map((n) => (n as unknown as { name: string }).name))
-      .toEqual(['Products · 105', 'Sales people · 1', 'States / countries · 1'])
-    expect(chart.option!.legend[0].data).toEqual(['Customer', 'Product', 'Sales person', 'State / country'])
-    expect(screen.getByRole('img', { name: /Knowledge graph around Aurora Hydraulics Private Limited: 4 nodes/ })).toBeInTheDocument()
-
+    expect(top.id).toBe(AURORA.id)
+    for (const card of cards) expect(card.y, card.id).toBeGreaterThan(top.y)
+    expect(seriesData().filter((n) => n.id.startsWith('cap:')).map((n) => (n as unknown as { name: string }).name)).toEqual(['RFQs · 2'])
     const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(within(panel).getByText('INR 2,90,88,275.00')).toBeInTheDocument()
-    expect(within(panel).getByText('All data up to today (21-Dec-2025 to 04-Nov-2026)')).toBeInTheDocument()
-    expect(within(panel).getByText(/Unknown product .* is in the total but not drawn/)).toBeInTheDocument()
-    expect(within(panel).getByText('Bought · products (top 1 of 105)')).toBeInTheDocument()
-    expect(within(panel).getByRole('link', { name: 'Ask about this' }))
-      .toHaveAttribute('href', `/new?q=${encodeURIComponent('Top products bought by Aurora Hydraulics Private Limited')}`)
-    expect(within(panel).getByRole('button', { name: 'At the top' })).toBeDisabled()
-  })
-
-  it('shows a clicked card in the panel and marks it, the tree staying as it is', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const places = seriesData().map((n) => [n.id, n.x, n.y])
-    expect(cardOf(MOTOR.id)).not.toContain('stroke-width="2"')
-
-    click('product:45')
-
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
-    expect(within(panel).getByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
-    expect(within(panel).getByText('8 mentions')).toBeInTheDocument()          // the PDF page that covers it
-    expect(within(panel).getByRole('button', { name: 'Open' })).toBeEnabled()
-    await waitFor(() => expect(cardOf(MOTOR.id)).toContain(`stroke="${TYPE_COLOURS.product}" stroke-width="2"`)) // marked in its green
-    expect(seriesData().map((n) => [n.id, n.x, n.y])).toEqual(places)           // the tree stays as it is
-    handler('click')({ dataType: 'edge', data: {} })                            // a line: nothing happens
-    click('j:top')                                                              // a joint of the lines: nothing
-    click('cap:product')                                                        // a caption: nothing
-    expect(within(panel).getByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
-  })
-
-  it('goes into a double-clicked card: it is the top card with only its own links, the path grows', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    dblclick('product:45')
-
-    // a product's bands: its category, its customers, its documents
-    await waitFor(() => expect(nodeIds()).toEqual(['product:45', 'category:Hydraulic motors', 'customer:3680',
-      'document:product_catalogue.pdf#2']))                                    // Aurora's other links are gone
-    const links = lastChart().option!.series[0].links as { edgeId?: string; lineStyle: { type?: string } }[]
-    expect(links.filter((l) => l.edgeId)).toHaveLength(3)                        // a drop for each link
-    expect(links.find((l) => l.edgeId?.includes('COVERED_BY'))!.lineStyle.type).toBe('dashed')
-    expect(screen.getByText('Hydraulic motor HM-346-1B · All data up to today')).toBeInTheDocument()
-    const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByRole('button', { name: 'Aurora Hydraulics Private Limited' })).toBeInTheDocument()
-    expect(within(path).getByText(/^Double-click a card to go inside - the next row shows only what matches the whole path.* · Double-click the top card to go back$/))
-      .toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'At the top' })).toBeDisabled()
-  })
-
-  it('adds the similar customers of a customer, in a band of their own', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Similar customers' }))
-
-    expect(await screen.findByText('Twin Buyer Ltd')).toBeInTheDocument()
-    expect(screen.getByText('40 shared · 38%')).toBeInTheDocument()
-    await waitFor(() => expect(nodeIds()).toContain('customer:12'))
-    const links = lastChart().option!.series[0].links as { edgeId: string }[]
-    expect(links.some((l) => l.edgeId === 'customer:3680|BUYS_LIKE|customer:12')).toBe(true)
-    expect(seriesData().some((n) => n.id === 'cap:similar')).toBe(true)
-    expect(cardOf('customer:12')).toContain('40 shared · 38%')
-  })
-
-  it('asks again for the drawn nodes when the FY changes', async () => {
-    const fetch = fakeFetch(replies({
-      '/api/graph/node?type=customer&id=3680&fy=2526&limit=25': { body: { ...AURORA_REPLY, period: PERIOD_2526,
-        node: { ...AURORA, amount: 5000, amount_text: '5,000.00' }, neighbours: [MOTOR], edges: [AURORA_REPLY.edges[0]] } },
-    }))
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2526' } })
-
-    expect(await screen.findByText('INR 5,000.00')).toBeInTheDocument()
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id], '2526'))   // the same path, that year
-    expect(nodeIds()).toEqual(['customer:3680', 'product:45'])
-    expect(screen.getByText('01-Apr-2025 to 31-Mar-2026')).toBeInTheDocument()
+    expect(within(panel).getByText('Aurora Hydraulics Private Limited')).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: RFQ_A.label })).toBeInTheDocument()   // the next band as a list
   })
 
   it('starts again with Reset (on the Browse start page)', async () => {
@@ -266,7 +215,7 @@ describe('GraphPage', () => {
     fakeFetch(replies({
       '/api/graph/search?q=zz': { body: { q: 'zz', results: [] } },
       '/api/graph/search?q=%27x': { status: 400, body: { detail: 'Type at least 2 characters to search.' } },
-      [AURORA_URL]: { status: 503, body: { detail: 'The SS Manufacturing data (MySQL) cannot be read right now - please try again in a minute.' } },
+      [lifecycleUrl([AURORA.id])]: { status: 503, body: { detail: 'The SS Manufacturing data (MySQL) cannot be read right now - please try again in a minute.' } },
     }))
     renderAt('/graph', <GraphPage />)
     const box = screen.getByRole('combobox', { name: 'Search' })
@@ -283,8 +232,7 @@ describe('GraphPage', () => {
   })
 
   it('picks a hit with the arrow keys and Enter', async () => {
-    fakeFetch(replies({ '/api/graph/node?type=customer&id=32&limit=25': { body: { ...AURORA_REPLY,
-      node: node('customer', '32', 'Aurora Fluid Power Limited', 2691000), neighbours: [], edges: [], groups: [], notes: [] } } }))
+    fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     const box = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.change(box, { target: { value: 'Aurora' } })
@@ -293,7 +241,23 @@ describe('GraphPage', () => {
     fireEvent.keyDown(box, { key: 'ArrowDown' })
     fireEvent.keyDown(box, { key: 'Enter' })
 
-    await waitFor(() => expect(nodeIds()).toEqual(['customer:32']))
+    await waitFor(() => expect(nodeIds()).toEqual(['customer:32', RFQ_B.id]))
+  })
+
+  it('17-Dec: the search leaves out a card with no bill of materials (has_bom: false, or the server says so)', async () => {
+    const GCI = node('product', '700', 'GCI VT-380', 800000, { has_bom: false })
+    const SPARE = node('product', '701', 'Aurora spare kit', 500000)
+    const ROTORS = node('category', 'Trochoid pumps', 'Trochoid pumps', 900000)
+    const fetch = fakeFetch(replies({
+      [SEARCH_URL]: { body: { q: 'Aurora', results: [AURORA, GCI, SPARE, ROTORS] } },
+      [`/api/graph/lifecycle/has_bom?id=${encodeURIComponent(AURORA.id)}&id=product%3A701&id=${encodeURIComponent(ROTORS.id).replace(/%20/g, '+')}`]:
+        { body: { has_bom: { [AURORA.id]: true, 'product:701': false, [ROTORS.id]: true } } },
+    }))
+    renderAt('/graph', <GraphPage />)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'Aurora' } })
+    await waitFor(() => expect(within(screen.getByRole('listbox', { name: 'Matching nodes' })).getAllByRole('option')
+      .map((o) => o.textContent)).toEqual([expect.stringContaining('Aurora Hydraulics'), expect.stringContaining('Trochoid pumps')]))
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes('has_bom'))).toHaveLength(1) // GCI (false) is not asked about
   })
 })
 
@@ -366,7 +330,9 @@ describe('the 2D tree (09-Dec: "top to bottom, cards, one colour per type")', ()
     const colours = TYPE_ORDER.map((type) => TYPE_COLOURS[type])
     expect(new Set(colours).size).toBe(TYPE_ORDER.length)
     expect(TYPE_COLOURS).toEqual({ customer: '#2563EB', product: '#16A34A', category: '#F97316', sales_person: '#7C3AED',
-      state: '#0D9488', sale_type: '#DB2777', document: '#64748B' })
+      state: '#0D9488', sale_type: '#DB2777', document: '#64748B', item: '#A16207', supplier: '#0891B2',
+      rfq: '#818CF8', plan: '#D946EF', shipment: '#4D7C0F', serial: '#0369A1', ticket: '#86198F', claim: '#C2410C', // 17-Dec: the lifecycle
+      visit: '#5F4B8B' }) // 18-Dec: the service visit
     const option = build(tree(MOTOR, [AURORA, HYDRAULIC, CATALOGUE]))
     expect(option.legend[0].data).toEqual(['Customer', 'Product', 'Category', 'Document'])
     expect(option.legend[0].selectedMode).toBe(false)
@@ -518,14 +484,17 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
   })
 
   it('a click marks the card and keeps the zoom and the place', async () => {
-    fakeFetch(replies())
+    // 17-Dec: a click on a card of the chain goes on; a service ticket (the end of the chain) is only marked
+    const TICKET = node('ticket', 'TKT-01', 'TKT-01', null, { simulated: true })
+    const TICKET2 = node('ticket', 'TKT-02', 'TKT-02', null, { simulated: true })
+    fakeFetch(replies({ [lifecycleUrl([AURORA.id])]: { body: chain([AURORA], 'SERVICE', [TICKET, TICKET2]) } }))
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
     Object.assign(chart, { getOption: () => ({ series: [{ zoom: 1.5, center: [10, 20] }] }) })
     const before = seriesData().map((n) => [n.x, n.y])
 
-    click(PRIYA.id)
-    await waitFor(() => expect(cardOf(PRIYA.id)).toContain('stroke-width="2"'))
+    click(TICKET.id)
+    await waitFor(() => expect(cardOf(TICKET.id)).toContain('stroke-width="2"'))
     const series = chart.option!.series[0]
     expect(series.zoom).toBe(1.5)                                                    // the view stays as the user left it
     expect(series.center).toEqual([10, 20])
@@ -533,63 +502,54 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
   })
 
   it('the box grows with the tree (up to a limit); "+N more" opens a band here and "Show fewer" folds it', async () => {
-    const pumps = Array.from({ length: 20 }, (_, i) => node('product', String(100 + i), `Pump ${i}`, 1000 * (i + 1)))
-    fakeFetch(replies({ [AURORA_URL]: { body: { ...AURORA_REPLY, neighbours: pumps,
-      edges: pumps.map((p) => edge(AURORA.id, p.id, 'BOUGHT', 500 + Number(p.key))), groups: [] } } }))
+    const rfqs = Array.from({ length: 20 }, (_, i) => node('rfq', `RFQ-${100 + i}`, `RFQ-${100 + i}`, null, { simulated: true }))
+    fakeFetch(replies({ [lifecycleUrl([AURORA.id])]: { body: chain([AURORA], 'RFQS', rfqs) } }))
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     const height = () => Number.parseInt((document.querySelector('.echart') as HTMLElement).style.height, 10)
     expect(nodeIds()).toHaveLength(1 + BAND_LIMIT)
-    expect(extraIds()).toEqual(['more:product', 'all:product'])
+    expect(extraIds()).toEqual(['more:RFQS'])                                        // never "See all" in the chain
     const folded = height()
 
-    click('more:product')
+    click('more:RFQS')
     await waitFor(() => expect(nodeIds()).toHaveLength(21))
-    expect(extraIds()).toEqual(['less:product'])                                    // all 20 there are: no "See all"
+    expect(extraIds()).toEqual(['less:RFQS'])
     expect(height()).toBeGreaterThanOrEqual(folded)
     expect(height()).toBeLessThanOrEqual(1000)
     expect(screen.getByRole('complementary', { name: 'Node details' })).toHaveTextContent('Aurora Hydraulics') // the panel stays
 
-    click('less:product')
+    click('less:RFQS')
     await waitFor(() => expect(nodeIds()).toHaveLength(1 + BAND_LIMIT))
-    dblclick('more:product')                                                         // a double-click on it goes nowhere
+    dblclick('more:RFQS')                                                         // a double-click on it goes nowhere
     await new Promise((done) => setTimeout(done, 20))
     expect(screen.getByRole('navigation', { name: 'Path' })).not.toHaveTextContent('more')
   })
 })
 
-describe('GraphPage remembers the graph (04-Nov: "if I move to another page it is gone")', () => {
-  it('shows the same graph and path after leaving the page and coming back, without asking again', async () => {
+describe('GraphPage remembers the chain (04-Nov: "if I move to another page it is gone")', () => {
+  it('/graph from the menu opens the same chain again after leaving the page, without asking again', async () => {
     const fetch = fakeFetch(replies())
     const first = renderAt('/graph', <GraphPage />)
     await drawAurora()
-    dblclick(MOTOR.id)                                                               // into the motor
-    await waitFor(() => expect(nodeIds()).toContain('category:Hydraulic motors'))
     const shown = nodeIds()
     const calls = fetch.mock.calls.length
+    expect(JSON.parse(window.sessionStorage.getItem('mi.graphGuided')!)).toEqual([AURORA.id])
 
     first.unmount()                                                                  // to another page ...
-    renderAt('/graph', <GraphPage />)                                                // ... and back
+    renderAt('/graph', <GraphPage />)                                                // ... and back by the menu
 
-    await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
-    expect(nodeIds()).toEqual(shown)                                                 // the same cards
-    const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByRole('button', { name: 'Aurora Hydraulics Private Limited' })).toBeInTheDocument()
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(within(panel).getByText(/Hydraulic motor HM-346-1B/)).toBeInTheDocument() // the same panel
+    await waitFor(() => expect(nodeIds()).toEqual(shown))
+    expect(new URLSearchParams(window.location.search).getAll('step')).toEqual([AURORA.id])
     expect(fetch.mock.calls.length).toBe(calls)                                      // nothing asked again
   })
 
-  it('keeps it in this tab after a refresh (sessionStorage), and Reset forgets it', async () => {
+  it('Reset leaves the chain: the Browse start page, and /graph does not bring it back', async () => {
     fakeFetch(replies())
     const first = renderAt('/graph', <GraphPage />)
     await drawAurora()
-    const kept = JSON.parse(window.sessionStorage.getItem('mi.graphPage.v2')!)
-    expect(kept.trail.map((n: GraphNode) => n.id)).toEqual([AURORA.id])
-    expect(kept.totals).toEqual({ product: 105, sales_person: 1, state: 1 })
-
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-    expect(window.sessionStorage.getItem('mi.graphPage.v2')).toBeNull()
+    expect(screen.getByText('Browse the data')).toBeInTheDocument()
+    await waitFor(() => expect(window.sessionStorage.getItem('mi.graphGuided')).toBeNull())
     first.unmount()
     renderAt('/graph', <GraphPage />)
     expect(screen.getByText('Browse the data')).toBeInTheDocument()
@@ -601,268 +561,17 @@ describe('GraphPage remembers the graph (04-Nov: "if I move to another page it i
     render(<App />)
     await screen.findByRole('link', { name: 'Knowledge graph' }, { timeout: 4000 })
     await drawAurora()
-    expect(window.sessionStorage.getItem('mi.graphPage.v2')).not.toBeNull()
+    expect(window.sessionStorage.getItem('mi.graphGuided')).not.toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'User menu' }))   // the round badge in the top bar
     fireEvent.click(await screen.findByRole('button', { name: /sign out|log out/i }))
-    await waitFor(() => expect(window.sessionStorage.getItem('mi.graphPage.v2')).toBeNull())
-  })
-})
-
-describe('GraphPage goes into a card and back (09-Dec: "double-click the top card to go back")', () => {
-  const AURORA_ONLY = ['customer:3680', 'product:45', 'sales_person:4', 'state:Tamil Nadu']
-  const MOTOR_ONLY = ['product:45', 'category:Hydraulic motors', 'customer:3680', 'document:product_catalogue.pdf#2']
-
-  async function intoMotor() {
-    dblclick(MOTOR.id)
-    await waitFor(() => expect(nodeIds()).toEqual(MOTOR_ONLY))
-  }
-
-  it('shows Browse and the start in the path, with no Back, before going anywhere', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByText('Aurora Hydraulics Private Limited')).toHaveAttribute('aria-current', 'step')
-    expect(within(path).getAllByRole('button').map((b) => b.textContent)).toEqual(['Browse', '3D view', '⛶ Full screen', 'Hide details »'])
-    expect(within(path).getByText('Double-click a card to go inside - the next row shows only what matches the whole path · State / country is fixed by the customer'))
-      .toBeInTheDocument()
-  })
-
-  it('a double-click on the top card goes back, without asking the server again', async () => {
-    const fetch = fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    await intoMotor()
-    const calls = fetch.mock.calls.length
-
-    click(MOTOR.id)                                                                 // the double-click's clicks ...
-    click(MOTOR.id)
-    dblclick(MOTOR.id)                                                              // ... and the double-click: back
-    await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-    expect(seriesData()[0].id).toBe(AURORA.id)                                       // Aurora at the top again
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(within(panel).getByText('INR 2,90,88,275.00')).toBeInTheDocument()     // Aurora in the panel again
-    expect(screen.queryByRole('button', { name: '↩ Back' })).not.toBeInTheDocument()
-    expect(fetch.mock.calls.length).toBe(calls)                                     // nothing asked again
-  })
-
-  it('a single click on the top card shows its details and does not go back', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    await intoMotor()
-    click(AURORA.id)                                                                // another card first
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
-
-    click(MOTOR.id)                                                                 // the top card: its details
-    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
-    await new Promise((done) => setTimeout(done, 20))
-    expect(nodeIds()).toEqual(MOTOR_ONLY)                                           // still in the motor
-    expect(within(panel).getByRole('button', { name: 'At the top' })).toBeDisabled()
-  })
-
-  it('the rest of a double-click that went back does not go back again or in again', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    await intoMotor()
-
-    dblclick(MOTOR.id)                                                              // back to Aurora
-    await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-    dblclick(MOTOR.id)                                                              // a stray 2nd double-click: ignored
-    await new Promise((done) => setTimeout(done, 20))
-    expect(nodeIds()).toEqual(AURORA_ONLY)
-  })
-
-  it('a click on a card that is not the top one only shows its details', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    await intoMotor()
-
-    click(AURORA.id)
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
-    expect(nodeIds()).toEqual(MOTOR_ONLY)                                           // still in the motor
-    // 10-Dec: Aurora is in the path already - it cannot be a step again, only opened on its own
-    expect(within(panel).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument()
-    expect(within(panel).getByRole('button', { name: 'Open on its own' })).toBeEnabled()
-  })
-
-  it('the path and ↩ Back go back too; Open in the panel goes in', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    fireEvent.click(within(panel).getByRole('button', { name: /Hydraulic motor HM-346-1B/ }))   // a link in the panel
-    fireEvent.click(await within(panel).findByRole('button', { name: 'Open' }))
-    await waitFor(() => expect(nodeIds()).toEqual(MOTOR_ONLY))
-    const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByText('Hydraulic motor HM-346-1B')).toHaveAttribute('aria-current', 'step')
-
-    fireEvent.click(within(path).getByRole('button', { name: 'Aurora Hydraulics Private Limited' }))
-    await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-
-    const later = Date.now() + 1000                                                 // past the quiet time after Back
-    vi.spyOn(Date, 'now').mockReturnValue(later)
-    await intoMotor()
-    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
-    await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-  })
-
-  it('a new search starts a new path', async () => {
-    fakeFetch(replies())
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    await intoMotor()
-    await drawAurora()
-    await waitFor(() => expect(nodeIds()).toEqual(AURORA_ONLY))
-    expect(within(screen.getByRole('navigation', { name: 'Path' })).queryByRole('button', { name: /Aurora|Back/ })).not.toBeInTheDocument()
-  })
-})
-
-describe('GraphPage "Explain this" (19-Nov): the AI writes a few sentences only on a click', () => {
-  const EXPLAIN_URL = '/api/graph/explain'
-  const AURORA_TEXT: GraphExplainReply = {
-    text: 'Aurora Hydraulics Private Limited bought INR 2.91 Crore up to 04-Nov-2026, mostly hydraulic motors.',
-    model: 'openai/gpt-oss-120b', model_label: 'Groq gpt-oss-120b', model_note: '', tokens: 640, cached: false,
-    node: 'customer:3680', period: 'All data up to today',
-  }
-  const MOTOR_TEXT: GraphExplainReply = { ...AURORA_TEXT, text: 'The motor sells about INR 90 lakh.', node: 'product:45',
-    model_label: 'Groq gpt-oss-120b (2nd key)', model_note: 'the second Groq key answered', tokens: 410 }
-
-  /** The explain reply of the node the page asked about. */
-  function explainReplies(extra = {}) {
-    return replies({
-      [EXPLAIN_URL]: (init?: RequestInit) => {
-        const asked = JSON.parse(String(init?.body)) as { type: string }
-        return { body: asked.type === 'product' ? MOTOR_TEXT : AURORA_TEXT }
-      },
-      ...extra,
-    })
-  }
-
-  /** Holds the explain replies until the function it gives back is called (to see the wait). */
-  function holdExplain(fetch: ReturnType<typeof fakeFetch>) {
-    let release!: () => void
-    const gate = new Promise<void>((done) => { release = done })
-    const inner = fetch.getMockImplementation()!
-    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === EXPLAIN_URL) await gate
-      return inner(url, init)
-    })
-    return () => release()
-  }
-
-  const panel = () => screen.getByRole('complementary', { name: 'Node details' })
-
-  it('asks nothing before the click; then shows the wait, and the text with the model', async () => {
-    const fetch = fakeFetch(explainReplies())
-    const release = holdExplain(fetch)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    const button = within(panel()).getByRole('button', { name: 'Explain this' })
-    expect(callsTo(fetch, EXPLAIN_URL)).toEqual([])                                // never by itself
-    expect(within(panel()).queryByRole('region', { name: 'AI explanation' })).not.toBeInTheDocument()
-
-    fireEvent.click(button)
-
-    expect(await within(panel()).findByText('The AI is writing about Aurora Hydraulics Private Limited…')).toBeInTheDocument()
-    expect(within(panel()).getByRole('button', { name: 'Explain this' })).toBeDisabled()
-    release()
-    const card = await within(panel()).findByRole('region', { name: 'AI explanation' })
-    expect(within(card).getByText(AURORA_TEXT.text)).toBeInTheDocument()
-    expect(within(card).getByText('AI · Groq gpt-oss-120b · 640 tokens')).toBeInTheDocument()
-    expect(within(panel()).queryByRole('button', { name: 'Explain this' })).not.toBeInTheDocument()
-    expect(within(panel()).queryByText(/The AI is writing/)).not.toBeInTheDocument()
-    expect(callsTo(fetch, EXPLAIN_URL)).toEqual([{ type: 'customer', id: '3680', fy: '' }])   // only the node, no numbers
-  })
-
-  it("shows the server's friendly error, and the button stays to try again", async () => {
-    const busy = 'The AI service is busy right now (rate limit). Please wait a minute and ask again.'
-    const fetch = fakeFetch(explainReplies({ [EXPLAIN_URL]: { status: 503, body: { detail: busy } } }))
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-
-    expect(await within(panel()).findByRole('alert')).toHaveTextContent(busy)
-    expect(within(panel()).getByRole('button', { name: 'Explain this' })).toBeEnabled()
-    expect(within(panel()).queryByRole('region', { name: 'AI explanation' })).not.toBeInTheDocument()
-    expect(callsTo(fetch, EXPLAIN_URL)).toHaveLength(1)
-  })
-
-  it("a server that cannot be reached gives the page's own friendly line", async () => {
-    const fetch = fakeFetch(explainReplies())
-    const inner = fetch.getMockImplementation()!
-    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === EXPLAIN_URL) throw new TypeError('Failed to fetch')
-      return inner(url, init)
-    })
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-
-    expect(await within(panel()).findByRole('alert')).toHaveTextContent(/cannot be reached|could not be made/)
-    expect(EXPLAIN_FAILED).toBe('The explanation could not be made - please try again.')
-  })
-
-  it("remembers each node's text: going back to a node (or to the page) asks no AI again", async () => {
-    const fetch = fakeFetch(explainReplies())
-    const first = renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-    await within(panel()).findByText(AURORA_TEXT.text)
-
-    handler('click')({ dataType: 'node', data: { id: 'product:45' } })              // another node: its own button
-    expect(await within(panel()).findByText('INR 90,00,000.00')).toBeInTheDocument()
-    expect(within(panel()).queryByText(AURORA_TEXT.text)).not.toBeInTheDocument()
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-    const card = await within(panel()).findByRole('region', { name: 'AI explanation' })
-    expect(within(card).getByText(MOTOR_TEXT.text)).toBeInTheDocument()
-    expect(within(card).getByText('AI · Groq gpt-oss-120b (2nd key) · the second Groq key answered · 410 tokens')).toBeInTheDocument()
-
-    handler('click')({ dataType: 'node', data: { id: 'customer:3680' } })           // back to Aurora
-    expect(await within(panel()).findByText(AURORA_TEXT.text)).toBeInTheDocument()
-    expect(within(panel()).queryByRole('button', { name: 'Explain this' })).not.toBeInTheDocument()
-
-    first.unmount()                                                                 // another page and back
-    renderAt('/graph', <GraphPage />)
-    expect(await within(panel()).findByText(AURORA_TEXT.text)).toBeInTheDocument()
-    expect(callsTo(fetch, EXPLAIN_URL)).toEqual([{ type: 'customer', id: '3680', fy: '' },
-      { type: 'product', id: '45', fy: '' }])                                      // one call per node, no more
-  })
-
-  it('another FY is another explanation, and Reset forgets them', async () => {
-    const fetch = fakeFetch(explainReplies({
-      '/api/graph/node?type=customer&id=3680&fy=2526&limit=25': { body: { ...AURORA_REPLY, period: PERIOD_2526 } },
-    }))
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-    await within(panel()).findByText(AURORA_TEXT.text)
-
-    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2526' } })
-    await within(panel()).findByText('FY 2025-26 (01-Apr-2025 to 31-Mar-2026)')
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Explain this' }))
-    await within(panel()).findByText(AURORA_TEXT.text)
-    expect(callsTo(fetch, EXPLAIN_URL)).toEqual([{ type: 'customer', id: '3680', fy: '' },
-      { type: 'customer', id: '3680', fy: '2526' }])
-
-    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '' } })
-    await drawAurora()
-    expect(await within(panel()).findByRole('button', { name: 'Explain this' })).toBeEnabled()  // forgotten
+    await waitFor(() => expect(window.sessionStorage.getItem('mi.graphGuided')).toBeNull())
   })
 })
 
 describe('GraphPage full screen and hide details (04-Nov)', () => {
   const chartHeight = () => (document.querySelector('.echart') as HTMLElement).style.height
+
 
   it('Hide details gives the graph the panel room, Show details brings it back; kept in this browser', async () => {
     fakeFetch(replies())
@@ -884,6 +593,7 @@ describe('GraphPage full screen and hide details (04-Nov)', () => {
     expect(window.localStorage.getItem('mi.graphPanel')).toBeNull()
   })
 
+
   it('Full screen shows the graph on the whole screen, taller; Esc and Exit full screen come back', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
@@ -893,8 +603,11 @@ describe('GraphPage full screen and hide details (04-Nov)', () => {
     fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
     expect(screen.getByRole('dialog', { name: 'Knowledge graph, full screen' })).toHaveClass('full')
     expect(chartHeight()).toBe(`${Math.max(360, window.innerHeight - 150)}px`)
-    handler('dblclick')({ dataType: 'node', data: { id: MOTOR.id } })               // going in still works
-    await waitFor(() => expect(nodeIds()).toContain('category:Hydraulic motors'))
+    click(RFQ_A.id)                                                               // one click: its details, the path stays
+    expect(nodeIds()[0]).toBe(AURORA.id)
+    dblclick(RFQ_A.id)                                                            // a double-click: going in still works
+    await waitFor(() => expect(nodeIds()[0]).toBe(RFQ_A.id))
+    expect(screen.getByRole('dialog', { name: 'Knowledge graph, full screen' })).toBeInTheDocument()
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -903,6 +616,137 @@ describe('GraphPage full screen and hide details (04-Nov)', () => {
     fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
     fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+// 19-Dec owner: "when I gave full screen that bot going hide - don't hide, stay on that page only": the page
+// assistant is drawn inside the full-screen layer (the page's own, and the browser's own full screen), with its
+// conversation, and the page still tells it the path and the selected card
+describe('GraphPage full screen keeps the page assistant (19-Dec)', () => {
+  const HELP_START = '/api/page-help/start'
+  const HELP_ASK = '/api/page-help/ask'
+  const HELP_SUGGEST = '/api/page-help/suggest' // 19-Dec: the chips are the AI's (the greeting has none)
+  const helpReplies = () => replies({
+    [HELP_START]: { body: { greeting: 'This is the chain of Aurora Hydraulics.', suggestions: [] } },
+    [HELP_SUGGEST]: { body: { suggestions: ['Which RFQ was won?'] } },
+    [HELP_ASK]: { body: { answer: 'The first RFQ was won.', mode: 'page', suggestions: [], chat_id: null, question_id: null,
+      link: null, rows_preview: null, tokens: 10, error: null } },
+  })
+  const withAssistant = () => renderAt('/graph', (
+    <PageHelpProvider user="asha"><GraphPage /><PageHelpWidget me={ASHA} title="Knowledge graph" /></PageHelpProvider>
+  ))
+  const robot = () => screen.getByRole('button', { name: 'Ask about this page' })
+  const helpPanel = () => screen.queryByRole('dialog', { name: 'Page assistant' })
+  const fullLayer = () => screen.queryByRole('dialog', { name: 'Knowledge graph, full screen' })
+  const question = () => screen.getByRole('textbox', { name: 'Your question about this page' }) as HTMLTextAreaElement
+
+  let shown: Element | null = null // document.fullscreenElement (jsdom has no Fullscreen API)
+  afterEach(() => {
+    shown = null
+    delete (document as { fullscreenElement?: unknown }).fullscreenElement
+    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen
+    delete (document as { exitFullscreen?: unknown }).exitFullscreen
+    window.sessionStorage.clear()
+  })
+
+  it('the page\'s own full screen (the browser refuses its own): the assistant is inside it, asks about the selected card; Escape closes the panel first', async () => {
+    const fetch = fakeFetch(helpReplies())
+    withAssistant()
+    await drawAurora()
+    fireEvent.click(robot())
+    expect(await screen.findByText('This is the chain of Aurora Hydraulics.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
+    expect(fullLayer()).toHaveClass('full', 'z-[1000]')
+    expect(fullLayer()).toContainElement(robot())                    // on top of the layer, not hidden under it
+    expect(fullLayer()).toContainElement(helpPanel())
+    expect(screen.getByText('This is the chain of Aurora Hydraulics.')).toBeInTheDocument()
+
+    act(() => click(RFQ_A.id))                                       // one click in full screen: its details
+    fireEvent.change(question(), { target: { value: 'Was this RFQ won?' } })
+    fireEvent.keyDown(question(), { key: 'Enter' })
+    expect(await screen.findByText('The first RFQ was won.')).toBeInTheDocument()
+    const body = callsTo(fetch, HELP_ASK)[0]
+    expect(body).toMatchObject({ page: 'graph', question: 'Was this RFQ won?' })
+    expect(body.context.selection.path).toEqual([AURORA.label])     // the page still tells what is on screen
+    expect(body.context.selection.selected_card.name).toBe(RFQ_A.label)
+
+    fireEvent.keyDown(question(), { key: 'Escape' })                 // the first Escape: only the panel
+    expect(helpPanel()).not.toBeInTheDocument()
+    expect(fullLayer()).toBeInTheDocument()
+    expect(fullLayer()).toContainElement(robot())
+    fireEvent.keyDown(window, { key: 'Escape' })                     // the next one: out of full screen
+    expect(fullLayer()).not.toBeInTheDocument()
+    expect(robot().closest('.graph-layout')).toBeNull()              // back in its own place
+    fireEvent.click(robot())
+    expect(screen.getByText('The first RFQ was won.')).toBeInTheDocument() // the conversation stays
+  })
+
+  // 19-Dec owner: "when I start a conversation the questions are not going ... follow-up questions are not coming"
+  it('a selected RFQ card: a chip, then the follow-up chips and Enter ask again over the stream - in full screen and after it', async () => {
+    const HELP_STREAM = '/api/page-help/ask/stream'
+    const streams = [sseStream(), sseStream(), sseStream()]
+    let next = 0
+    const done = (answer: string, suggestions: string[]) => ({ type: 'done', answer, mode: 'page', suggestions,
+      chat_id: null, question_id: null, link: null, rows_preview: null, tokens: 10, error: null })
+    const fetch = fakeFetch({ ...helpReplies(), [HELP_STREAM]: () => streams[next++].reply })
+    withAssistant()
+    await drawAurora()
+    act(() => click(RFQ_A.id))                                       // one click: the RFQ card is selected
+    fireEvent.click(robot())
+    fireEvent.click(await screen.findByRole('button', { name: 'Which RFQ was won?' }))
+    await waitFor(() => expect(callsTo(fetch, HELP_STREAM)).toHaveLength(1))
+    expect(callsTo(fetch, HELP_STREAM)[0].context.selection.selected_card.name).toBe(RFQ_A.label)
+    streams[0].send({ type: 'token', text: 'The first RFQ was won.' },
+      done('The first RFQ was won.', ['What is the win rate for this customer?', 'How many RFQs are open overall?']))
+    const follow = await screen.findByRole('button', { name: 'How many RFQs are open overall?' })
+
+    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))   // the chips move with the panel
+    expect(fullLayer()).toContainElement(screen.getByRole('button', { name: 'How many RFQs are open overall?' }))
+    fireEvent.click(screen.getByRole('button', { name: 'How many RFQs are open overall?' }))
+    await waitFor(() => expect(callsTo(fetch, HELP_STREAM)).toHaveLength(2))
+    expect(callsTo(fetch, HELP_STREAM)[1].question).toBe('How many RFQs are open overall?')
+    expect(follow).not.toBeInTheDocument()
+    streams[1].send(done('12 RFQs are open.', ['Show RFQs by month']))
+    expect(await screen.findByRole('button', { name: 'Show RFQs by month' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
+    expect(fullLayer()).not.toBeInTheDocument()
+    fireEvent.change(question(), { target: { value: 'And the lost ones?' } })
+    fireEvent.keyDown(question(), { key: 'Enter' })
+    await waitFor(() => expect(callsTo(fetch, HELP_STREAM)).toHaveLength(3))
+    streams[2].send(done('Two were lost.', []))
+    expect(await screen.findByText('Two were lost.')).toBeInTheDocument()
+    expect(callsTo(fetch, HELP_ASK)).toHaveLength(0)
+  })
+
+  it('the browser\'s own full screen: the assistant moves into it and back with the open panel and the typed question', async () => {
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => shown })
+    const change = () => document.dispatchEvent(new Event('fullscreenchange'))
+    const enter = vi.fn(function (this: HTMLElement) { shown = this; change(); return Promise.resolve() })
+    HTMLElement.prototype.requestFullscreen = enter
+    document.exitFullscreen = vi.fn(() => { shown = null; change(); return Promise.resolve() })
+    fakeFetch(helpReplies())
+    withAssistant()
+    await drawAurora()
+    fireEvent.click(robot())
+    expect(await screen.findByText('This is the chain of Aurora Hydraulics.')).toBeInTheDocument()
+    fireEvent.change(question(), { target: { value: 'Which RFQ' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
+    expect(enter).toHaveBeenCalledTimes(1)
+    expect(shown).toBe(fullLayer())
+    expect(shown).toContainElement(robot())
+    expect(shown).toContainElement(helpPanel())
+    expect(question().value).toBe('Which RFQ')
+    expect(screen.getByText('This is the chain of Aurora Hydraulics.')).toBeInTheDocument()
+
+    act(() => { shown = null; change() })                            // the browser's own Escape
+    expect(fullLayer()).not.toBeInTheDocument()
+    expect(robot().closest('.graph-layout')).toBeNull()
+    expect(helpPanel()).toBeInTheDocument()
+    expect(question().value).toBe('Which RFQ')
+    expect(screen.getByText('This is the chain of Aurora Hydraulics.')).toBeInTheDocument()
   })
 })
 
@@ -1157,6 +1001,7 @@ describe('GraphPage zooms only on the cards (05-Nov: "if I scroll in any empty s
     expect(wheelOn()(600, 500).zooms).toBe(false)
   })
 
+
   it('Fit draws the whole tree again at normal zoom, keeping the selected card marked', async () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
@@ -1225,23 +1070,22 @@ describe('GraphPage Browse (09-Dec: "people don\'t remember names")', () => {
     expect(fetch.mock.calls.filter(([url]) => String(url).includes('q=Customer+')).length).toBe(1)  // once, after the last key
   })
 
-  it('a card opens its tree; the path starts "Browse › Customers"; Browse brings the start page back, and the graph', async () => {
-    fakeFetch(browseReplies())
+  it('a card opens its chain; the path starts "Browse"; Browse brings the start page back, and the chain', async () => {
+    const C05 = node('customer', '105', 'Customer 05', 999995)
+    fakeFetch(browseReplies({ [lifecycleUrl([C05.id])]: { body: chain([C05], 'RFQS', [RFQ_A]) } }))
     renderAt('/graph', <GraphPage />)
     fireEvent.click(await within(start()).findByRole('button', { name: /^Customers/ }))
     fireEvent.click(await within(list()).findByRole('button', { name: /Customer 05/ }))
 
     await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
-    expect(nodeIds()[0]).toBe('customer:105')
+    expect(nodeIds()).toEqual(['customer:105', RFQ_A.id])
     const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByRole('list').textContent).toBe('BrowseCustomersCustomer 05')
+    expect(within(path).getByRole('list').textContent).toBe('BrowseCustomer 05')
 
-    fireEvent.click(within(path).getByRole('button', { name: 'Customers' }))         // the list again
-    expect(await within(list()).findByText('Customer 00')).toBeInTheDocument()
-    fireEvent.click(within(list()).getByRole('button', { name: 'Browse' }))           // the start page
+    fireEvent.click(within(path).getByRole('button', { name: 'Browse' }))             // the start page
     expect(start()).toBeInTheDocument()
     fireEvent.click(within(start()).getByRole('button', { name: /Back to Customer 05/ }))
-    expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()     // the graph as it was left
+    expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()     // the chain as it was left
 
     fireEvent.click(screen.getAllByRole('button', { name: /^Browse$/ })[0])           // the button by Reset
     expect(start()).toBeInTheDocument()
@@ -1262,47 +1106,6 @@ describe('GraphPage Browse (09-Dec: "people don\'t remember names")', () => {
     expect(await within(list()).findByText('Showing 3 of 3 · the biggest by net sales first · FY 2025-26')).toBeInTheDocument()
   })
 
-  it('"See all" on the graph and in the panel opens the list within the top node; "All products" drops it', async () => {
-    const PRODUCTS_OF = '/api/graph/browse?type=product&limit=24&step=customer%3A3680'   // 10-Dec: within the path
-    const fetch = fakeFetch(browseReplies({
-      [PRODUCTS_OF]: { body: { type: 'product', name: 'Products', total: 105, offset: 0, limit: 24, period: PERIOD,
-        parent: { id: AURORA.id, type: 'customer', label: AURORA.label }, path: [{ id: AURORA.id, type: 'customer', label: AURORA.label }],
-        items: [{ id: 'product:45', type: 'product', label: 'Hydraulic motor HM-346-1B', sub: 'FG00045 · Hydraulic motors',
-          sales: 1250000, sales_text: 'INR 12.5 L', invoices: 3 }] } },
-      '/api/graph/browse?type=product&limit=24': { body: { type: 'product', name: 'Products', total: 0, offset: 0, limit: 24,
-        period: PERIOD, parent: null, items: [] } },
-    }))
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    expect(extraIds()).toEqual(['all:product'])                                     // 1 of 105 drawn: See all
-
-    click('all:product')
-    const products = await screen.findByRole('region', { name: 'Browse products' })
-    expect(await within(products).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
-    expect(within(products).getByRole('heading')).toHaveTextContent('Products of Aurora Hydraulics Private Limited')
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(PRODUCTS_OF)
-
-    fireEvent.click(within(products).getByRole('button', { name: /Back to Aurora/ }))
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    fireEvent.click(within(panel).getByRole('button', { name: 'See all 105 products' }))   // the panel's link group
-    expect(await within(screen.getByRole('region', { name: 'Browse products' })).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /See all 1 sales/ })).not.toBeInTheDocument()    // not a list Browse has
-
-    fireEvent.click(screen.getByRole('button', { name: 'All products' }))           // without the parent
-    expect(await screen.findByText('No products with sales in this period.')).toBeInTheDocument()
-
-    // picking a product of the list: 10-Dec - it goes on with the path, "Browse › Aurora … › motor"
-    fireEvent.click(screen.getByRole('button', { name: /Back to Aurora/ }))
-    await waitFor(() => expect(extraIds()).toEqual(['all:product']))               // the graph drawn again
-    click('all:product')
-    fireEvent.click(await within(await screen.findByRole('region', { name: 'Browse products' })).findByRole('button', { name: /Hydraulic motor/ }))
-    await waitFor(() => expect(nodeIds()[0]).toBe('product:45'))
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id, 'product:45']))
-    const nav = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(nav).getByRole('button', { name: 'Aurora Hydraulics Private Limited' })).toBeInTheDocument()
-    expect(within(nav).getByText('Hydraulic motor HM-346-1B')).toHaveAttribute('aria-current', 'step')
-  })
-
   it('says clearly when a list cannot be read, with Try again', async () => {
     const fetch = fakeFetch(browseReplies({
       '/api/graph/types': { status: 503, body: { detail: 'The SS Manufacturing data (MySQL) cannot be read right now - please try again in a minute.' } },
@@ -1315,169 +1118,3 @@ describe('GraphPage Browse (09-Dec: "people don\'t remember names")', () => {
   })
 })
 
-describe('GraphPage: the path is a filter (10-Dec: "Customer A -> Rekha shows ALL of Rekha\'s customers ... an endless loop")', () => {
-  const DATES = { data_from: '03-Apr-2026', data_to: '02-Nov-2026' }
-  const PUMP = node('product', '46', 'Trochoid pump TP-120', 3000000, { sub: 'FG00046 · Trochoid pumps' })
-  const TROCHOID = node('category', 'Trochoid pumps', 'Trochoid pumps', 3000000)
-  const DOMESTIC = node('sale_type', 'Domestic', 'Domestic', 4250000)
-  const link = (source: string, target: string, type: string, amount: number, quantity: number, invoices: number): GraphEdge => ({
-    ...edge(source, target, type, amount), quantity, quantity_text: String(quantity), invoices, invoices_text: String(invoices) })
-  // Aurora -> Priya: only what Priya sold to Aurora - its products, categories and sale types (no customers, no state)
-  const PRIYA_PATH: GraphNodeReply = {
-    node: { ...PRIYA, amount: 4250000, amount_text: '42,50,000.00', quantity: 30, quantity_text: '30', invoices: 7,
-      invoices_text: '7', ...DATES, last_invoice: '02-Nov-2026', within: AURORA.label, path_state: 'open',
-      ask: 'Net sales by product for customer Aurora Hydraulics Private Limited, sales person Priya Iyer up to today' },
-    path: [AURORA, PRIYA], period: PERIOD, state: 'open', left: ['product', 'category', 'sale_type'],
-    fixed: [{ type: 'state', by: 'customer' }],
-    neighbours: [{ ...MOTOR, amount: 1250000 }, { ...PUMP, amount: 3000000 }, { ...HYDRAULIC, amount: 1250000 },
-      TROCHOID, DOMESTIC],
-    edges: [link(PRIYA.id, MOTOR.id, 'BOUGHT', 1250000, 10, 3), link(PRIYA.id, PUMP.id, 'BOUGHT', 3000000, 20, 4),
-      link(PRIYA.id, HYDRAULIC.id, 'IN_CATEGORY', 1250000, 10, 3), link(PRIYA.id, TROCHOID.id, 'IN_CATEGORY', 3000000, 20, 4),
-      link(PRIYA.id, DOMESTIC.id, 'BUYS_AS', 4250000, 30, 7)],
-    groups: [{ edge: 'BOUGHT', type: 'product', shown: 2, total: 40 }, { edge: 'IN_CATEGORY', type: 'category', shown: 2, total: 2 },
-      { edge: 'BUYS_AS', type: 'sale_type', shown: 1, total: 1 }],
-    notes: [],
-  }
-  // Aurora -> Priya -> the motor: a product reached ends the path, with the numbers of that exact combination
-  const END_NOTE = 'End of this path: these are the numbers of this exact combination in All data up to today (21-Dec-2025 to 04-Nov-2026).'
-  const MOTOR_END: GraphNodeReply = {
-    node: { ...MOTOR, amount: 1250000, amount_text: '12,50,000.00', quantity: 10, quantity_text: '10', invoices: 3,
-      invoices_text: '3', ...DATES, last_invoice: '21-Oct-2026', within: `${AURORA.label} › Priya Iyer`, path_state: 'end' },
-    path: [AURORA, PRIYA, MOTOR], period: PERIOD, state: 'end', left: [], fixed: [{ type: 'state', by: 'customer' }],
-    neighbours: [], edges: [], groups: [], notes: [END_NOTE],
-  }
-  const EMPTY_NOTE = 'No sales for this combination in FY 2025-26 (01-Apr-2025 to 31-Mar-2026).'
-  const MOTOR_EMPTY: GraphNodeReply = {
-    ...MOTOR_END, period: PERIOD_2526, state: 'empty', notes: [EMPTY_NOTE],
-    node: { ...MOTOR_END.node, amount: 0, amount_text: '0.00', quantity: 0, quantity_text: '0', invoices: 0, invoices_text: '0',
-      data_from: '', data_to: '', last_invoice: '', path_state: 'empty' },
-  }
-  const PRODUCTS_IN_PATH = '/api/graph/browse?type=product&limit=24&step=customer%3A3680&step=sales_person%3A4'
-  const pathReplies = (extra = {}) => replies({
-    [pathUrl([AURORA.id, PRIYA.id])]: { body: PRIYA_PATH },
-    [pathUrl([AURORA.id, PRIYA.id, MOTOR.id])]: { body: MOTOR_END },
-    [pathUrl([AURORA.id, PRIYA.id, MOTOR.id], '2526')]: { body: MOTOR_EMPTY },
-    '/api/graph/node?type=sales_person&id=4&limit=25': { body: { ...AURORA_REPLY, node: PRIYA, neighbours: [], edges: [], groups: [] } },
-    [PRODUCTS_IN_PATH]: { body: { type: 'product', name: 'Products', total: 40, offset: 0, limit: 24, period: PERIOD,
-      parent: { id: PRIYA.id, type: 'sales_person', label: PRIYA.label },
-      path: [{ id: AURORA.id, type: 'customer', label: AURORA.label }, { id: PRIYA.id, type: 'sales_person', label: PRIYA.label }],
-      items: [{ id: PUMP.id, type: 'product', label: PUMP.label, sub: PUMP.sub, sales: 3000000, sales_text: 'INR 30 L', invoices: 4 }] } },
-    ...extra,
-  })
-  const panel = () => screen.getByRole('complementary', { name: 'Node details' })
-  const path = () => screen.getByRole('navigation', { name: 'Path' })
-
-  async function intoPriya(fetch: ReturnType<typeof fakeFetch>) {
-    await drawAurora()
-    dblclick(PRIYA.id)
-    await waitFor(() => expect(nodeIds()[0]).toBe(PRIYA.id))
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id, PRIYA.id]))
-  }
-
-  it('Customer -> Sales person: only what that person sold to that customer; a type of the path is never offered again', async () => {
-    const fetch = fakeFetch(pathReplies())
-    renderAt('/graph', <GraphPage />)
-    await intoPriya(fetch)
-
-    // the products, categories and sale type of the pair - no customers (Aurora is in the path), no state (fixed)
-    expect(nodeIds()).toEqual([PRIYA.id, PUMP.id, MOTOR.id, TROCHOID.id, HYDRAULIC.id, DOMESTIC.id])
-    expect(cardOf(MOTOR.id)).toContain('INR 12.5 L · 3 invoices')                 // the pair's numbers on the card
-    expect(cardOf(PRIYA.id)).toContain('INR 42.5 L · 7 invoices')                  // the top card: the whole combination
-    expect(within(path()).getByRole('button', { name: AURORA.label })).toBeInTheDocument()
-    expect(within(path()).getByText('Priya Iyer')).toHaveAttribute('aria-current', 'step')
-    expect(within(path()).getByText(/the next row shows only what matches the whole path · State \/ country is fixed by the customer/))
-      .toBeInTheDocument()
-    expect(within(panel()).getByText(AURORA.label)).toBeInTheDocument()          // "Within Aurora ..."
-    expect(within(panel()).getByText('INR 42,50,000.00')).toBeInTheDocument()
-    expect(within(panel()).getByText('Bought · products (top 2 of 40)')).toBeInTheDocument()
-
-    // a card under it: its numbers in this path above its own totals; Open goes on with the path
-    click(MOTOR.id)
-    expect(await within(panel()).findByText('INR 12,50,000.00 · qty 10 · 3 invoices')).toBeInTheDocument()
-    expect(within(panel()).getByText('In this path · with Priya Iyer')).toBeInTheDocument()
-    expect(within(panel()).getByRole('button', { name: 'Open' })).toBeEnabled()
-    expect(within(panel()).getByRole('button', { name: 'Open on its own' })).toBeEnabled()
-  })
-
-  it('a product reached ends the path: "End of this path" with the numbers of that combination, no more rows', async () => {
-    const fetch = fakeFetch(pathReplies())
-    renderAt('/graph', <GraphPage />)
-    await intoPriya(fetch)
-    const later = Date.now() + 1000
-    vi.spyOn(Date, 'now').mockReturnValue(later)
-
-    dblclick(MOTOR.id)
-    await waitFor(() => expect(nodeIds()).toEqual([MOTOR.id]))                    // the top card alone
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id, PRIYA.id, MOTOR.id]))
-    expect(cardOf(MOTOR.id)).toContain('End of this path · last invoice 21-Oct-2026')
-    expect(cardOf(MOTOR.id)).toContain('INR 12.5 L · 3 invoices · qty 10')
-    expect(within(panel()).getByRole('status')).toHaveTextContent(END_NOTE)
-    expect(within(panel()).getByText('21-Oct-2026')).toBeInTheDocument()         // the last invoice
-    expect(within(panel()).getByText(`${AURORA.label} › Priya Iyer`)).toBeInTheDocument()
-    expect(within(path()).getByText(/End of this path · go back a step, or open a card on its own/)).toBeInTheDocument()
-    expect(within(path()).getAllByRole('button').map((b) => b.textContent).slice(0, 4))
-      .toEqual(['↩ Back', 'Browse', AURORA.label, 'Priya Iyer'])
-
-    // back via the path: a name goes back to that step (kept: not asked again)
-    const calls = fetch.mock.calls.length
-    fireEvent.click(within(path()).getByRole('button', { name: 'Priya Iyer' }))
-    await waitFor(() => expect(nodeIds()[0]).toBe(PRIYA.id))
-    expect(nodeIds()).toContain(PUMP.id)
-    expect(fetch.mock.calls.length).toBe(calls)
-  })
-
-  it('a combination with no sales in the period says so - not an empty graph, not an error', async () => {
-    const fetch = fakeFetch(pathReplies())
-    renderAt('/graph', <GraphPage />)
-    await intoPriya(fetch)
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
-    dblclick(MOTOR.id)
-    await waitFor(() => expect(nodeIds()).toEqual([MOTOR.id]))
-
-    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2526' } })  // the same path for that year
-    await waitFor(() => expect(cardOf(MOTOR.id)).toContain('No sales for this combination'))
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id, PRIYA.id, MOTOR.id], '2526'))
-    expect(nodeIds()).toEqual([MOTOR.id])
-    expect(cardOf(MOTOR.id)).not.toContain('INR')
-    expect(within(panel()).getByRole('status')).toHaveTextContent(EMPTY_NOTE)
-    expect(within(panel()).queryByText('Net sales')).not.toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
-  it('"Open on its own" starts a new path from that card alone (its own links, not filtered)', async () => {
-    const fetch = fakeFetch(pathReplies())
-    renderAt('/graph', <GraphPage />)
-    await intoPriya(fetch)
-
-    click(MOTOR.id)
-    fireEvent.click(await within(panel()).findByRole('button', { name: 'Open on its own' }))
-    await waitFor(() => expect(nodeIds()[0]).toBe(MOTOR.id))
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([MOTOR.id]))
-    expect(nodeIds()).toContain(AURORA.id)                                          // the motor's own customers again
-    expect(within(path()).queryByRole('button', { name: AURORA.label })).not.toBeInTheDocument()
-    expect(within(path()).queryByRole('button', { name: '↩ Back' })).not.toBeInTheDocument()
-    expect(within(path()).getByText(MOTOR.label)).toHaveAttribute('aria-current', 'step')
-  })
-
-  it('"See all" lists the band within the whole path; a card picked there goes on with the path', async () => {
-    const fetch = fakeFetch(pathReplies({
-      [pathUrl([AURORA.id, PRIYA.id, PUMP.id])]: { body: { ...MOTOR_END, path: [AURORA, PRIYA, PUMP],
-        node: { ...MOTOR_END.node, ...PUMP, path_state: 'end' } } },
-    }))
-    renderAt('/graph', <GraphPage />)
-    await intoPriya(fetch)
-    expect(extraIds()).toEqual(['all:product'])                                     // 2 of 40 drawn
-
-    click('all:product')
-    const products = await screen.findByRole('region', { name: 'Browse products' })
-    expect(await within(products).findByText(PUMP.label)).toBeInTheDocument()
-    expect(within(products).getByRole('heading')).toHaveTextContent(`Products of ${AURORA.label} › Priya Iyer`)
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(PRODUCTS_IN_PATH)
-
-    fireEvent.click(within(products).getByRole('button', { name: /Trochoid pump TP-120/ }))
-    await waitFor(() => expect(nodeIds()).toEqual([PUMP.id]))
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(pathUrl([AURORA.id, PRIYA.id, PUMP.id]))
-    expect(within(path()).getAllByRole('button').map((b) => b.textContent).slice(0, 4))
-      .toEqual(['↩ Back', 'Browse', AURORA.label, 'Priya Iyer'])
-  })
-})

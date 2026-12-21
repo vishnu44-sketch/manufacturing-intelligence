@@ -15,6 +15,13 @@ of `GET /api/thread/metrics`, and listed below (this list is printed from the sa
 
 - **Read-only.** Fixed SQL as the read-only user; nothing is written; no AI call. The tables are read whole and kept
   300 seconds; the worked-out replies are kept as long.
+  *18-Dec (full simulated data, about 146,000 orders, 550,000 operation logs, 660,000 material issues):* the big
+  tables are no longer read whole. A product's metrics read only its order trees, the lots their issues used and the
+  orders of other trees that made those lots (down to the supplier lots) and its MBOM tree, by key; the all-products
+  metrics are worked out by MySQL, one GROUP BY / SUM query per metric family, on the covering indexes of
+  `sim_operation_logs` and `sim_material_issues` (`production_thread_data_model.md` section 13.5). Small tables (work
+  centres, supply paths, subcontractors) are still read whole. At most 4 heavy sums run at a time; the 30 s limit per
+  SELECT is unchanged; reads and replies are still kept 300 s.
 - **Mostly synthetic.** Orders, operations, lots, purchasing, shipments and standard costs are generated (`sim_`
   tables). Real: the stock date (`fact_stock_ledger`), the invoice freight (`fact_invoice_lines.freight_amount`), the
   promised dates behind the shipments and the stock and demand behind the material plan. Every metric says
@@ -25,6 +32,10 @@ of `GET /api/thread/metrics`, and listed below (this list is printed from the sa
   "Assumption - replace with a real quote".
 
 ## 2. The endpoints
+
+*18-Dec: `thread_metrics_api.py` and the `/api/thread/*` routes are gone; the Analytics & ML Insights page
+(`portal/analytics.py`) called `metrics()` and read `METRIC_DEFINITIONS` - 19-Dec: that page is removed too, so no
+page calls `metrics()` now (only the tests). The list below is the 16-Dec design.*
 
 - `GET /api/thread/cost?product=FG00849` | `?order=PO-TP-0015` | `?serial=SN-TP-0015-001` (none: every product) -
   planned and actual cost by element, totals and per unit, calibration beside it, REAL freight, the three-way match

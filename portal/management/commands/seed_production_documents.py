@@ -22,8 +22,8 @@ pump with simulated production records).
      instrument, in force from the calibration day;
    - a test report TR-<serial> per RELEASED pump of TEST_REPORT_PRODUCT (FG00849, about 1,800; the run test and
      insulation values in it), linked to the serial. --test-reports all: every released pump (about 21,000 - slow,
-     several minutes). A pump without its test report is not releasable on the Production page (its release gate
-     checks the registry);
+     several minutes). A pump without its test report is not releasable in the Product Lifecycle's release check
+     (it checks the registry);
    - a supplier approval per approved supplier part (sim_supplier_parts, SPA-<supplier>-<item>), linked to the
      supplier part ('<supplier_id>:<item_code>'), the supplier and the item;
    - a traveler per finished-product order of TEST_REPORT_PRODUCT (TRV-<order_no>), linked to the order.

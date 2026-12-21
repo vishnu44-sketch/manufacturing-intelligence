@@ -42,6 +42,7 @@ import re
 from django.utils import timezone
 
 from .models import MachineAlarmReview
+from .page_help import no_demo_words
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
@@ -404,7 +405,9 @@ def run_detail(run_id):
     if not selected:
         raise NotFound(NO_RUN.format(run_id=run_id))
     readings = _with_anomaly(_rows(READINGS_SQL, (run_id,), MAX_RUNS), run_id, found)
-    events = _rows(EVENTS_SQL, (run_id,), MAX_RUNS)
+    events = [{**e, "event_type": no_demo_words(e.get("event_type")) or e.get("event_type"),
+               "outcome": no_demo_words(e.get("outcome"))}                 # 18-Dec: no demo words in a text shown
+              for e in _rows(EVENTS_SQL, (run_id,), MAX_RUNS)]
     alarms_of_run = _select_alarms(found, run_id=run_id)[::-1]     # oldest first, like the readings
     return {"run": selected[0], "readings": readings, "events": events, "alarms": alarms_of_run, "error": None}
 
@@ -432,7 +435,9 @@ def review_reply(review):
     """One review as JSON (None for no review)."""
     if review is None:
         return None
-    return {"verdict": review.verdict, "cause": review.cause, "note": review.note,
+    # 18-Dec owner rule: the seeded reviews' note ("Demo review (SIMULATED data).") is not shown; "demo" stays a flag
+    return {"verdict": review.verdict, "cause": no_demo_words(review.cause) or review.cause,
+            "note": no_demo_words(review.note),
             "reviewed_by": review.reviewed_by.get_username() if review.reviewed_by_id else None,
             "reviewed_at": _when(review.reviewed_at), "demo": review.demo}
 

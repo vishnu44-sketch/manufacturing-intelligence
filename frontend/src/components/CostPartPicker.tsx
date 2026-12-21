@@ -1,6 +1,6 @@
 // 09-Dec: step 1 of the Cost Estimator - the part and its drawing. Either pick a part (cards with the SAP code, the
 // description, the drawing number and revision, the material grade, "STEP file" / "no STEP", "Engineering confirmed"
-// / "Simulated" and the costing inputs it still misses), or upload a STEP file (for a chosen SAP item, when wanted):
+// and the costing inputs it still misses; 18-Dec: no "Simulated" mark - owner rule), or upload a STEP file (for a chosen SAP item, when wanted):
 // the server reads its geometry. When the STEP reader is not running (options.step_reader false, or the upload got a
 // 503) the page says so and offers the geometry as typed fields. The chosen part's geometry shows under it.
 // 10-Dec: a card also says which finished products use the part ("Used in: …", SIMULATED - the synthetic demo BOM);
@@ -52,7 +52,6 @@ function PartBadges({ part }: { part: CostPart }) {
         ? <Badge variant="info" className="text-[11px]">STEP file</Badge>
         : <Badge variant="secondary" className="text-[11px]">no STEP</Badge>}
       {part.engineering_confirmed && <Badge variant="success" className="text-[11px]">Engineering confirmed</Badge>}
-      {part.simulated && <Badge variant="warning" className="text-[11px]">Simulated</Badge>}
     </span>
   )
 }

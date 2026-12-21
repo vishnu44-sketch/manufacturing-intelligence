@@ -39,10 +39,18 @@
 @source "./components/SqlTabs.tsx";
 @source "./components/SqlSaved.tsx";
 @source "./components/SqlSaveDialog.tsx";
-@source "./components/InsightsPage.tsx";
 /* the ML Dashboard: the 5 ML result cards (18-Nov, moved out of InsightsPage.tsx) */
 @source "./components/MlDashboard.tsx";
 @source "./charts/InsightsChart.tsx";
+/* the Product Lifecycle page (18-Dec): without these its stepper, grids and tiles had no Tailwind classes */
+@source "./components/LifecyclePage.tsx";
+@source "./components/LifecycleParts.tsx";
+@source "./charts/LifecycleChart.tsx";
+/* 19-Dec: the redesigned Product Lifecycle page: the flow of stage nodes, the decision summary, the stage popup, the scope row */
+@source "./components/LifecycleFlow.tsx";
+@source "./components/LifecycleSummary.tsx";
+@source "./components/LifecycleStagePopup.tsx";
+@source "./components/LifecycleScopeBar.tsx";
 
 /* The shadcn/ui colour names, set to the brand (the --brand, --ink ... variables of styles/app.css :root).
    "inline": the utilities use these values directly, no new global CSS variables are made (shadcn's own
@@ -112,3 +120,25 @@
   .ui-scope :where(h2, p) { margin: 0; }
   .ui-scope :where(table) { border-collapse: collapse; }
 }
+/* 18-Dec: the other restyled pages - the Knowledge graph's guided chain, Cost Estimator, Machine Health (their
+   Tailwind classes were only built when a listed file happened to use the same class) */
+@source "./components/GraphGuided.tsx";
+@source "./components/GraphTrace.tsx";
+@source "./charts/TraceChart.tsx";
+@source "./components/CostPage.tsx";
+@source "./components/CostEstimatePanel.tsx";
+@source "./components/CostPartPicker.tsx";
+@source "./components/costShared.tsx";
+@source "./components/costProductLink.tsx";
+@source "./components/MaintenancePage.tsx";
+@source "./components/maintenanceParts.tsx";
+@source "./components/MaintenanceAlarms.tsx";
+@source "./components/MaintenanceAnomaly.tsx";
+@source "./components/MaintenanceLimits.tsx";
+@source "./components/MaintenanceRealData.tsx";
+@source "./charts/MaintenanceChart.tsx";
+/* 18-Dec: the page assistant (the robot button and its chat panel on every signed-in page) */
+@source "./components/PageHelpWidget.tsx";
+/* 21-Dec: the top bar's global search and the Home FY target card */
+@source "./components/GlobalSearch.tsx";
+@source "./components/HomeTarget.tsx";

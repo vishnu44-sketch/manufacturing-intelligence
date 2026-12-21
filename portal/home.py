@@ -9,6 +9,12 @@ headline     4 big numbers for the welcome banner, all as of the DATA END (the n
              (as the open orders card counts them) and the ML forecast (ml_sales_forecast, TOTAL) of the first
              sales month the data does not complete. Each is {key, label, value, text (in Cr), change_pct,
              change_note, note}; one that cannot be read has value null, text "-" and a short reason in note
+fy_progress  21-Dec: the FY target card - net sales of this FY up to the data end against REAL comparisons only (there
+             is no sales target table): the same dates of last FY (change_pct) and last FY's full-year total (the bar's
+             end, pct_of_last_fy). {ok, reason, fy_label, as_of, so_far, so_far_text, last_fy_label, same_dates,
+             same_dates_text, same_dates_note, change_pct, compare_reason, last_fy_total, last_fy_total_text,
+             last_fy_note, last_fy_reason, pct_of_last_fy, same_dates_pct}. A comparison the data does not cover
+             (the invoices start after last FY began, last FY not complete) is null with its reason - never 0
 calendar     today, the sales month we are in (21st of the previous month to the 20th, named after the
              month it ends in) and the financial year
 kpis         net sales of the last complete sales month (against the month before), net sales, active
@@ -152,6 +158,18 @@ FROM (SELECT MIN(invoice_date) AS data_from,
              MAX(CASE WHEN invoice_date <= CURDATE() THEN invoice_date END) AS data_end
       FROM fact_invoice_lines) d
 LEFT JOIN dim_calendar t ON t.full_date = CURDATE()"""
+
+# 21-Dec: last FY (the FY of the day before this FY's first day, %s): its label, first and last day and its net
+# sales - fixed SQL, never a line after today. The invoices are read once (invoice_date has no index).
+LAST_FY_SQL = """
+SELECT p.financial_year_label, p.fy_from, p.fy_to,
+       (SELECT ROUND(SUM(l.net_taxable_value), 2) FROM fact_invoice_lines l
+        WHERE l.invoice_date BETWEEN p.fy_from AND p.fy_to AND l.invoice_date <= CURDATE()) AS last_fy_sales
+FROM (SELECT y.financial_year_label, MIN(y.full_date) AS fy_from, MAX(y.full_date) AS fy_to
+      FROM dim_calendar y
+      JOIN dim_calendar d ON d.financial_year = y.financial_year AND d.full_date = %s
+      WHERE y.date_id <> -1
+      GROUP BY y.financial_year_label) p"""
 
 # the last two complete sales months up to the data end (%s) - DISTINCT months (dim_calendar has one row per day)
 DATA_MONTHS_SQL = """
@@ -548,17 +566,83 @@ def _headline_items(data, data_note, orders, orders_note, forecast, forecast_not
     return items
 
 
+def _last_fy(data):
+    """(label, first day, last day, net sales) of last FY - the FY of the day before this FY's first day."""
+    rows = _rows(LAST_FY_SQL, [data["fy_start"] - datetime.timedelta(days=1)])
+    if not rows or not rows[0][1]:
+        raise Missing("Last FY is not in the calendar of the data")
+    return tuple(rows[0])
+
+
+def _progress(data, data_note, last_fy, last_fy_note):
+    """21-Dec: the FY target card (see the top of this file). Only comparisons that really exist: the same dates of
+    last FY and last FY's full year - no invented target. A part the data does not cover is None with its reason."""
+    empty = {"ok": False, "reason": "", "fy_label": "", "as_of": "", "so_far": None, "so_far_text": "",
+             "last_fy_label": "", "same_dates": None, "same_dates_text": "", "same_dates_note": "",
+             "change_pct": None, "compare_reason": "", "last_fy_total": None, "last_fy_total_text": "",
+             "last_fy_note": "", "last_fy_reason": "", "pct_of_last_fy": None, "same_dates_pct": None}
+    if not data:
+        return {**empty, "reason": data_note or CANT_READ}
+    sales, data_from = data["sales"], data["data_from"]
+    so_far = _number(sales["fy"])
+    reply = {**empty, "ok": True, "fy_label": data["fy_label"], "as_of": _day(data["data_end"]),
+             "so_far": so_far, "so_far_text": _crore(sales["fy"])}
+    same_start, same_end = _a_year_before(data["fy_start"]), _a_year_before(data["data_end"])
+    if last_fy:
+        reply["last_fy_label"] = last_fy[0]
+    # the same dates of last FY: only when the invoices reach back to that FY's first day
+    if data_from and data_from <= same_start:
+        before = _number(sales["fy_before"])
+        reply.update(same_dates=before, same_dates_text=_crore(before),
+                     same_dates_note=f"{_day(same_start)} to {_day(same_end)}")
+        change = _change(so_far, before, "")
+        if change:
+            reply["change_pct"] = change["pct"]
+        else:
+            reply["compare_reason"] = "No sales on the same dates of last FY"
+    else:
+        reply["compare_reason"] = f"The invoices start on {_day(data_from)}, after last FY began"
+    # last FY's full year: only when the data covers all of it
+    if not last_fy:
+        reply["last_fy_reason"] = last_fy_note or CANT_READ
+    else:
+        label, fy_from, fy_to, total = last_fy
+        if not (data_from and data_from <= fy_from):
+            reply["last_fy_reason"] = f"The invoices start on {_day(data_from)}, after {label} began"
+        elif not (data["data_end"] and data["data_end"] >= fy_to):
+            reply["last_fy_reason"] = f"{label} is not complete in the data yet"
+        elif not _number(total):
+            reply["last_fy_reason"] = f"No sales in {label}"
+        else:
+            total = _number(total)
+            reply.update(last_fy_total=total, last_fy_total_text=_crore(total),
+                         last_fy_note=f"{_day(fy_from)} to {_day(fy_to)}",
+                         pct_of_last_fy=round(so_far * 100 / total, 1))
+            if reply["same_dates"] is not None:
+                reply["same_dates_pct"] = round(reply["same_dates"] * 100 / total, 1)
+    return reply
+
+
 def _headline():
-    """{items: the 4 headline items, ok: every part could be read} - an incomplete one is not kept."""
+    """{items: the 4 headline items, progress: the FY target card, ok: every part could be read} - an incomplete
+    one is not kept."""
     data, data_note = _attempt(_data_sales)
     orders, orders_note = _attempt(_open_orders)
     forecast, forecast_note = _attempt(_next_forecast, "The ML forecast can't be read")
+    last_fy, last_fy_note = _attempt(lambda: _last_fy(data)) if data else (None, "")
     try:
         items = _headline_items(data, data_note, orders, orders_note, forecast, forecast_note)
     except Exception:  # a bug here never stops the Home page
         log.exception("Home: the headline failed")
-        return {"items": [_headline_item(key, note=CANT_READ) for key in HEADLINE_LABELS], "ok": False}
-    return {"items": items, "ok": not (data_note or orders_note or forecast_note)}
+        return {"items": [_headline_item(key, note=CANT_READ) for key in HEADLINE_LABELS],
+                "progress": _progress(None, CANT_READ, None, ""), "ok": False}
+    try:
+        progress = _progress(data, data_note, last_fy, last_fy_note)
+    except Exception:  # the card says so; the headline still comes
+        log.exception("Home: the FY target card failed")
+        progress, last_fy_note = _progress(None, CANT_READ, None, ""), CANT_READ
+    return {"items": items, "progress": progress,
+            "ok": not (data_note or orders_note or forecast_note or last_fy_note)}
 
 
 # ------------------------------------------------------------------ the tables ("Our data", System page)
@@ -737,6 +821,7 @@ def home(user):
         "first_name": user.first_name.strip() or user.get_username(),
         "today": _day(timezone.localdate()),
         "headline": headline["items"],
+        "fy_progress": headline["progress"],
         "calendar": numbers["calendar"] if numbers else None,
         "kpis": numbers["kpis"] if numbers else [], "kpi_error": kpi_error,
         "usage": mine, "usage_error": usage_error,

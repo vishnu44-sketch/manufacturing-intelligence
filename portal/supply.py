@@ -1,4 +1,4 @@
-"""The supply-path views (15-Dec): read-only replies from the SYNTHETIC purchasing and subcontracting records behind
+"""The supply paths (15-Dec): read-only replies from the SYNTHETIC purchasing and subcontracting records behind
 the supplier lots of SS Manufacturing (a generic trochoid pump maker - every sim_ row is generated, none is real data
 of any company, supplier or subcontractor).
 
@@ -9,8 +9,8 @@ end in are sim_material_lots of ml/production_demo.py (optional here: without it
 
 This module only READS them, with fixed SQL through warehouse.run_select_params as the read-only user - no AI call,
 nothing written. The tables are small (under a thousand rows each): they are read whole and kept CACHE_SECONDS
-(clear_cache() forgets them); the filters are applied in Python, so no value a user typed reaches the SQL. The views
-are in supply_api.py.
+(clear_cache() forgets them). No page or address of its own since 18-Dec: manage.py validate_thread runs overview()
+(its reconciliation checks) and vendor_held_stock().
 
 The three supply paths (sim_items.supply_policy / sim_purchase_order_lines.supply_policy):
 - 'Buy' (key buy): supplier -> PO line -> goods receipt at our stores = the lot -> inspection -> material invoice.
@@ -21,16 +21,15 @@ The three supply paths (sim_items.supply_policy / sim_purchase_order_lines.suppl
 Open outside-processing orders ('At vendor') are the vendor-held stock at the stock date; their material is not a
 lot yet.
 
-Errors: a value that cannot be one raises BadRequest (400); an unknown lot / OSP order NotFound (404); MySQL down
-Unavailable (503 MYSQL_DOWN). Without the supply tables every reply is ready false with not_ready (the missing
-tables and the command) - never a 500. Every reply says "synthetic": true and carries SYNTHETIC_NOTE.
+Errors: MySQL down raises Unavailable (MYSQL_DOWN). Without the supply tables every reply is ready false with not_ready
+(the missing tables and the command) - never an error. Every reply says "synthetic": true and carries SYNTHETIC_NOTE.
 
 Reply shapes (every key is always there; lists may be empty):
 
 Common: {"ready": bool, "synthetic": true, "error": str|null, "note": str,
          "not_ready": null | {"text", "command", "missing_tables": [str]}, "lots_table": bool}
 
-GET /api/supply  ->  common + {
+overview()  ->  common + {
   "as_of": date (the newest move / invoice),
   "totals": {"lots", "po_lines", "purchase_orders", "receipts", "inspections", "osp_orders", "open_osp_orders",
              "moves", "invoices", "invoice_amount_inr", "suppliers", "subcontractors", "supplier_parts"},
@@ -52,39 +51,6 @@ GET /api/supply  ->  common + {
                        "received_qty", "accepted_qty", "billed_qty", "unit_price_inr", "amount_inr",
                        "match_status", "match_note"}]},
   "checks": [{"key", "label", "ok": bool|null (null = could not be checked), "checked", "problems", "detail"}]}
-
-GET /api/supply/orders?path=buy|outside_process|direct&status=open|closed&q=  ->  common + {
-  "filters": {"path", "status", "q"},
-  "po_lines": {"total", "shown", "truncated", "rows": [{"po_no", "line_no", "po_kind", "vendor_id", "vendor_name",
-               "item_code", "description", "supply_policy", "path_key", "ordered_qty", "uom", "unit_price_inr",
-               "line_amount_inr", "order_date", "due_date", "ship_to", "lot_no", "osp_no", "received_qty",
-               "invoiced_qty", "line_status", "osp_status", "held_qty"}]},
-  "osp_orders": {"total", "shown", "truncated", "rows": [{"osp_no", "osp_path", "path_key", "vendor_id",
-                 "vendor_name", "item_code", "description", "operation", "lot_no", "sent_qty", "returned_qty",
-                 "loss_qty", "held_qty", "loss_reason", "status", "owner", "current_location", "dispatched_at",
-                 "expected_return_at", "returned_at", "dispatch_doc", "return_doc", "material_po_no",
-                 "material_po_line_no", "service_po_no", "service_po_line_no", "cost_per_good_unit_inr"}]}}
-  (newest first, at most LIST_LIMIT rows each)
-
-GET /api/supply/lot?lot=LOT-RM0011-004 | ?osp=OSP-00012  ->  common + {
-  "request": {"lot", "osp"}, "path", "path_key", "open": bool (material still at the vendor),
-  "lot": null | {"lot_no", "item_code", "lot_kind", "supplier_id", "received_at", "received_qty", "unit_price_inr",
-                 "owner", "location_code"},
-  "item": {"item_code", "description", "item_type", "material", "uom"},
-  "po_line": {...PO line + "order_date", "vendor_name"}, "purchase_order": {...}|null,
-  "receipts": [...], "inspections": [...], "osp": {...}|null, "service_po_line": {...}|null,
-  "moves": [...], "invoices": [...],
-  "steps": [{"step", "document", "at", "qty", "uom", "from_location", "to_location", "owner_before", "owner",
-             "location", "note"}]  (in time order; owner / location AFTER the step),
-  "current": {"owner", "location", "qty", "status"},
-  "checks": [{"key", "label", "ok": bool, "detail"}] (sent = returned + loss + held, accepted = lot qty,
-             billed = accepted, amount = billed x price, material + service = lot price x qty),
-  "receipt_numbers": [str]}
-  (receipts / inspections / moves / invoices / osp / po lines are the table rows as they are, without "source" and
-   "synthetic"; dates as 'YYYY-MM-DD', times as 'YYYY-MM-DDTHH:MM:SS')
-
-GET /api/supply/examples  ->  common + {"examples": [{"key", "path", "why", "chain": <the /api/supply/lot reply
-  without the common keys>}], "open_examples": [the same for one open OSP order per outside-processing path]}
 """
 import datetime
 import decimal
@@ -108,7 +74,6 @@ GENERATE_COMMAND = "python ml/supply_demo.py"
 CACHE_SECONDS = 300
 FAILURE_SECONDS = 0
 MAX_ROWS = 100_000
-LIST_LIMIT = 200
 EXCEPTION_LIMIT = 100
 EPS = 1e-6
 MONEY_TOL = 0.011
@@ -123,7 +88,6 @@ PATH_TEXT = {
     PATH_DIRECT: "Bar supplier -> straight to the heat treater (ours from delivery) -> annealing -> to our stores "
                  "(= the lot) -> material + service invoice.",
 }
-OWNER = "SS Manufacturing"
 STORES = "SS Manufacturing stores"
 MATERIAL, SERVICE = "Material", "Outside processing service"
 RETURN_KIND = "Return from outside processing"
@@ -137,15 +101,6 @@ SYNTHETIC_NOTE = ("Simulated purchasing and subcontracting records (demo): purch
                   "outside processing, vendor stock moves and invoices were generated behind the simulated supplier "
                   "lots. Suppliers SUP01 - SUP06 and heat treaters SUB01 - SUB02 are fictional. Not real data of any "
                   "company.")
-BAD_PATH = "Choose a supply path: buy, outside_process or direct."
-BAD_STATUS = "Choose a status: open or closed."
-BAD_QUERY = "Type up to 40 letters, digits or - . _ / to search."
-BAD_LOT = "Give a supplier lot like LOT-RM0011-004, or an outside-processing order like OSP-00012."
-NO_LOT = "There is no supplier lot {lot} in the supply records."
-NO_OSP = "There is no outside-processing order {osp} in the supply records."
-LOT_NO = re.compile(r"LOT-[A-Z0-9][A-Z0-9._-]{0,39}")
-OSP_NO = re.compile(r"OSP-[0-9]{1,8}")
-QUERY = re.compile(r"[A-Z0-9 ._/-]{0,40}")
 _DATE_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _STAMP_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?")
 
@@ -167,14 +122,6 @@ CHECK_LABELS = {
 
 class Unavailable(Exception):
     """MySQL cannot be read now."""
-
-
-class BadRequest(Exception):
-    """A value that cannot be one."""
-
-
-class NotFound(Exception):
-    """No such lot / order."""
 
 
 TABLES_SQL = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = %s "
@@ -265,11 +212,6 @@ def _day(value):
     return value if isinstance(value, datetime.date) else None
 
 
-def _json(row, skip=("synthetic", "source")):
-    return {k: (_iso(v) if isinstance(v, (datetime.date, datetime.datetime)) else v)
-            for k, v in row.items() if k not in skip}
-
-
 def _read():
     found = tables()
     missing = [t for t in TABLES if t not in found]
@@ -331,10 +273,6 @@ def _base(data):
             "lots_table": bool(data and data.get("lots_table")),
             "not_ready": None if ready else {"text": NOT_READY, "command": GENERATE_COMMAND,
                                              "missing_tables": list(data["missing"]) if data else list(TABLES)}}
-
-
-def empty():
-    return _base(None)
 
 
 def _path_of_osp(data, o):
@@ -463,7 +401,7 @@ def _checks(data):
     return out
 
 
-# ---------- /api/supply ----------
+# ---------- overview() ----------
 
 def _path_summary(data, key, name):
     mat = [r for r in data["lines"] if r["po_kind"] == MATERIAL and r["supply_policy"] == name]
@@ -519,7 +457,7 @@ def _invoice_row(i):
 
 
 def overview():
-    """The /api/supply reply (see the module text)."""
+    """The overview reply (see the module text)."""
     data = _data()
     reply = {**_base(data), "as_of": None, "totals": None, "paths": [], "vendor_held": [], "invoices": None,
              "match_exceptions": {"count": 0, "shown": 0, "rows": []}, "checks": []}
@@ -580,279 +518,4 @@ def overview():
         match_exceptions={"count": len(exceptions), "shown": min(len(exceptions), EXCEPTION_LIMIT),
                           "rows": [_invoice_row(i) for i in exceptions[:EXCEPTION_LIMIT]]},
         checks=data["checks"])
-    return reply
-
-
-# ---------- /api/supply/orders ----------
-
-def _path_value(value):
-    text = (value or "").strip()
-    if not text:
-        return ""
-    if text.lower() in PATHS:
-        return PATHS[text.lower()]
-    for name in PATH_KEY:
-        if text.lower() == name.lower():
-            return name
-    raise BadRequest(BAD_PATH)
-
-
-def orders(path="", status="", q=""):
-    """The /api/supply/orders reply (see the module text)."""
-    name = _path_value(path)
-    status = (status or "").strip().lower()
-    if status not in ("", "open", "closed"):
-        raise BadRequest(BAD_STATUS)
-    needle = (q or "").strip().upper()
-    if not QUERY.fullmatch(needle):
-        raise BadRequest(BAD_QUERY)
-    data = _data()
-    reply = {**_base(data), "filters": {"path": PATH_KEY.get(name, ""), "status": status, "q": needle},
-             "po_lines": {"total": 0, "shown": 0, "truncated": False, "rows": []},
-             "osp_orders": {"total": 0, "shown": 0, "truncated": False, "rows": []}}
-    if not data["ready"]:
-        return reply
-
-    def hit(*texts):
-        return not needle or any(needle in str(t or "").upper() for t in texts)
-
-    lines = []
-    for r in data["lines"]:
-        osp = data["osp"].get(r.get("osp_no")) if r.get("osp_no") else None
-        is_open = r["line_status"] == "Open" or (r["po_kind"] == MATERIAL and not r.get("lot_no"))
-        if name and r["supply_policy"] != name:
-            continue
-        if status and (status == "open") != is_open:
-            continue
-        if not hit(r["po_no"], r["item_code"], r.get("lot_no"), r.get("osp_no"), r["vendor_id"],
-                   (data["item"].get(r["item_code"]) or {}).get("description")):
-            continue
-        lines.append({"po_no": r["po_no"], "line_no": int(r["line_no"]), "po_kind": r["po_kind"],
-                      "vendor_id": r["vendor_id"], "vendor_name": data["vendor_name"].get(r["vendor_id"]),
-                      "item_code": r["item_code"], "description": (data["item"].get(r["item_code"]) or {}).get("description"),
-                      "supply_policy": r["supply_policy"], "path_key": PATH_KEY.get(r["supply_policy"]),
-                      "ordered_qty": _r(r["ordered_qty"]), "uom": r.get("uom"),
-                      "unit_price_inr": _r(r["unit_price_inr"], 2), "line_amount_inr": _r(r["line_amount_inr"], 2),
-                      "order_date": _iso(r["order_date"]), "due_date": _iso(r["due_date"]), "ship_to": r["ship_to"],
-                      "lot_no": r.get("lot_no"), "osp_no": r.get("osp_no"), "received_qty": _r(r["received_qty"]),
-                      "invoiced_qty": _r(r["invoiced_qty"]), "line_status": r["line_status"],
-                      "osp_status": osp["status"] if osp else None,
-                      "held_qty": _r(osp["held_qty"]) if osp else None})
-    lines.sort(key=lambda r: (r["order_date"] or "", r["po_no"], r["line_no"]), reverse=True)
-    osps = []
-    for o in data["osps"]:
-        mine = _path_of_osp(data, o)
-        if name and mine != name:
-            continue
-        if status and (status == "open") != (o["status"] == OPEN_STATUS):
-            continue
-        if not hit(o["osp_no"], o["item_code"], o.get("lot_no"), o["vendor_id"], o.get("material_po_no"),
-                   o.get("service_po_no"), o.get("dispatch_doc"), o.get("return_doc")):
-            continue
-        osps.append({"osp_no": o["osp_no"], "osp_path": o["osp_path"], "path_key": PATH_KEY.get(mine),
-                     "vendor_id": o["vendor_id"], "vendor_name": data["vendor_name"].get(o["vendor_id"]),
-                     "item_code": o["item_code"], "description": (data["item"].get(o["item_code"]) or {}).get("description"),
-                     "operation": o["operation"], "lot_no": o.get("lot_no"), "sent_qty": _r(o["sent_qty"]),
-                     "returned_qty": _r(o["returned_qty"]), "loss_qty": _r(o["loss_qty"]),
-                     "held_qty": _r(o["held_qty"]), "loss_reason": o.get("loss_reason"), "status": o["status"],
-                     "owner": o["owner"], "current_location": o["current_location"],
-                     "dispatched_at": _iso(o["dispatched_at"]), "expected_return_at": _iso(o["expected_return_at"]),
-                     "returned_at": _iso(o.get("returned_at")), "dispatch_doc": o["dispatch_doc"],
-                     "return_doc": o.get("return_doc"), "material_po_no": o["material_po_no"],
-                     "material_po_line_no": int(o["material_po_line_no"]), "service_po_no": o["service_po_no"],
-                     "service_po_line_no": int(o["service_po_line_no"]),
-                     "cost_per_good_unit_inr": _r(o.get("cost_per_good_unit_inr"), 2)})
-    osps.sort(key=lambda o: (o["dispatched_at"] or "", o["osp_no"]), reverse=True)
-    for key, rows in (("po_lines", lines), ("osp_orders", osps)):
-        reply[key] = {"total": len(rows), "shown": min(len(rows), LIST_LIMIT), "truncated": len(rows) > LIST_LIMIT,
-                      "rows": rows[:LIST_LIMIT]}
-    return reply
-
-
-# ---------- /api/supply/lot ----------
-
-def _chain(data, lot_no=None, osp_no=None):
-    """The whole chain of one supplier lot, or of one outside-processing order (open or returned)."""
-    if osp_no:
-        osp = data["osp"].get(osp_no)
-        if not osp:
-            raise NotFound(NO_OSP.format(osp=osp_no))
-        po_line = data["line"].get((osp["material_po_no"], int(osp["material_po_line_no"])))
-        lot_no = osp.get("lot_no")
-    else:
-        mat = [r for r in data["lines_by_lot"].get(lot_no, []) if r["po_kind"] == MATERIAL]
-        if not mat:
-            raise NotFound(NO_LOT.format(lot=lot_no))
-        po_line = mat[0]
-        osp = data["osp"].get(po_line.get("osp_no")) if po_line.get("osp_no") else None
-    key = (po_line["po_no"], int(po_line["line_no"]))
-    receipts = list(data["grns_by_line"].get(key, []))
-    if osp:
-        receipts += [g for g in data["grns_by_osp"].get(osp["osp_no"], []) if g not in receipts]
-    receipts.sort(key=lambda g: g["grn_no"])
-    names = {g["grn_no"] for g in receipts}
-    inspections = [i for g in receipts for i in data["iqc_of"].get(g["grn_no"], [])]
-    moves = {m["move_no"]: m for g in receipts for m in data["moves_by_grn"].get(g["grn_no"], [])}
-    if osp:
-        moves.update({m["move_no"]: m for m in data["moves_by_osp"].get(osp["osp_no"], [])})
-    moves = sorted(moves.values(), key=lambda m: m["move_no"])
-    service_line = data["line"].get((osp["service_po_no"], int(osp["service_po_line_no"]))) if osp else None
-    invoices = list(data["invoices_by_line"].get(key, []))
-    if service_line:
-        invoices += data["invoices_by_line"].get((service_line["po_no"], int(service_line["line_no"])), [])
-    invoices.sort(key=lambda i: i["invoice_no"])
-    lot = data["lot"].get(lot_no) if lot_no else None
-    path = po_line["supply_policy"]
-    item = data["item"].get(po_line["item_code"]) or {}
-    uom = po_line.get("uom")
-    is_open = bool(osp and osp["status"] == OPEN_STATUS)
-
-    steps = [{"step": "Purchase order (material)", "document": f"{po_line['po_no']}/{po_line['line_no']}",
-              "at": po_line["order_date"], "qty": _r(po_line["ordered_qty"]), "uom": uom, "from_location": None,
-              "to_location": po_line["ship_to"], "owner_before": None, "owner": po_line["vendor_id"],
-              "location": po_line["vendor_id"],
-              "note": f"Ordered from {po_line['vendor_id']}, ship to {po_line['ship_to']}, due {_iso(po_line['due_date'])}."}]
-    if service_line:
-        steps.append({"step": "Purchase order (outside processing service)",
-                      "document": f"{service_line['po_no']}/{service_line['line_no']}",
-                      "at": service_line["order_date"], "qty": _r(service_line["ordered_qty"]), "uom": uom,
-                      "from_location": None, "to_location": None, "owner_before": None, "owner": None,
-                      "location": None, "note": f"{osp['operation']} at {osp['vendor_id']}."})
-    for m in moves:
-        steps.append({"step": m["move_type"], "document": m["document_no"], "at": m["moved_at"], "qty": _r(m["qty"]),
-                      "uom": m.get("uom"), "from_location": m["from_location"], "to_location": m["to_location"],
-                      "owner_before": m["owner_before"], "owner": m["owner"], "location": m["to_location"],
-                      "note": None})
-    for i in inspections:
-        steps.append({"step": "Incoming inspection", "document": i["inspection_no"], "at": i["inspected_at"],
-                      "qty": _r(i["sample_size"]), "uom": "sample", "from_location": None, "to_location": None,
-                      "owner_before": OWNER, "owner": OWNER, "location": i["inspection_location"],
-                      "note": f"{i['result']}" + (f": {_num(i['rejected_qty']):g} rejected ({i['reason']}), "
-                                                  f"{i['disposition']} on {i['return_doc']}" if _num(i["rejected_qty"]) else "")})
-    if osp:
-        steps.append({"step": "Outside processing order", "document": f"{osp['osp_no']} / {osp['dispatch_doc']}",
-                      "at": osp["dispatched_at"], "qty": _r(osp["sent_qty"]), "uom": uom, "from_location": None,
-                      "to_location": osp["vendor_id"], "owner_before": OWNER, "owner": osp["owner"],
-                      "location": osp["vendor_id"],
-                      "note": f"{osp['operation']}; expected back by {_iso(osp['expected_return_at'])}"
-                      + ("; still at the vendor." if is_open else
-                         f"; returned {_num(osp['returned_qty']):g}, lost {_num(osp['loss_qty']):g}.")})
-    for i in invoices:
-        steps.append({"step": f"{i['invoice_kind']} invoice", "document": f"{i['invoice_no']} ({i['vendor_invoice_ref']})",
-                      "at": i["invoice_date"], "qty": _r(i["billed_qty"]), "uom": uom, "from_location": None,
-                      "to_location": None, "owner_before": None, "owner": None, "location": None,
-                      "note": f"{_num(i['amount_inr']):,.2f} INR, {i['match_status']}"
-                      + (f" ({i['match_note']})" if i.get("match_note") else "")})
-    rank = {"Purchase order (material)": 0, "Purchase order (outside processing service)": 1}
-
-    def when(s):
-        at = s["at"]
-        if isinstance(at, datetime.datetime):
-            return at
-        return datetime.datetime.combine(at, datetime.time(0)) if isinstance(at, datetime.date) else datetime.datetime.min
-    steps.sort(key=lambda s: (when(s), rank.get(s["step"], 2)))
-    for s in steps:
-        s["at"] = _iso(s["at"])
-
-    if is_open:
-        current = {"owner": osp["owner"], "location": osp["current_location"], "qty": _r(osp["held_qty"]),
-                   "status": f"At vendor ({osp['operation'].lower()}), not a lot yet"}
-    elif lot:
-        current = {"owner": lot.get("owner") or OWNER, "location": lot.get("location_code") or STORES,
-                   "qty": _r(lot["received_qty"]), "status": "Received as a lot (quantity at receipt)"}
-    else:
-        made = next((g for g in receipts if g.get("creates_lot") == "Y"), None)
-        current = {"owner": (made or {}).get("owner_after") or OWNER,
-                   "location": (made or {}).get("received_at_location") or STORES,
-                   "qty": _r((made or {}).get("accepted_qty")), "status": "Received (quantity at receipt)"}
-
-    checks = []
-
-    def add(key, label, ok, detail):
-        checks.append({"key": key, "label": label, "ok": ok, "detail": detail})
-    if osp:
-        ok = abs(_num(osp["sent_qty"]) - _num(osp["returned_qty"]) - _num(osp["loss_qty"]) - _num(osp["held_qty"])) <= EPS
-        add("osp_balance", "Sent = returned + loss + held", ok,
-            f"{_num(osp['sent_qty']):g} = {_num(osp['returned_qty']):g} + {_num(osp['loss_qty']):g} + "
-            f"{_num(osp['held_qty']):g}")
-    made = next((g for g in receipts if g.get("creates_lot") == "Y"), None)
-    if lot and made:
-        ok = abs(_num(made["accepted_qty"]) - _num(lot["received_qty"])) <= EPS
-        add("lot_accepted", "Accepted at the receipt that makes the lot = the lot's quantity", ok,
-            f"{made['grn_no']} accepted {_num(made['accepted_qty']):g}, lot {_num(lot['received_qty']):g}")
-    for i in invoices:
-        ok = abs(_num(i["billed_qty"]) - _num(i["accepted_qty"])) <= EPS and \
-            abs(round(_num(i["billed_qty"]) * _num(i["unit_price_inr"]), 2) - _num(i["amount_inr"])) <= MONEY_TOL
-        add(f"invoice_{i['invoice_no']}", f"{i['invoice_kind']} invoice {i['invoice_no']}: billed = accepted, amount = "
-            "billed x price", ok, f"{_num(i['billed_qty']):g} x {_num(i['unit_price_inr']):,.2f} = "
-            f"{_num(i['amount_inr']):,.2f}")
-    if lot and invoices and path != PATH_BUY and not is_open:
-        total = sum(_num(i["amount_inr"]) for i in invoices)
-        want = _num(lot["unit_price_inr"]) * _num(lot["received_qty"])
-        add("lot_cost", "Material + service invoices = lot price x lot quantity (within rounding)",
-            abs(total - want) <= max(1.0, 0.0005 * want), f"{total:,.2f} against {want:,.2f}")
-
-    def clean(row):
-        return _json(row) if row else None
-    return {"request": {"lot": lot_no if not osp_no else (lot_no or None), "osp": osp_no or None},
-            "path": path, "path_key": PATH_KEY.get(path), "open": is_open,
-            "lot": None if not lot else {k: _iso(lot.get(k)) if k == "received_at" else lot.get(k) for k in (
-                "lot_no", "item_code", "lot_kind", "supplier_id", "received_at", "received_qty", "unit_price_inr",
-                "owner", "location_code")},
-            "item": {"item_code": po_line["item_code"], "description": item.get("description"),
-                     "item_type": item.get("item_type"), "material": item.get("material"), "uom": item.get("uom")},
-            "po_line": {**clean(po_line), "vendor_name": data["vendor_name"].get(po_line["vendor_id"])},
-            "purchase_order": clean(data["po"].get(po_line["po_no"])),
-            "receipts": [clean(g) for g in receipts], "inspections": [clean(i) for i in inspections],
-            "osp": clean(osp), "service_po_line": clean(service_line), "moves": [clean(m) for m in moves],
-            "invoices": [clean(i) for i in invoices], "steps": steps, "current": current, "checks": checks,
-            "receipt_numbers": sorted(names)}
-
-
-def lot(lot="", osp=""):
-    """The /api/supply/lot reply (see the module text)."""
-    lot_no = (lot or "").strip().upper()
-    osp_no = (osp or "").strip().upper()
-    if (not lot_no and not osp_no) or (lot_no and not LOT_NO.fullmatch(lot_no)) or (osp_no and not OSP_NO.fullmatch(osp_no)):
-        raise BadRequest(BAD_LOT)
-    data = _data()
-    reply = _base(data)
-    if not data["ready"]:
-        return {**reply, **_empty_chain(lot_no, osp_no)}
-    return {**reply, **_chain(data, None if osp_no else lot_no, osp_no or None)}
-
-
-def _empty_chain(lot_no="", osp_no=""):
-    return {"request": {"lot": lot_no or None, "osp": osp_no or None}, "path": None, "path_key": None, "open": False,
-            "lot": None, "item": None, "po_line": None, "purchase_order": None, "receipts": [], "inspections": [],
-            "osp": None, "service_po_line": None, "moves": [], "invoices": [], "steps": [], "current": None,
-            "checks": [], "receipt_numbers": []}
-
-
-# ---------- /api/supply/examples ----------
-
-def examples():
-    """One complete transaction per path (the same choice as ml/supply_demo.examples: a 'Buy' lot with a rejection
-    and outside-processed lots with a loss are preferred, else the first lot of the path) + one open OSP order per
-    outside-processing path."""
-    data = _data()
-    reply = {**_base(data), "examples": [], "open_examples": []}
-    if not data["ready"]:
-        return reply
-    material = [r for r in data["lines"] if r["po_kind"] == MATERIAL and r.get("lot_no")]
-    rejected = {g["lot_no"] for g in data["grns"] if g.get("lot_no") and _num(g["rejected_qty"]) > EPS}
-    lossy = {o["lot_no"] for o in data["osps"] if o.get("lot_no") and _num(o["loss_qty"]) > EPS}
-    for key, name in PATHS.items():
-        mine = sorted((r for r in material if r["supply_policy"] == name), key=lambda r: (_iso(r["order_date"]), r["po_no"]))
-        if not mine:
-            continue
-        pick = next((r for r in mine if r["lot_no"] in (rejected if name == PATH_BUY else lossy)), None)
-        why = ("with a rejection at incoming inspection" if name == PATH_BUY else "with a loss at the vendor") \
-            if pick else "the first lot of the path"
-        pick = pick or mine[0]
-        reply["examples"].append({"key": key, "path": name, "why": why, "chain": _chain(data, pick["lot_no"])})
-        open_ = [o for o in data["osps"] if o["status"] == OPEN_STATUS and _path_of_osp(data, o) == name]
-        if open_:
-            reply["open_examples"].append({"key": key, "path": name, "why": "material still at the vendor",
-                                           "chain": _chain(data, None, open_[0]["osp_no"])})
     return reply

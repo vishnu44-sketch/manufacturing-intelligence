@@ -32,6 +32,17 @@
 // first picture kept for Fit stays too.
 // How it is drawn: the discs, cards, rings and pills are sprites that skip the depth test, in groups drawn after
 // the links (renderOrder), far ones first - so a link never crosses a disc, and a card is never behind a disc.
+// 17-Dec: a graph with the simulated BOM (a MADE_OF / USED_IN / SUPPLIED_BY / SUPPLIES / SHARES_PARTS link) is
+// drawn in horizontal layers instead (graphLayers.ts): customers and sales on top, then the finished products,
+// subassemblies, machined and purchased parts, raw materials and consumables, suppliers and subcontractors at the
+// bottom - only the layers with cards. Each layer's cards in a row (or a few) across the drawing, clear of each
+// other, the row bowed back at its ends; a small caption at the left of each layer (a sprite, in the theme's
+// colours); the camera looks slightly down on them. The node in the middle stays at the centre, in its own layer.
+// The forces, drag, zoom, Fit (back to that layered first picture), the theme and the PNG work as for any graph.
+// A graph without a BOM link keeps the ring layout above (placeNodes), as before.
+// 17-Dec (the customer lifecycle): a graph with an RFQ, planned build, shipment, serial, service ticket or warranty
+// claim is layered the same way in the lifecycle's order (graphLayers.layersOf): customers & sales people, RFQs,
+// categories & products, the BOM's layers, planned builds, shipments, serials, service tickets, warranty claims.
 import ForceGraph3D, { type ForceGraph3DInstance } from '3d-force-graph'
 import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -43,7 +54,8 @@ import { cn } from '@/lib/utils'
 import { type GraphData, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours } from './chartOption'
-import { ICON_BOX, TYPE_ICONS, cutName, factLine, linkWords } from './graphLook'
+import { type LayerCaption, type LayerPlan, guidedLayers, layerPlan, layersOf } from './graphLayers'
+import { ICON_BOX, TYPE_ICONS, cutName, factLine, linkPill } from './graphLook'
 import { LINK_OPACITY, LINK_OPACITY_DARK, MONEY_EDGES, describeGraph, edgeTip, edgeWidth, nodeTip } from './graphOption'
 import useThemeName from './useThemeName'
 import './chart.css'
@@ -59,6 +71,7 @@ export interface Graph3DProps {
   onOpen: (id: string) => void
   height?: number // full screen: the graph as tall as the screen
   onNoWebGL?: () => void // the browser could not start WebGL: GraphPage goes back to 2D
+  guided?: boolean // 17-Dec: the guided Lifecycle mode - always the lifecycle's layers (graphLayers.guidedLayers)
 }
 
 export const DOUBLE = 300 // ms: two clicks on the same node within this go into it
@@ -320,6 +333,41 @@ function pillSprite(text: string, colours: Colours): Sprite | null {
   return sprite
 }
 
+/** 17-Dec: a layer's caption ('Subassemblies'): small semibold words in the muted colour, on up to two lines as
+ *  wide as `most` px, no box. A sprite that keeps its size on the screen, its left end at its place. */
+function captionSprite(text: string, most: number, colours: Colours): Sprite | null {
+  const scale = 2
+  const font = `600 ${10.5 * scale}px ${FONT}`
+  const probe = drawing(1, 1)
+  if (!probe) return null
+  probe.ctx.font = font
+  const fits = (line: string) => probe.ctx.measureText(line).width <= most * scale
+  // the words on one line when they fit, else on two (as even as the words allow)
+  const words = text.split(' ')
+  let lines = [text]
+  if (!fits(text) && words.length > 1) {
+    const splits = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')])
+    lines = splits.reduce((best, two) => {
+      const long = (pair: string[]) => Math.max(...pair.map((line) => probe.ctx.measureText(line).width))
+      return long(two) < long(best) ? two : best
+    })
+  }
+  const width = Math.ceil(Math.max(...lines.map((line) => probe.ctx.measureText(line).width))) + 4 * scale
+  const line = 14 * scale
+  const height = line * lines.length + 4 * scale
+  const made = drawing(Math.max(1, width), height)
+  if (!made) return null
+  const { canvas, ctx } = made
+  ctx.font = font
+  ctx.fillStyle = colours.muted
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  lines.forEach((one, i) => ctx.fillText(one, 2 * scale, 2 * scale + line * (i + 0.5)))
+  const sprite = spriteOf(canvas, 1, true)
+  sprite.center.set(0, 0.5) // its left end at its place, on the layer's line
+  sprite.userData = { kind: 'caption', width: Math.max(1, width) / scale, height: height / scale, text, lines }
+  return sprite
+}
 
 /** A ring around a ball (a sprite always faces the camera, like the 2D dot's border). at = the ring's radius
  *  as a share of the sprite's size, to size it from the ball's radius. glow = the colour of a soft glow around it. */
@@ -567,7 +615,7 @@ async function withLegend(url: string, types: GraphNodeType[], paper: Paper): Pr
 }
 
 export default function Graph3D({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false,
 }: Graph3DProps) {
   const box = useRef<HTMLDivElement>(null) // the outer box: the wheel is caught here first
   const mount = useRef<HTMLDivElement>(null) // where the library draws
@@ -590,6 +638,11 @@ export default function Graph3D({
   const keepSpots = useRef(false) // the next settle keeps the places of the balls that have none kept yet
   const glide = useRef({ frame: 0, items: [] as Node3D[] }) // Fit's move back: its next frame (0: none), the balls it moves
   const relink = useRef(() => {}) // gives the link force its lengths again (after the balls' own places changed)
+  // 17-Dec: a BOM graph drawn in layers: where the camera of its first picture stands and looks (Fit goes back
+  // there; null: not layered), its layers' captions and their group in the scene
+  const layered = useRef<{ camera: Spot; target: Spot } | null>(null)
+  const captions = useRef<LayerCaption[]>([])
+  const captionBox = useRef<Group | null>(null)
   const lastClick = useRef({ id: '', at: 0 })
   const [width, setWidth] = useState(0)
   const narrow = width > 0 && width < NARROW
@@ -715,7 +768,7 @@ export default function Graph3D({
     for (const [id, link] of wanted) {
       let pill = pills.current.get(id)
       if (!pill) {
-        const made = pillSprite(linkWords(link.edge.type), tint.current)
+        const made = pillSprite(linkPill(link.edge), tint.current) // 17-Dec: a BOM link adds '2 per' / '3 shared parts'
         if (!made) continue
         pill = made
         holder.add(pill)
@@ -726,6 +779,39 @@ export default function Graph3D({
       }
       pill.scale.set(pill.userData.width * perPx, pill.userData.height * perPx, 1)
     }
+  }, [pxScale])
+
+  /** 17-Dec: the layers' captions of a BOM graph as the view is now: made (again when `fresh`: new layers, another
+   *  theme) in their own group in the scene, each the same size on the screen. A graph without layers has none
+   *  (their group leaves the scene). */
+  const showCaptions = useCallback((fresh: boolean) => {
+    const made = graph.current
+    if (!made) return
+    let holder = captionBox.current
+    if (holder && (fresh || !captions.current.length)) {
+      for (const sprite of [...holder.children] as Sprite[]) drop(holder, sprite)
+    }
+    if (!captions.current.length) {
+      if (holder) made.scene().remove(holder)
+      captionBox.current = null
+      return
+    }
+    if (!holder) {
+      holder = new Group()
+      holder.renderOrder = 25
+      captionBox.current = holder
+      made.scene().add(holder)
+    }
+    if (!holder.children.length) {
+      for (const one of captions.current) {
+        const sprite = captionSprite(one.caption, one.width, tint.current)
+        if (!sprite) continue
+        sprite.position.set(one.x, one.y, one.z)
+        holder.add(sprite)
+      }
+    }
+    const perPx = pxScale()
+    for (const sprite of holder.children as Sprite[]) sprite.scale.set(sprite.userData.width * perPx, sprite.userData.height * perPx, 1)
   }, [pxScale])
 
   /** Stops Fit's move back where it is now: the balls it held are let go (the middle one stays pinned). */
@@ -907,8 +993,14 @@ export default function Graph3D({
       for (const pill of pills.current.values()) drop(holder, pill)
       pills.current = new Map()
       pillBox.current = null
+      const words = captionBox.current // the layers' captions (a BOM graph)
+      if (words) for (const sprite of [...words.children] as Sprite[]) drop(words, sprite)
+      captionBox.current = null
+      captions.current = []
+      layered.current = null
       try {
         scene.remove(holder)
+        if (words) scene.remove(words)
       } catch {
         // the scene is gone already
       }
@@ -933,7 +1025,10 @@ export default function Graph3D({
   useEffect(() => {
     const made = graph.current
     if (!made) return
-    const same = drawnCenter.current === center && nodes.current.size > 0
+    // 17-Dec: a BOM graph is drawn in layers, a lifecycle graph in the lifecycle's layers (null: neither)
+    const layers = guided ? guidedLayers(data) : layersOf(data)
+    // (the same middle node, but now with layers or without them: laid out afresh)
+    const same = drawnCenter.current === center && nodes.current.size > 0 && Boolean(layers) === Boolean(layered.current)
     drawnCenter.current = center
     view.current.center = center
     const outer = data.nodes.filter((node) => node.id !== center).length
@@ -957,36 +1052,68 @@ export default function Graph3D({
     // the places (px of the first picture, y up) of the nodes that have none yet, clear of those that have one; with
     // the cards they show at rest (full or short, see plan.short)
     const placed = (item: Node3D) => [item.x, item.y, item.z].every(Number.isFinite)
+    // the room a node takes in the first picture, with the card it shows at rest
+    const roomOf = (item: Node3D): Room => {
+      const text = cardText(item.node, plan.current.short && item.id !== center, view.current.narrow)
+      item.card = cardSize(text.name, text.fact, text.short) ?? { w: 0, h: 0 }
+      const px = item.id === center ? MIDDLE_DISC / 2 : disc / 2 // the disc's radius
+      return { side: Math.max(px, item.card.w / 2), up: px * (item.id === center ? HALO : 1),
+        down: px * (item.id === center ? MIDDLE_BELOW : 1) + CARD_GAP + item.card.h }
+    }
+    // 17-Dec: a BOM graph - every node's place in its layer (graphLayers.ts); the nodes drawn before (the same
+    // middle node) keep theirs. Short cards when the full ones make the layers too big for the drawing.
+    const placeLayers = (found: NonNullable<typeof layers>): LayerPlan => {
+      const layout = () => {
+        view.current.short = plan.current.short
+        const rooms = new Map([...next.values()].map((item) => [item.id, roomOf(item)]))
+        return layerPlan(found, rooms, center, { width: viewWidth, height: viewHeight, unit, fov })
+      }
+      let laid = layout()
+      if (laid.overflow > 0 && !plan.current.short) {
+        plan.current.short = true
+        laid = layout()
+      }
+      for (const item of next.values()) {
+        const spot = laid.spots.get(item.id)
+        if (!spot || (same && placed(item) && homes.current.has(item.id))) continue
+        if (item.id === center) {
+          item.r = (MIDDLE_DISC / 2) * spot.scale
+          continue // pinned at the centre
+        }
+        Object.assign(item, { x: spot.x, y: spot.y, z: spot.z, r: (disc / 2) * spot.scale })
+        homes.current.set(item.id, { x: spot.x, y: spot.y, z: spot.z })
+      }
+      return laid
+    }
     const placeAll = () => {
       view.current.short = plan.current.short
       const placing = [...next.values()].map((item) => {
-        const text = cardText(item.node, plan.current.short && item.id !== center, view.current.narrow)
-        item.card = cardSize(text.name, text.fact, text.short) ?? { w: 0, h: 0 }
-        const px = item.id === center ? MIDDLE_DISC / 2 : disc / 2 // the disc's radius
-        const room: Room = { side: Math.max(px, item.card.w / 2), up: px * (item.id === center ? HALO : 1),
-          down: px * (item.id === center ? MIDDLE_BELOW : 1) + CARD_GAP + item.card.h }
+        const room = roomOf(item)
         // a node with a place: where the camera of the first picture sees it
         const seen = placed(item) ? distance / Math.max(1, distance - (item.z as number)) / unit : 0
         return { item, room, fixed: item.id === center || placed(item), x: (item.x ?? 0) * seen, y: (item.y ?? 0) * seen }
       })
       return { placing, hit: placeNodes(placing, viewWidth, viewHeight) }
     }
-    let { placing, hit } = placeAll()
-    if (hit > 0 && !plan.current.short) {
-      // the full cards do not all fit clear of each other in this drawing (a small screen, long names): short ones
-      plan.current.short = true
-      ;({ placing, hit } = placeAll())
-    }
-    // from px to the graph's units, each at its own depth: a node nearer the camera is drawn a little closer to the
-    // middle and a little smaller, so the camera sees every disc the same size and every place as planned
-    let depth = 0
-    for (const one of placing) {
-      if (one.fixed) continue
-      depth += 1
-      const z = DEPTH * distance * (((depth * 0.618034) % 1) * 2 - 1)
-      const near = (distance - z) / distance
-      Object.assign(one.item, { x: one.x * unit * near, y: one.y * unit * near, z, r: (disc / 2) * unit * near })
-      homes.current.set(one.item.id, { x: one.item.x as number, y: one.item.y as number, z })
+    const laid = layers ? placeLayers(layers) : null
+    if (!layers) {
+      let { placing, hit } = placeAll()
+      if (hit > 0 && !plan.current.short) {
+        // the full cards do not all fit clear of each other in this drawing (a small screen, long names): short ones
+        plan.current.short = true
+        ;({ placing, hit } = placeAll())
+      }
+      // from px to the graph's units, each at its own depth: a node nearer the camera is drawn a little closer to the
+      // middle and a little smaller, so the camera sees every disc the same size and every place as planned
+      let depth = 0
+      for (const one of placing) {
+        if (one.fixed) continue
+        depth += 1
+        const z = DEPTH * distance * (((depth * 0.618034) % 1) * 2 - 1)
+        const near = (distance - z) / distance
+        Object.assign(one.item, { x: one.x * unit * near, y: one.y * unit * near, z, r: (disc / 2) * unit * near })
+        homes.current.set(one.item.id, { x: one.item.x as number, y: one.item.y as number, z })
+      }
     }
     if (center && next.has(center)) homes.current.set(center, { ...MIDDLE })
     for (const id of homes.current.keys()) if (!next.has(id)) homes.current.delete(id)
@@ -1008,7 +1135,11 @@ export default function Graph3D({
       stopGlide()
       firstSpots.current = new Map() // a new first picture, kept when this layout settles
       keepSpots.current = true
-      startCamera(made, [...next.values()], unit, center)
+      // the camera of the first picture: a BOM graph's from a little above its layers, else straight in front
+      layered.current = laid ? { camera: laid.camera, target: laid.target } : null
+      captions.current = laid?.captions ?? []
+      if (laid) made.cameraPosition(laid.camera, laid.target, MOVE_MS)
+      else startCamera(made, [...next.values()], unit, center)
     } else {
       // the same middle node (Similar customers): the places kept stay; new nodes get theirs when the layout settles
       for (const id of firstSpots.current.keys()) if (!next.has(id)) firstSpots.current.delete(id)
@@ -1017,7 +1148,8 @@ export default function Graph3D({
     made.graphData({ nodes: [...next.values()], links: drawn })
     markAll()
     showPills()
-  }, [data, center, markAll, showPills, stopGlide])
+    showCaptions(!same)
+  }, [data, center, guided, markAll, showPills, showCaptions, stopGlide])
 
   // the panel or a search can select a node too: its ring moves (nothing is laid out again)
   useEffect(() => {
@@ -1043,7 +1175,8 @@ export default function Graph3D({
     if (holder) for (const pill of pills.current.values()) drop(holder, pill)
     pills.current = new Map()
     showPills()
-  }, [colours, mark, dropMarks, showPills])
+    showCaptions(true) // the layers' captions in the new colours
+  }, [colours, mark, dropMarks, showPills, showCaptions])
 
   // full screen (the height) and Hide details (the width) resize the drawing
   useEffect(() => {
@@ -1052,9 +1185,10 @@ export default function Graph3D({
     const made = graph.current
     if (!made) return
     made.width(width || mount.current?.clientWidth || 800).height(drawHeight)
-    markAll() // the cards and pills keep their size on the screen
+    markAll() // the cards, pills and captions keep their size on the screen
     showPills()
-  }, [width, drawHeight, narrow, markAll, showPills])
+    showCaptions(false)
+  }, [width, drawHeight, narrow, markAll, showPills, showCaptions])
 
   // Fit: back to the first picture, as 2D's Fit. Every ball with a kept place glides back to it in MOVE_MS
   // (held there on each frame, so the layout does not pull it elsewhere); at the end the middle node is pinned at
@@ -1070,7 +1204,9 @@ export default function Graph3D({
     const all = [...nodes.current.values()]
     const spots = firstSpots.current
     const items = all.filter((item) => spots.has(item.id))
-    startCamera(made, all.map((item) => ({ ...item, ...spots.get(item.id) })), plan.current.unit, view.current.center) // the first picture's distance
+    const layers = layered.current // a BOM graph: back to the camera above its layers
+    if (layers) made.cameraPosition(layers.camera, layers.target, MOVE_MS)
+    else startCamera(made, all.map((item) => ({ ...item, ...spots.get(item.id) })), plan.current.unit, view.current.center) // the first picture's distance
     if (!items.length) return // no first picture yet: only the camera
     for (const item of items) homes.current.set(item.id, { ...(spots.get(item.id) as Spot) })
     relink.current()
@@ -1192,7 +1328,7 @@ export default function Graph3D({
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a node for its details; double-click it (or use Open) to
+        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a node for its details; double-click it (or Go inside in its details) to
         go into it; click the node in the middle to go back. Drag a ball to move it, drag the space to turn the
         graph, right-drag to move it; scroll on the graph or pinch to zoom; Fit brings back the first picture.
       </div>

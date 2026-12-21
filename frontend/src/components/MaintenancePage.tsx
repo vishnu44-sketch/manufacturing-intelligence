@@ -1,8 +1,7 @@
 // Machine Health (/maintenance, every user) - 09-Dec: Predictive Maintenance. A shop-floor question: which machine
 // shows signs of a problem, and what was it producing at the time? Read-only, no AI call (maintenanceApi.ts).
-// - A clear SIMULATED DATA note on top: the machines, runs, readings and events are simulated for the demo (the
-//   products are real item-master products, the same SAP item codes); the model judges the condition of a reading at
-//   its time - it does not forecast when a breakdown will happen.
+// - A note on top (18-Dec owner rule: no demo / simulated words anywhere on the page): the model judges the condition
+//   of a reading at its time - it does not forecast when a breakdown will happen.
 // - The start page (/maintenance): the model card (accuracy, false alarms and, per fault type, the fault readings
 //   caught / missed on the held-out runs), the machines as Browse-like cards (runs, flagged runs) and the products with
 //   runs (a filter by SAP code or name: the demo starts from a familiar product).
@@ -44,6 +43,7 @@ import { ICON_POP, MotionCard } from './MotionCard'
 import { AlarmsView, RunAlarms } from './MaintenanceAlarms'
 import { MachineAnomalyCounts, ReadingAnomaly, TwoModels } from './MaintenanceAnomaly'
 import { LimitsSection } from './MaintenanceLimits'
+import { cleanText } from './lifecycleData'
 import { CAPTION, Empty, ErrorBox, GRID, NOTE, PATH_LINK, Panel, count, pct } from './maintenanceParts'
 import { AuthError, problemText } from '../api'
 import { readColours } from '../charts/chartOption'
@@ -54,6 +54,8 @@ import type {
   FailureType, MaintenanceEvent, MaintenanceMachine, MaintenanceModel, MaintenanceOverview, MaintenanceProduct, MaintenanceReading,
   MaintenanceRun, MaintenanceRunDetail, MaintenanceRuns,
 } from '../maintenanceTypes'
+import { usePageHelpContext } from '../pageHelp'
+import type { PageHelpContext } from '../pageHelpApi'
 import { Link } from '../router'
 import {
   CONDITIONS, FAULT_TYPES, VERDICT_TEXT, type Verdict, alarmSpans, clockOf, conditionText, faultName, flaggedSpans,
@@ -71,19 +73,15 @@ const CARD_LINK = 'mi-shell-link group flex h-full min-w-0 items-start gap-3 rou
 
 // ------------------------------------------------------------------------------------------------ small parts
 
-/** The note on top of every view: everything but the products is simulated, and what the model does (and does not). */
-function SimulatedBanner() {
+/** The note on top of every view: what the model does (and does not). 18-Dec owner rule: no demo words. */
+function AboutNote() {
   return (
-    <div role="note" aria-label="Simulated data" data-simulated=""
-      className="flex items-start gap-3 rounded-xl border border-warning/35 bg-warning-soft px-4 py-3 max-[760px]:px-3.5">
-      <FlaskConical aria-hidden="true" className="mt-0.5 size-5 flex-none text-warning" />
+    <div role="note" aria-label="About this page" data-about=""
+      className="flex items-start gap-3 rounded-xl border border-info/30 bg-info-soft px-4 py-3 max-[760px]:px-3.5">
+      <Activity aria-hidden="true" className="mt-0.5 size-5 flex-none text-info" />
       <div className="min-w-0 text-[13px] leading-relaxed text-foreground">
-        <span className="mr-2 inline-flex rounded-md border border-warning/60 bg-card px-1.5 py-px text-[11px] font-bold tracking-[.08em] text-warning">
-          SIMULATED DATA
-        </span>
-        The machines, production runs, readings and events here are simulated for the demo; the products are real
-        item-master products (the same SAP item codes). The model judges the condition of a reading at its time - it
-        does not forecast when a breakdown will happen.
+        Machines, production runs, sensor readings and events, with the products by their SAP item codes. The model
+        judges the condition of a reading at its time - it does not forecast when a breakdown will happen.
       </div>
     </div>
   )
@@ -155,7 +153,7 @@ function ModelCard({ model, runAt, side = false }: { model: MaintenanceModel | n
 
 function MachineCards({ machines, anomaly = false }: { machines: MaintenanceMachine[]; anomaly?: boolean }) {
   return (
-    <Panel title="Machines" note="Pick a machine to see its simulated production runs.">
+    <Panel title="Machines" note="Pick a machine to see its production runs.">
       {!machines.length ? <Empty>No machines yet.</Empty> : (
         <ul className={GRID} aria-label="Machines">
           {machines.map((m, i) => (
@@ -199,7 +197,7 @@ function ProductCards({ products }: { products: MaintenanceProduct[] }) {
     : products
   return (
     <Panel title="Or start from a product"
-      note="Open a familiar finished product - the same SAP item code as in the item master - to find its simulated runs."
+      note="Open a familiar finished product - the same SAP item code as in the item master - to find its runs."
       action={products.length > 0 ? (
         <label className="relative w-full max-w-[260px] max-[520px]:max-w-none">
           <span className="sr-only">Filter the products by SAP code or name</span>
@@ -318,8 +316,8 @@ function RunsView({ machine, product, overview }: { machine: string; product: st
   const p = product ? overview.products.find((x) => x.product_code === product) : undefined
   const title = machine ? (m ? `${m.machine_name} (${machine})` : `Machine ${machine}`) : (p?.product_description || `Product ${product}`)
   const note = machine
-    ? `Simulated production runs on this machine${m?.machine_type ? ` (${m.machine_type})` : ''}. Pick a run to see its readings.`
-    : `Simulated runs of SAP item code ${product} on any machine. Pick a run to see its readings.`
+    ? `Production runs on this machine${m?.machine_type ? ` (${m.machine_type})` : ''}. Pick a run to see its readings.`
+    : `Runs of SAP item code ${product} on any machine. Pick a run to see its readings.`
   return (
     <>
       <Path><Sep /><span aria-current="page" className="font-medium text-heading">{machine ? (m?.machine_name ?? machine) : product}</span></Path>
@@ -430,7 +428,7 @@ function ReadingPanel({ readings, selected, onSelect }:
           <div data-actual="" className="flex items-start gap-2.5 rounded-lg border border-border px-3.5 py-3">
             <FlaskConical aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-muted-foreground" />
             <div className="min-w-0">
-              <div className={CAPTION}>Actual condition (simulated)</div>
+              <div className={CAPTION}>Actual condition</div>
               <div className="text-[14px] font-semibold text-heading">{conditionText(r.actual_failure_type)}</div>
               <Badge variant={VERDICT_VARIANT[verdict]} className="mt-1.5 whitespace-normal" data-verdict={verdict}>{VERDICT_TEXT[verdict]}</Badge>
             </div>
@@ -473,7 +471,7 @@ function ChartsCard({ detail, selected, onSelect }:
     <Panel title="Readings over the run" label="Readings over the run"
       note={<>
         Shaded: the model flags a fault ({spans.length ? `${spans.length} span${spans.length === 1 ? '' : 's'}` : 'none in this run'})
-        · dashed line: a simulated event · solid line: the selected reading. Click a chart to pick the reading there.
+        · dashed line: an event · solid line: the selected reading. Click a chart to pick the reading there.
         {anomaly && <> Ringed dot: a reading the Isolation Forest finds unusual · dashed box: an alarm ({alarms ? `${alarms} in this run` : 'none in this run'}).</>}
       </>}>
       <ul aria-label="Shading" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-[12px] text-muted-foreground">
@@ -506,7 +504,7 @@ function EventsCard({ events, readings, onSelect }:
   { events: MaintenanceEvent[]; readings: MaintenanceReading[]; onSelect: (index: number) => void }) {
   const times = readings.map((r) => r.reading_time)
   return (
-    <Panel title="Simulated events" note="What happened on the machine during the run (simulated).">
+    <Panel title="Events during the run" note="What happened on the machine during the run.">
       {!events.length ? <Empty>No events in this run.</Empty> : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Events">
           {events.map((e) => {
@@ -516,7 +514,7 @@ function EventsCard({ events, readings, onSelect }:
                 <Wrench aria-hidden="true" className="size-4 flex-none text-muted-foreground" />
                 <span className="min-w-0 flex-1">
                   <span className="font-medium text-heading">{e.event_type}</span>
-                  <span className="text-[12.5px] text-muted-foreground"> · {timeText(e.event_time)}{e.outcome ? ` · ${e.outcome}` : ''}</span>
+                  <span className="text-[12.5px] text-muted-foreground"> · {timeText(e.event_time)}{cleanText(e.outcome) ? ` · ${cleanText(e.outcome)}` : ''}</span>
                 </span>
                 {at >= 0 && (
                   <Button type="button" variant="ghost" size="xs" onClick={() => onSelect(at)}>
@@ -575,7 +573,6 @@ function RunView({ id, causes = [], onReviewed }: { id: string; causes?: string[
               <section aria-label="Run" className="flex min-w-0 flex-col gap-3" data-run-header={run.run_id}>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="m-0 text-[17px] font-semibold text-heading">Run {run.run_id}</h2>
-                  <Badge variant="warning">Simulated run</Badge>
                   {run.in_test
                     ? <Badge variant="info" data-held-out="">Held-out test run</Badge>
                     : <Badge variant="secondary">Training run</Badge>}
@@ -643,8 +640,8 @@ function NotReady({ message }: { message: string | null }) {
       <div className="flex min-w-0 flex-col gap-1">
         <h2 className="m-0 text-[15px] font-semibold text-heading">No machine health results yet</h2>
         <p className="m-0 text-[13px] leading-relaxed text-muted-foreground">
-          Run the ML step first - an admin runs it after each data load; it builds the simulated machine data and trains
-          the model.
+          Run the ML step first - an admin runs it after each data load; it reads the machine data and trains the
+          model.
         </p>
         {message && <p className="m-0 text-[12.5px] text-muted-foreground">{message}</p>}
       </div>
@@ -682,6 +679,28 @@ function AnomalyStart({ overview, onReviewed }: { overview: MaintenanceOverview;
   )
 }
 
+/** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the machine / product / run picked, the
+ *  model's accuracy and false alarms, the alarm reviews and each machine's runs and flagged runs. */
+export function maintenanceHelpContext(overview: MaintenanceOverview | null, pick: { machine: string; product: string; run: string }): PageHelpContext {
+  const title = 'Machine Health'
+  const selection = { machine: pick.machine, product: pick.product, run: pick.run }
+  if (!overview) return { title, selection }
+  if (!overview.ready) return { title, selection, summary: ['The machine health results are not ready yet'] }
+  const summary: string[] = []
+  const m = overview.model
+  if (m) summary.push(`Fault model ${m.model}: accuracy ${m.accuracy_pct}%, false alarms ${m.false_flag_pct}% on ${m.test_runs} held-out runs`)
+  const a = overview.anomaly
+  if (a) summary.push(`Unusual-reading model ${a.model}: alarm level ${a.level.level}, ${a.repeat_needed} unusual readings in a row make an alarm`)
+  const r = overview.reviews
+  if (r) summary.push(`Alarm reviews: ${r.total} reviewed, ${r.confirmed} confirmed, ${r.false_alarms} false alarms, ${r.open_alarms} open`)
+  const machines = overview.machines ?? []
+  summary.push(`Machines: ${machines.length}, runs ${machines.reduce((n, x) => n + x.runs, 0)}, flagged runs ${machines.reduce((n, x) => n + x.flagged_runs, 0)}`)
+  for (const x of [...machines].sort((p, q) => q.flagged_runs - p.flagged_runs).slice(0, 8)) {
+    summary.push(`${x.machine_id} ${x.machine_name}: ${x.runs} runs, ${x.flagged_runs} flagged${x.alarms ? `, ${x.alarms} alarms` : ''}`)
+  }
+  return { title, selection, summary }
+}
+
 export default function MaintenancePage({ machine = '', product = '', run = '' }: { machine?: string; product?: string; run?: string }) {
   const [overview, setOverview] = useState<MaintenanceOverview | null>(null)
   const [error, setError] = useState('')
@@ -700,10 +719,11 @@ export default function MaintenancePage({ machine = '', product = '', run = '' }
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The machine health data can't be read right now.")) })
     return () => { gone = true }
   }, [tries])
+  usePageHelpContext('maintenance', maintenanceHelpContext(overview, { machine, product, run })) // 18-Dec: the page assistant
 
   return (
     <section aria-label="Machine health" className="ui-scope @container flex min-w-0 flex-col gap-4" data-maintenance="">
-      <SimulatedBanner />
+      <AboutNote />
       {error ? <ErrorBox onRetry={() => setTries((n) => n + 1)}>{error}</ErrorBox>
         : !overview ? (
           <>

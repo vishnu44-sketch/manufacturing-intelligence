@@ -215,7 +215,7 @@ describe('HomeKpiCards', () => {
       const el = card(kpi.key)
       expect(el.tagName).toBe('A')
       expect(el).toHaveAttribute('href', `/new?q=${encodeURIComponent(kpi.ask!)}`)
-      expect(el).toHaveClass('h-full', 'flex', 'flex-col', 'hover:-translate-y-0.5', 'focus-visible:ring-3')
+      expect(el).toHaveClass('h-full', 'flex', 'flex-col', 'mi-lift', 'focus-visible:ring-3')   // 21-Dec: the shared hover lift (app.css)
       expect(el).toHaveAccessibleName(new RegExp(`Ask the Assistant about this\\s?: ${kpi.ask!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
     }
     fireEvent.click(card('stock'))

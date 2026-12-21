@@ -1,16 +1,16 @@
 // 10-Dec: the Cost Estimator's product link of a part: its item master row (description, item group, category, HSN)
 // and "Used in" - the finished products whose bill of materials contains it, with their family / category. The
-// products come from the SYNTHETIC demo BOM (the Material planning demo): always marked "Simulated", never shown as
-// engineering data. A part in no demo BOM says "Not in the demo BOM"; when the demo BOM can't be read the page says
-// the product link is not available (the rest of the page works as before).
+// products come from the manufacturing BOM (sim_* tables; 18-Dec owner rule: no "Simulated" mark, no demo words). A
+// part in no BOM says "Not in the BOM"; when the BOM can't be read the page says the product link is not available
+// (the rest of the page works as before).
 //   usedInSummary(part)  the card's one line: "Coolant pump CP-166-3A +2 more · Coolant pumps"
 //   UsedInLine           that line with its label (the part cards, the cost breakdown)
 //   ProductLinkDetails   everything, for the chosen part
 import { Factory } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { CostPart, CostUsedInProduct } from '../costTypes'
 import { CAPTION, NOTE, num } from './costShared'
+import { cleanText } from './lifecycleData'
 
 /** A product's name without its rating: "Coolant pump CP-166-3A 7.5kW (415V 50Hz)" -> "Coolant pump CP-166-3A". */
 export function shortProductName(description: string): string {
@@ -27,10 +27,10 @@ function categoriesOf(products: CostUsedInProduct[]): string[] {
 export function usedInSummary(part: CostPart): string {
   const used = part.used_in
   if (!used || used.status === 'none') return ''
-  if (used.status === 'not_in_bom') return 'Not in the demo BOM'
+  if (used.status === 'not_in_bom') return 'Not in the BOM'
   if (used.status === 'unavailable') return 'Product link not available right now'
   const [first, ...rest] = used.products
-  if (!first) return 'Not in the demo BOM'
+  if (!first) return 'Not in the BOM'
   const more = rest.length ? ` +${rest.length} more` : ''
   const categories = categoriesOf(used.products)
   return `${shortProductName(first.description)}${more}${categories.length ? ` · ${categories.join(', ')}` : ''}`
@@ -45,18 +45,17 @@ export function productLinkText(part: CostPart): string {
   ].join(' ')
 }
 
-/** "Used in: …" in one line (with a small "Simulated" mark when it names products). */
+/** "Used in: …" in one line. */
 export function UsedInLine({ part, className }: { part: CostPart; className?: string }) {
   const text = usedInSummary(part)
   if (!text) return null
   const linked = part.used_in?.status === 'linked'
   return (
     <span className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs', className)} data-used-in={part.used_in?.status}
-      title={linked ? part.used_in?.text : undefined}>
+      title={linked ? cleanText(part.used_in?.text) : undefined}>
       <span className={linked ? 'text-foreground' : 'text-muted-foreground'}>
         {linked && <span className="font-medium text-heading">Used in: </span>}{text}
       </span>
-      {linked && <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">Simulated</Badge>}
     </span>
   )
 }
@@ -98,7 +97,6 @@ export function ProductLinkDetails({ part }: { part: CostPart }) {
           <div className="flex flex-wrap items-center gap-2">
             <Factory aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
             <span className={CAPTION}>Used in</span>
-            <Badge variant="warning" className="text-[11px]">Simulated · {used.source || 'synthetic demo BOM'}</Badge>
           </div>
           {products.length > 0 ? (
             <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label={`Products that use ${part.product_code}`}>
@@ -116,7 +114,7 @@ export function ProductLinkDetails({ part }: { part: CostPart }) {
               ))}
             </ul>
           ) : null}
-          <p className={cn(NOTE, 'm-0')} data-used-in-note="">{used.text}</p>
+          <p className={cn(NOTE, 'm-0')} data-used-in-note="">{cleanText(used.text)}</p>
         </div>
       )}
     </div>

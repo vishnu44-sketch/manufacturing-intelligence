@@ -1110,10 +1110,12 @@ def test_the_full_reply_with_fake_rows(client, user, fake_mysql):
     assert body["run_at"] == "2026-11-17T16:00:00" and body["data_to"] == "2026-10-31"
     fc = body["forecast"]
     assert fc["model"] == "Gradient boosting" and fc["mape_pct"] == 3.9
-    assert fc["history"] == [{"month": "Sep 2026", "actual": 472683500.0}, {"month": "Oct 2026", "actual": 517494500.0}]
+    # 19-Dec: last_year = the same sales month a year earlier; null when it is not in the data (never 0)
+    assert fc["history"] == [{"month": "Sep 2026", "actual": 472683500.0, "last_year": None},
+                             {"month": "Oct 2026", "actual": 517494500.0, "last_year": None}]
     assert fc["months"][0] == {"month": "Nov 2026", "period_start": "2026-10-21", "period_end": "2026-11-20",
                                "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0,
-                               "low_wide": None, "high_wide": None}       # 10-Dec: no 95 % range in this old run
+                               "low_wide": None, "high_wide": None, "last_year": None}   # 10-Dec: no 95 % range here
     assert fc["products"][0] == {"product_code": "FG00542", "product_description": "Pump", "month": "Nov 2026",
                                  "units": 143.0, "low_units": 120.5, "high_units": 170.2, "forecast": 5400000.0}
     assert fc["customers"][0]["customer_name"] == "Sakura Pump Japan Co., Ltd." and fc["customers"][0]["low"] == 12400000.0

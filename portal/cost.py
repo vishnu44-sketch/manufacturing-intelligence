@@ -106,7 +106,7 @@ def missing_inputs(material, operations, batch_qty, weight_kg, grade=""):
     """What stops an estimate, in words for the page ([] = nothing)."""
     missing = []
     if not material:
-        missing.append(f"material rate for {grade} (no approved or simulated INR/kg)" if grade else "material grade")
+        missing.append(f"material rate for {grade} (no INR/kg rate recorded)" if grade else "material grade")
     if not operations:
         missing.append("manufacturing route (no operations)")
     if material and weight_kg is None:

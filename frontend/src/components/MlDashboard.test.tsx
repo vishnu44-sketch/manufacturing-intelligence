@@ -149,6 +149,7 @@ async function openPage(body: unknown = FULL, status = 200) {
 }
 
 const RISK = DAY.ml.risk as string
+const CATEGORIES_URL = '/api/insights?forecast_categories=1'
 
 describe('ML Dashboard: the formats', () => {
   it('writes dates, the run time and money the app\'s way', () => {
@@ -195,13 +196,13 @@ describe('MlDashboard', () => {
       'Sales forecast', 'Customers at risk', 'Customer groups', CROSS_SELL, REORDER,
     ])
 
-    // 1. the forecast: the 3 months in Cr with their range and dates, the accuracy, the products on a click
+    // 1. the forecast: 19-Dec the KPI row (the best month with its range and dates), the accuracy, the products on a click
     const forecast = card('Sales forecast')
-    const nov = within(forecast.getByRole('list', { name: 'The next 3 sales months' })).getAllByRole('listitem')[0]
-    expect(nov).toHaveTextContent('Nov 2026')
-    expect(nov).toHaveTextContent('21-Oct-2026 to 20-Nov-2026')
-    expect(nov).toHaveTextContent('INR 6.36 Cr')
-    expect(nov).toHaveTextContent('Estimated range: 5.50 – 7.20 Cr')      // 10-Dec: no "likely"; this run has no backtest of its ranges
+    const best = within(forecast.getByRole('list', { name: 'Forecast summary' })).getAllByRole('listitem')[2]
+    expect(best).toHaveTextContent('Best forecast month · Dec 2026')
+    expect(best).toHaveTextContent('21-Nov-2026 to 20-Dec-2026')
+    expect(best).toHaveTextContent('INR 6.51 Cr')
+    expect(best).toHaveTextContent('Estimated range: 5.60 – 7.45 Cr')     // 10-Dec: no "likely"; this run has no backtest of its ranges
     expect(forecast.getByText('Point forecast backtest error: about 8.4% (MAPE) on the last 6 months, company total')).toBeInTheDocument()
     expect(forecast.queryByRole('table')).not.toBeInTheDocument()
     fireEvent.click(forecast.getByRole('button', { name: 'Show the top 2 product forecasts' }))
@@ -302,7 +303,8 @@ describe('MlDashboard', () => {
     expect(byName('Estimated range').stack).toBe('band')
     expect(byName('Estimated range').data.slice(12)).toEqual([17_000_000, 18_500_000, 19_600_000])
     expect(byName('Estimated range').areaStyle).toBeTruthy()
-    expect(option.series.map((s: Option) => s.name)).toEqual(['Low', 'Estimated range', 'Actual', 'Forecast'])   // no wider band
+    // no wider band; no last-year values in this reply, so no Last year line (19-Dec); the 12-month average
+    expect(option.series.map((s: Option) => s.name)).toEqual(['Low', 'Estimated range', 'Actual', 'Forecast', '12-month average'])
     expect(option.tooltip.formatter([{ dataIndex: 12 }])).toContain('INR 6.36 Cr')
     expect(option.tooltip.formatter([{ dataIndex: 12 }])).toContain('5.5 Cr – 7.2 Cr')
     expect(screen.getByRole('img', { name: /Nov 2026 INR 6.36 Cr \(Estimated range 5.50 to 7.20 Cr\)/ })).toBeInTheDocument()
@@ -340,7 +342,8 @@ describe('MlDashboard', () => {
     expect(where()).toBe(askPath(RISK))
     expect(parseRoute(window.location.pathname, window.location.search)).toEqual({ kind: 'new', q: '', ask: RISK })
     // nothing is asked on this page itself
-    expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual(['/api/insights', '/api/suggestions'])
+    // (19-Dec: and the top categories of the forecast months, for the chart's tooltip - no AI call either)
+    expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual(['/api/insights', CATEGORIES_URL, '/api/suggestions'])
   })
 
   it('10-Dec: a card the AI wrote no question for has no Ask button', async () => {
@@ -418,7 +421,8 @@ describe('MlDashboard', () => {
     fireEvent.click(show)
     expect(await cross.findByRole('alert')).toHaveTextContent("The cross-sell suggestions can't be read right now.")
     // no AI call: only the page and the 4 lookups were read
-    expect(fetch.mock.calls.map(([url]) => url).filter((url) => url !== '/api/suggestions')).toEqual(['/api/insights', '/api/insights?cross_sell=FG00006',
+    expect(fetch.mock.calls.filter(([url]) => url === CATEGORIES_URL)).toHaveLength(1)    // 19-Dec: once, for the tooltip
+    expect(fetch.mock.calls.map(([url]) => url).filter((url) => url !== '/api/suggestions' && url !== CATEGORIES_URL)).toEqual(['/api/insights', '/api/insights?cross_sell=FG00006',
       '/api/insights?cross_sell=FG09999', '/api/insights?cross_sell=FG12345', '/api/insights?cross_sell=FG55555'])
   })
 
@@ -469,7 +473,7 @@ describe('ML Dashboard in the app', () => {
     // 09-Dec: no "ML Insights" any more - its chat is the Assistant's
     // 09-Dec: Machine Health (Predictive Maintenance) after it
     // 14-Dec: Production after it
-    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Knowledge graph', 'ML Dashboard', 'Machine Health', 'Production', 'Bill of materials', 'Supply', 'Order to sale', 'Manufacturing insights', 'Cost Estimator', 'Document registry'])   // 15-Dec: Bill of materials, Supply, Cost Estimator, Document registry; 16-Dec: Order to sale, Manufacturing insights
+    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Product Lifecycle', 'Knowledge graph', 'ML Dashboard', 'Machine Health', 'Cost Estimator'])   // 18-Dec: the client-facing menu (19-Dec: no Analytics)
     expect(screen.queryByRole('link', { name: 'ML Insights' })).not.toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('ML Dashboard · SS Manufacturing'))
     expect(screen.getByRole('heading', { level: 1, name: 'ML Dashboard' })).toBeInTheDocument()
@@ -641,8 +645,8 @@ describe('ML Dashboard: the ranges of the forecast and how they did in backtests
       forecast: 60_000_000, low: 50_000_000, high: 70_000_000, low_wide: 44_000_000, high_wide: 76_000_000 }]
     await openPage({ ...FULL, forecast: { ...RANGES, months } })
     const forecast = within(await screen.findByRole('region', { name: 'Sales forecast' }))
-    const nov = within(forecast.getByRole('list', { name: 'The next 3 sales months' })).getAllByRole('listitem')[0]
-    expect(nov).toHaveTextContent('INR 6.36 Cr80% range: 5.50 – 7.20 Cr95% range (wider): 5.00 – 7.80 Cr')
+    const best = forecast.getByRole('list', { name: 'Forecast summary' }).querySelector('[data-kpi="best"]')!
+    expect(best).toHaveTextContent('INR 6.51 Cr80% range: 5.60 – 7.45 Cr95% range (wider): 5.05 – 8.10 Cr')
     // all the months
     fireEvent.click(forecast.getByRole('button', { name: 'Show all 4 forecast months' }))
     const all = within(forecast.getByRole('table', { name: 'All forecast months' })).getAllByRole('row')
@@ -663,8 +667,9 @@ describe('ML Dashboard: the ranges of the forecast and how they did in backtests
   it('draws the wider range as a second, lighter band behind the 80% one', () => {
     const option = forecastOption(RANGES, readColours('light'), false, false) as Option
     const byName = (name: string) => option.series.find((s: Option) => s.name === name)
-    expect(option.series.map((s: Option) => s.name)).toEqual(['Low (wider)', '95% range (wider)', 'Low', '80% range', 'Actual', 'Forecast'])
-    expect(option.legend.data.map((d: Option) => d.name)).toEqual(['Actual', 'Forecast', '80% range', '95% range (wider)'])
+    expect(option.series.map((s: Option) => s.name)).toEqual(['Low (wider)', '95% range (wider)', 'Low', '80% range', 'Actual', 'Forecast',
+      '12-month average'])
+    expect(option.legend.data.map((d: Option) => d.name)).toEqual(['Actual', 'Forecast', '80% range', '95% range (wider)', '12-month average'])
     expect(byName('Low (wider)').stack).toBe('wide')
     expect(byName('Low (wider)').data.slice(12)).toEqual([50_000_000, 50_500_000, 45_000_000])
     expect(byName('95% range (wider)').stack).toBe('wide')
@@ -693,7 +698,7 @@ describe('ML Dashboard: the ranges of the forecast and how they did in backtests
     expect(block).not.toHaveTextContent('95%')
     expect(block).not.toHaveTextContent('calibrated')
     expect(within(block).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Months ahead', '80% range: observed'])
-    expect(forecast.getByRole('list', { name: 'The next 3 sales months' })).not.toHaveTextContent('wider')
+    expect(forecast.getByRole('list', { name: 'Forecast summary' })).not.toHaveTextContent('wider')
   })
 
   it('too few tested months in all: the counts, and no percentage as the observed value', async () => {
@@ -716,8 +721,8 @@ describe('ML Dashboard: the ranges of the forecast and how they did in backtests
     expect(card).not.toHaveTextContent(/covered|Observed|Target level|80%|95%|wider/)
     expect(card.querySelector('[data-range-note]')).toHaveTextContent(
       "The low – high range of each forecast is the model's estimate, not a guarantee. This run has not yet measured how often such ranges held the actual sales.")
-    const nov = within(forecast.getByRole('list', { name: 'The next 3 sales months' })).getAllByRole('listitem')[0]
-    expect(nov).toHaveTextContent('INR 6.36 CrEstimated range: 5.50 – 7.20 Cr')
+    const best = forecast.getByRole('list', { name: 'Forecast summary' }).querySelector('[data-kpi="best"]')!
+    expect(best).toHaveTextContent('INR 6.51 CrEstimated range: 5.60 – 7.45 Cr')
     expect(forecast.getByText('Point forecast backtest error: about 8.4% (MAPE) on the last 6 months, company total')).toBeInTheDocument()
   })
 
@@ -739,9 +744,10 @@ describe('ML Dashboard: the ranges of the forecast and how they did in backtests
   })
 })
 
-// 18-Nov: the forecast goes 12 sales months ahead - 3 tiles, all 12 in a table behind a button
+// 18-Nov: the forecast goes 12 sales months ahead - all 12 in a table behind a button (19-Dec: the KPI row replaces
+// the 3 month tiles; the "next" KPI adds up the first 6 months only)
 describe('ML Dashboard: a 12-month forecast', () => {
-  it('shows the next 3 months as tiles and all 12 in the table', async () => {
+  it('shows the KPI row and all 12 months in the table', async () => {
     const names = ['Nov 2026', 'Dec 2026', 'Jan 2027', 'Feb 2027', 'Mar 2027', 'Apr 2027', 'May 2027', 'Jun 2027',
       'Jul 2027', 'Aug 2027', 'Sep 2027', 'Oct 2027']
     const months = names.map((month, i) => ({
@@ -750,17 +756,138 @@ describe('ML Dashboard: a 12-month forecast', () => {
     }))
     await openPage({ ...FULL, forecast: { ...FULL.forecast!, months } })
 
-    const tiles = await screen.findByRole('list', { name: 'The next 3 sales months' })
-    expect(within(tiles).getAllByRole('listitem')).toHaveLength(3)
+    const tiles = await screen.findByRole('list', { name: 'Forecast summary' })
+    expect(within(tiles).getAllByRole('listitem')).toHaveLength(4)
+    // the first 6 forecast months (50 + 51 + ... + 55 = 315 M) against the last 6 actual months (56 + ... + 61 = 351 M)
+    expect(tiles.querySelector('[data-kpi="next"]')).toHaveTextContent('Next 6 months (forecast)INR 31.50 Cr-10.3% vs last 6 months actual')
+    expect(tiles.querySelector('[data-kpi="best"]')).toHaveTextContent('Oct 2027')
+    expect(tiles.querySelector('[data-kpi="weakest"]')).toHaveTextContent('Nov 2026')
     fireEvent.click(screen.getByRole('button', { name: /Show all 12 forecast months/ }))
     const rows = document.querySelectorAll('[data-all-month]')
     expect(rows).toHaveLength(12)
     expect(rows[11]).toHaveTextContent('Oct 2027')
   })
 
-  it('has no extra table for 3 months', async () => {
+  it('3 months: the table of all months has the 3 (19-Dec: their dates and ranges are no longer on tiles)', async () => {
     await openPage()
-    await screen.findByRole('list', { name: 'The next 3 sales months' })
-    expect(screen.queryByRole('button', { name: /forecast months/ })).not.toBeInTheDocument()
+    await screen.findByRole('list', { name: 'Forecast summary' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 forecast months' }))
+    const rows = document.querySelectorAll('[data-all-month]')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent('Nov 202621-Oct-2026 to 20-Nov-2026INR 6.36 Cr5.50 – 7.20 Cr')
+  })
+})
+
+// 19-Dec: the Sales forecast card - the KPI row above the chart, the Last year line, the 12-month average, the
+// Data to / Today lines, the value labels and the tooltip with the top categories (read once from
+// /api/insights?forecast_categories=1, no AI call); a month without its last year is a gap, never 0
+const LAST_YEAR: InsightsData = {
+  ...FULL,
+  forecast: {
+    ...FULL.forecast!,
+    history: FULL.forecast!.history.map((h, i) => ({ ...h, last_year: i < 2 ? null : 45_000_000 + i * 1_000_000 })),
+    months: FULL.forecast!.months.map((m, i) => ({ ...m, last_year: [55_000_000, 56_000_000, null][i] })),
+  },
+}
+const FORECAST_CATEGORIES = {
+  months: [{ sales_month: 'Nov 2026', top: [{ category: 'Gear pumps', forecast_inr: 21_000_000 },
+    { category: 'Hydraulic motors', forecast_inr: 15_000_000 }, { category: 'Seal kits', forecast_inr: 9_000_000 },
+  ], not_classified: 2_000_000, products_inr: 47_000_000 }],
+  error: null,
+}
+
+async function forecastChart() {
+  await waitFor(() => expect(charts.some((c) => c.option?.series?.some((s: Option) => s.name === 'Forecast'))).toBe(true))
+  return charts.find((c) => c.option?.series?.some((s: Option) => s.name === 'Forecast'))!
+}
+
+describe('ML Dashboard: the Sales forecast card (19-Dec)', () => {
+  it('shows the KPI row: the next months against the last actual ones, the last actual month, the best and the weakest month', async () => {
+    await openPage()
+    const kpis = await screen.findByRole('list', { name: 'Forecast summary' })
+    const tiles = within(kpis).getAllByRole('listitem')
+    expect(tiles.map((t) => t.getAttribute('data-kpi'))).toEqual(['next', 'last-month', 'best', 'weakest'])
+    // 3 forecast months (63.65 + 65.1 + 61 M) against the last 3 actual months (59 + 60 + 61 M): +5.4 %
+    expect(tiles[0]).toHaveTextContent('Next 3 months (forecast)INR 18.97 Cr+5.4% vs last 3 months actualLast 3 months actual: INR 18.00 Cr')
+    expect(tiles[1]).toHaveTextContent('Last actual month · Oct 2026INR 6.10 Cr+1.7% vs Sep 2026')
+    expect(tiles[2]).toHaveTextContent('Best forecast month · Dec 2026INR 6.51 Cr')
+    expect(tiles[3]).toHaveTextContent('Weakest forecast month · Jan 2027INR 6.10 CrEstimated range: 5.12 – 7.08 Cr21-Dec-2026 to 20-Jan-2027')
+    // a rise is green with an arrow, the sign is in the text (never colour alone)
+    expect(tiles[0].querySelector('.text-success')).toHaveTextContent('+5.4%')
+    // the 3 month tiles are gone (their numbers are in the chart and the table) - no number twice on tiles
+    expect(screen.queryByRole('list', { name: 'The next 3 sales months' })).toBeNull()
+    expect(kpis).not.toHaveTextContent('INR 6.36 Cr')                       // the first month is only in the chart / table
+    // the screen-reader sentence has the KPIs too
+    expect(screen.getByRole('img', { name: /Next 3 months INR 18\.97 Cr against INR 18\.00 Cr in the last 3 actual months \(\+5\.4%\)\./ })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /Last actual month Oct 2026 INR 6\.10 Cr \(\+1\.7% vs Sep 2026\)\. Best forecast month Dec 2026 INR 6\.51 Cr, weakest Jan 2027 INR 6\.10 Cr\./ })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /12-month average of the actual sales INR 5\.55 Cr \(dashed line\)\./ })).toBeInTheDocument()
+  })
+
+  it('a fall is red with its arrow', async () => {
+    const months = FULL.forecast!.months.map((m) => ({ ...m, forecast: 40_000_000 }))
+    await openPage({ ...FULL, forecast: { ...FULL.forecast!, months } })
+    const next = (await screen.findByRole('list', { name: 'Forecast summary' })).querySelector('[data-kpi="next"]')!
+    expect(next.querySelector('.text-destructive')).toHaveTextContent('-33.3%')
+    // all months alike: best and weakest are the first and the last of them
+    expect(screen.getByRole('list', { name: 'Forecast summary' }).querySelector('[data-kpi="weakest"]')).toHaveTextContent('Jan 2027')
+  })
+
+  it('draws the Last year line (a gap where the month is not in the data), the average, the Data to line and the labels', async () => {
+    await openPage(LAST_YEAR)
+    const option = (await forecastChart()).option as Option
+    const byName = (name: string) => option.series.find((s: Option) => s.name === name)
+    expect(option.series.map((s: Option) => s.name)).toEqual(['Low', 'Estimated range', 'Actual', 'Forecast', 'Last year', '12-month average'])
+    expect(byName('Last year').data.slice(0, 3)).toEqual([null, null, 47_000_000])
+    expect(byName('Last year').data.slice(12)).toEqual([55_000_000, 56_000_000, null])     // never 0 for a missing month
+    expect(option.legend.data.map((d: Option) => d.name)).toContain('Last year')
+    expect(option.legend.formatter('12-month average')).toBe('12-month average 5.55 Cr')
+    // the line where the actual data ends, with the data date of the reply
+    const marks = byName('Forecast').markLine.data
+    expect(marks[0]).toMatchObject({ name: 'Data ends', xAxis: 'Oct 2026' })
+    expect(marks[0].label.formatter).toBe('Data to 31-Oct')
+    // labels: the latest actual month and the forecast months
+    expect(byName('Actual').label.formatter({ dataIndex: 11, value: 61_000_000 })).toBe('6.1 Cr')
+    expect(byName('Forecast').label.formatter({ dataIndex: 12, value: 63_648_019 })).toBe('6.36 Cr')
+    // the table of all months gets the last-year column; a missing month shows '-'
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 forecast months' }))
+    const cells = [...document.querySelectorAll('[data-last-year]')].map((c) => c.textContent)
+    expect(cells).toEqual(['INR 5.50 Cr', 'INR 5.60 Cr', '-'])
+    expect(screen.getByRole('img', { name: /A faint line shows the same months one year earlier\./ })).toBeInTheDocument()
+  })
+
+  it('the tooltip of a forecast month has its top 3 categories, read once from /api/insights?forecast_categories=1', async () => {
+    const fetch = fakeFetch({ '/api/insights': { body: LAST_YEAR }, [CATEGORIES_URL]: { body: FORECAST_CATEGORIES }, ...SUGGESTIONS })
+    renderAt('/ml-dashboard', <MlDashboard />)
+    await screen.findByRole('region', { name: 'Sales forecast' })
+    await waitFor(() => expect(charts.some((c) => String(c.option?.tooltip?.formatter?.([{ dataIndex: 12 }]) ?? '').includes('Gear pumps'))).toBe(true))
+    const option = charts.find((c) => String(c.option?.tooltip?.formatter?.([{ dataIndex: 12 }]) ?? '').includes('Gear pumps'))!.option as Option
+    const forecastTip = option.tooltip.formatter([{ dataIndex: 12 }]) as string
+    expect(forecastTip).toContain('INR 6.36 Cr')
+    expect(forecastTip).toContain('vs Oct 2026 (actual)')
+    expect(forecastTip).toContain('+4.3%')                                                    // vs the last actual 61 M
+    expect(forecastTip).toContain('+15.7%')                                                   // vs 55 M last year
+    expect(forecastTip).toContain('Estimated range')
+    expect(forecastTip).toContain('Top product categories (forecast)')
+    for (const name of ['Gear pumps', 'Hydraulic motors', 'Seal kits']) expect(forecastTip).toContain(name)
+    // an actual month: the actual and its two changes, no categories, no range
+    const actualTip = option.tooltip.formatter([{ dataIndex: 11 }]) as string
+    expect(actualTip).toContain('INR 6.1 Cr')
+    expect(actualTip).toContain('vs Sep 2026')
+    expect(actualTip).toContain('+8.9%')                                                      // 61 M vs 56 M last year
+    expect(actualTip).not.toContain('Top product categories')
+    expect(actualTip).not.toContain('range')
+    // a month whose last year is not in the data
+    expect(option.tooltip.formatter([{ dataIndex: 0 }])).toContain('not in the data')
+    expect(fetch.mock.calls.filter(([url]) => url === CATEGORIES_URL)).toHaveLength(1)
+  })
+
+  it('a failed category read: the tooltip has no category lines, the card stays', async () => {
+    fakeFetch({ '/api/insights': { body: FULL }, [CATEGORIES_URL]: { status: 500, body: { detail: 'no' } }, ...SUGGESTIONS })
+    renderAt('/ml-dashboard', <MlDashboard />)
+    const option = (await forecastChart()).option as Option
+    await screen.findByRole('list', { name: 'Forecast summary' })
+    expect(option.tooltip.formatter([{ dataIndex: 12 }])).not.toContain('Top product categories')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/demo|simulated|synthetic/i)
   })
 })

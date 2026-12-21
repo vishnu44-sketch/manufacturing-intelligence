@@ -65,7 +65,7 @@ export const OPEN_ALARM: MaintenanceAlarm = {
 export const DEMO_ALARM: MaintenanceAlarm = {
   ...OPEN_ALARM, alarm_id: 'A-R0089-4200', run_id: 'R0089', first_reading_id: 4200, last_reading_id: 4204, in_test: false,
   top_input_label: 'Torque', deviation_pct: 12.5,
-  review: { verdict: 'confirmed', cause: 'Bearing wear', note: '', reviewed_by: 'demo', reviewed_at: '2026-12-15T09:00:00', demo: true },
+  review: { verdict: 'confirmed', cause: 'Bearing wear', note: '', reviewed_by: null, reviewed_at: '2026-12-15T09:00:00', demo: true },
 }
 
 export const FALSE_ALARM: MaintenanceAlarm = {

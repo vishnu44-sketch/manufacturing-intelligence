@@ -6,7 +6,9 @@
 // selects (the middle node too: its details), two quick clicks go in (on the middle node: back, 09-Dec), the balls can be dragged, the wheel zooms only near
 // the nodes, Fit (the first picture back: each ball glides to where it was when the layout first settled, the
 // middle one pinned at the centre, nothing laid out again), full screen, Similar customers keeps the nodes in place,
-// the theme (light / dark: the scene's colours change, the balls stay), and leaving 3D takes the library apart. 3d-force-graph is a fake (test/fakeForceGraph.ts): jsdom has no WebGL, so
+// the theme (light / dark: the scene's colours change, the balls stay), and leaving 3D takes the library apart.
+// 17-Dec: a graph with the simulated BOM is drawn in layers (finished product on top of its subassemblies, parts,
+// raw materials and suppliers; the sales cards above), with a caption per layer; a sales graph keeps its rings. 3d-force-graph is a fake (test/fakeForceGraph.ts): jsdom has no WebGL, so
 // the tests check what it is given; the frames of Fit's move are run by hand (handFrames).
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Group, type Sprite } from 'three'
@@ -15,9 +17,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { readColours } from '../charts/chartOption'
 import { FULL_CARDS, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
+import { LAYER_CAPTIONS } from '../charts/graphLayers'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, fakeFetch as fakeFetchOnly } from '../test/fakeFetch'
-import { pathUrl, withPaths } from '../test/graphPaths'
+import { pathUrl, withChains } from '../test/graphPaths'
 import { renderAt } from '../test/render'
 import type { GraphEdge, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
 import GraphPage, { NO_WEBGL } from './GraphPage'
@@ -28,7 +31,7 @@ vi.mock('../charts/echartsGraph', () => ({}))
 vi.mock('3d-force-graph', () => import('../test/fakeForceGraph'))
 
 // 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too
-const fakeFetch = (replies: Replies) => fakeFetchOnly(withPaths(replies))
+const fakeFetch = (replies: Replies) => fakeFetchOnly(withChains(replies))
 
 function node(type: GraphNode['type'], key: string, label: string, amount: number | null, extra: Partial<GraphNode> = {}): GraphNode {
   return { id: `${type}:${key}`, type, type_name: type, key, label, sub: '', amount,
@@ -285,7 +288,7 @@ describe('GraphPage 3D view', () => {
 
     const motor = made(MOTOR.id)
     graph.click(MOTOR.id)                                                       // select the motor
-    await within(screen.getByRole('complementary', { name: 'Node details' })).findByText('INR 90,00,000.00')
+    await within(screen.getByRole('complementary', { name: 'Node details' })).findByText('Hydraulic motor HM-346-1B')
     await waitFor(() => expect(shown(aurora)).toEqual([true, true, true, false])) // the dark ring moved ...
     expect(aurora.children[3].layers.isEnabled(0)).toBe(false)                  // (hidden: no hover or click on it)
     expect(shown(motor)).toEqual([true, true, true])                            // ... to the motor (disc, card, ring)
@@ -703,7 +706,7 @@ describe('GraphPage 3D view', () => {
 
     graph.click(MOTOR.id)                                                       // one click: its details
     const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
+    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
     expect(graph.ids()).toEqual(AURORA_ONLY)                                    // the graph stays
 
     clock += 150
@@ -716,25 +719,24 @@ describe('GraphPage 3D view', () => {
 
     clock += 1000
     graph.click(AURORA.id)                                                      // another node's details first
-    expect(await within(panel).findByText('INR 2,90,88,275.00')).toBeInTheDocument()
+    expect(await within(panel).findByRole('button', { name: /^Back to Hydraulic motor/ })).toBeInTheDocument()
     clock += 1000
     graph.click(MOTOR.id)                                                       // one click on the middle node: its details
-    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
+    expect(await within(panel).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
     await new Promise((done) => setTimeout(done, 20))
     expect(graph.ids()).toEqual(MOTOR_ONLY)                                     // not back
-    clock += 150
-    graph.click(MOTOR.id)                                                       // the 2nd click, 150 ms later: back
+    // 17-Dec: going in from a card's own links starts a new chain (a new address): the browser's Back comes back
+    window.history.back()
     await waitFor(() => expect(graph.ids()).toEqual(AURORA_ONLY))
-    clock += 120
-    graph.click(MOTOR.id)                                                       // a stray 3rd click: its details only
-    await new Promise((done) => setTimeout(done, 20))
-    expect(graph.ids()).toEqual(AURORA_ONLY)                                    // not in again
 
     clock += 1000
     graph.click(PRIYA.id)
     clock += DOUBLE_LATER
     graph.click(PRIYA.id)                                                       // two slow clicks: two selects, not in
-    expect(await within(panel).findByText('Priya Iyer')).toBeInTheDocument()
+    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
+    // 18-Dec: its details above the list (the list stays, Priya marked in it)
+    expect(within(within(panel).getByRole('region', { name: 'Card details' })).getByText('Priya Iyer')).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Priya Iyer' })).toHaveAttribute('aria-current', 'true')
     expect(graph.ids()).toEqual(AURORA_ONLY)
   })
 
@@ -840,7 +842,7 @@ describe('GraphPage 3D view', () => {
     clock += 1000
     graph.click(MOTOR.id)
     const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByText('INR 90,00,000.00')).toBeInTheDocument()
+    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
     expect(graph.ids()).toEqual(AURORA_ONLY)
     clock += 150
     graph.click(MOTOR.id)
@@ -920,34 +922,83 @@ describe('GraphPage 3D view', () => {
     expect(frames.waiting()).toBe(0)                                            // the move stopped with it
   })
 
-  it('Similar customers adds nodes and keeps the ones drawn where they are; the new ones join the first picture', async () => {
-    fakeFetch(REPLIES)
+  it('a BOM graph is drawn in layers: sales on top, the product, its parts, raw material, suppliers; a sales graph keeps its rings', async () => {
+    const GCI = node('product', '849', 'GCI VT-380', 8000000, { sub: 'FG00849 · Trochoid pumps', item_type: 'Finished product' })
+    const SAKURA = node('customer', '16', 'Sakura Pump', 2500000)
+    const SA = node('item', 'SA-TPH-123L', 'SA-TPH-123L', null, { sub: 'SA-TPH-123L · Subassembly', simulated: true, item_type: 'Subassembly' })
+    const MC = node('item', 'MC-CPSH-RM0002', 'MC-CPSH-RM0002', null, { sub: 'MC-CPSH-RM0002', simulated: true }) // no item type: the middle
+    const RM = node('item', 'RM0002', 'RM0002', null, { sub: 'RM0002 · Raw stock', simulated: true })              // no item type: its sub line
+    const SUP = node('supplier', 'SUP01', 'Shree Castings', null, { sub: 'Supplier', simulated: true, item_type: 'Supplier' })
+    const bomEdge = (source: string, target: string, type: string) => ({ ...edge(source, target, type), simulated: true })
+    const GCI_REPLY: GraphNodeReply = {
+      node: GCI, period: PERIOD, neighbours: [SAKURA, SA, MC, RM, SUP],
+      edges: [edge(SAKURA.id, GCI.id, 'BOUGHT', 2500000), bomEdge(GCI.id, SA.id, 'MADE_OF'), bomEdge(GCI.id, MC.id, 'MADE_OF'),
+        bomEdge(GCI.id, RM.id, 'MADE_OF'), bomEdge(GCI.id, SUP.id, 'SUPPLIED_BY')],
+      groups: [], notes: [],
+    }
+    const SAKURA_REPLY: GraphNodeReply = {
+      node: SAKURA, period: PERIOD, neighbours: [GCI, PRIYA],
+      edges: [edge(SAKURA.id, GCI.id, 'BOUGHT', 2500000), edge(SAKURA.id, PRIYA.id, 'HANDLED_BY', 2500000)], groups: [], notes: [],
+    }
+    fakeFetch({ ...REPLIES, '/api/graph/search?q=GCI': { body: { q: 'GCI', results: [GCI] } },
+      '/api/graph/node?type=product&id=849&limit=25': { body: GCI_REPLY }, [pathUrl([SAKURA.id])]: { body: SAKURA_REPLY } })
     renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
-    place(graph, FIRST)
-    graph.settle()
-    const motor = graph.node(MOTOR.id)
-    Object.assign(motor, { x: 12, y: -30, z: 7 })
-    const moves = graph.cameraPosition.mock.calls.length
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'GCI' } })
+    fireEvent.click(await screen.findByRole('option', { name: /GCI VT-380/ }))
+    await screen.findByRole('navigation', { name: 'Path' })
+    fireEvent.click(screen.getByRole('button', { name: '3D view' }))
+    await waitFor(() => expect(lastGraph()?.ids()).toHaveLength(6))
+    const graph = lastGraph()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Similar customers' }))
-    await waitFor(() => expect(graph.ids()).toContain('customer:12'))
-    expect(graph.node(MOTOR.id)).toBe(motor)                                    // the same object ...
-    expect(motor).toMatchObject({ x: 12, y: -30, z: 7 })                        // ... in the same place
-    expect(graph.cameraPosition.mock.calls.length).toBe(moves)                  // the camera stays
-    const buysLike = graph.data.links.find((l: { edge: GraphEdge }) => l.edge.type === 'BUYS_LIKE')
-    expect(buysLike).toMatchObject({ width: 0 })                                // the thinnest line, as 2D's dashed one
+    // the layers, top to bottom (a higher layer: a higher place); the product in the middle stays at the centre
+    const ys = [SAKURA, GCI, SA, MC, RM, SUP].map((one) => graph.node(one.id).y as number)
+    expect(ys).toEqual([...ys].sort((a, b) => b - a))
+    expect(new Set(ys).size).toBe(6)
+    expect(graph.node(GCI.id)).toMatchObject({ ...CENTRE, fx: 0, fy: 0, fz: 0 })
+    expect(graph.node(GCI.id).r).toBeGreaterThan(graph.node(SA.id).r)           // still the big middle disc
+    // the camera a little above, looking down on the layers
+    expect(graph.cam.position.y).toBeGreaterThan(graph.cam.lookAt.y)
+    expect(graph.cam.position.z).toBeGreaterThan(graph.cam.lookAt.z)
+    const camera = { ...graph.cam.position }
+    const lookAt = { ...graph.cam.lookAt }
+    // a caption at the left of each layer, at its height
+    const captionBox = () => graph.stage.children.find((child) => child instanceof Group && child.children[0]?.userData.kind === 'caption') as Group | undefined
+    const captionsShown = () => captionBox()?.children.map((one) => one.userData.text) ?? []
+    expect(captionsShown()).toEqual(Object.values(LAYER_CAPTIONS))
+    const [salesCaption, , subCaption] = captionBox()!.children
+    expect(salesCaption.position.y).toBeCloseTo(graph.node(SAKURA.id).y)
+    expect(subCaption.position.y).toBeCloseTo(graph.node(SA.id).y)
+    expect(salesCaption.position.x).toBeLessThan(Math.min(...[SAKURA, GCI, SA, MC, RM, SUP].map((one) => graph.node(one.id).x)))
+    expect((salesCaption as Sprite).material.sizeAttenuation).toBe(false)       // the same size on the screen
 
-    place(graph, { 'customer:12': [-20, -25, 15], [PRIYA.id]: [-50, 10, 0] })   // the layout settles with the new one
+    // Fit brings back the layered first picture: the balls and the camera above
     graph.settle()
-    place(graph, { 'customer:12': [150, 0, 0], [PRIYA.id]: [0, 150, 0] })
+    const first = new Map([SAKURA, SA, MC, RM, SUP].map((one) => [one.id, at(graph.node(one.id))]))
+    place(graph, { [SA.id]: [300, 300, 0], [SUP.id]: [-50, 90, 40] })
+    graph.cam.position = { x: 200, y: 0, z: 10 }
     const frames = handFrames()
     fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
     frames.finish()
-    expect(at(graph.node('customer:12'))).toEqual([-20, -25, 15])               // the new node: its first place
-    expect(at(graph.node(PRIYA.id))).toEqual(FIRST[PRIYA.id])                   // the others: still their first ones
-    expect(at(motor)).toEqual(FIRST[MOTOR.id])
+    expect(graph.cam).toMatchObject({ position: camera, lookAt })
+    for (const [id, spot] of first) at(graph.node(id)).forEach((value, i) => expect(value).toBeCloseTo(spot[i], 9))
+
+    // the dark theme paints the captions again; nothing moves
+    const drawn = graph.dragOnData.length
+    const before = captionBox()!.children[0]
+    act(() => document.documentElement.setAttribute('data-theme', 'dark'))
+    await waitFor(() => expect(captionBox()?.children[0]).not.toBe(before))
+    expect(captionsShown()).toEqual(Object.values(LAYER_CAPTIONS))
+    expect(graph.dragOnData.length).toBe(drawn)
+
+    // into Sakura: a sales graph again - no layers, no captions, the camera straight in front
+    clock += 1000
+    graph.click(SAKURA.id)
+    clock += 150
+    graph.click(SAKURA.id)
+    await waitFor(() => expect(graph.node(SAKURA.id)).toMatchObject({ ...CENTRE, fx: 0, fy: 0, fz: 0 }))
+    expect(captionBox()).toBeUndefined()
+    expect(graph.cam.position).toMatchObject({ x: 0, y: 0 })
+    expect(graph.cam.lookAt).toEqual(CENTRE)
   })
 })
 

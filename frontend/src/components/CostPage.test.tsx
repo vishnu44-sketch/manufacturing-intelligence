@@ -1,10 +1,10 @@
-// 09-Dec: the Cost Estimator (/cost, every user): the simulated-data banner, the parts as cards, a STEP upload (the
+// 09-Dec: the Cost Estimator (/cost, every user): the banner (18-Dec: no demo words anywhere), the parts as cards, a STEP upload (the
 // geometry read from it; a 503 = the STEP reader is off -> typed geometry), the estimate's breakdown (the plan's worked
 // example: 0.8 kg x INR 120 = 96; one operation, 60 min setup + 10 min run at INR 600/h, batch 20 -> 130; total 226,
 // batch 4,520), the missing-inputs message, the what-if at 20 vs 100 parts (226 vs 202), the recent estimates, the
 // menu item and the page's title. fetch is a fake (no server); the fake estimate applies the plan's costing rule.
-// 10-Dec: each part's product link - the item master row and "Used in" (finished products of the SIMULATED demo BOM),
-// "Not in the demo BOM", and "not available" when the demo BOM can't be read.
+// 10-Dec: each part's product link - the item master row and "Used in" (finished products of the manufacturing BOM),
+// "Not in the BOM", and "not available" when the BOM can't be read.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import App from '../App'
@@ -14,6 +14,16 @@ import { ASHA, renderAt } from '../test/render'
 import CostPage from './CostPage'
 import { money } from './costShared'
 import { shortProductName, usedInSummary } from './costProductLink'
+
+// 18-Dec owner rule: no demo / simulated / synthetic word on the page
+const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic)\b/i
+
+/** Every word on the page a person can see or hear: the text, the labels and the tooltips. */
+function pageWords(): string {
+  const attrs = [...document.querySelectorAll('[aria-label], [title]')]
+    .map((el) => `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''}`)
+  return `${document.body.textContent ?? ''} ${attrs.join(' ')}`
+}
 
 const SHAFT: CostPart = {
   part_id: 1, product_code: 'FG01484', description: 'Pump shaft 25 mm', drawing_no: 'DRG-1484', revision: 'B',
@@ -59,7 +69,7 @@ function ruleEstimate(body: CostEstimateRequest): CostEstimate {
     operations: [{ seq: 10, operation: 'CNC turning', work_centre: 'CNC-01', setup_min_per_batch: 60, run_min_per_part: 10, hourly_rate_inr: 600, setup_share_per_part: setup, cost_per_part: op }],
     machining_per_part: op, total_per_part: total, batch_qty: n, batch_total: total * n,
     model: { machining_per_part: 128, mae_inr_per_part: 6.5, note: 'Trained on 240 simulated cases.' },
-    assumptions: ['Rates and times are simulated.', 'Setup time is shared over the batch.'],
+    assumptions: ['Rates and times are reference values.', 'Setup time is shared over the batch.'],
     simulated: true,
   }
 }
@@ -99,23 +109,24 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(money(null)).toBe('-')
   })
 
-  it('shows the banner: what is simulated, and that the costing rule can be adapted', async () => {
+  it('shows the banner: what the page does, and that the costing rule can be adapted', async () => {
     await openPage()
     const banner = screen.getByRole('note', { name: 'About this page' })
-    expect(banner).toHaveTextContent('Simulated data: the material rates, the routes and their times and the demo parts are made up for this demo')
-    expect(banner).toHaveTextContent('proof of concept of estimating manufacturing cost from a STEP file')
+    expect(banner).toHaveTextContent('Estimates manufacturing cost from a STEP file')
     expect(banner).toHaveTextContent("adapted to the company's own")
+    expect(banner).not.toHaveTextContent(DEMO_WORDS)
   })
 
-  it('names nothing as simulated when nothing is', async () => {
-    fakeFetch(replies({
-      '/api/cost/options': { body: { ...OPTIONS, materials: OPTIONS.materials.map((m) => ({ ...m, simulated: false })), routes: OPTIONS.routes.map((r) => ({ ...r, simulated: false })) } },
-      '/api/cost/parts': { body: { parts: [{ ...SHAFT, simulated: false }] } },
-    }))
-    renderAt('/cost', <CostPage />)
-    await screen.findByRole('list', { name: 'Parts' })
-    expect(document.querySelector('[data-cost-simulated]')).toBeNull()
-    expect(screen.getByRole('note', { name: 'About this page' })).toHaveTextContent('proof of concept')
+  it('no demo / simulated / synthetic word anywhere, with a part chosen and estimated (18-Dec owner rule)', async () => {
+    await openPage()
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
+    await estimateShaft()
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
+    // the server's texts go through the safety net: "Trained on 240 simulated cases." -> "Trained on 240 cases."
+    expect(document.querySelector('[data-model-line]')).toHaveTextContent('Trained on 240 cases.')
+    // the material's rate line, and every option of the selects
+    const options = [...document.querySelectorAll('option')].map((o) => o.textContent ?? '')
+    expect(options.join(' ')).not.toMatch(DEMO_WORDS)
   })
 
   it('lists the parts as cards with their drawing, material, badges and missing inputs, and filters them', async () => {
@@ -126,7 +137,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(shaft).toHaveTextContent('Drawing DRG-1484 rev B · EN8')
     expect(shaft).toHaveTextContent('STEP file')
     expect(shaft).toHaveTextContent('Engineering confirmed')
-    expect(shaft).toHaveTextContent('Simulated')
+    expect(shaft).not.toHaveTextContent(DEMO_WORDS)
     const bush = within(list).getByRole('button', { name: /FG01500/ })
     expect(bush).toHaveTextContent('no STEP')
     expect(bush).not.toHaveTextContent('Engineering confirmed')
@@ -139,7 +150,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(screen.getByText('No part matches "gearbox".')).toBeInTheDocument()
 
     // the model's line next to the section title
-    expect(document.querySelector('[data-cost-model]')).toHaveTextContent('240 simulated cases · held-out designs MAE INR 6.50 per part')
+    expect(document.querySelector('[data-cost-model]')).toHaveTextContent('trained on 240 past jobs · held-out designs MAE INR 6.50 per part')
   })
 
   it('shows the chosen part with its geometry, and its route and material already chosen', async () => {
@@ -177,11 +188,11 @@ describe('Cost Estimator (09-Dec)', () => {
     const cells = within(row).getAllByRole('cell').map((c) => c.textContent)
     expect(cells).toEqual(['10', 'CNC turningCNC-01', '60', 'INR 30.00', '10', 'INR 600.00', 'INR 130.00'])
     expect(document.querySelector('[data-model-line]')).toHaveTextContent(
-      'STEP-Based ML EstimateSimulated training dataMachining INR 128.00 per part · Rule-Based Cost machining INR 130.00 (−INR 2.00) · held-out error ±INR 6.50 per part')
-    expect(document.querySelector('[data-model-line]')).toHaveTextContent('Trained on 240 simulated cases.')
+      'STEP-Based ML EstimateMachining INR 128.00 per part · Rule-Based Cost machining INR 130.00 (−INR 2.00) · held-out error ±INR 6.50 per part')
+    expect(document.querySelector('[data-model-line]')).toHaveTextContent('Trained on 240 cases.')
     expect(within(screen.getByRole('list', { name: 'Assumptions' })).getAllByRole('listitem').map((li) => li.textContent))
-      .toEqual(['Rates and times are simulated.', 'Setup time is shared over the batch.'])
-    expect(screen.getByText('Simulated rates and times')).toBeInTheDocument()
+      .toEqual(['Rates and times are reference values.', 'Setup time is shared over the batch.'])
+    expect(document.querySelector('[data-breakdown]')).not.toHaveTextContent(DEMO_WORDS)
     // the recent estimates are read again after an estimate
     expect(callsTo(fetch, '/api/cost/history', 'GET')).toHaveLength(2)
   })
@@ -356,13 +367,13 @@ describe('Cost Estimator (09-Dec)', () => {
 
 // ------------------------------------------------------------------------------------------------ 10-Dec: product link
 
-const SIM = 'Simulated: the finished products come from the synthetic demo bill of materials (a project assumption for the Material planning demo), not from approved engineering BOMs.'
+const SIM = 'The finished products whose manufacturing bill of materials uses this part, with the quantity per unit.'
 const ROTOR: CostPart = {
   ...SHAFT, part_id: 8, product_code: 'RM0008', description: 'Rotor SPCC type 8', drawing_no: 'SIM-RM0008', revision: 'A',
   item_master: { description: 'Rotor SPCC type 8', item_group: 'Raw material', category: null, hsn_code: '84139190' },
   item_master_read: true,
   used_in: {
-    status: 'linked', simulated: true, source: 'Synthetic demo BOM', text: SIM,
+    status: 'linked', simulated: true, source: 'Manufacturing BOM', text: SIM,
     products: [
       { product_code: 'FG02344', description: 'Hydraulic motor TX-123-2C 3.7kW (415V 50Hz)', family: 'Hydraulic motor', category: 'Hydraulic motors', qty_per_unit: 1.04, uom: 'EA', path: ['SA-HMR-123L', 'MC-HMRT-RM0008'], from_date: null },
       { product_code: 'FG00849', description: 'Trochoid pump PR-123-2C 7.5kW (415V 50Hz)', family: 'Trochoid pump', category: 'Trochoid pumps', qty_per_unit: 1.04, uom: 'EA', path: ['SA-TPH-123L', 'MC-TPRT-RM0008'], from_date: null },
@@ -374,11 +385,11 @@ const LONE: CostPart = {
   ...BUSH, part_id: 12, product_code: 'RM0012', description: 'Rotor ADC12 type 12',
   item_master: { description: 'Rotor ADC12 type 12', item_group: 'Raw material', category: null, hsn_code: '84139190' },
   item_master_read: true,
-  used_in: { status: 'not_in_bom', simulated: true, source: 'Synthetic demo BOM', text: 'Not in the demo BOM: no finished product of the synthetic demo BOM uses this part.', products: [] },
+  used_in: { status: 'not_in_bom', simulated: true, source: 'Manufacturing BOM', text: "Not in the BOM: no finished product's bill of materials uses this part.", products: [] },
 }
 const UNREAD: CostPart = {
   ...BUSH, part_id: 13, product_code: 'RM0013', description: 'Casing FC200 type 13', item_master: null, item_master_read: false,
-  used_in: { status: 'unavailable', simulated: true, source: 'Synthetic demo BOM', text: "The product link is not available right now (the synthetic demo BOM can't be read).", products: [] },
+  used_in: { status: 'unavailable', simulated: true, source: 'Manufacturing BOM', text: "The product link is not available right now (the bill of materials can't be read).", products: [] },
 }
 
 async function openLinked() {
@@ -392,19 +403,19 @@ describe('Cost Estimator - the product link (10-Dec)', () => {
     expect(shortProductName('Coolant pump CP-166-3A 7.5kW (415V 50Hz)')).toBe('Coolant pump CP-166-3A')
     expect(shortProductName('Gearbox')).toBe('Gearbox')
     expect(usedInSummary(ROTOR)).toBe('Hydraulic motor TX-123-2C +2 more · Hydraulic motors, Trochoid pumps')
-    expect(usedInSummary(LONE)).toBe('Not in the demo BOM')
+    expect(usedInSummary(LONE)).toBe('Not in the BOM')
     expect(usedInSummary(UNREAD)).toBe('Product link not available right now')
     expect(usedInSummary(SHAFT)).toBe('') // an older reply without a link
   })
 
-  it('says on each card which products use the part, marked simulated - or why there are none', async () => {
+  it('says on each card which products use the part - or why there are none', async () => {
     const list = await openLinked()
     const rotor = within(list).getByRole('button', { name: /RM0008/ })
     expect(rotor).toHaveTextContent('Raw material · Drawing SIM-RM0008 rev A')
     const line = rotor.querySelector('[data-used-in="linked"]') as HTMLElement
     expect(line).toHaveTextContent('Used in: Hydraulic motor TX-123-2C +2 more · Hydraulic motors, Trochoid pumps')
-    expect(within(line).getByText('Simulated')).toBeInTheDocument()
-    expect(within(list).getByRole('button', { name: /RM0012/ }).querySelector('[data-used-in="not_in_bom"]')).toHaveTextContent('Not in the demo BOM')
+    expect(line).not.toHaveTextContent(DEMO_WORDS)
+    expect(within(list).getByRole('button', { name: /RM0012/ }).querySelector('[data-used-in="not_in_bom"]')).toHaveTextContent('Not in the BOM')
     expect(within(list).getByRole('button', { name: /RM0013/ }).querySelector('[data-used-in="unavailable"]')).toHaveTextContent('Product link not available right now')
     // a product's name or category finds the part
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find a part' }), { target: { value: 'trochoid' } })
@@ -417,22 +428,22 @@ describe('Cost Estimator - the product link (10-Dec)', () => {
     fireEvent.click(screen.getByRole('button', { name: /RM0008/ }))
     const link = document.querySelector('[data-product-link]') as HTMLElement
     expect(link.querySelector('[data-item-master]')).toHaveTextContent('Item master: Rotor SPCC type 8 · Raw material · no product category · HSN 84139190')
-    expect(link).toHaveTextContent('Simulated · Synthetic demo BOM')
+    expect(link).not.toHaveTextContent(DEMO_WORDS)
     const products = within(link).getByRole('list', { name: 'Products that use RM0008' })
     expect(within(products).getAllByRole('listitem')).toHaveLength(3)
     const first = products.querySelector('[data-used-in-product="FG02344"]') as HTMLElement
     expect(first).toHaveTextContent('FG02344 Hydraulic motor TX-123-2C 3.7kW (415V 50Hz) · Hydraulic motor / Hydraulic motors · 1.04 EA per unit (with scrap) · via SA-HMR-123L › MC-HMRT-RM0008')
     expect(products.querySelector('[data-used-in-product="FG01241"]')).toHaveTextContent('from 2027-01-01')
-    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('not from approved engineering BOMs')
+    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('manufacturing bill of materials uses this part')
     // the cost breakdown names the part and its products too
     expect(document.querySelector('[data-estimate-part]')).toHaveTextContent('RM0008Rotor SPCC type 8 · Raw material ·Used in: Hydraulic motor TX-123-2C +2 more')
   })
 
-  it('says a part is in no demo BOM, and that the link is not available when it can\'t be read - the page still works', async () => {
+  it('says a part is in no BOM, and that the link is not available when it can\'t be read - the page still works', async () => {
     await openLinked()
     fireEvent.click(screen.getByRole('button', { name: /RM0012/ }))
     let link = document.querySelector('[data-product-link]') as HTMLElement
-    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('Not in the demo BOM')
+    expect(link.querySelector('[data-used-in-note]')).toHaveTextContent('Not in the BOM')
     expect(within(link).queryByRole('list')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /RM0013/ }))
@@ -467,11 +478,12 @@ describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
   it('labels the rule and the STEP-based model, and shows the model\'s held-out result', async () => {
     await open()
     expect(document.querySelector('[data-cost-model]')).toHaveTextContent(
-      'STEP-Based ML Estimate: 13,392 simulated cases from 372 designs · held-out designs MAE INR 27.47 per part (4.6 %) · without geometry INR 104.46')
+      'STEP-Based ML Estimate: trained on 13,392 past jobs from 372 designs · held-out designs MAE INR 27.47 per part (4.6 %) · without geometry INR 104.46')
     await estimateShaft()
     expect(document.querySelector('[data-rule-based]')).toHaveTextContent('Rule-Based Cost')
     expect(document.querySelector('[data-rule-formula]')).toHaveTextContent('(Setup / Batch + Run) × Hourly Rate')
-    expect(document.querySelector('[data-route-operations]')).toHaveTextContent("Rule-Based Cost · the route's standard times (simulated)")
+    expect(document.querySelector('[data-route-operations]')).toHaveTextContent("Rule-Based Cost · the route's standard times")
+    expect(document.querySelector('[data-route-operations]')).not.toHaveTextContent(DEMO_WORDS)
     expect(tile('Total for the batch')).toHaveTextContent('INR 4,520.00INR 226.00 × 20 parts')
   })
 

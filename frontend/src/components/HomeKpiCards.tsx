@@ -447,8 +447,7 @@ export function KpiCard({ kpi }: { kpi: KpiData }) {
   // the whole card opens the Ask page with its question in the box
   return (
     <Link to={`/new?q=${encodeURIComponent(ask)}`} data-kpi={kpi.key} data-look={lookName} title={`Ask the Assistant: ${ask}`}
-      className={cn(shape, 'group outline-none transition-[transform,box-shadow,border-color] duration-200',
-        'hover:-translate-y-0.5 hover:shadow-[0_1px_2px_color-mix(in_srgb,var(--shadow-c)_6%,transparent),0_18px_34px_-22px_color-mix(in_srgb,var(--brand)_45%,transparent)] focus-visible:ring-3 focus-visible:ring-ring/40',
+      className={cn(shape, 'mi-lift group outline-none focus-visible:ring-3 focus-visible:ring-ring/40', // 21-Dec: the shared hover lift (app.css)
         look.text, look.hover)}>
       {body}
     </Link>

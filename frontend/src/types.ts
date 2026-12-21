@@ -371,7 +371,38 @@ export interface AuditData {
 }
 
 // ------------------------------------------------------------------ the Knowledge graph (/api/graph/...)
+// 17-Dec: 'item' (a BOM item that is not a finished product: sub-assembly, machined part, raw material, bought part)
+// and 'supplier' (a supplier or an outside-process subcontractor) - the simulated BOM's cards
+// 17-Dec (the customer lifecycle): 'rfq' (an enquiry / quote), 'plan' (a planned build - a production order, planned vs
+// actual), 'shipment', 'serial' (one built unit), 'ticket' (a service ticket) and 'claim' (a warranty claim) - simulated
+// 18-Dec: 'visit' (a service visit after delivery: installation, preventive maintenance, warranty inspection or a
+// complaint visit) - the guided chain's last stage with the tickets and claims
 export type GraphNodeType = 'customer' | 'product' | 'category' | 'sales_person' | 'state' | 'sale_type' | 'document'
+  | 'item' | 'supplier' | 'rfq' | 'plan' | 'shipment' | 'serial' | 'ticket' | 'claim' | 'visit'
+
+/** 17-Dec: where a card stands in the customer's lifecycle (the 3D view layers the graph by it). */
+export type GraphStage = 'customer' | 'rfq' | 'sales' | 'product' | 'bom' | 'plan' | 'shipment' | 'serial' | 'service' | 'warranty'
+
+/** 17-Dec: one line of a top card's Lifecycle block ('Win rate' / '38 %'); source 'real' (the company's own data)
+ *  or 'simulated' (a generated record). */
+export interface GraphLifecycleFact {
+  label: string
+  value: string
+  source: 'real' | 'simulated' | string
+}
+
+/** 17-Dec: one row of a planned build's planned vs actual ('Quantity': '120' / '118'). */
+export interface GraphPlanFact {
+  label: string
+  planned: string
+  actual: string
+}
+
+/** 17-Dec: one line of a BOM card's facts ('Make or buy' / 'Buy'). */
+export interface GraphFact {
+  label: string
+  value: string
+}
 
 export interface GraphNode {
   id: string // 'customer:16' - the same on every call
@@ -403,6 +434,30 @@ export interface GraphNode {
   path_state?: GraphPathState
   last_invoice?: string // the last INVOICE line's date ('' for none)
   within?: string // the steps before it: 'Aurora Hydraulics Private Limited › Rekha Pillai' ('' for a first step)
+  // 17-Dec: the simulated BOM - an item / supplier card (and the BOM of a product) is a simulated record; the top
+  // card of an item / supplier / product with a BOM carries its facts (item type, make or buy, BOM in force ...)
+  simulated?: boolean
+  bom_facts?: GraphFact[]
+  // 17-Dec: a BOM card's item type ('Finished product', 'Subassembly', 'Machined component', 'Purchased part',
+  // 'Raw stock', 'Consumable'; 'Supplier' / 'Subcontractor' on a supplier card) - its layer in the 3D view
+  item_type?: string
+  // 17-Dec: the customer lifecycle - the card's stage (sent on every card of a reply), the top card's Lifecycle
+  // facts (a customer / product / sales person: RFQs, payments, shipments, service, warranty) and a planned build's
+  // planned vs actual (else read from its second line 'planned 120 · made 118 · planned finish d · actual finish d')
+  stage?: GraphStage
+  // 17-Dec: false = a product / category / customer / sales person with no record that reaches a bill of materials
+  // (the page leaves it out of the search and the Browse lists); missing = unknown (kept)
+  has_bom?: boolean
+  lifecycle_facts?: GraphLifecycleFact[]
+  plan_facts?: GraphPlanFact[]
+  // 18-Dec: an RFQ card of GET /api/graph/lifecycle - true = at least one of its lines reached a delivered pump with
+  // an after-sale record, so its chain goes all the way to delivery and service (the page marks it "Full chain");
+  // missing = an older reply
+  full_chain?: boolean
+  // 18-Dec: a card of the guided chain's last band (a service visit, ticket or claim): its own record, shown as tiles
+  // when it is clicked (the end of the chain)
+  facts?: GraphLifecycleFact[]
+  visit_type?: string
 }
 
 /** 10-Dec: a path's top card: 'open' (bands follow), 'end' (a product reached, or no type left: "End of this
@@ -425,6 +480,12 @@ export interface GraphEdge {
   through?: string // COVERED_BY of a product: through its category
   shared_products?: number // BUYS_LIKE
   score_text?: string
+  // 17-Dec: the simulated BOM's links (MADE_OF, USED_IN, SUPPLIED_BY, SUPPLIES, SHARES_PARTS)
+  simulated?: boolean
+  qty_per?: number // MADE_OF / USED_IN: how many go into one parent
+  qty_text?: string // '2 per'
+  shared?: number // SHARES_PARTS: how many direct components the two products share
+  shared_text?: string // '3 shared parts'
 }
 
 export interface GraphPeriod {
@@ -441,6 +502,13 @@ export interface GraphGroup {
   type: GraphNodeType
   shown: number
   total: number
+  // 17-Dec: a BOM band (its edge name: MADE_OF, USED_IN, SUPPLIED_BY, SUPPLIES, SHARES_PARTS) - its cards are
+  // grouped by the band and the link's type, not by their node type (a USED_IN band can mix items and products)
+  band?: string
+  simulated?: boolean
+  offset?: number // 17-Dec: the guided chain's band - where this page of it starts (shown cards from here, of total)
+  // 17-Dec: a lifecycle band is keyed the same way (RFQS, PLANNED_BUILDS, SHIPPED, SERVICE, WARRANTY, BUILT, CARRIED,
+  // BUILT_BY, SHIPPED_IN)
 }
 
 export interface GraphNodeReply {
@@ -456,6 +524,39 @@ export interface GraphNodeReply {
   state?: GraphPathState
   left?: GraphNodeType[]
   fixed?: { type: GraphNodeType; by: GraphNodeType }[]
+  // 17-Dec: the direction of each BOM move of the path, and the BOM bands offered at the top card
+  bom_moves?: string[]
+  bom_left?: string[]
+  lifecycle_left?: string[] // 17-Dec: the lifecycle bands offered at the top card
+}
+
+/** 17-Dec: one stage of the guided Lifecycle mode's stepper (GET /api/graph/lifecycle): the 10 stages in order. */
+export interface GraphLifecycleStage {
+  key: string // 'customer', 'rfq', 'sales_person', ...
+  title: string // 'Customer', 'RFQ', 'Sales person', ..., 'Shipment / Service' ('Customers': a state / sale type start)
+  index?: number // 0..10 (0: the Customers filter pill of a state / sale type start)
+  done: boolean // a step of the path before the top card
+  current: boolean // the top card's stage
+}
+
+/** 17-Dec: why the guided Lifecycle mode has no next band ('No BOM for this product' and the server's own words). */
+export interface GraphLifecycleReason {
+  title: string
+  text: string
+}
+
+/** 17-Dec: the guided Lifecycle mode's reply (GET /api/graph/lifecycle?step=customer:14&step=rfq:...): the shape of a
+ *  path's reply (node = the top card, path = the steps, neighbours / edges / groups = ONLY the next band) plus the
+ *  stage the top card is at, the stepper, the next band's name (null: none - the reason says why) and the top
+ *  card's facts with their source (real / simulated / planned). A plan card carries plan_facts. */
+export interface GraphLifecycleReply extends GraphNodeReply {
+  mode: 'lifecycle' | 'document' // document: a document page's own links (no chain; made on the page)
+  stage_index: number // 0-10: the top card's stage (0: a state / sale type - the Customers filter)
+  start_stage?: number // the stage the chain started at
+  stages: GraphLifecycleStage[]
+  next_band: string | null // CUSTOMERS, RFQS, QUOTED_BY, CATEGORIES, PRODUCTS, BOM_PARTS, RAW_MATERIAL, SUPPLIER, PRE_PLAN, ACTUAL, SHIPMENTS, SERVICE
+  reason: GraphLifecycleReason | null
+  top_facts?: GraphLifecycleFact[] // source 'real' | 'simulated' | 'planned'
 }
 
 export interface GraphSearchReply {
@@ -503,6 +604,7 @@ export interface GraphBrowseItem {
   sales: number | null
   sales_text: string // 'INR 32.8 L'
   invoices: number | null
+  has_bom?: boolean // 17-Dec: false = no bill of materials to reach (left out of the list)
 }
 
 export interface GraphBrowseReply {
@@ -613,12 +715,37 @@ export interface HomeHeadline {
   note: string // the dates or what it counts
 }
 
+/** 21-Dec: the FY target card on Home - this FY's net sales so far against comparisons that REALLY exist (no sales
+ *  target table): the same dates of last FY and last FY's full year. A comparison the data does not cover is null
+ *  with its reason (compare_reason / last_fy_reason) - never 0. ok false: nothing could be read (reason). */
+export interface HomeProgress {
+  ok: boolean
+  reason: string
+  fy_label: string // 'FY 2026-27'
+  as_of: string // the data end: '31-Oct-2026'
+  so_far: number | null
+  so_far_text: string // '336.0 Cr'
+  last_fy_label: string // 'FY 2025-26'
+  same_dates: number | null // last FY on the same dates
+  same_dates_text: string
+  same_dates_note: string // '01-Apr-2025 to 31-Oct-2025'
+  change_pct: number | null
+  compare_reason: string
+  last_fy_total: number | null // last FY's full year - the bar's end
+  last_fy_total_text: string
+  last_fy_note: string // '01-Apr-2025 to 31-Mar-2026'
+  last_fy_reason: string
+  pct_of_last_fy: number | null // so_far of last_fy_total (can pass 100)
+  same_dates_pct: number | null // where last FY stood on the same dates, of its full year (the bar's marker)
+}
+
 // 23-Nov: the connections, the tables and the "How it works" model moved from Home to the System page (/api/system)
 export interface HomeData {
   first_name: string
   today: string
   calendar: HomeCalendar | null
   headline?: HomeHeadline[] // exactly 4, in order: fy_so_far, last_month, open_orders, next_forecast (missing: none shown)
+  fy_progress?: HomeProgress // 21-Dec: the FY target card (missing on an older server: the card says so)
   kpis: HomeKpi[]
   kpi_error: string
   usage: HomeUsage | null
@@ -643,6 +770,9 @@ export interface SystemData {
 export interface InsightsHistoryMonth {
   month: string // 'Nov 2025' (a sales month: the 21st to the 20th)
   actual: number // net sales, INR
+  // 19-Dec: the real net sales of the same sales month one year earlier ('Oct 2025' for 'Oct 2026'); null / missing
+  // when that month is not in the data (never 0 for missing)
+  last_year?: number | null
 }
 
 export interface InsightsForecastMonth {
@@ -654,6 +784,7 @@ export interface InsightsForecastMonth {
   high: number
   low_wide?: number | null // 10-Dec: the wider 95 % range; null / missing when the ML run has none
   high_wide?: number | null
+  last_year?: number | null // 19-Dec: the real net sales of the same sales month one year earlier; null = not in the data
 }
 
 export interface InsightsProductForecast {

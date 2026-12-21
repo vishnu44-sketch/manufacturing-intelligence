@@ -19,14 +19,23 @@
 // A card is one small SVG picture (its box, strip, icon and texts, in the theme's colours), so it scales with the
 // zoom as one piece and Download PNG takes it as it is. The legend shows only the types on the screen, each in its
 // one colour (graphData.TYPE_COLOURS). nodeSize / edgeWidth / nodeTip / edgeTip are the 3D view's too.
+// 17-Dec (the simulated BOM): a BOM band is keyed by its link (Made of, Used in, Supplied by, Supplies, Shares parts
+// with - graphData.BOM_BANDS), after the sales bands (18-Dec: no "simulated" badge on its caption or
+// on the top card any more); the top card of an item / supplier (whose fact line is its BOM facts, never INR); a card's fact line and a drop's
+// tooltip say '2 per' / '3 shared parts'. A BOM band never offers "See all" (its lists are short).
+// 17-Dec (the customer lifecycle): the lifecycle bands (RFQs, Planned builds, Shipped, Service tickets, Warranty claims,
+// Built, Carried, Built by, Shipped in - graphData.LIFECYCLE_BANDS) are keyed by their link like the BOM's, after
+// them; their captions and a lifecycle top card carry the badge, never "See all"; a planned build's top card says
+// planned vs actual ('Planned 120 · made 118 · finish 10-Nov-2026 / 12-Nov-2026').
 import {
-  type GraphData, BAND_ORDER, EDGE_NAMES, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin,
+  type GraphData, BAND_ORDER, BOM_BANDS, EDGE_NAMES, FULL_CHAIN, FULL_CHAIN_TITLE, LIFECYCLE_BANDS, TYPE_COLOURS, TYPE_NAMES,
+  TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin, isFullChain, isLinkBand, isSimulatedType, planVsActual,
 } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, cutText, escapeHtml } from './chartOption'
 import type { EChartsCoreOption } from './echarts'
 import { type BandIn, type Rect, type Size, type Spot, SPACING, SPACING_NARROW, treeLayout } from './graphLayout'
-import { ICON_BOX, TYPE_ICONS, cutName, factLine, linkFact, linkWords } from './graphLook'
+import { ICON_BOX, TYPE_ICONS, bomWords, cutName, factLine, linkFact, linkWords } from './graphLook'
 
 export const MIN_SIZE = 12
 export const MAX_SIZE = 48
@@ -87,6 +96,9 @@ export function nodeTip(node: GraphNode): string {
     `<span class="chart-tip-name">${escapeHtml(node.type_name || TYPE_NAMES[node.type])}</span>` +
     (node.amount_text ? `<b>${escapeHtml(node.amount_text)}</b>` : '') + '</div>']
   if (node.sub) rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(node.sub)}</span></div>`)
+  if (isFullChain(node)) {
+    rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${FULL_CHAIN} · ${FULL_CHAIN_TITLE}</span></div>`)
+  }
   return rows.join('')
 }
 
@@ -97,6 +109,7 @@ export function edgeTip(edge: GraphEdge, byId: Map<string, GraphNode>): string {
     ['Mentions', edge.mentions === undefined ? undefined : String(edge.mentions)], ['Model', edge.model],
     ['Through its category', edge.through], ['Shared products', edge.shared_products === undefined ? undefined : String(edge.shared_products)],
     ['Overlap', edge.score_text],
+    ['Quantity per', edge.qty_text], ['Shared parts', edge.shared_text], // 17-Dec: the BOM's
   ]
   return `<div class="chart-tip-label">${name(edge.source)} → ${name(edge.target)}</div>` +
     `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(EDGE_NAMES[edge.type] ?? edge.type)}</span></div>` +
@@ -149,7 +162,7 @@ export function wrapText(text: string, room: number, size: number, bold = false,
 
 /** One band of the tree: the neighbours of one kind, the biggest first, with each one's link to the top card. */
 export interface Band {
-  key: string // a node type, 'similar' or 'other'
+  key: string // a node type, 'similar', 'other' or (17-Dec) a BOM band: its link's type (MADE_OF ...)
   type: GraphNodeType // the type its cards are drawn in
   nodes: GraphNode[]
   links: Map<string, GraphEdge> // node id -> its link to the top card (none for 'other')
@@ -171,7 +184,8 @@ export function bandsOf(data: GraphData, top: GraphNode | undefined, totals: Rec
   for (const node of data.nodes) {
     if (node.id === top.id) continue
     const link = linkOf.get(node.id)
-    const key = link ? (link.type === 'BUYS_LIKE' ? 'similar' : node.type) : likes.has(node.id) ? 'similar' : 'other'
+    const key = link ? (link.type === 'BUYS_LIKE' ? 'similar' : isLinkBand(link.type) ? link.type : node.type)
+      : likes.has(node.id) ? 'similar' : 'other'
     let band = byKey.get(key)
     if (!band) {
       band = { key, type: key === 'similar' ? 'customer' : node.type, nodes: [], links: new Map(), total: 0 }
@@ -180,7 +194,7 @@ export function bandsOf(data: GraphData, top: GraphNode | undefined, totals: Rec
     band.nodes.push(node)
     if (link) band.links.set(node.id, link)
   }
-  const order = [...(BAND_ORDER[top.type] ?? []), ...TYPE_ORDER, 'similar', 'other']
+  const order = [...(BAND_ORDER[top.type] ?? []), ...TYPE_ORDER, ...BOM_BANDS, ...LIFECYCLE_BANDS, 'similar', 'other']
   const rank = (key: string) => {
     const at = order.indexOf(key)
     return at < 0 ? order.length : at
@@ -206,7 +220,9 @@ export interface ShownBand extends Band {
 
 export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: Set<string>, narrow = false,
   pathTypes?: GraphNodeType[]): ShownBand[] {
-  const browsable = (key: string) => (top ? pathTypes?.length ? canBrowseInPath(key, pathTypes) : canBrowseWithin(key, top.type) : false)
+  // 17-Dec: never a BOM or lifecycle band (its key is not a type: neither rule takes it)
+  const browsable = (key: string) => (top && !isLinkBand(key)
+    ? pathTypes?.length ? canBrowseInPath(key, pathTypes) : canBrowseWithin(key, top.type) : false)
   const limit = narrow ? BAND_LIMIT_NARROW : BAND_LIMIT
   return bands.map((band) => {
     const fits = band.nodes.length <= limit + 1 // a band of 13: all 13, not 12 and "+1 more"
@@ -250,9 +266,11 @@ export type CardKind = 'top' | 'card' | 'more' | 'less' | 'all'
 
 /** One card as an SVG picture ('image://…'), RING px wider on each side for its soft ring. kind 'top': the big
  *  top card (name, a line with its type and place, its numbers); 'card': a node under it (name and fact line);
- *  'more' / 'less' / 'all': a dashed card with two lines of words. marked: the border and ring of a chosen card. */
+ *  'more' / 'less' / 'all': a dashed card with two lines of words. marked: the border and ring of a chosen card.
+ *  badge (17-Dec): a small muted pill at the top card's top right corner (none drawn since 18-Dec: no simulated /
+ *  demo words in the UI). */
 export function cardPicture(kind: CardKind, size: Size, type: GraphNodeType, lines: string[], colours: Colours,
-  marked = false): string {
+  marked = false, badge = ''): string {
   const colour = TYPE_COLOURS[type]
   const [w, h] = [size.width, size.height]
   const full = [w + 2 * RING, h + 2 * RING]
@@ -289,7 +307,9 @@ export function cardPicture(kind: CardKind, size: Size, type: GraphNodeType, lin
   if (kind === 'top') {
     // its name (up to two lines), its type and place, its numbers - the block in the middle of the card's height
     const [name, second, fact] = lines
-    const names = wrapText(name ?? '', room, 15, true)
+    const pill = badge ? badgeSvg(badge, w - 10, 8, colours) : null
+    if (pill) parts.push(pill.svg)
+    const names = wrapText(name ?? '', room - (pill ? pill.width + 6 : 0), 15, true)
     const rows: [number, string, number, number, string][] = [
       ...names.map((line): [number, string, number, number, string] => [19, line, 15, 700, colours.head]),
       ...(second ? [[16, fitText(second, room, 11), 11, 400, colours.muted] as [number, string, number, number, string]] : []),
@@ -322,20 +342,60 @@ export function cardPicture(kind: CardKind, size: Size, type: GraphNodeType, lin
 
 const narrowText = (width: number) => width < 170
 
-/** A band's caption ('CUSTOMERS · 24') as a picture; [the picture, its width, its height]. */
-export function captionPicture(text: string, colours: Colours): [string, number, number] {
+/** 17-Dec: a small muted pill with a word or two (UPPER CASE), its right end at x, its top at y. */
+function badgeSvg(words: string, right: number, top: number, colours: Colours): { svg: string; width: number } {
+  const upper = words.toUpperCase()
+  const width = Math.ceil(textWidth(upper, 8.5, true) * 0.95 + upper.length * 0.5) + 12
+  const x = right - width
+  return {
+    width,
+    svg: `<rect x="${x}" y="${top}" width="${width}" height="15" rx="7.5" fill="none" stroke="${colours.muted}" stroke-opacity="0.6" stroke-width="1"/>` +
+      `<text x="${x + width / 2}" y="${top + 10.5}" text-anchor="middle" ${fontAttr} font-size="8.5" font-weight="600" letter-spacing="0.5" fill="${colours.muted}">${xml(upper)}</text>`,
+  }
+}
+
+/** A band's caption ('CUSTOMERS · 24') as a picture; [the picture, its width, its height]. badge (17-Dec): a small
+ *  muted pill after it (none given since 18-Dec: no simulated / demo words in the UI). */
+export function captionPicture(text: string, colours: Colours, badge = ''): [string, number, number] {
   const upper = text.toUpperCase()
-  const width = Math.ceil(textWidth(upper, 10.5, true) * 1.08 + upper.length * 0.7) + 4
+  const words = Math.ceil(textWidth(upper, 10.5, true) * 1.08 + upper.length * 0.7) + 4
+  const pill = badge ? badgeSvg(badge, 0, 0.5, colours) : null
+  const width = words + (pill ? pill.width + 8 : 0)
   const height = 16
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}">` +
-    `<text x="0" y="12" ${fontAttr} font-size="10.5" font-weight="600" letter-spacing="0.7" fill="${colours.muted}">${xml(upper)}</text></svg>`
+    `<text x="0" y="12" ${fontAttr} font-size="10.5" font-weight="600" letter-spacing="0.7" fill="${colours.muted}">${xml(upper)}</text>` +
+    (pill ? badgeSvg(badge, width, 0.5, colours).svg : '') + '</svg>'
   return [picture(svg), width, height]
+}
+
+/** 17-Dec: a planned build's planned vs actual in one line ('Planned 120 · made 118 · finish 10-Nov-2026 /
+ *  12-Nov-2026'; '' when it has none). */
+export function planLine(node: GraphNode): string {
+  const rows = planVsActual(node)
+  if (!rows.length) return ''
+  return rows.map((row) => (row.label === 'Quantity' ? `Planned ${row.planned} · made ${row.actual}`
+    : `${row.label.toLowerCase()} ${row.planned} / ${row.actual}`)).join(' · ')
+}
+
+/** 17-Dec: the facts of a BOM card in one line, its values only ('Raw material · Buy · INR 120.00'). */
+export function bomFactLine(node: GraphNode, most = 3): string {
+  return (node.bom_facts ?? []).slice(0, most).map((fact) => fact.value).filter(Boolean).join(' · ')
 }
 
 /** The 2nd and 3rd line of the top card: its type and place, and its numbers - 10-Dec: at the end of a path
  *  "End of this path · last invoice 21-Oct-2026" and its net sales, invoices and quantity; for a combination with
  *  no sales "No sales for this combination" and no numbers. */
 export function topLines(node: GraphNode): [string, string] {
+  // 17-Dec: an item / supplier has no sales: its type and description, and its BOM facts instead of the numbers;
+  // a lifecycle card too (a planned build: planned vs actual)
+  if (isSimulatedType(node.type)) {
+    const plan = node.type === 'plan' ? planLine(node) : ''
+    // a planned build's second line already read into its planned vs actual: not written twice
+    const sub = plan && !node.plan_facts?.length ? '' : node.sub
+    const second = [node.type_name || TYPE_NAMES[node.type], sub].filter(Boolean).join(' · ')
+    const fact = plan || bomFactLine(node) || factLine(node)
+    return [node.path_state === 'end' ? `End of this path · ${second}` : second, fact]
+  }
   if (node.path_state === 'empty') return ['No sales for this combination', '']
   if (node.path_state === 'end') {
     const last = node.last_invoice ? ` · last invoice ${node.last_invoice}` : ''
@@ -492,7 +552,8 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
     // the org chart: the trunk, the gutter, the buses and the drops (a drop carries its link's tooltip)
     ...plan.lines.map(([source, target, link]) => ({
       source, target, ...(link ? { edgeId: link.id, kind: link.type } : { tooltip: { show: false }, emphasis: { disabled: true } }),
-      lineStyle: link && !MONEY_EDGES.has(link.type) ? { type: 'dashed' } : {},
+      // a BOM or lifecycle link is a solid line too (a part of what is made / the chain); a document's or a "buys like" one is dashed
+      lineStyle: link && !MONEY_EDGES.has(link.type) && !isLinkBand(link.type) ? { type: 'dashed' } : {},
     })),
     // the links between two cards under the top one (a similar customer of a customer under it ...)
     ...data.edges.filter((edge) => !inTree.has(edge.id) && edge.source !== top?.id && edge.target !== top?.id
@@ -518,8 +579,9 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         const node = byId.get(id)
         if (node) {
           const link = plan.cards.find((card) => card.id === id)?.band?.links.get(id)
-          const pair = link?.amount_text
-            ? `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(linkWords(link.type))} · ${escapeHtml(cutText(top?.label ?? '', 30))}</span><b>${escapeHtml(link.amount_text)}</b></div>`
+          const value = link?.amount_text || bomWords(link)
+          const pair = link && value
+            ? `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(linkWords(link.type))} · ${escapeHtml(cutText(top?.label ?? '', 30))}</span><b>${escapeHtml(value)}</b></div>`
             : ''
           return nodeTip(node) + pair
         }

@@ -232,7 +232,7 @@ class AuditLog(models.Model):
         ("sql_saved_changed", "SQL page: saved query changed"),
         ("sql_saved_shared", "SQL page: saved query shared / made private"),
         ("sql_saved_deleted", "SQL page: saved query deleted"),
-        # 14-Dec: the production document registry (registry_api.py)
+        # 14-Dec: the production document registry (its API was removed on 18-Dec; older audit rows keep these actions)
         ("registry_uploaded", "Registry: document added"),
         ("registry_version_added", "Registry: new version added"),
         ("registry_approved", "Registry: version approved"),

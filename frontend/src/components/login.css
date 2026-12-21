@@ -1,0 +1,157 @@
+/* 21-Dec: the sign-in page (Login.tsx + LoginArt.tsx). A white card on a dark-blue page: the brand side (blue panel
+   with a bowed edge, soft spheres, white text) and the form side. Dark mode: a navy page, the card on the dark surface,
+   the panel in deep navy (#16294A) and dimmer sphere highlights. Phone (max 720px): the brand side is a short band
+   above the form. Not in a cascade layer (like app.css), so these classes win over app.css's general input rules. */
+
+.sl-page {
+  /* the panel's gradient and the spheres' colours (light) */
+  --sl-panel-a: color-mix(in srgb, var(--brand) 78%, #6FB1FF);
+  --sl-panel-b: var(--brand);
+  --sl-panel-c: var(--brand2);
+  --sl-gloss: rgba(255, 255, 255, .07);
+  --sl-sph-hi: rgba(255, 255, 255, .95);
+  --sl-sph-glow: rgba(205, 228, 255, .85);
+  --sl-sph-mid: color-mix(in srgb, var(--brand) 70%, #8CC2FF);
+  --sl-sph-a: var(--brand);
+  --sl-sph-b: var(--panel-2);
+  --sl-edge-shadow: rgba(4, 30, 70, .24);
+
+  position: relative; min-height: 100vh; min-height: 100dvh; overflow-x: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 28px 18px 16px;
+  background:
+    radial-gradient(640px 420px at 6% 0%, color-mix(in srgb, var(--brand-on-dark) 32%, transparent), transparent 65%),
+    radial-gradient(760px 480px at 100% 100%, color-mix(in srgb, var(--panel-3) 60%, transparent), transparent 62%),
+    linear-gradient(150deg, var(--brand) 0%, var(--brand2) 45%, var(--panel-2) 100%);
+}
+:root[data-theme="dark"] .sl-page {
+  --sl-panel-a: #24497F;
+  --sl-panel-b: #16294A;
+  --sl-panel-c: #0F1E36;
+  --sl-gloss: rgba(255, 255, 255, .04);
+  --sl-sph-hi: rgba(255, 255, 255, .42);
+  --sl-sph-glow: rgba(150, 190, 240, .32);
+  --sl-sph-mid: #2D5B98;
+  --sl-sph-a: var(--panel-1);
+  --sl-sph-b: #0C1A30;
+  --sl-edge-shadow: rgba(0, 0, 0, .45);
+  background:
+    radial-gradient(640px 420px at 6% 0%, color-mix(in srgb, var(--brand) 14%, transparent), transparent 65%),
+    linear-gradient(150deg, var(--panel-2) 0%, var(--panel-3) 55%, var(--bg) 100%);
+}
+
+/* ---- the card */
+.sl-card {
+  position: relative; z-index: 1; width: min(960px, 100%); min-height: 540px;
+  display: grid; grid-template-columns: 1fr 1fr;
+  background: var(--surface); border-radius: 24px; overflow: hidden;
+  box-shadow: 0 34px 70px -30px rgba(2, 14, 36, .75), 0 0 0 1px rgba(255, 255, 255, .06);
+}
+:root[data-theme="dark"] .sl-card { box-shadow: 0 34px 70px -30px #000, 0 0 0 1px var(--line); }
+
+/* ---- the brand side */
+.sl-brand {
+  position: relative; min-width: 0; color: #fff;
+  display: flex; flex-direction: column; gap: 28px;
+  padding: 40px 20% 44px 44px;
+}
+.sl-art { position: absolute; top: 0; bottom: 0; left: 0; right: -12%; z-index: 0; pointer-events: none; }
+.sl-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+.sl-stop-a { stop-color: var(--sl-panel-a); }
+.sl-stop-b { stop-color: var(--sl-panel-b); }
+.sl-stop-c { stop-color: var(--sl-panel-c); }
+.sl-curve {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible;
+  filter: drop-shadow(10px 0 22px var(--sl-edge-shadow));
+}
+.sl-gloss { fill: var(--sl-gloss); }
+.sl-curve-band { display: none; }
+
+.sl-brand-top, .sl-brand-body { position: relative; z-index: 1; }
+.sl-brand-top { display: flex; align-items: center; gap: 12px; }
+.sl-brand-text { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.sl-name { font-size: 19px; font-weight: 800; letter-spacing: .01em; }
+.sl-sub { font-size: 10px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; opacity: .78;
+  margin-top: 3px; }
+/* the mark on the blue panel: a glassy white tile (the app's brand tile would melt into the blue) */
+.sl-brand .brand-tile { color: #fff; background: rgba(255, 255, 255, .16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35), 0 8px 18px -10px rgba(2, 14, 36, .6); }
+.sl-brand .brand-tile-dot { box-shadow: 0 0 0 2px var(--sl-panel-b); }
+
+.sl-brand-body { margin: auto 0; max-width: 34ch; }
+.sl-welcome { margin: 0 0 12px; color: #fff; font-size: clamp(30px, 3.4vw, 40px); font-weight: 800;
+  line-height: 1.08; letter-spacing: -.01em; }
+.sl-tagline { margin: 0 0 14px; font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase;
+  line-height: 1.5; opacity: .88; }
+.sl-text { margin: 0; font-size: 13.5px; line-height: 1.6; opacity: .82; }
+
+/* ---- the spheres (outer span: where and how big; inner .sl-ball: the glossy ball, which drifts) */
+.sl-sphere { position: absolute; display: block; border-radius: 50%; }
+.sl-ball {
+  display: block; width: 100%; height: 100%; border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, var(--sl-sph-hi) 0 5%, var(--sl-sph-glow) 13%,
+    var(--sl-sph-mid) 36%, var(--sl-sph-a) 64%, var(--sl-sph-b) 100%);
+  box-shadow: inset -10px -14px 26px rgba(3, 22, 52, .42), inset 6px 8px 16px rgba(255, 255, 255, .1),
+    0 22px 34px -16px rgba(2, 16, 40, .6);
+}
+.sl-sphere-1 { width: 170px; height: 170px; left: -56px; bottom: -60px; opacity: .95; }
+.sl-sphere-2 { width: 88px; height: 88px; right: 3%; top: 56%; }
+.sl-sphere-3 { width: 40px; height: 40px; left: 60%; top: 15%; opacity: .9; }
+
+/* ---- the form side */
+.sl-form-side { position: relative; z-index: 1; min-width: 0; display: flex; align-items: center;
+  padding: 44px 48px 36px 64px; }
+.sl-form-inner { width: 100%; max-width: 360px; margin: 0 auto; }
+.sl-title { margin: 0 0 6px; color: var(--head); font-size: 26px; font-weight: 800; letter-spacing: -.005em; }
+.sl-lead { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.sl-error { margin-bottom: 14px; }
+.sl-form { display: flex; flex-direction: column; gap: 16px; }
+.sl-label { display: block; margin-bottom: 6px; color: var(--text-2); font-size: 12px; font-weight: 600;
+  letter-spacing: .04em; }
+.sl-control { position: relative; }
+.sl-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--faint);
+  pointer-events: none; transition: color .15s ease; }
+.sl-control:focus-within .sl-icon { color: var(--brand); }
+.sl-form .sl-input {
+  width: 100%; padding: 12px 14px 12px 42px; border: 1.5px solid var(--line-strong); border-radius: 12px;
+  font-size: 14px; color: var(--ink); background: var(--surface-2);
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.sl-form .sl-input::placeholder { color: var(--faint); }
+.sl-form .sl-input:focus { outline: none; border-color: var(--brand); background: var(--surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 24%, transparent); }
+.sl-form .sl-input.has-toggle { padding-right: 88px; }
+.sl-toggle {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; margin: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--brand); cursor: pointer;
+  font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+}
+.sl-toggle:hover { background: var(--brand-bg); }
+.sl-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.sl-submit { margin-top: 6px; padding: 13px 0; font-size: 15px; border-radius: 12px;
+  box-shadow: 0 14px 26px -14px color-mix(in srgb, var(--brand) 85%, transparent); }
+.sl-submit:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.sl-note { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted);
+  font-size: 12.5px; line-height: 1.5; text-align: center; }
+
+.sl-foot { position: relative; z-index: 1; color: rgba(255, 255, 255, .74); font-size: 11.5px; text-align: center; }
+
+/* ---- a phone or a narrow window: the brand side is a short band above the form */
+@media (max-width: 720px) {
+  .sl-page { justify-content: flex-start; padding: 14px 12px 12px; }
+  .sl-card { grid-template-columns: 1fr; min-height: 0; border-radius: 20px; }
+  .sl-brand { gap: 16px; padding: 22px 22px 48px; }
+  .sl-art { right: 0; }
+  .sl-curve-side { display: none; }
+  .sl-curve-band { display: block; filter: drop-shadow(0 8px 16px var(--sl-edge-shadow)); }
+  .sl-brand-body { margin: 0; max-width: 74%; }
+  .sl-welcome { margin-bottom: 6px; font-size: 26px; }
+  .sl-tagline { margin: 0; font-size: 10.5px; }
+  .sl-text { display: none; }
+  .sl-form-side { padding: 20px 22px 22px; }
+  /* the spheres keep to the right of the band, clear of the text */
+  .sl-sphere-1 { width: 92px; height: 92px; left: auto; right: -26px; bottom: auto; top: -28px; }
+  .sl-sphere-2 { width: 40px; height: 40px; right: 13%; top: 52%; }
+  .sl-sphere-3 { width: 20px; height: 20px; left: auto; right: 5%; top: 74%; }
+}

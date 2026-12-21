@@ -93,6 +93,14 @@ def demo_data_is_over(monkeypatch):
     monkeypatch.setattr(agent, "today", lambda: datetime.date(2027, 6, 1))
 
 
+@pytest.fixture(autouse=True)
+def no_graph_data_check(monkeypatch):
+    """19-Dec: no test reads the ss_gold data version (knowledge_graph.check_data_version): the fake warehouses of
+    the page tests see only their own queries. test_graph_trace.py switches it on to test it."""
+    from portal import knowledge_graph
+    monkeypatch.setattr(knowledge_graph, "DATA_CHECK_SECONDS", 0)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def close_vector_store_clients():
     """At the end of the run, close the Qdrant clients the tests opened (frees their folders)."""

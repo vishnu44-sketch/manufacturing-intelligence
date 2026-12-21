@@ -1,12 +1,20 @@
-"""Thread metrics (16-Dec): cost rollup, dashboard metrics and make-or-buy on the SYNTHETIC production digital thread of
-SS Manufacturing (a generic trochoid pump maker - every sim_ row is generated, none is real data of any company), with
+"""Thread metrics (16-Dec): the dashboard metrics (with their cost rollup by element) on the SYNTHETIC production
+digital thread of SS Manufacturing (a generic trochoid pump maker - every sim_ row is generated, none is real data of any company), with
 the REAL invoice freight and the REAL stock date beside them.
 
-Read-only: fixed SQL through warehouse.run_select_params as the read-only user, no AI call, nothing written. The
-tables are read whole (the largest are about 35,000 rows) and kept CACHE_SECONDS; the worked-out replies are kept as
-long. The filters are applied in Python, so no typed value reaches the SQL except as a driver parameter. The views are
-in thread_metrics_api.py. Every formula is in METRIC_DEFINITIONS (also GET /api/thread/definitions and
-docs_design/thread_metrics.md).
+Read-only: fixed SQL through warehouse.run_select_params as the read-only user, no AI call, nothing written; a
+typed value reaches the SQL only as a driver parameter. Since 18-Dec (every sold product: ~146,000 orders, ~550,000
+operation logs, ~660,000 material issues) nothing big is read whole:
+- metrics(product): that product's order trees, the lots their issues used (and the orders of other trees that made
+  them, down to the supplier lots), its MBOM tree and its shipments - the same rules worked out in Python.
+- metrics() without a product: MySQL works the sums out (GROUP BY / SUM, one query per metric family, side by side).
+  The operation-log split, the operation times and the material split run one product family at a time (PARTS_SQL;
+  an order tree and its made lots never cross a family), so each query stays far under the 30 s query limit, and at
+  most production.HEAVY_AT_ONCE of them run at once. The scrap part of a log uses "units scrapped at this or a later
+  operation = the log's input - the order's good output", the same as summing the later logs' scrap.
+- the small tables (work centres, supply paths, subcontractors) are read whole.
+Reads and worked-out replies are kept CACHE_SECONDS. No page or address of its own since 18-Dec; 19-Dec: the Analytics &
+ML Insights page that called metrics() is removed too (only the tests call it now). Every formula is in METRIC_DEFINITIONS (also docs_design/thread_metrics.md).
 
 What is read (docs_design/production_thread_data_model.md, supply_paths_data_model.md, order_to_sale_model.md):
 - needed (else ready false): sim_items, sim_bom_headers, sim_mbom_lines (BOM demo); sim_production_orders,
@@ -16,7 +24,7 @@ What is read (docs_design/production_thread_data_model.md, supply_paths_data_mod
   supply (sim_purchase_order_lines, sim_goods_receipts, sim_incoming_inspections, sim_outside_process_orders,
   sim_supplier_invoices, sim_suppliers, sim_subcontractors), order_to_sale (sim_serial_allocations, sim_shipments,
   sim_cost_calibration, sim_capacity_plan), real_invoices (fact_invoice_lines), real_stock (fact_stock_ledger)
-- the material plan (shortages) comes from portal/materials.overview() (its own reads and cache).
+- the material plan (shortages) comes from portal/materials.overview() (its own reads and cache; read side by side).
 
 The cost elements (ELEMENTS; the split is a partition: the elements add up to the total, nothing counted twice):
 raw_material, purchased_components, outside_processing, labour, machine_time, inspection_test, assembly, packaging,
@@ -36,14 +44,13 @@ rework, scrap - and freight, which is outside the production total (it is REAL a
   outside-processed raw item = the subcontractor's service_share_pct) + the planned operation cost of every log
   (sim_operation_logs.planned_cost_inr). Planned rework is 0 and planned freight is null (no standard exists).
 - A finished pump = its finished-product order's material + the operations of every order of its tree (top_order_no)
-  - the same basis as /api/production/cost and the order-to-sale margins.
+  - the same basis as the order-to-sale margins.
 
 cost_version = "data <stock date> | bom <time> | production <time> | supply <time> | order-to-sale <time>": the REAL
 stock date (fact_stock_ledger) and the time each generator wrote its tables (information_schema create_time).
 
-Errors: a value that cannot be one raises BadRequest (400); an unknown product / order / serial / item NotFound (404);
-MySQL down Unavailable (503 MYSQL_DOWN). Without a needed table every reply is ready false with not_ready - never a
-500. Every reply says "synthetic": true (freight, the stock date, the promised dates and the material plan's stock
+Errors: a value that cannot be one raises BadRequest; an unknown product NotFound; MySQL down Unavailable
+(MYSQL_DOWN). Without a needed table every reply is ready false with not_ready - never an error. Every reply says "synthetic": true (freight, the stock date, the promised dates and the material plan's stock
 and forecast are real; each metric says "real_or_synthetic").
 
 Reply shapes (every key is always there; lists may be empty; money in INR, rounded to 2 places):
@@ -55,77 +62,18 @@ Common: {"ready": bool, "synthetic": true, "error": str|null, "note": str,
          "cost_version": str|null, "cost_version_parts": {"stock_date", "bom", "production", "supply",
                                                           "order_to_sale"}|null, "as_of": 'YYYY-MM-DD'|null}
 
-GET /api/thread/cost?product=FG00849 | ?order=PO-TP-0015 | ?serial=SN-TP-0015-001 | (none: every product)
-  ->  common + {
-  "request": {"product", "order", "serial"}, "scope": "all"|"product"|"order"|"serial",
-  "product_code", "description", "item_code" (the order's item), "orders" (top orders in scope), "units" (good units),
-  "elements": [{"key", "label", "planned_inr", "actual_inr", "variance_inr", "variance_pct",
-                "planned_per_unit_inr", "actual_per_unit_inr", "note"}]   (ELEMENTS order; freight last, planned null),
-  "totals": {"planned_inr", "actual_inr", "variance_inr", "variance_pct", "planned_per_unit_inr",
-             "actual_per_unit_inr", "freight_per_unit_inr", "actual_with_freight_per_unit_inr"}
-            (the totals exclude freight),
-  "calibration": null | {"factor", "planned_per_unit_inr", "actual_per_unit_inr", "calibrated_planned_per_unit_inr",
-                         "calibrated_actual_per_unit_inr", "stored_simulated_cost_per_unit_inr",
-                         "stored_calibrated_cost_per_unit_inr", "target_share", "calibrated_on", "note"},
-  "freight": {"known": bool, "per_unit_inr", "total_inr", "units_allocated", "units_with_freight", "invoice_lines",
-              "coverage_pct", "note"},
-  "per_order": [{"order_no", "order_date", "good_qty", "planned_inr", "actual_inr", "variance_inr", "variance_pct",
-                 "planned_per_unit_inr", "actual_per_unit_inr"}]  (product scope; newest first, at most LIST_LIMIT),
-  "per_order_total": int,
-  "tree": [{"order_no", "order_level", "item_code", "parent_order_no", "good_qty", "scrap_qty", "rework_qty",
-            "planned_material_inr", "actual_material_inr", "planned_operation_inr", "actual_operation_inr"}]
-          (order / serial scope: every order of the tree),
-  "serial": null | {"serial_no", "order_no", "status", "released_at", "own_lots": [{"lot_no", "item_code", "qty",
-                    "actual_inr", "order_average_inr", "difference_inr"}], "note"},
-  "products": [{"product_code", "description", "orders", "units", "planned_per_unit_inr", "actual_per_unit_inr",
-                "variance_pct", "calibration_factor"}]  (scope all),
-  "reconciliation": {
-     "lots": {"checked": bool, "total", "matched", "explained", "problems", "shown", "rows": [{"lot_no", "item_code",
-              "supplier_id", "supply_policy", "po_no", "po_line_no", "ordered_qty", "delivered_qty", "accepted_qty",
-              "lot_qty", "billed_qty", "material_invoice_inr", "service_invoice_inr", "osp_no", "invoices": [str],
-              "status": "matched"|"matched_explained"|"no_purchase_order"|"no_receipt"|"no_invoice"|"mismatch",
-              "note"}]},
-     "material_usage": {"checked": bool, "orders", "lines", "lines_over", "lines_under", "shown",
-              "orders_rows": [{"order_no", "order_level", "item_code", "lines", "lines_over", "lines_under",
-                               "required_qty", "issued_qty"}],
-              "lines_rows": [{"order_no", "line_no", "component_item_code", "role", "uom", "required_qty",
-                              "issued_qty", "assembly_loss_qty", "rework_qty", "variance_qty", "variance_pct",
-                              "status": "as_required"|"over"|"under"}]  (order / serial scope only)}},
-  "notes": [str], "definitions": {key: METRIC_DEFINITIONS[key]} (the cost keys)}
 
-GET /api/thread/metrics?product=&from=YYYY-MM-DD&to=YYYY-MM-DD  ->  common + {
+metrics(product, date_from, date_to)  ->  common + {
   "filters": {"product", "from", "to"},
   "metrics": [{"key", "label", "section", "value": number|null, "unit", "values": {name: number|null},
                "formula", "source_tables": [str], "refresh_point", "real_or_synthetic", "note": str|null,
-               "breakdown": [{...}]}]}  (METRIC_KEYS order; breakdown rows at most BREAKDOWN_LIMIT, top lists TOP_N)
+               "breakdown": [{...}]}]}  (the order of the keys below; breakdown rows at most BREAKDOWN_LIMIT, top lists TOP_N)
   keys: shortages, supplier_lead_time, vendor_held_stock, incoming_rejection, operation_cycle_time, wip_age,
   first_pass_yield, final_yield, scrap_rate, scrap_cost, rework_rate, schedule_adherence, delivery_adherence,
   cost_variance, top_delays_product, top_delays_operation, top_overruns_product, top_overruns_operation.
-
-GET /api/thread/make-or-buy?item=MC-TPCS-RM0011 | ?product=FG00849 | (none: every machined component)  ->  common + {
-  "request": {"item", "product"}, "assumptions": [{"key", "statement", "value"}], "assumption_note": str,
-  "capacity": {"work_centres": [{"work_centre_code", "months", "avg_utilisation_pct", "max_utilisation_pct",
-               "avg_actual_utilisation_pct", "max_actual_utilisation_pct"}], "peak_utilisation_pct", "window"},
-  "total", "shown", "truncated",
-  "items": [{"item_code", "description", "role", "raw_item_code", "products": [str], "orders", "good_qty",
-             "started_qty", "annual_good_qty",
-             "in_house": {"material_per_piece_inr", "operation_per_piece_inr", "cost_per_piece_inr",
-                          "elements_per_piece": {element: inr}, "scrap_pct", "rework_pct",
-                          "lead_time_route_days", "lead_time_actual_days", "cnc_hours_per_month",
-                          "cnc_share_pct", "cnc_peak_utilisation_pct"},
-             "buy": {"assumption": true, "label", "supplier_id", "supplier_name", "quote_factor", "quote_per_piece_inr",
-                     "freight_per_piece_inr", "incoming_inspection_per_piece_inr", "total_per_piece_inr",
-                     "lead_time_days", "incoming_rejection_pct", "rejection_basis"},
-             "comparison": {"cost_difference_per_piece_inr", "cost_difference_pct", "annual_cost_difference_inr",
-                            "lead_time_difference_days", "quality": str, "capacity": str},
-             "recommendation": {"decision", "text", "reasons": [str]}}]}
-
-GET /api/thread/definitions  ->  {"ready": true, "synthetic": true, "error": null, "elements": [{"key", "label"}],
-  "definitions": [{"key", "label", "unit", "formula", "source_tables", "refresh_point", "real_or_synthetic"}]}
 """
 import datetime
 import decimal
-import hashlib
 import logging
 import math
 import re
@@ -133,7 +81,7 @@ import threading
 import time
 from collections import defaultdict
 
-from . import materials
+from . import materials, production
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
@@ -153,10 +101,8 @@ GENERATE_COMMAND = "python ml/production_demo.py"
 CACHE_SECONDS = 300
 FAILURE_SECONDS = 0
 MAX_ROWS = 200_000
-LIST_LIMIT = 200
 BREAKDOWN_LIMIT = 50
 TOP_N = 10
-MOB_LIMIT = 100
 EPS = 1e-6
 FINISHED, SUBASSEMBLY, MACHINED = "Finished product", "Subassembly", "Machined component"
 LEVEL_ORDER = (FINISHED, SUBASSEMBLY, MACHINED)
@@ -164,22 +110,10 @@ OPEN_STATUSES_EXCLUDED = ("Closed", "Completed")
 MATERIAL = "Material"
 REWORK_REASON = "Rework replacement"
 RETURN_KIND = "Return from outside processing"
-NORMAL_REASONS = ("Normal", "Replacement for scrap")
-LOSS_REASON = "Assembly loss"
 NOT_APPROVED = ("Proposed", "Draft", "Rejected", "Withdrawn")
 PACKAGING_WORDS = ("carton", "tape", "packing", "packaging")
 REWORK_TIME_FACTOR = 1.5          # the generator's rework rule: 1.5 x the planned run time per reworked unit
 
-# make-or-buy: the buy option is an ASSUMPTION (no real quote exists)
-BUY_FACTOR_MIN, BUY_FACTOR_MAX = 0.9, 1.4
-BUY_LEAD_MIN, BUY_LEAD_MAX = 21, 35
-FREIGHT_SHARE = 0.03              # inbound freight of a bought part, share of the quote
-INSPECTION_SHARE = 0.02           # incoming inspection when the part has no own inspection operation
-QUEUE_MIN_PER_OP = 45             # queue between operations in the route lead time (the generator: 0 - 90 minutes)
-COST_MARGIN_PCT = 5.0             # a cost difference under this is "no clear difference"
-CAPACITY_TIGHT_PCT = 85.0         # CNC utilisation from which capacity counts as tight
-WINDOW_DAYS = 365                 # "last 12 months" before the stock date
-ASSUMPTION_NOTE = "Assumption - replace with a real quote."
 
 ELEMENTS = (("raw_material", "Raw material"), ("purchased_components", "Purchased components"),
             ("outside_processing", "Outside processing"), ("labour", "Labour (manual operations)"),
@@ -189,38 +123,20 @@ ELEMENTS = (("raw_material", "Raw material"), ("purchased_components", "Purchase
 PRODUCTION_ELEMENTS = tuple(k for k, _ in ELEMENTS if k != "freight")
 
 MYSQL_DOWN = "The production thread records (MySQL) can't be read right now - please try again in a minute."
-NOT_READY = ("The simulated production records have not been generated yet, so there is nothing to show. An admin "
-             "makes them with: python ml/bom_demo.py, then python ml/production_demo.py (and for the supply and "
-             "sales parts python ml/supply_demo.py and python ml/order_to_sale_demo.py).")
+NOT_READY = ("The production records have not been generated yet, so there is nothing to show. An admin makes "
+             "them with the data generators (DEPLOY.md section 7).")
 SYNTHETIC_NOTE = ("Simulated production thread (demo): orders, operations, lots, purchasing, shipments and standard "
                   "costs are generated for SS Manufacturing's trochoid pumps; they are not real data of any company. "
                   "Real: the stock date, the invoice freight, the promised dates and the stock and demand behind the "
                   "material plan. Each metric says which.")
-WIP_NOTE = ("No work in progress: every simulated order is anchored on a finished-goods receipt that has already "
+WIP_NOTE = ("No work in progress: every production order is anchored on a finished-goods receipt that has already "
             "happened, so all orders are Closed or Completed. Open orders appear here once unanchored orders are "
             "added.")
-FREIGHT_NOTE = ("Freight = the REAL freight_amount of the invoice line each pump was allocated to (sim_serial_"
-                "allocations), per unit of that line. 0 means the invoice billed no separate freight. Pumps not yet "
-                "allocated to an invoice (in stock, held, scrapped) have no freight; the actual carrier cost is not "
-                "in the data.")
-CALIBRATION_NOTE = ("The calibration factor (sim_cost_calibration, rule OTS-13) scales the simulated cost to 70 % of "
-                    "the real average price - a project assumption, not a real cost. It is shown beside the element "
-                    "split, never mixed into it.")
 BAD_PRODUCT = "Choose a finished product code, e.g. FG00849."
-BAD_ORDER = "Choose a production order number like PO-TP-0015 (or PO-TP-0015-SA)."
-BAD_SERIAL = "Choose a serial number like SN-TP-0015-001."
-BAD_ITEM = "Choose a machined component code, e.g. MC-TPCS-RM0011."
 BAD_DATE = "Give dates as YYYY-MM-DD, e.g. 2026-04-01."
 BAD_RANGE = "The 'from' date must be on or before the 'to' date."
-ONE_SCOPE = "Give only one of product, order or serial."
 NO_PRODUCT = "There are no production orders of finished product {code}."
-NO_ORDER = "There is no production order {code} in the production records."
-NO_SERIAL = "There is no serial number {code} in the production records."
-NO_SERIALS_TABLE = "The serial numbers (sim_serials) have not been generated, so a serial cannot be costed."
-NO_ITEM = "{code} is not a machined component with production orders."
 ITEM_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,39}")
-ORDER_NO = re.compile(r"PO-[A-Z0-9][A-Z0-9._-]{0,39}")
-SERIAL_NO = re.compile(r"SN-[A-Z0-9][A-Z0-9._-]{0,39}")
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATE_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _STAMP_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?")
@@ -454,21 +370,12 @@ METRIC_DEFINITIONS = {
         "cheaper and either capacity is tight or the supplier's quality is not worse; otherwise make.",
         ["sim_production_orders", "sim_capacity_plan", "sim_goods_receipts"], f"{R_PROD}; {R_SUPPLY}; {R_OTS}"),
 }
-COST_KEYS = ("cost_version",) + tuple(f"cost_{k}" for k in PRODUCTION_ELEMENTS) + (
-    "cost_freight", "cost_total", "cost_serial", "cost_calibration", "reconciliation_three_way",
-    "reconciliation_material_usage")
-METRIC_KEYS = ("shortages", "supplier_lead_time", "vendor_held_stock", "incoming_rejection", "operation_cycle_time",
-               "wip_age", "first_pass_yield", "final_yield", "scrap_rate", "scrap_cost", "rework_rate",
-               "schedule_adherence", "delivery_adherence", "cost_variance", "top_delays_product",
-               "top_delays_operation", "top_overruns_product", "top_overruns_operation")
 SECTIONS = {"shortages": "supply", "supplier_lead_time": "supply", "vendor_held_stock": "supply",
             "incoming_rejection": "supply", "operation_cycle_time": "production", "wip_age": "production",
             "first_pass_yield": "quality", "final_yield": "quality", "scrap_rate": "quality", "scrap_cost": "quality",
             "rework_rate": "quality", "schedule_adherence": "delivery", "delivery_adherence": "delivery",
             "cost_variance": "cost", "top_delays_product": "delivery", "top_delays_operation": "delivery",
             "top_overruns_product": "cost", "top_overruns_operation": "cost"}
-MOB_KEYS = ("mob_in_house_cost", "mob_lead_time_in_house", "mob_cnc_utilisation", "mob_buy_quote",
-            "mob_recommendation")
 
 
 class Unavailable(Exception):
@@ -484,84 +391,296 @@ class NotFound(Exception):
 
 
 # ---------- reading (fixed SQL, kept a while) ----------
+# 18-Dec (speed): every sold product gives ~146,000 orders, ~550,000 operation logs and ~660,000 material issues, so
+# nothing big is read whole any more. A product's metrics read only its order trees, the lots their issues used and
+# the orders of other trees that made those lots (down to the supplier lots), and its MBOM tree (_read_product); the
+# all-products metrics are worked out by MySQL - one GROUP BY / SUM query per metric family (_facts_all). The small
+# tables (work centres, supply paths, subcontractors) are still read whole (_common).
 
 TABLES_SQL = ("SELECT table_name AS name, create_time AS created FROM information_schema.tables "
               "WHERE table_schema = %s AND (LEFT(table_name, 4) = 'sim_' OR LEFT(table_name, 5) = 'fact_')")
-READS = {
-    "items": ("SELECT item_code, description, item_type, make_or_buy, supply_policy, uom, std_cost_inr FROM sim_items "
-              "ORDER BY item_code"),
+ORDER_COLUMNS = ("order_no, order_level, item_code, parent_order_no, top_order_no, bom_id, routing_id, planned_qty, "
+                 "started_qty, good_qty, scrap_qty, rework_qty, order_date, released_at, planned_start, "
+                 "planned_finish, actual_start, actual_finish, status, planned_material_cost_inr, "
+                 "actual_material_cost_inr, planned_operation_cost_inr, actual_operation_cost_inr, "
+                 "scrap_material_cost_inr")
+LOG_COLUMNS = ("log_id, order_no, routing_id, op_no, work_centre_code, setup_start, planned_setup_min, "
+               "actual_setup_min, planned_run_min, actual_run_min, downtime_min, input_qty, good_qty, scrap_qty, "
+               "rework_qty, planned_cost_inr, actual_cost_inr")
+ISSUE_COLUMNS = "issue_id, order_no, bom_id, bom_line_no, item_code, lot_no, qty, reason, substitute_used, cost_inr"
+LOT_COLUMNS = "lot_no, item_code, lot_kind, supplier_id, source_order_no, received_at, received_qty, unit_price_inr"
+ITEM_COLUMNS = "item_code, description, item_type, make_or_buy, supply_policy, uom, std_cost_inr"
+LINE_COLUMNS = "bom_id, line_no, parent_item_code, component_item_code, role, qty_per, scrap_pct, gross_qty_per"
+# one finished product's order trees (params: product, FINISHED)
+_TREE = "SELECT order_no FROM sim_production_orders WHERE item_code = %s AND order_level = %s"
+_IN_TREE = "SELECT order_no FROM sim_production_orders WHERE top_order_no IN (" + _TREE + ")"
+SCOPE_READS = {
+    "orders": f"SELECT {ORDER_COLUMNS} FROM sim_production_orders WHERE top_order_no IN ({_TREE}) ORDER BY order_no",
+    "logs": f"SELECT {LOG_COLUMNS} FROM sim_operation_logs WHERE order_no IN ({_IN_TREE}) ORDER BY order_no, op_no",
+    "issues": f"SELECT {ISSUE_COLUMNS} FROM sim_material_issues WHERE order_no IN ({_IN_TREE}) ORDER BY issue_id",
+}
+# the rows of these keys ({marks}: one %s per key, IN_CHUNK keys a query)
+IN_CHUNK = 400
+CLOSURE_DEPTH = 8
+IN_READS = {
+    "orders": f"SELECT {ORDER_COLUMNS} FROM sim_production_orders WHERE order_no IN ({{marks}}) ORDER BY order_no",
+    "issues": f"SELECT {ISSUE_COLUMNS} FROM sim_material_issues WHERE order_no IN ({{marks}}) ORDER BY issue_id",
+    "lots": f"SELECT {LOT_COLUMNS} FROM sim_material_lots WHERE lot_no IN ({{marks}}) ORDER BY lot_no",
+    "items": f"SELECT {ITEM_COLUMNS} FROM sim_items WHERE item_code IN ({{marks}}) ORDER BY item_code",
+    "boms": ("SELECT * FROM sim_bom_headers WHERE bom_type = %s AND parent_item_code IN ({marks}) "
+             "ORDER BY parent_item_code, effective_from"),
+    "lines": f"SELECT {LINE_COLUMNS} FROM sim_mbom_lines WHERE bom_id IN ({{marks}}) ORDER BY bom_id, line_no",
+    "route_ops": ("SELECT routing_id, op_no, work_centre_code, description FROM sim_routing_operations "
+                  "WHERE routing_id IN ({marks}) ORDER BY routing_id, op_no"),
+    "shipments": ("SELECT shipment_no, invoice_date, promised_date, shipped_at, delivered_at, on_time, days_late, "
+                  "status FROM sim_shipments WHERE shipment_no IN ({marks}) ORDER BY shipment_no"),
+}
+PRODUCT_SHIPMENTS_SQL = ("SELECT DISTINCT shipment_no FROM sim_serial_allocations WHERE product_code = %s "
+                         "AND shipment_no IS NOT NULL")
+# the whole MBOM (the all-products standard cost; ~60,000 lines)
+BOM_READS = {
+    "items": f"SELECT {ITEM_COLUMNS} FROM sim_items ORDER BY item_code",
     "boms": "SELECT * FROM sim_bom_headers WHERE bom_type = %s ORDER BY parent_item_code, effective_from",
-    "lines": ("SELECT bom_id, line_no, parent_item_code, component_item_code, role, qty_per, scrap_pct, gross_qty_per "
-              "FROM sim_mbom_lines ORDER BY bom_id, line_no"),
-    "orders": ("SELECT order_no, order_level, item_code, parent_order_no, top_order_no, bom_id, routing_id, "
-               "planned_qty, "
-               "started_qty, good_qty, scrap_qty, rework_qty, order_date, released_at, planned_start, planned_finish, "
-               "actual_start, actual_finish, status, planned_material_cost_inr, actual_material_cost_inr, "
-               "planned_operation_cost_inr, actual_operation_cost_inr, scrap_material_cost_inr "
-               "FROM sim_production_orders ORDER BY order_no"),
-    "logs": ("SELECT log_id, order_no, routing_id, op_no, work_centre_code, setup_start, planned_setup_min, "
-             "actual_setup_min, planned_run_min, actual_run_min, downtime_min, input_qty, good_qty, scrap_qty, "
-             "rework_qty, planned_cost_inr, actual_cost_inr FROM sim_operation_logs ORDER BY order_no, op_no"),
-    "issues": ("SELECT issue_id, order_no, bom_id, bom_line_no, item_code, lot_no, qty, reason, substitute_used, "
-               "cost_inr "
-               "FROM sim_material_issues ORDER BY issue_id"),
-    "lots": ("SELECT lot_no, item_code, lot_kind, supplier_id, source_order_no, received_at, received_qty, "
-             "unit_price_inr FROM sim_material_lots ORDER BY lot_no"),
-    "work_centres": ("SELECT work_centre_code, work_centre_name, kind, machine_id, hourly_rate_inr, hours_per_day "
-                     "FROM sim_work_centres ORDER BY work_centre_code"),
-    "route_ops": ("SELECT routing_id, op_no, work_centre_code, description, setup_min, run_min_per_unit "
-                  "FROM sim_routing_operations ORDER BY routing_id, op_no"),
+    "lines": f"SELECT {LINE_COLUMNS} FROM sim_mbom_lines ORDER BY bom_id, line_no",
 }
-READ_PARAMS = {"boms": ("MBOM",)}
-OPTIONAL_READS = {
-    "requirements": {
-        "requirements": ("SELECT order_no, line_no, component_item_code, role, uom, required_qty FROM "
-                         "sim_order_requirements ORDER BY order_no, line_no"),
-        "substitutes": "SELECT bom_id, line_no, substitute_item_code, ratio FROM sim_mbom_substitutes"},
-    "supply": {
-        "po_lines": ("SELECT po_no, line_no, po_kind, vendor_id, item_code, supply_policy, ordered_qty, "
-                     "unit_price_inr, "
-                     "order_date, due_date, lot_no, osp_no, received_qty, invoiced_qty, line_status "
-                     "FROM sim_purchase_order_lines ORDER BY po_no, line_no"),
-        "grns": ("SELECT grn_no, grn_kind, po_no, po_line_no, vendor_id, item_code, lot_no, creates_lot, osp_no, "
-                 "delivered_qty, accepted_qty, rejected_qty, received_at, received_at_location "
-                 "FROM sim_goods_receipts ORDER BY grn_no"),
-        "iqcs": ("SELECT inspection_no, grn_no, result, rejected_qty, reason FROM sim_incoming_inspections "
-                 "ORDER BY inspection_no"),
-        "osps": ("SELECT osp_no, osp_path, vendor_id, item_code, operation, lot_no, sent_qty, returned_qty, loss_qty, "
-                 "held_qty, dispatched_at, expected_return_at, returned_at, status, material_unit_price_inr, "
-                 "service_rate_inr FROM sim_outside_process_orders ORDER BY osp_no"),
-        "invoices": ("SELECT invoice_no, invoice_kind, vendor_id, po_no, po_line_no, item_code, lot_no, osp_no, "
-                     "invoice_date, billed_qty, unit_price_inr, amount_inr, match_status, match_note "
-                     "FROM sim_supplier_invoices ORDER BY invoice_no"),
-        "suppliers": "SELECT supplier_id, supplier_name FROM sim_suppliers ORDER BY supplier_id",
-        "subcontractors": ("SELECT vendor_id, vendor_name, supply_policy, service_share_pct FROM sim_subcontractors "
-                           "ORDER BY vendor_id")},
-    "order_to_sale": {
-        "calibration": ("SELECT product_code, calibration_factor, calibrated_cost_per_unit_inr, "
-                        "simulated_cost_per_unit_inr, target_share, note, calibrated_on FROM sim_cost_calibration "
-                        "ORDER BY product_code"),
-        "capacity": ("SELECT work_centre_code, month, available_hours, planned_load_hours, actual_load_hours, "
-                     "utilisation_pct, actual_utilisation_pct FROM sim_capacity_plan ORDER BY work_centre_code, month"),
-        "shipments": ("SELECT shipment_no, invoice_date, promised_date, shipped_at, delivered_at, on_time, days_late, "
-                      "status FROM sim_shipments ORDER BY shipment_no"),
-        "allocations": ("SELECT allocation_id, invoice_line_id, invoice_date, product_code, serial_no, qty, "
-                        "shipment_no "
-                        "FROM sim_serial_allocations ORDER BY allocation_id")},
+WORK_CENTRES_SQL = ("SELECT work_centre_code, work_centre_name, kind, machine_id, hourly_rate_inr, hours_per_day "
+                    "FROM sim_work_centres ORDER BY work_centre_code")
+# the MBOM components on a carton / tape / packing line (PACKAGING_WORDS)
+PACKAGING_SQL = ("SELECT DISTINCT component_item_code AS item_code FROM sim_mbom_lines "
+                 "WHERE INSTR(LOWER(role), 'carton') > 0 OR INSTR(LOWER(role), 'tape') > 0 "
+                 "OR INSTR(LOWER(role), 'packing') > 0 OR INSTR(LOWER(role), 'packaging') > 0")
+SUPPLY_READS = {
+    "po_lines": ("SELECT po_no, line_no, po_kind, vendor_id, item_code, supply_policy, ordered_qty, unit_price_inr, "
+                 "order_date, due_date, lot_no, osp_no, received_qty, invoiced_qty, line_status "
+                 "FROM sim_purchase_order_lines ORDER BY po_no, line_no"),
+    "grns": ("SELECT grn_no, grn_kind, po_no, po_line_no, vendor_id, item_code, lot_no, creates_lot, osp_no, "
+             "delivered_qty, accepted_qty, rejected_qty, received_at, received_at_location "
+             "FROM sim_goods_receipts ORDER BY grn_no"),
+    "iqcs": ("SELECT inspection_no, grn_no, result, rejected_qty, reason FROM sim_incoming_inspections "
+             "ORDER BY inspection_no"),
+    "osps": ("SELECT osp_no, osp_path, vendor_id, item_code, operation, lot_no, sent_qty, returned_qty, loss_qty, "
+             "held_qty, dispatched_at, expected_return_at, returned_at, status, material_unit_price_inr, "
+             "service_rate_inr FROM sim_outside_process_orders ORDER BY osp_no"),
+    "invoices": ("SELECT invoice_no, invoice_kind, vendor_id, po_no, po_line_no, item_code, lot_no, osp_no, "
+                 "invoice_date, billed_qty, unit_price_inr, amount_inr, match_status, match_note "
+                 "FROM sim_supplier_invoices ORDER BY invoice_no"),
+    "suppliers": "SELECT supplier_id, supplier_name FROM sim_suppliers ORDER BY supplier_id",
+    "subcontractors": ("SELECT vendor_id, vendor_name, supply_policy, service_share_pct FROM sim_subcontractors "
+                       "ORDER BY vendor_id"),
 }
-# the REAL freight of the invoice lines the pumps were allocated to
-FREIGHT_SQL = ("SELECT f.invoice_line_id, f.net_quantity, f.freight_amount FROM fact_invoice_lines f "
-               "WHERE f.invoice_line_id IN (SELECT invoice_line_id FROM sim_serial_allocations)")
 STOCK_DATE_SQL = "SELECT MAX(report_date) AS d FROM fact_stock_ledger WHERE report_date <= %s"
-# rows read by key (the key is a checked value, sent as a driver parameter)
-SERIAL_SQL = ("SELECT serial_no, order_no, item_code, status, released_at, location_code FROM sim_serials "
-              "WHERE serial_no = %s")
-ORDER_AS_BUILT_SQL = ("SELECT a.serial_no, a.component_item_code, a.lot_no, a.qty FROM sim_as_built_lines a "
-                      "JOIN sim_serials s ON s.serial_no = a.serial_no WHERE s.order_no = %s AND s.status <> %s "
-                      "ORDER BY a.serial_no, a.line")
-SERIAL_AS_BUILT_SQL = ("SELECT serial_no, component_item_code, lot_no, qty FROM sim_as_built_lines "
-                       "WHERE serial_no = %s "
-                       "ORDER BY line")
+LAST_FINISH_SQL = "SELECT MAX(actual_finish) AS d FROM sim_production_orders"
+
+# ---- the all-products sums (MySQL works them out). _F = the orders whose order date is in the from / to filter
+# (params: from, from, to, to - None = open); every order of a tree has its finished order's date.
+_F = "(%s IS NULL OR o.order_date >= %s) AND (%s IS NULL OR o.order_date <= %s)"
+_EPS = "0.000001"
+_REWORK = "'" + REWORK_REASON + "'"
+_DONE = "('" + "', '".join(OPEN_STATUSES_EXCLUDED) + "')"
+LEVEL_SQL = ("SELECT o.order_level AS order_level, COUNT(*) AS orders, SUM(o.started_qty) AS started_qty, "
+             "SUM(o.good_qty) AS good_qty, SUM(o.scrap_qty) AS scrap_qty, SUM(o.rework_qty) AS rework_qty, "
+             "SUM(o.scrap_material_cost_inr) AS scrap_material FROM sim_production_orders o WHERE " + _F +
+             " GROUP BY o.order_level")
+WIP_SQL = ("SELECT o.order_no AS order_no, o.order_level AS order_level, o.item_code AS item_code, o.status AS status, "
+           "o.released_at AS released_at FROM sim_production_orders o WHERE (o.status IS NULL OR o.status NOT IN "
+           + _DONE + ") AND " + _F + " ORDER BY o.order_no")
+# the delay in hours of each order (actual - planned finish)
+_DELAY = ("CASE WHEN o.planned_finish IS NOT NULL AND o.actual_finish IS NOT NULL THEN "
+          "(UNIX_TIMESTAMP(o.actual_finish) - UNIX_TIMESTAMP(o.planned_finish)) / 3600.0 END")
+SCHEDULE_SQL = ("SELECT d.order_level AS order_level, COUNT(*) AS orders, "
+                "SUM(CASE WHEN d.h <= 0 THEN 1 ELSE 0 END) AS on_time, "
+                "SUM(CASE WHEN d.h > 0 THEN 1 ELSE 0 END) AS late, SUM(CASE WHEN d.h > 0 THEN d.h ELSE 0 END) AS late_sum, "
+                "MAX(CASE WHEN d.h > 0 THEN d.h END) AS late_max FROM (SELECT o.order_level AS order_level, "
+                + _DELAY + " AS h FROM sim_production_orders o WHERE o.planned_finish IS NOT NULL "
+                "AND o.actual_finish IS NOT NULL AND " + _F + ") d GROUP BY d.order_level")
+# the finished products with a late order (params: FINISHED, then _F)
+DELAYS_SQL = ("SELECT d.item_code AS product_code, COUNT(*) AS orders, "
+              "SUM(CASE WHEN d.h > 0 THEN 1 ELSE 0 END) AS late, SUM(CASE WHEN d.h > 0 THEN d.h ELSE 0 END) AS late_sum, "
+              "MAX(CASE WHEN d.h > 0 THEN d.h END) AS late_max FROM (SELECT o.item_code AS item_code, " + _DELAY +
+              " AS h FROM sim_production_orders o WHERE o.order_level = %s AND " + _F + ") d GROUP BY d.item_code "
+              "HAVING SUM(CASE WHEN d.h > 0 THEN 1 ELSE 0 END) > 0")
+# the operation logs by (level, operation, its route description): times, costs, late logs (over planned minutes).
+# Summed first by (level, routing, operation, work centre), then named (a route lookup per group, not per log).
+# One product family (part, see PARTS_SQL) a query: params _F, then _part_params.
+_PART = "(o.order_no = %s OR o.order_no LIKE %s)"
+_PLANNED_MIN = "(COALESCE(g.planned_setup_min, 0) + COALESCE(g.planned_run_min, 0) + 0E0)"
+_ACTUAL_MIN = "(COALESCE(g.actual_setup_min, 0) + COALESCE(g.actual_run_min, 0) + COALESCE(g.downtime_min, 0) + 0E0)"
+_LOGS = ("FROM sim_production_orders o JOIN sim_operation_logs g ON g.order_no = o.order_no")
+_OP_SUMS = ("logs", "units", "planned_run", "actual_run", "planned_setup", "actual_setup", "downtime", "planned",
+            "actual", "late_logs", "excess", "planned_cost", "actual_cost")
+_OP_NAME = "COALESCE(NULLIF(r.description, ''), x.work_centre_code)"
+OPS_SQL = (
+    "SELECT /*+ NO_MERGE(x) */ x.order_level AS order_level, x.op_no AS op_no, " + _OP_NAME + " AS name, "
+    + ", ".join(f"SUM(x.{c}) AS {c}" for c in _OP_SUMS) + " FROM (SELECT /*+ INDEX(g "
+    "ix_sim_operation_logs_order_no_cover) */ o.order_level AS order_level, g.routing_id AS routing_id, "
+    "g.op_no AS op_no, g.work_centre_code AS work_centre_code, COUNT(*) AS logs, SUM(g.input_qty) AS units, "
+    "SUM(g.planned_run_min) AS planned_run, SUM(g.actual_run_min) AS actual_run, "
+    "SUM(g.planned_setup_min) AS planned_setup, SUM(g.actual_setup_min) AS actual_setup, "
+    "SUM(g.downtime_min) AS downtime, SUM(" + _PLANNED_MIN + ") AS planned, SUM(" + _ACTUAL_MIN + ") AS actual, "
+    "SUM(CASE WHEN " + _ACTUAL_MIN + " > " + _PLANNED_MIN + " THEN 1 ELSE 0 END) AS late_logs, "
+    "SUM(CASE WHEN " + _ACTUAL_MIN + " > " + _PLANNED_MIN + " THEN " + _ACTUAL_MIN + " - " + _PLANNED_MIN +
+    " ELSE 0 END) AS excess, SUM(g.planned_cost_inr) AS planned_cost, SUM(g.actual_cost_inr) AS actual_cost "
+    + _LOGS + " WHERE " + _F + " AND " + _PART + " GROUP BY o.order_level, g.routing_id, g.op_no, g.work_centre_code) x "
+    "LEFT JOIN sim_routing_operations r ON r.routing_id = x.routing_id AND r.op_no = x.op_no "
+    "GROUP BY x.order_level, x.op_no, " + _OP_NAME)
+# the operation cost split of every log (_log_split / _planned_log_cost in SQL), summed by (product, level, work
+# centre), then by the work centre's element. The units scrapped at this or a later operation = input - the order's
+# good output (units flow from one operation to the next: the same as summing the scrap of the later logs, on every
+# generated record). Only a log with rework units has a rework part and only a log with input over the order's good
+# output a scrap part (the CASE guards skip the arithmetic on the other ~90 % of the logs).
+_WC_ELEMENT = ("CASE WHEN LOWER(COALESCE(w.kind, '')) = 'machine' THEN 'machine_time' "
+               "WHEN LOWER(COALESCE(w.kind, '')) IN ('inspection', 'test') THEN 'inspection_test' "
+               "WHEN SUBSTR(UPPER(x.work_centre_code), 1, 4) = 'PACK' THEN 'packaging' "
+               "WHEN SUBSTR(UPPER(x.work_centre_code), 1, 4) = 'ASSY' THEN 'assembly' ELSE 'labour' END")
+_RUN = "(COALESCE(g.actual_run_min, 0) + 0E0)"
+_UNITS = "(COALESCE(g.input_qty, 0) + 0E0)"
+_RW = ("(CASE WHEN " + _UNITS + " > " + _EPS + " THEN COALESCE(g.rework_qty, 0) * COALESCE(g.planned_run_min, 0) / "
+       + _UNITS + " * " + str(REWORK_TIME_FACTOR) + " ELSE 0 END)")
+_PER_MIN = ("(CASE WHEN " + _ACTUAL_MIN + " > " + _EPS + " THEN COALESCE(g.actual_cost_inr, 0) / " + _ACTUAL_MIN +
+            " ELSE 0 END)")
+_REWORK_MIN = "(CASE WHEN " + _RUN + " < " + _RW + " THEN " + _RUN + " ELSE " + _RW + " END)"
+_NET_MIN = "(" + _RUN + " - (CASE WHEN g.rework_qty > 0 THEN " + _REWORK_MIN + " ELSE 0 END))"
+_LATER_MIN = "(" + _NET_MIN + " / " + _UNITS + " * (COALESCE(g.input_qty, 0) - COALESCE(o.good_qty, 0) + 0E0))"
+_LOG_SCRAP = ("CASE WHEN g.input_qty > o.good_qty AND " + _UNITS + " > " + _EPS + " THEN (CASE WHEN " + _NET_MIN +
+              " < " + _LATER_MIN + " THEN " + _NET_MIN + " ELSE " + _LATER_MIN + " END) * " + _PER_MIN +
+              " ELSE 0 END")
+_LOG_REWORK = "CASE WHEN g.rework_qty > 0 THEN " + _REWORK_MIN + " * " + _PER_MIN + " ELSE 0 END"
+_LOG_PLANNED = ("CASE WHEN " + _PLANNED_MIN + " <= " + _EPS + " OR " + _UNITS + " <= " + _EPS + " THEN "
+                "COALESCE(g.planned_cost_inr, 0) + 0E0 ELSE COALESCE(g.planned_cost_inr, 0) * "
+                "(COALESCE(g.planned_setup_min, 0) + COALESCE(g.planned_run_min, 0) / " + _UNITS +
+                " * COALESCE(o.good_qty, 0)) / " + _PLANNED_MIN + " END")
+LOG_SPLIT_SQL = (
+    "SELECT /*+ NO_MERGE(x) */ x.product_code AS product_code, x.order_level AS order_level, " + _WC_ELEMENT +
+    " AS element, SUM(x.planned) AS planned, SUM(x.actual - x.rework - x.scrap) AS rest, SUM(x.rework) AS rework, "
+    "SUM(x.scrap) AS scrap FROM (SELECT /*+ INDEX(g ix_sim_operation_logs_order_no_cover) */ "
+    "t.item_code AS product_code, o.order_level AS order_level, g.work_centre_code AS work_centre_code, "
+    "SUM(" + _LOG_PLANNED + ") AS planned, SUM(COALESCE(g.actual_cost_inr, 0) + 0E0) AS actual, "
+    "SUM(" + _LOG_REWORK + ") AS rework, SUM(" + _LOG_SCRAP + ") AS scrap " + _LOGS +
+    " JOIN sim_production_orders t ON t.order_no = o.top_order_no WHERE " + _F + " AND " + _PART +
+    " GROUP BY t.item_code, o.order_level, g.work_centre_code) x "
+    "LEFT JOIN sim_work_centres w ON w.work_centre_code = x.work_centre_code "
+    "GROUP BY x.product_code, x.order_level, " + _WC_ELEMENT)
+# the actual material split (_order_material in SQL), level by level: machined orders use supplier lots only,
+# subassembly orders also machined lots, finished orders also subassembly lots. A supplier lot's issue goes to its
+# item's element (packaging / raw material / purchased components) with the outside-processing share of the lot's
+# invoices; a made lot's issue is split like the order that made the lot; the material in scrapped units moves pro
+# rata to scrap; rework replacements to rework.
+MATERIAL_COLUMNS = ("raw_material", "purchased_components", "packaging", "outside_processing", "scrap", "rework")
+_BOUGHT = ("raw_material", "purchased_components", "packaging")
+_PACK = "SELECT item_code FROM (" + PACKAGING_SQL + ") p"
+# the share in floating point (+ 0E0), as the one-product path works it out: MySQL's DECIMAL division keeps only 4
+# places, and integer amounts would divide to 0 elsewhere
+_SHARE = ("SELECT lot_no, (SUM(CASE WHEN invoice_kind <> '" + MATERIAL + "' THEN COALESCE(amount_inr, 0) ELSE 0 END) "
+          "+ 0E0) / SUM(COALESCE(amount_inr, 0)) AS s FROM sim_supplier_invoices WHERE lot_no IS NOT NULL GROUP BY lot_no "
+          "HAVING SUM(CASE WHEN invoice_kind <> '" + MATERIAL + "' THEN COALESCE(amount_inr, 0) ELSE 0 END) > " + _EPS +
+          " AND SUM(COALESCE(amount_inr, 0)) > " + _EPS)
+_NO_SHARE = "SELECT lot_no, 0E0 AS s FROM sim_material_lots WHERE 1 = 0"     # without the supply records
+_LOT_SHARE = ("CASE WHEN COALESCE(NULLIF(l.unit_price_inr, 0), it.std_cost_inr, 0) > " + _EPS +
+              " THEN COALESCE(sh.s, 0) ELSE 0 END")
+_LOT_ELEMENT = ("CASE WHEN pk.item_code IS NOT NULL THEN 'packaging' WHEN it.item_type = 'Raw stock' "
+                "THEN 'raw_material' ELSE 'purchased_components' END")
+
+
+def _base_column(column):
+    if column in _BOUGHT:
+        return (f"SUM(CASE WHEN i.reason <> {_REWORK} AND l.source_order_no IS NULL AND {_LOT_ELEMENT} = '{column}' "
+                f"THEN (i.cost_inr + 0E0) * (1 - {_LOT_SHARE}) ELSE 0 END)")
+    if column == "outside_processing":
+        return (f"SUM(CASE WHEN i.reason <> {_REWORK} AND l.source_order_no IS NULL THEN (i.cost_inr + 0E0) * "
+                f"{_LOT_SHARE} ELSE 0 END)")
+    return "0E0"
+
+
+_MAT_BASE = ("SELECT i.order_no AS order_no, "
+             + ", ".join(f"{_base_column(c)} AS {c}" for c in MATERIAL_COLUMNS) + ", "
+             "SUM(CASE WHEN i.reason = " + _REWORK + " THEN i.cost_inr + 0E0 ELSE 0 END) AS rew "
+             "FROM sim_production_orders po JOIN sim_material_issues i ON i.order_no = po.order_no "
+             "LEFT JOIN sim_material_lots l ON l.lot_no = i.lot_no "
+             "LEFT JOIN sim_items it ON it.item_code = l.item_code LEFT JOIN pack pk ON pk.item_code = l.item_code "
+             "LEFT JOIN share sh ON sh.lot_no = l.lot_no WHERE (po.order_no = %s OR po.order_no LIKE %s) GROUP BY i.order_no")
+
+
+def _made(prev):
+    """Per consumer order: its issues from the lots made by the orders of prev, split like them."""
+    return ("SELECT /*+ NO_MERGE(v) JOIN_ORDER(v, l, i) */ i.order_no AS order_no, "
+            + ", ".join(f"SUM((i.cost_inr + 0E0) * v.{c} / v.whole) AS {c}" for c in MATERIAL_COLUMNS)
+            + " FROM " + prev + " v JOIN sim_material_lots l ON l.source_order_no = v.order_no "
+            "JOIN sim_material_issues i ON i.lot_no = l.lot_no WHERE i.reason <> " + _REWORK + " AND v.whole > " +
+            _EPS + " GROUP BY i.order_no")
+
+
+def _finish(level, mades):
+    """The orders of one level: base + made parts, the material in scrapped units moved to scrap, rework added."""
+    def add(c):
+        return " + ".join([f"COALESCE(b.{c}, 0)"] + [f"COALESCE({m}.{c}, 0)" for m in mades])
+    inner = ("SELECT o.order_no AS order_no, o.item_code AS item_code, o.order_date AS order_date, "
+             "COALESCE(o.scrap_material_cost_inr, 0) + 0E0 AS sm, COALESCE(b.rew, 0) AS rew, "
+             + ", ".join(f"{add(c)} AS {c}" for c in MATERIAL_COLUMNS)
+             + " FROM sim_production_orders o LEFT JOIN base b ON b.order_no = o.order_no "
+             + "".join(f"LEFT JOIN {m} ON {m}.order_no = o.order_no " for m in mades)
+             + f"WHERE o.order_level = '{level}' AND (o.order_no = %s OR o.order_no LIKE %s)")
+    whole = " + ".join(MATERIAL_COLUMNS)
+    y = f"SELECT /*+ NO_MERGE(x) */ x.*, {whole} AS whole_in FROM ({inner}) x"
+    z = f"SELECT /*+ NO_MERGE(y) */ y.*, CASE WHEN y.sm < y.whole_in THEN y.sm ELSE y.whole_in END AS s FROM ({y}) y"
+    k = (f"SELECT /*+ NO_MERGE(z) */ z.*, CASE WHEN z.whole_in > {_EPS} THEN 1 - z.s / z.whole_in ELSE 0 END AS k "
+         f"FROM ({z}) z")
+    outs = []
+    for c in MATERIAL_COLUMNS:
+        e = f"w.{c} * w.k"
+        if c == "scrap":
+            e += f" + CASE WHEN w.s > {_EPS} THEN w.s ELSE 0 END"
+        if c == "rework":
+            e += f" + CASE WHEN w.rew > {_EPS} THEN w.rew ELSE 0 END"
+        outs.append(f"{e} AS {c}")
+    final = (f"SELECT /*+ NO_MERGE(w) */ w.order_no AS order_no, w.item_code AS item_code, "
+             f"w.order_date AS order_date, {', '.join(outs)} FROM ({k}) w")
+    return f"SELECT /*+ NO_MERGE(f) */ f.*, {' + '.join('f.' + c for c in MATERIAL_COLUMNS)} AS whole FROM ({final}) f"
+
+
+def _material_sql(share):
+    """(product, element sums of its finished orders in _F) rows, then ('level', rework replacements of the orders
+    in _F by level) rows, of the orders of one part (_part_params) - params: _part_params x 4, then _F twice."""
+    sums = ", ".join(f"SUM(v.{c}) AS {c}" for c in MATERIAL_COLUMNS)
+    zeros = ", ".join(f"0E0 AS {c}" for c in MATERIAL_COLUMNS[:-1])
+    return ("WITH pack AS (" + _PACK + "), share AS (" + share + "), base AS (" + _MAT_BASE + "), "
+            "vm AS (" + _finish(MACHINED, []) + "), mm AS (" + _made("vm") + "), "
+            "vs AS (" + _finish(SUBASSEMBLY, ["mm"]) + "), ms AS (" + _made("vs") + "), "
+            "vf AS (" + _finish(FINISHED, ["mm", "ms"]) + ") "
+            "SELECT 'product' AS kind, v.item_code AS code, COUNT(*) AS orders, " + sums + " FROM vf v "
+            "WHERE (%s IS NULL OR v.order_date >= %s) AND (%s IS NULL OR v.order_date <= %s) GROUP BY v.item_code "
+            "UNION ALL SELECT 'level' AS kind, o.order_level AS code, COUNT(*) AS orders, " + zeros +
+            ", SUM(b.rew) AS rework FROM base b JOIN sim_production_orders o ON o.order_no = b.order_no WHERE " + _F +
+            " GROUP BY o.order_level")
+
+
+MATERIAL_SQL = _material_sql(_SHARE)
+MATERIAL_NO_SUPPLY_SQL = _material_sql(_NO_SHARE)
+# 18-Dec: the material split runs one product family at a time (one statement over all ~660,000 issues took 11-25 s
+# on the laptop, too close to the 30 s query limit). A part = the order numbers before the 2nd '-' ('PO-TP' ->
+# PO-TP-0001, PO-TP-0001-SA ...): an order tree and the made lots it uses never cross a family (checked on the
+# 18-Dec records: 0 orders under a top order of another part, 0 made lots issued to an order of another part).
+PARTS_SQL = ("SELECT DISTINCT SUBSTRING_INDEX(order_no, '-', 2) AS part FROM sim_production_orders "
+             "WHERE order_level = %s ORDER BY part")
+
+
+def _part_params(part):
+    """(the part's own number, its LIKE pattern 'part-%' with LIKE's wildcards escaped)."""
+    return (part, part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "-%")
+
+
+# the planned material: good output by finished product, MBOM revision and order date (params: FINISHED, _F)
+PLANNED_SQL = ("SELECT o.item_code AS item_code, o.bom_id AS bom_id, o.order_date AS order_date, "
+               "SUM(o.good_qty) AS good, COUNT(*) AS orders FROM sim_production_orders o WHERE o.order_level = %s "
+               "AND " + _F + " GROUP BY o.item_code, o.bom_id, o.order_date")
+# the shipments by invoice month (params: from, from, to, to on the invoice date)
+_MONTH = "COALESCE(SUBSTR(CAST(s.invoice_date AS CHAR), 1, 7), 'unknown')"
+DELIVERY_SQL = ("SELECT " + _MONTH + " AS month, COUNT(*) AS shipments, "
+                "SUM(CASE WHEN s.status = 'Delivered' THEN 1 ELSE 0 END) AS delivered, "
+                "SUM(CASE WHEN s.status = 'Delivered' AND s.on_time = 'Y' THEN 1 ELSE 0 END) AS on_time, "
+                "SUM(CASE WHEN s.status = 'Delivered' AND COALESCE(s.on_time, '') <> 'Y' THEN 1 ELSE 0 END) AS late, "
+                "SUM(CASE WHEN s.status = 'Delivered' AND COALESCE(s.on_time, '') <> 'Y' THEN COALESCE(s.days_late, 0) "
+                "ELSE 0 END) AS late_days FROM sim_shipments s WHERE (%s IS NULL OR s.invoice_date >= %s) "
+                "AND (%s IS NULL OR s.invoice_date <= %s) GROUP BY " + _MONTH)
 
 _cache = {}
 _lock = threading.Lock()
@@ -610,6 +729,24 @@ def _rows(sql, params=(), max_rows=MAX_ROWS):
     return [{c.lower(): _plain(v) for c, v in zip(result["columns"], row)} for row in result["rows"]]
 
 
+def _rows_in(name, keys, params=()):
+    """The IN_READS rows of these keys, IN_CHUNK keys a query (the keys are driver parameters)."""
+    keys = sorted({k for k in keys if k not in (None, "")})
+    out = []
+    for start in range(0, len(keys), IN_CHUNK):
+        part = keys[start:start + IN_CHUNK]
+        out += _rows(IN_READS[name].format(marks=", ".join(["%s"] * len(part))), tuple(params) + tuple(part))
+    return out
+
+
+def _together(*makes):
+    """These reads side by side (production.together: one read-only connection each)."""
+    try:
+        return production.together(*makes)
+    except production.Unavailable as exc:
+        raise Unavailable(MYSQL_DOWN) from exc
+
+
 def _num(value):
     return float(value) if value not in (None, "") else 0.0
 
@@ -650,21 +787,14 @@ def _p90(values):
     return ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)]
 
 
-def _median(values):
-    if not values:
-        return None
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-
-
 def _add(into, part, scale=1.0):
     for key, value in part.items():
         into[key] = into.get(key, 0.0) + value * scale
     return into
 
 
-def _read():
+def _read_common():
+    """The table list and the small tables both views use (work centres, packaging items, supply paths)."""
     found = {str(r["name"]).lower(): r.get("created") for r in _rows(TABLES_SQL, (warehouse.database_name(),))}
     missing = [t for t in CORE_TABLES if t not in found]
     if missing:
@@ -673,14 +803,84 @@ def _read():
     data = {"ready": True, "missing": [], "has": has,
             "missing_optional": [t for names in OPTIONAL.values() for t in names if t not in found],
             "created": found}
-    for name, sql in READS.items():
-        data[name] = _rows(sql, READ_PARAMS.get(name, ()))
-    for group, reads in OPTIONAL_READS.items():
-        for name, sql in reads.items():
-            data[name] = _rows(sql) if has[group] else []
-    data["freight_lines"] = _rows(FREIGHT_SQL) if has["order_to_sale"] and has["real_invoices"] else []
-    stock = _rows(STOCK_DATE_SQL, (today(),)) if has["real_stock"] else []
+    supply = list(SUPPLY_READS) if has["supply"] else []
+    rows = _together(lambda: _rows(WORK_CENTRES_SQL), lambda: _rows(PACKAGING_SQL),
+                     lambda: _rows(STOCK_DATE_SQL, (today(),)) if has["real_stock"] else [],
+                     *[lambda name=name: _rows(SUPPLY_READS[name]) for name in supply])
+    data["work_centres"], packaging, stock = rows[:3]
+    for name in SUPPLY_READS:
+        data[name] = []
+    data.update(zip(supply, rows[3:]))
+    last = [] if stock and stock[0].get("d") else _rows(LAST_FINISH_SQL)     # only without a stock date
+    data["packaging_items"] = {r["item_code"] for r in packaging}
     data["stock_date"] = _day(stock[0]["d"]) if stock and stock[0].get("d") else None
+    data["last_finish"] = _day(last[0]["d"]) if last and last[0].get("d") else None
+    data["wc"] = {w["work_centre_code"]: w for w in data["work_centres"]}
+    data["supplier_name"] = {s["supplier_id"]: s["supplier_name"] for s in data["suppliers"]}
+    data["supplier_name"].update({s["vendor_id"]: s["vendor_name"] for s in data["subcontractors"]})
+    data["std_osp_share"] = {s["supply_policy"]: _num(s["service_share_pct"]) / 100.0 for s in data["subcontractors"]}
+    invoices_by_lot = defaultdict(list)
+    for row in data["invoices"]:
+        if row.get("lot_no"):
+            invoices_by_lot[row["lot_no"]].append(row)
+    data["osp_share"] = {}
+    for lot_no, invoices in invoices_by_lot.items():
+        material = sum(_num(i["amount_inr"]) for i in invoices if i["invoice_kind"] == MATERIAL)
+        service = sum(_num(i["amount_inr"]) for i in invoices if i["invoice_kind"] != MATERIAL)
+        if service > EPS and material + service > EPS:
+            data["osp_share"][lot_no] = service / (material + service)
+    data["iqc_of"] = {i["grn_no"]: i for i in data["iqcs"]}
+    return data
+
+
+def _common():
+    return _cached(("common",), _read_common, ok=lambda d: d["ready"])
+
+
+def _read_product(common, product):
+    """One finished product's records on top of the common ones (see the reading note)."""
+    data = {**common, "product": product}
+    trees = _together(*[lambda sql=sql: _rows(sql, (product, FINISHED)) for sql in SCOPE_READS.values()],
+                      lambda: [r["shipment_no"] for r in _rows(PRODUCT_SHIPMENTS_SQL, (product,))]
+                      if data["has"].get("order_to_sale") else [])
+    data.update(zip(SCOPE_READS, trees))
+    shipment_nos = trees[-1]
+    # the lots the issues used, the orders of other trees that made them, their issues ... down to supplier lots
+    have = {o["order_no"] for o in data["orders"]}
+    data["lots"], seen, new = [], set(), {i["lot_no"] for i in data["issues"]}
+    for _depth in range(CLOSURE_DEPTH):
+        new -= seen
+        if not new:
+            break
+        lots = _rows_in("lots", new)
+        seen |= new
+        data["lots"] += lots
+        sources = {lot["source_order_no"] for lot in lots if lot.get("source_order_no")} - have
+        if not sources:
+            break
+        orders, issues = _together(lambda: _rows_in("orders", sources), lambda: _rows_in("issues", sources))
+        have |= {o["order_no"] for o in orders}
+        data["orders"] += orders
+        data["issues"] += issues
+        new = {i["lot_no"] for i in issues}
+    # the MBOM tree: every revision of every item under the product
+    data["boms"], data["lines"], codes, todo = [], [], set(), {product}
+    for _depth in range(CLOSURE_DEPTH):
+        todo -= codes
+        if not todo:
+            break
+        codes |= todo
+        boms = _rows_in("boms", todo, ("MBOM",))
+        lines = _rows_in("lines", {b["bom_id"] for b in boms})
+        data["boms"] += boms
+        data["lines"] += lines
+        todo = {line["component_item_code"] for line in lines}
+    codes |= ({o["item_code"] for o in data["orders"]} | {lot["item_code"] for lot in data["lots"]}
+              | {i["item_code"] for i in data["issues"]})
+    data["items"], data["route_ops"], data["shipments"] = _together(
+        lambda: _rows_in("items", codes), lambda: _rows_in("route_ops", {g["routing_id"] for g in data["logs"]}),
+        lambda: _rows_in("shipments", shipment_nos))
+    data["shipment_products"] = {s: {product} for s in shipment_nos}
     _index(data)
     return data
 
@@ -692,20 +892,8 @@ def _created(data, table):
     return str(value) if value else None
 
 
-def _index(data):
+def _index_bom(data):
     data["item"] = {i["item_code"]: i for i in data["items"]}
-    data["order"] = {o["order_no"]: o for o in data["orders"]}
-    data["lot"] = {lot["lot_no"]: lot for lot in data["lots"]}
-    data["wc"] = {w["work_centre_code"]: w for w in data["work_centres"]}
-    data["op_name"] = {(r["routing_id"], int(r["op_no"])): r["description"] for r in data["route_ops"]}
-    data["route_ops_of"] = defaultdict(list)
-    for r in data["route_ops"]:
-        data["route_ops_of"][r["routing_id"]].append(r)
-    for name, key in (("issues", "order_no"), ("logs", "order_no"), ("requirements", "order_no")):
-        by = defaultdict(list)
-        for row in data[name]:
-            by[row[key]].append(row)
-        data[f"{name}_of"] = by
     data["lines_of"] = defaultdict(list)
     for line in data["lines"]:
         data["lines_of"][line["bom_id"]].append(line)
@@ -714,10 +902,18 @@ def _index(data):
     for b in data["boms"]:
         data["bom"][b["bom_id"]] = b
         data["boms_of"][b["parent_item_code"]].append(b)
-    data["packaging_items"] = {line["component_item_code"] for line in data["lines"]
-                               if any(w in str(line.get("role") or "").lower() for w in PACKAGING_WORDS)}
-    data["ratio"] = {(s["bom_id"], int(s["line_no"]), s["substitute_item_code"]): _num(s["ratio"]) or 1.0
-                     for s in data["substitutes"]}
+
+
+def _index(data):
+    _index_bom(data)
+    data["order"] = {o["order_no"]: o for o in data["orders"]}
+    data["lot"] = {lot["lot_no"]: lot for lot in data["lots"]}
+    data["op_name"] = {(r["routing_id"], int(r["op_no"])): r["description"] for r in data["route_ops"]}
+    for name in ("issues", "logs"):
+        by = defaultdict(list)
+        for row in data[name]:
+            by[row["order_no"]].append(row)
+        data[f"{name}_of"] = by
     # the order trees
     data["children_of"] = defaultdict(list)
     data["tree_of"] = defaultdict(list)
@@ -726,59 +922,31 @@ def _index(data):
             data["children_of"][o["parent_order_no"]].append(o)
         data["tree_of"][o.get("top_order_no") or o["order_no"]].append(o)
     for o in data["orders"]:
-        top = data["order"].get(o.get("top_order_no") or o["order_no"]) or o
-        o["product_code"] = top["item_code"]
+        top = data["order"].get(o.get("top_order_no") or o["order_no"])
+        o["product_code"] = top["item_code"] if top else None
     data["finished_of"] = defaultdict(list)
-    data["orders_of_item"] = defaultdict(list)
     for o in data["orders"]:
-        data["orders_of_item"][o["item_code"]].append(o)
         if o["order_level"] == FINISHED:
             data["finished_of"][o["item_code"]].append(o)
-    # supply
-    data["supplier_name"] = {s["supplier_id"]: s["supplier_name"] for s in data["suppliers"]}
-    data["supplier_name"].update({s["vendor_id"]: s["vendor_name"] for s in data["subcontractors"]})
-    data["std_osp_share"] = {s["supply_policy"]: _num(s["service_share_pct"]) / 100.0 for s in data["subcontractors"]}
-    for name, key in (("po_lines", "lot_no"), ("grns", "lot_no"), ("invoices", "lot_no")):
-        by = defaultdict(list)
-        for row in data[name]:
-            if row.get(key):
-                by[row[key]].append(row)
-        data[f"{name}_by_lot"] = by
-    data["osp_share"] = {}
-    for lot_no, invoices in data["invoices_by_lot"].items():
-        material = sum(_num(i["amount_inr"]) for i in invoices if i["invoice_kind"] == MATERIAL)
-        service = sum(_num(i["amount_inr"]) for i in invoices if i["invoice_kind"] != MATERIAL)
-        if service > EPS and material + service > EPS:
-            data["osp_share"][lot_no] = service / (material + service)
-    data["iqc_of"] = {i["grn_no"]: i for i in data["iqcs"]}
-    # order to sale
-    data["calibration_of"] = {c["product_code"]: c for c in data["calibration"]}
-    freight = {int(f["invoice_line_id"]): f for f in data["freight_lines"]}
-    data["alloc_of_serial"] = {}
-    data["alloc_by_order"] = defaultdict(list)
-    data["shipment_products"] = defaultdict(set)
-    for a in data["allocations"]:
-        if a.get("shipment_no"):
-            data["shipment_products"][a["shipment_no"]].add(a["product_code"])
-        if not a.get("serial_no"):
-            continue
-        line = freight.get(int(a["invoice_line_id"])) if a.get("invoice_line_id") is not None else None
-        per_unit = None
-        if line and _num(line["net_quantity"]) > EPS and line.get("freight_amount") is not None:
-            per_unit = _num(line["freight_amount"]) / _num(line["net_quantity"])
-        row = {**a, "freight_per_unit": per_unit, "freight_known": line is not None}
-        data["alloc_of_serial"][a["serial_no"]] = row
-        data["alloc_by_order"][_order_of_serial(a["serial_no"])].append(row)
     data["memo"] = {"lot": {}, "mat": {}, "ops": {}, "std": {}, "pmat": {}, "lots": {}}
 
 
-def _order_of_serial(serial_no):
-    """SN-TP-0015-001 -> PO-TP-0015 (section 12.2 of the production note: SN- + the order without PO- + 3 digits)."""
-    return "PO-" + serial_no[3:-4] if serial_no and len(serial_no) > 7 else None
+def _product_data(product):
+    common = _common()
+    if not common["ready"]:
+        return common
+    return _cached(("product", product), lambda: _read_product(common, product))
 
 
-def _data():
-    return _cached(("data",), _read, ok=lambda d: d["ready"])
+def _bom_data(common):
+    """The whole MBOM with the lookups _std_unit needs (the all-products planned material)."""
+    def make():
+        rows = _together(*[lambda name=name, sql=sql: _rows(sql, ("MBOM",) if name == "boms" else ())
+                           for name, sql in BOM_READS.items()])
+        data = {**common, **dict(zip(BOM_READS, rows)), "memo": {"std": {}}}
+        _index_bom(data)
+        return data
+    return _cached(("bom",), make)
 
 
 def _version(data):
@@ -792,10 +960,8 @@ def _version(data):
 
 
 def _as_of(data):
-    if data.get("stock_date"):
-        return data["stock_date"]
-    finishes = [_day(o.get("actual_finish")) for o in data["orders"] if o.get("actual_finish")]
-    return max(finishes) if finishes else None
+    """The stock date; without it the newest actual finish of any order."""
+    return data.get("stock_date") or data.get("last_finish")
 
 
 def _base(data):
@@ -807,10 +973,6 @@ def _base(data):
             "sources": {"production": ready, **{g: bool(ready and data["has"].get(g)) for g in OPTIONAL}},
             "missing_optional": list(data["missing_optional"]) if ready else [],
             "cost_version": version, "cost_version_parts": parts, "as_of": _iso(_as_of(data)) if ready else None}
-
-
-def empty():
-    return _base(None)
 
 
 # ---------- the checked values ----------
@@ -1059,24 +1221,6 @@ def _rollup(data, tops):
     return planned, actual, units
 
 
-def _freight(data, tops):
-    """The REAL freight of the pumps of these finished orders that were allocated to an invoice line."""
-    allocated = [a for o in tops for a in data["alloc_by_order"].get(o["order_no"], ())]
-    known = [a for a in allocated if a["freight_per_unit"] is not None]
-    available = data["has"].get("order_to_sale") and data["has"].get("real_invoices")
-    total = sum(a["freight_per_unit"] for a in known)
-    units = sum(_num(o["good_qty"]) for o in tops)
-    note = FREIGHT_NOTE if available else ("Freight is not known: the allocations (ml/order_to_sale_demo.py) or the "
-                                           "real invoice lines are not there.")
-    if available and not known:
-        note = "No pump of this scope is allocated to an invoice yet, so its freight is not known. " + FREIGHT_NOTE
-    return {"known": bool(known), "per_unit_inr": _r(total / len(known)) if known else None,
-            "total_inr": _r(total) if known else None, "units_allocated": len(allocated),
-            "units_with_freight": sum(1 for a in known if a["freight_per_unit"] > EPS),
-            "invoice_lines": len({a["invoice_line_id"] for a in allocated}),
-            "coverage_pct": _pct(len(known), units), "note": note}
-
-
 def _elements(planned, actual, units, freight=None):
     rows = []
     for key, label in ELEMENTS:
@@ -1105,325 +1249,13 @@ def _totals(planned, actual, units, freight=None):
             "actual_with_freight_per_unit_inr": _r(per_unit + f) if per_unit is not None and f is not None else None}
 
 
-def _calibration(data, product, totals):
-    c = data["calibration_of"].get(product)
-    if not c:
-        return None
-    factor = _num(c["calibration_factor"]) if c.get("calibration_factor") is not None else None
-    planned, actual = totals["planned_per_unit_inr"], totals["actual_per_unit_inr"]
-    return {"factor": factor, "planned_per_unit_inr": planned, "actual_per_unit_inr": actual,
-            "calibrated_planned_per_unit_inr": _r(planned * factor) if factor is not None and planned else None,
-            "calibrated_actual_per_unit_inr": _r(actual * factor) if factor is not None and actual else None,
-            "stored_simulated_cost_per_unit_inr": _r(c.get("simulated_cost_per_unit_inr")),
-            "stored_calibrated_cost_per_unit_inr": _r(c.get("calibrated_cost_per_unit_inr")),
-            "target_share": _r(c.get("target_share"), 4), "calibrated_on": _iso(c.get("calibrated_on")),
-            "note": CALIBRATION_NOTE + (f" {c['note']}" if c.get("note") else "")}
-
-
-# ---------- reconciliation ----------
-
-def _order_lots(data, order_no):
-    """The supplier lots behind an order: its own issues and, through the made lots, the orders that made them."""
-    memo = data["memo"]["lots"]
-    if order_no in memo:
-        return memo[order_no]
-    memo[order_no] = set()
-    out = set()
-    for i in data["issues_of"].get(order_no, ()):
-        lot = data["lot"].get(i.get("lot_no"))
-        if not lot:
-            continue
-        if lot.get("source_order_no") and lot["source_order_no"] in data["order"]:
-            out |= _order_lots(data, lot["source_order_no"])
-        else:
-            out.add(lot["lot_no"])
-    memo[order_no] = out
-    return out
-
-
-def _lot_match(data, lot_no):
-    lot = data["lot"].get(lot_no) or {}
-    lines = [p for p in data["po_lines_by_lot"].get(lot_no, ()) if p["po_kind"] == MATERIAL]
-    making = [g for g in data["grns_by_lot"].get(lot_no, ()) if g.get("creates_lot") == "Y"]
-    invoices = data["invoices_by_lot"].get(lot_no, [])
-    material = [i for i in invoices if i["invoice_kind"] == MATERIAL]
-    service = [i for i in invoices if i["invoice_kind"] != MATERIAL]
-    line = lines[0] if lines else {}
-    first = [g for g in data["grns"] if line and g["po_no"] == line["po_no"] and g.get("grn_kind") != RETURN_KIND
-             and int(g["po_line_no"]) == int(line["line_no"])] if line else []
-    if not lines:
-        status = "no_purchase_order"
-    elif not making:
-        status = "no_receipt"
-    elif not material:
-        status = "no_invoice"
-    elif all(i["match_status"] == "Matched" for i in invoices):
-        status = "matched"
-    elif all(str(i["match_status"]).startswith("Matched") for i in invoices):
-        status = "matched_explained"
-    else:
-        status = "mismatch"
-    notes = [i["match_note"] for i in invoices if i.get("match_note")]
-    return {"lot_no": lot_no, "item_code": lot.get("item_code"), "supplier_id": lot.get("supplier_id"),
-            "supply_policy": line.get("supply_policy"), "po_no": line.get("po_no"),
-            "po_line_no": int(line["line_no"]) if line else None, "ordered_qty": _r(line.get("ordered_qty"), 4),
-            "delivered_qty": _r(sum(_num(g["delivered_qty"]) for g in first), 4) if first else None,
-            "accepted_qty": _r(sum(_num(g["accepted_qty"]) for g in making), 4) if making else None,
-            "lot_qty": _r(lot.get("received_qty"), 4),
-            "billed_qty": _r(sum(_num(i["billed_qty"]) for i in material), 4),
-            "material_invoice_inr": _r(sum(_num(i["amount_inr"]) for i in material)),
-            "service_invoice_inr": _r(sum(_num(i["amount_inr"]) for i in service)),
-            "osp_no": next((i["osp_no"] for i in service if i.get("osp_no")), line.get("osp_no")),
-            "invoices": [i["invoice_no"] for i in invoices], "status": status, "note": "; ".join(notes) or None}
-
-
-def _lots_reconciliation(data, lot_nos):
-    if not data["has"].get("supply"):
-        return {"checked": False, "total": len(lot_nos), "matched": 0, "explained": 0, "problems": 0, "shown": 0,
-                "rows": [], "note": "Not checked: the supply records (ml/supply_demo.py) are not there."}
-    rows = [_lot_match(data, lot_no) for lot_no in sorted(lot_nos)]
-    problems = [r for r in rows if r["status"] not in ("matched", "matched_explained")]
-    shown = (problems + [r for r in rows if r["status"] in ("matched", "matched_explained")])[:LIST_LIMIT]
-    return {"checked": True, "total": len(rows), "matched": sum(r["status"] == "matched" for r in rows),
-            "explained": sum(r["status"] == "matched_explained" for r in rows), "problems": len(problems),
-            "shown": len(shown), "rows": shown, "note": None}
-
-
-def _usage_lines(data, o):
-    """The frozen requirement lines of an order with the issued quantities."""
-    issued = defaultdict(lambda: defaultdict(float))
-    for i in data["issues_of"].get(o["order_no"], ()):
-        line_no = int(i["bom_line_no"]) if i.get("bom_line_no") is not None else None
-        qty = _num(i["qty"])
-        if i.get("substitute_used") == "Y":
-            qty /= data["ratio"].get((i.get("bom_id") or o["bom_id"], line_no, i["item_code"]), 1.0)
-        issued[line_no][i.get("reason")] += qty
-    rows = []
-    for req in data["requirements_of"].get(o["order_no"], ()):
-        line_no = int(req["line_no"])
-        got = issued.get(line_no, {})
-        normal = sum(got.get(r, 0.0) for r in NORMAL_REASONS)
-        required = _num(req["required_qty"])
-        variance = normal - required
-        rows.append({"order_no": o["order_no"], "line_no": line_no, "component_item_code": req["component_item_code"],
-                     "role": req.get("role"), "uom": req.get("uom"), "required_qty": _r(required, 4),
-                     "issued_qty": _r(normal, 4), "assembly_loss_qty": _r(got.get(LOSS_REASON, 0.0), 4),
-                     "rework_qty": _r(got.get(REWORK_REASON, 0.0), 4), "variance_qty": _r(variance, 4),
-                     "variance_pct": _pct(variance, required),
-                     "status": "over" if variance > 1e-4 else "under" if variance < -1e-4 else "as_required"})
-    return rows
-
-
-def _usage_reconciliation(data, orders, with_lines):
-    if not data["has"].get("requirements"):
-        return {"checked": False, "orders": len(orders), "lines": 0, "lines_over": 0, "lines_under": 0, "shown": 0,
-                "orders_rows": [], "lines_rows": [],
-                "note": "Not checked: the frozen requirements (sim_order_requirements) are not there."}
-    order_rows, line_rows = [], []
-    for o in orders:
-        lines = _usage_lines(data, o)
-        line_rows += lines
-        order_rows.append({"order_no": o["order_no"], "order_level": o["order_level"], "item_code": o["item_code"],
-                           "lines": len(lines), "lines_over": sum(r["status"] == "over" for r in lines),
-                           "lines_under": sum(r["status"] == "under" for r in lines),
-                           "required_qty": _r(sum(r["required_qty"] for r in lines), 4),
-                           "issued_qty": _r(sum(r["issued_qty"] for r in lines), 4)})
-    return {"checked": True, "orders": len(order_rows), "lines": len(line_rows),
-            "lines_over": sum(r["status"] == "over" for r in line_rows),
-            "lines_under": sum(r["status"] == "under" for r in line_rows), "shown": min(len(order_rows), LIST_LIMIT),
-            "orders_rows": order_rows[:LIST_LIMIT], "lines_rows": line_rows[:LIST_LIMIT] if with_lines else [],
-            "note": None}
-
-
-# ---------- /api/thread/cost ----------
+# ---------- small helpers ----------
 
 def _description(data, code):
     return (data["item"].get(code) or {}).get("description") or code
 
 
-def _tree_rows(data, tops):
-    rows = []
-    for o in tops:
-        for node in sorted(_tree(data, o), key=lambda n: (LEVEL_ORDER.index(n["order_level"])
-                                                          if n["order_level"] in LEVEL_ORDER else 9, n["order_no"])):
-            p, a = _order_ops(data, node["order_no"])
-            rows.append({"order_no": node["order_no"], "order_level": node["order_level"],
-                         "item_code": node["item_code"], "parent_order_no": node.get("parent_order_no"),
-                         "good_qty": int(_num(node["good_qty"])), "scrap_qty": int(_num(node["scrap_qty"])),
-                         "rework_qty": int(_num(node["rework_qty"])),
-                         "planned_material_inr": _r(sum(_order_planned_material(data, node).values())),
-                         "actual_material_inr": _r(sum(_order_material(data, node["order_no"]).values())),
-                         "planned_operation_inr": _r(sum(p.values())), "actual_operation_inr": _r(sum(a.values()))})
-    return rows
-
-
-def _empty_cost(product="", order="", serial=""):
-    return {"request": {"product": product or None, "order": order or None, "serial": serial or None},
-            "scope": None, "product_code": None, "description": None, "item_code": None, "orders": 0, "units": 0,
-            "elements": [], "totals": None, "calibration": None, "freight": None, "per_order": [],
-            "per_order_total": 0, "tree": [], "serial": None, "products": [],
-            "reconciliation": {"lots": None, "material_usage": None}, "notes": [],
-            "definitions": {k: METRIC_DEFINITIONS[k] for k in COST_KEYS}}
-
-
-def _serial_adjust(data, serial, o, actual_unit):
-    """The pump's own lots against the average of the order's good pumps -> (per-unit actual, own lots, note)."""
-    by_serial = defaultdict(list)
-    for line in _rows(ORDER_AS_BUILT_SQL, (o["order_no"], "Scrapped")):
-        by_serial[line["serial_no"]].append(line)
-    scrapped = serial.get("status") == "Scrapped"
-    own_lines = _rows(SERIAL_AS_BUILT_SQL, (serial["serial_no"],)) if scrapped else by_serial.get(serial["serial_no"])
-    n = len(by_serial)
-
-    def value(line):
-        unit = _lot_unit(data, line.get("lot_no"), line.get("component_item_code"))
-        return {k: v * _num(line["qty"]) for k, v in unit.items()}
-
-    total, by_item = {}, defaultdict(float)
-    for rows in by_serial.values():
-        for line in rows:
-            v = value(line)
-            _add(total, v)
-            by_item[line["component_item_code"]] += sum(v.values())
-    own, own_lots = {}, []
-    for line in own_lines or ():
-        v = value(line)
-        _add(own, v)
-        avg = by_item.get(line["component_item_code"], 0.0) / n if n else None
-        own_lots.append({"lot_no": line.get("lot_no"), "item_code": line["component_item_code"],
-                         "qty": _r(line["qty"], 4), "actual_inr": _r(sum(v.values())), "order_average_inr": _r(avg),
-                         "difference_inr": _r(sum(v.values()) - avg) if avg is not None else None})
-    adjusted = dict(actual_unit)
-    if not scrapped and n:
-        _add(adjusted, own)
-        _add(adjusted, {k: v / n for k, v in total.items()}, -1.0)
-    note = ("A scrapped pump: its material is in the order's scrap element; the figures are the order average and "
-            "its own as-built lines are listed." if scrapped else
-            f"The order's cost per good unit, corrected for this pump's own lots against the average of the "
-            f"{n} good pumps of the order.")
-    return adjusted, own_lots, note
-
-
-def cost(product="", order="", serial=""):
-    """The /api/thread/cost reply."""
-    product = _code(product, ITEM_CODE, BAD_PRODUCT)
-    order = _code(order, ORDER_NO, BAD_ORDER)
-    serial = _code(serial, SERIAL_NO, BAD_SERIAL)
-    if sum(bool(v) for v in (product, order, serial)) > 1:
-        raise BadRequest(ONE_SCOPE)
-    data = _data()
-    reply = {**_base(data), **_empty_cost(product, order, serial)}
-    if not data["ready"]:
-        return reply
-    return _cached(("cost", product, order, serial, id(data)), lambda: {**reply, **_cost(data, product, order, serial)})
-
-
-def _cost(data, product, order, serial):
-    notes = []
-    serial_row = None
-    if serial:
-        if not data["has"].get("serials"):
-            raise NotFound(NO_SERIALS_TABLE)
-        found = _rows(SERIAL_SQL, (serial,))
-        if not found:
-            raise NotFound(NO_SERIAL.format(code=serial))
-        serial_row = found[0]
-        order = serial_row["order_no"]
-    if order:
-        o = data["order"].get(order)
-        if not o:
-            raise NotFound(NO_ORDER.format(code=order))
-        tops, scope = [o], "serial" if serial else "order"
-    elif product:
-        tops = data["finished_of"].get(product, [])
-        if not tops:
-            raise NotFound(NO_PRODUCT.format(code=product))
-        scope = "product"
-    else:
-        return _cost_all(data)
-    planned, actual, units = _rollup(data, tops)
-    finished = all(t["order_level"] == FINISHED for t in tops)
-    freight = _freight(data, tops) if finished else {
-        "known": False, "per_unit_inr": None, "total_inr": None, "units_allocated": 0, "units_with_freight": 0,
-        "invoice_lines": 0, "coverage_pct": None, "note": "Freight applies to finished pumps only."}
-    serial_info = None
-    if serial_row:
-        unit_planned = {k: v / units for k, v in planned.items()} if units else {}
-        unit_actual = {k: v / units for k, v in actual.items()} if units else {}
-        adjusted, own_lots, note = _serial_adjust(data, serial_row, tops[0], unit_actual)
-        planned, actual, units = unit_planned, adjusted, 1.0
-        alloc = data["alloc_of_serial"].get(serial)
-        if alloc and alloc["freight_per_unit"] is not None:
-            freight = {"known": True, "per_unit_inr": _r(alloc["freight_per_unit"]),
-                       "total_inr": _r(alloc["freight_per_unit"]), "units_allocated": 1,
-                       "units_with_freight": int(alloc["freight_per_unit"] > EPS), "invoice_lines": 1,
-                       "coverage_pct": 100.0, "note": FREIGHT_NOTE}
-        else:
-            freight = {"known": False, "per_unit_inr": None, "total_inr": None, "units_allocated": 0,
-                       "units_with_freight": 0, "invoice_lines": 0, "coverage_pct": 0.0,
-                       "note": "This pump is not allocated to a real invoice line (in stock, held or scrapped), so "
-                               "its freight is not known. " + FREIGHT_NOTE}
-        serial_info = {"serial_no": serial, "order_no": serial_row["order_no"], "status": serial_row.get("status"),
-                       "released_at": _iso(serial_row.get("released_at")), "own_lots": own_lots, "note": note,
-                       "invoice_line_id": alloc.get("invoice_line_id") if alloc else None,
-                       "shipment_no": alloc.get("shipment_no") if alloc else None}
-    totals = _totals(planned, actual, units, freight)
-    top = tops[0]
-    code = top["item_code"] if scope != "product" else product
-    tree_orders = [n for t in tops for n in _tree(data, t)]
-    lots = set()
-    for t in tops:
-        lots |= _order_lots(data, t["order_no"])
-    per_order = []
-    if scope == "product":
-        for t in sorted(tops, key=lambda t: (_day(t.get("order_date")) or datetime.date.min, t["order_no"]),
-                        reverse=True):
-            p, a, u = _rollup(data, [t])
-            pt, at = sum(p.get(k, 0.0) for k in PRODUCTION_ELEMENTS), sum(a.get(k, 0.0) for k in PRODUCTION_ELEMENTS)
-            per_order.append({"order_no": t["order_no"], "order_date": _iso(t.get("order_date")), "good_qty": int(u),
-                              "planned_inr": _r(pt), "actual_inr": _r(at), "variance_inr": _r(at - pt),
-                              "variance_pct": _pct(at - pt, pt), "planned_per_unit_inr": _r(pt / u) if u else None,
-                              "actual_per_unit_inr": _r(at / u) if u else None})
-    if not data["has"].get("supply"):
-        notes.append("Outside processing is 0 in the actual split: without the supply invoices the service share of "
-                     "a lot is not known.")
-    return {"scope": scope, "product_code": code if finished else top.get("product_code"),
-            "description": _description(data, code), "item_code": top["item_code"], "orders": len(tops),
-            "units": int(units) if scope != "serial" else 1, "elements": _elements(planned, actual, units, freight),
-            "totals": totals, "calibration": _calibration(data, code, totals) if finished else None,
-            "freight": freight, "per_order": per_order[:LIST_LIMIT], "per_order_total": len(per_order),
-            "tree": _tree_rows(data, tops) if scope != "product" else [], "serial": serial_info,
-            "products": [],
-            "reconciliation": {"lots": _lots_reconciliation(data, lots),
-                               "material_usage": _usage_reconciliation(data, tree_orders, scope != "product")},
-            "notes": notes}
-
-
-def _cost_all(data):
-    planned_all, actual_all, units_all = {}, {}, 0.0
-    products = []
-    for code in sorted(data["finished_of"]):
-        tops = data["finished_of"][code]
-        p, a, u = _rollup(data, tops)
-        _add(planned_all, p)
-        _add(actual_all, a)
-        units_all += u
-        pt, at = sum(p.get(k, 0.0) for k in PRODUCTION_ELEMENTS), sum(a.get(k, 0.0) for k in PRODUCTION_ELEMENTS)
-        c = data["calibration_of"].get(code) or {}
-        products.append({"product_code": code, "description": _description(data, code), "orders": len(tops),
-                         "units": int(u), "planned_per_unit_inr": _r(pt / u) if u else None,
-                         "actual_per_unit_inr": _r(at / u) if u else None, "variance_pct": _pct(at - pt, pt),
-                         "calibration_factor": _r(c.get("calibration_factor"), 6)})
-    tops = [o for rows in data["finished_of"].values() for o in rows]
-    freight = _freight(data, tops)
-    return {"scope": "all", "orders": len(tops), "units": int(units_all),
-            "elements": _elements(planned_all, actual_all, units_all, freight),
-            "totals": _totals(planned_all, actual_all, units_all, freight), "freight": freight,
-            "products": products[:LIST_LIMIT],
-            "notes": ["Every finished product together; pick a product, an order or a serial for the reconciliation."]}
-
-
-# ---------- /api/thread/metrics ----------
+# ---------- metrics() ----------
 
 def _product_items(data, product):
     """Every item of a product's MBOM tree (all approved revisions)."""
@@ -1461,48 +1293,254 @@ def _missing(key, group):
 
 
 def metrics(product="", date_from="", date_to=""):
-    """The /api/thread/metrics reply."""
+    """The metrics reply (see the module text)."""
     product = _code(product, ITEM_CODE, BAD_PRODUCT)
     f = {"product": product or None, "from": _date(date_from), "to": _date(date_to)}
     if f["from"] and f["to"] and f["from"] > f["to"]:
         raise BadRequest(BAD_RANGE)
-    data = _data()
     filters = {"product": f["product"], "from": _iso(f["from"]), "to": _iso(f["to"])}
-    reply = {**_base(data), "filters": filters, "metrics": []}
-    if not data["ready"]:
-        return reply
-    if product and not data["finished_of"].get(product):
-        raise NotFound(NO_PRODUCT.format(code=product))
-    return _cached(("metrics", product, f["from"], f["to"], id(data)),
-                   lambda: {**reply, "metrics": _metrics(data, f)})
+    key = ("metrics", product, f["from"], f["to"])
+    with _lock:
+        hit = _cache.get(key)
+    if hit and time.monotonic() - hit[0] < hit[2]:
+        return hit[1]
+    # the material plan (its own reads, ~5 s cold) is read side by side with this module's reads
+    plan = []
+    reader = threading.Thread(target=lambda: plan.append(_plan()), name="metrics-plan", daemon=True)
+    reader.start()
+    try:
+        common = _common()
+        reply = {**_base(common), "filters": filters, "metrics": []}
+        if not common["ready"]:
+            return reply
+        if product:
+            data = _product_data(product)
+            if not data["finished_of"].get(product):
+                raise NotFound(NO_PRODUCT.format(code=product))
+            facts = _facts_product(data, f)
+        else:
+            data, facts = common, _facts_all(common, f)
+    finally:
+        reader.join()
+    return _cached(key, lambda: {**reply, "metrics": _metrics(data, f, facts, plan[0])})
 
 
-def _metrics(data, f):
-    orders = [o for o in data["orders"] if (not f["product"] or o["product_code"] == f["product"])
-              and _in(o.get("order_date"), f)]
-    tops = [o for o in orders if o["order_level"] == FINISHED]
+def _plan():
+    """The material plan (expected scenario), read side by side with the production records; a failure is kept."""
+    try:
+        return materials.overview()
+    except (materials.Unavailable, materials.BadRequest) as exc:
+        return exc
+    except Exception as exc:     # a bug in the plan: logged, the shortages metric says so, the others still show
+        log.exception("Thread metrics: the material plan failed")
+        return exc
+
+
+def _metrics(data, f, facts, plan):
     items = _product_items(data, f["product"]) if f["product"] else None
-    out = [_shortages(data, items)]
+    out = [_shortages(plan, items)]
     if data["has"].get("supply"):
-        out += [_lead_time(data, f, items), _vendor_held(data, items), _rejection(data, f, items)]
+        out += [_lead_time(data, f, items, facts["item"]), _vendor_held(data, items), _rejection(data, f, items)]
     else:
         out += [_missing(k, "supply") for k in ("supplier_lead_time", "vendor_held_stock", "incoming_rejection")]
-    out += [_cycle_time(data, orders), _wip(data, orders)]
-    out += _yields(data, orders)
-    out += [_schedule(orders)]
-    out.append(_delivery(data, f) if data["has"].get("order_to_sale") else _missing("delivery_adherence",
-                                                                                    "order_to_sale"))
-    out.append(_cost_variance(data, tops))
-    out += _delays(data, orders, tops)
-    out += _overruns(data, orders, tops)
+    out += [_cycle_time(facts["ops"]), _wip(data, facts["wip"])]
+    out += _yields(facts["levels"], facts["scrap_cost"], facts["rework_cost"])
+    out += [_schedule(facts["schedule"])]
+    out.append(_delivery(facts["delivery"]) if data["has"].get("order_to_sale")
+               else _missing("delivery_adherence", "order_to_sale"))
+    out.append(_cost_variance(facts["planned"], facts["actual"], facts["units"], facts["tops"]))
+    out += _delays(facts["descriptions"], facts["delays"], facts["ops"], facts["tops"])
+    out += _overruns(facts["descriptions"], facts["products"], facts["ops"])
     return out
 
 
-def _shortages(data, items):
-    try:
-        plan = materials.overview()
-    except (materials.Unavailable, materials.BadRequest) as exc:
-        return _metric("shortages", None, note=f"The material plan could not be read: {exc}")
+# ---- the facts behind the metrics: from one product's records (Python) or over all products (MySQL)
+
+def _new_op():
+    return defaultdict(float)
+
+
+def _new_level():
+    return defaultdict(float)
+
+
+def _facts_product(data, f):
+    """The facts of one product's records (the rules in the module text, worked out in Python)."""
+    orders = [o for o in data["orders"] if o["product_code"] == f["product"] and _in(o.get("order_date"), f)]
+    tops = [o for o in orders if o["order_level"] == FINISHED]
+    ops = defaultdict(_new_op)
+    for o in orders:
+        for g in data["logs_of"].get(o["order_no"], ()):
+            s = ops[_op_key(data, o, g)]
+            planned = _num(g["planned_setup_min"]) + _num(g["planned_run_min"])
+            actual = _num(g["actual_setup_min"]) + _num(g["actual_run_min"]) + _num(g["downtime_min"])
+            s["logs"] += 1
+            s["units"] += _num(g["input_qty"])
+            s["planned_run"] += _num(g["planned_run_min"])
+            s["actual_run"] += _num(g["actual_run_min"])
+            s["planned_setup"] += _num(g["planned_setup_min"])
+            s["actual_setup"] += _num(g["actual_setup_min"])
+            s["downtime"] += _num(g["downtime_min"])
+            s["planned"] += planned
+            s["actual"] += actual
+            if actual > planned:
+                s["late_logs"] += 1
+                s["excess"] += actual - planned
+            s["planned_cost"] += _num(g["planned_cost_inr"])
+            s["actual_cost"] += _num(g["actual_cost_inr"])
+    levels = {level: _new_level() for level in LEVEL_ORDER}
+    scrap_cost = defaultdict(lambda: defaultdict(float))
+    rework_cost = defaultdict(float)
+    schedule = defaultdict(lambda: {"orders": 0, "on_time": 0, "late": 0, "late_sum": 0.0, "late_max": None})
+    for o in orders:
+        s = levels.setdefault(o["order_level"], _new_level())
+        s["orders"] += 1
+        for name in ("started_qty", "good_qty", "scrap_qty", "rework_qty"):
+            s[name] += _num(o[name])
+        scrap_cost[o["order_level"]]["material"] += _num(o["scrap_material_cost_inr"])
+        _, actual = _order_ops(data, o["order_no"])
+        scrap_cost[o["order_level"]]["operations"] += actual.get("scrap", 0.0)
+        rework_cost[o["order_level"]] += actual.get("rework", 0.0) + sum(
+            _num(i["cost_inr"]) for i in data["issues_of"].get(o["order_no"], ()) if i.get("reason") == REWORK_REASON)
+        delay = _delay_h(o)
+        if delay is not None:
+            schedule[o["order_level"]]["orders"] += 1
+            _late(schedule[o["order_level"]], delay)
+    delays = {}
+    for o in tops:
+        d = delays.setdefault(o["item_code"], {"orders": 0, "on_time": 0, "late": 0, "late_sum": 0.0,
+                                               "late_max": None})
+        d["orders"] += 1
+        delay = _delay_h(o)
+        if delay is not None:
+            _late(d, delay)
+    planned, actual, units = _rollup(data, tops)
+    by = defaultdict(list)
+    for o in tops:
+        by[o["item_code"]].append(o)
+    products = {}
+    for code, rows in by.items():
+        p, a, u = _rollup(data, rows)
+        products[code] = {"planned": p, "actual": a, "units": u, "orders": len(rows)}
+    shipments = [s for s in data["shipments"] if _in(s.get("invoice_date"), f)
+                 and (not f["product"] or f["product"] in data["shipment_products"].get(s["shipment_no"], ()))]
+    return {"ops": ops, "wip": [o for o in orders if o.get("status") not in OPEN_STATUSES_EXCLUDED],
+            "levels": levels, "scrap_cost": scrap_cost, "rework_cost": rework_cost, "schedule": schedule,
+            "delivery": _delivery_facts(shipments), "planned": planned, "actual": actual, "units": units,
+            "tops": len(tops), "delays": {k: v for k, v in delays.items() if v["late"]},
+            "products": products, "descriptions": {c: _description(data, c) for c in set(delays) | set(products)},
+            "item": data["item"]}
+
+
+def _late(s, delay):
+    if delay <= 0:
+        s["on_time"] += 1
+    else:
+        s["late"] += 1
+        s["late_sum"] += delay
+        s["late_max"] = delay if s["late_max"] is None else max(s["late_max"], delay)
+
+
+def _delivery_facts(shipments):
+    by = defaultdict(lambda: {"shipments": 0, "delivered": 0, "on_time": 0, "late": 0, "late_days": 0.0})
+    for s in shipments:
+        day = _day(s.get("invoice_date"))
+        m = by[day.strftime("%Y-%m") if day else "unknown"]
+        delivered = s.get("status") == "Delivered"
+        m["shipments"] += 1
+        m["delivered"] += int(delivered)
+        m["on_time"] += int(delivered and s.get("on_time") == "Y")
+        if delivered and s.get("on_time") != "Y":
+            m["late"] += 1
+            m["late_days"] += _num(s.get("days_late"))
+    return by
+
+
+def _facts_all(common, f):
+    """The facts over all products: MySQL works out the sums (one query per family, side by side)."""
+    window = (_iso(f["from"]), _iso(f["from"]), _iso(f["to"]), _iso(f["to"]))
+    material_sql = MATERIAL_SQL if common["has"].get("supply") else MATERIAL_NO_SUPPLY_SQL
+    heavy = production.heavy     # the big sums: at most production.HEAVY_AT_ONCE at a time
+    parts = [r["part"] for r in _rows(PARTS_SQL, (FINISHED,))]
+
+    def material(part):
+        return heavy(lambda: _rows(material_sql, _part_params(part) * 4 + window + window))
+
+    def by_part(sql):
+        return lambda part: heavy(lambda: _rows(sql, window + _part_params(part)))
+
+    heavies = {"material": material, "ops": by_part(OPS_SQL), "log_split": by_part(LOG_SPLIT_SQL)}
+    reads = {      # the small reads first (they take the pool's threads before the heavy ones wait for a place)
+        "levels": lambda: _rows(LEVEL_SQL, window),
+        "wip": lambda: _rows(WIP_SQL, window),
+        "schedule": lambda: _rows(SCHEDULE_SQL, window),
+        "delays": lambda: _rows(DELAYS_SQL, (FINISHED,) + window),
+        "planned": lambda: _rows(PLANNED_SQL, (FINISHED,) + window),
+        "delivery": lambda: _rows(DELIVERY_SQL, window) if common["has"].get("order_to_sale") else [],
+        "bom": lambda: _bom_data(common),
+        **{(name, part): lambda read=read, part=part: read(part) for name, read in heavies.items() for part in parts},
+    }
+    got = dict(zip(reads, _together(*reads.values())))
+    for name in heavies:
+        got[name] = [row for part in parts for row in got.pop((name, part))]
+    bom = got["bom"]
+    ops = defaultdict(_new_op)
+    for r in got["ops"]:
+        s = ops[(r["order_level"], int(r["op_no"]), r["name"])]
+        for name in ("logs", "units", "planned_run", "actual_run", "planned_setup", "actual_setup", "downtime",
+                     "planned", "actual", "late_logs", "excess", "planned_cost", "actual_cost"):
+            s[name] += _num(r[name])
+    levels = {level: _new_level() for level in LEVEL_ORDER}
+    scrap_cost = defaultdict(lambda: defaultdict(float))
+    rework_cost = defaultdict(float)
+    for r in got["levels"]:
+        s = levels.setdefault(r["order_level"], _new_level())
+        for name in ("orders", "started_qty", "good_qty", "scrap_qty", "rework_qty"):
+            s[name] += _num(r[name])
+        scrap_cost[r["order_level"]]["material"] += _num(r["scrap_material"])
+    products = defaultdict(lambda: {"planned": {}, "actual": {}, "units": 0.0, "orders": 0})
+    for r in got["log_split"]:
+        scrap_cost[r["order_level"]]["operations"] += _num(r["scrap"])
+        rework_cost[r["order_level"]] += _num(r["rework"])
+        p = products[r["product_code"]]
+        _add(p["planned"], {r["element"]: _num(r["planned"])})
+        _add(p["actual"], {r["element"]: _num(r["rest"]), "rework": _num(r["rework"]), "scrap": _num(r["scrap"])})
+    for r in got["material"]:
+        if r["kind"] == "level":
+            rework_cost[r["code"]] += _num(r["rework"])
+            continue
+        _add(products[r["code"]]["actual"], {c: _num(r[c]) for c in MATERIAL_COLUMNS if _num(r[c])})
+    for r in got["planned"]:
+        p = products[r["item_code"]]
+        good = _num(r["good"])
+        p["units"] += good
+        p["orders"] += int(_num(r["orders"]))
+        std = _bom_std(bom, r["bom_id"], _day(r["order_date"]))
+        _add(p["planned"], std, good)
+    products = {k: v for k, v in products.items() if v["orders"]}     # finished products with orders in scope
+    planned, actual, units = {}, {}, 0.0
+    for p in products.values():
+        _add(planned, p["planned"])
+        _add(actual, p["actual"])
+        units += p["units"]
+    schedule = {r["order_level"]: {"orders": int(_num(r["orders"])), "on_time": int(_num(r["on_time"])),
+                                   "late": int(_num(r["late"])), "late_sum": _num(r["late_sum"]),
+                                   "late_max": r["late_max"]} for r in got["schedule"]}
+    delays = {r["product_code"]: {"orders": int(_num(r["orders"])), "late": int(_num(r["late"])),
+                                  "late_sum": _num(r["late_sum"]), "late_max": r["late_max"]} for r in got["delays"]}
+    delivery = {r["month"]: {k: _num(r[k]) for k in ("shipments", "delivered", "on_time", "late", "late_days")}
+                for r in got["delivery"]}
+    return {"ops": ops, "wip": got["wip"], "levels": levels, "scrap_cost": scrap_cost, "rework_cost": rework_cost,
+            "schedule": schedule, "delivery": delivery, "planned": planned, "actual": actual, "units": units,
+            "tops": int(_num((levels.get(FINISHED) or {}).get("orders"))), "delays": delays, "products": products,
+            "descriptions": {c: _description(bom, c) for c in set(delays) | set(products)}, "item": bom["item"]}
+
+
+# ---- the metrics from the facts
+
+def _shortages(plan, items):
+    if isinstance(plan, Exception):
+        return _metric("shortages", None, note=f"The material plan could not be read: {plan}")
     if not plan.get("ready"):
         issues = (plan.get("inputs") or {}).get("issues") or []
         return _metric("shortages", None, note="The material plan is not ready: " + "; ".join(
@@ -1534,7 +1572,7 @@ def _lead_rows(groups, name_of):
     return rows
 
 
-def _lead_time(data, f, items):
+def _lead_time(data, f, items, item):
     first = {}
     for g in data["grns"]:
         if g.get("grn_kind") == RETURN_KIND:
@@ -1556,7 +1594,7 @@ def _lead_time(data, f, items):
         by_item[p["item_code"]].append(d)
     breakdown = [{"dimension": "supplier", **r}
                  for r in _lead_rows(by_supplier, lambda k: data["supplier_name"].get(k, k))]
-    breakdown += [{"dimension": "item", **r} for r in _lead_rows(by_item, lambda k: _description(data, k))]
+    breakdown += [{"dimension": "item", **r} for r in _lead_rows(by_item, lambda k: (item.get(k) or {}).get("description") or k)]
     return _metric("supplier_lead_time", _r(sum(days) / len(days), 1) if days else None, breakdown,
                    {"p90_days": _r(_p90(days), 1), "receipts": len(days), "suppliers": len(by_supplier),
                     "items": len(by_item)})
@@ -1621,25 +1659,9 @@ def _op_label(key):
     return f"{key[0]}: op {key[1]} {key[2]}"
 
 
-def _scope_logs(data, orders):
-    for o in orders:
-        for g in data["logs_of"].get(o["order_no"], ()):
-            yield o, g
-
-
-def _cycle_time(data, orders):
-    by = defaultdict(lambda: defaultdict(float))
-    for o, g in _scope_logs(data, orders):
-        s = by[_op_key(data, o, g)]
-        s["logs"] += 1
-        s["units"] += _num(g["input_qty"])
-        s["planned_run"] += _num(g["planned_run_min"])
-        s["actual_run"] += _num(g["actual_run_min"])
-        s["planned_setup"] += _num(g["planned_setup_min"])
-        s["actual_setup"] += _num(g["actual_setup_min"])
-        s["downtime"] += _num(g["downtime_min"])
+def _cycle_time(ops):
     rows = []
-    for key, s in by.items():
+    for key, s in ops.items():
         rows.append({"operation": _op_label(key), "level": key[0], "op_no": key[1], "description": key[2],
                      "logs": int(s["logs"]), "units": int(s["units"]),
                      "planned_run_min_per_unit": _r(s["planned_run"] / s["units"], 3) if s["units"] else None,
@@ -1649,20 +1671,19 @@ def _cycle_time(data, orders):
                      "actual_setup_min_avg": _r(s["actual_setup"] / s["logs"], 1),
                      "downtime_min": _r(s["downtime"], 1)})
     rows.sort(key=lambda r: (-(r["actual_vs_planned_pct"] or 0), r["operation"]))
-    planned = sum(s["planned_run"] for s in by.values())
-    actual = sum(s["actual_run"] for s in by.values())
+    planned = sum(s["planned_run"] for s in ops.values())
+    actual = sum(s["actual_run"] for s in ops.values())
     return _metric("operation_cycle_time", _pct(actual, planned), rows,
                    {"planned_run_min": _r(planned, 1), "actual_run_min": _r(actual, 1),
-                    "logs": int(sum(s["logs"] for s in by.values()))})
+                    "logs": int(sum(s["logs"] for s in ops.values()))})
 
 
-def _wip(data, orders):
+def _wip(data, open_orders):
     as_of = _as_of(data)
-    open_ = [o for o in orders if o.get("status") not in OPEN_STATUSES_EXCLUDED]
     rows = [{"order_no": o["order_no"], "order_level": o["order_level"], "item_code": o["item_code"],
              "status": o.get("status"), "released_at": _iso(o.get("released_at")),
              "age_days": (as_of - _day(o["released_at"])).days if as_of and _day(o.get("released_at")) else None}
-            for o in open_]
+            for o in open_orders]
     rows.sort(key=lambda r: -(r["age_days"] or 0))
     ages = [r["age_days"] for r in rows if r["age_days"] is not None]
     return _metric("wip_age", len(rows), rows,
@@ -1671,27 +1692,7 @@ def _wip(data, orders):
                    note=WIP_NOTE if not rows else None)
 
 
-def _level_sums(orders):
-    by = {level: defaultdict(float) for level in LEVEL_ORDER}
-    for o in orders:
-        s = by.setdefault(o["order_level"], defaultdict(float))
-        s["orders"] += 1
-        for name in ("started_qty", "good_qty", "scrap_qty", "rework_qty"):
-            s[name] += _num(o[name])
-    return by
-
-
-def _yields(data, orders):
-    by = _level_sums(orders)
-    scrap_cost = defaultdict(lambda: defaultdict(float))
-    rework_cost = defaultdict(float)
-    for o in orders:
-        scrap_cost[o["order_level"]]["material"] += _num(o["scrap_material_cost_inr"])
-        _, actual = _order_ops(data, o["order_no"])
-        scrap_cost[o["order_level"]]["operations"] += actual.get("scrap", 0.0)
-        rework_cost[o["order_level"]] += actual.get("rework", 0.0) + sum(
-            _num(i["cost_inr"]) for i in data["issues_of"].get(o["order_no"], ()) if i.get("reason") == REWORK_REASON)
-
+def _yields(by, scrap_cost, rework_cost):
     def total(name):
         return sum(s[name] for s in by.values())
 
@@ -1705,8 +1706,8 @@ def _yields(data, orders):
              "scrap_operation_inr": _r(scrap_cost[level]["operations"]),
              "scrap_cost_inr": _r(scrap_cost[level]["material"] + scrap_cost[level]["operations"]),
              "rework_cost_inr": _r(rework_cost[level])} for level, s in by.items() if s["orders"]]
-    material = sum(v["material"] for v in scrap_cost.values())
-    operations = sum(v["operations"] for v in scrap_cost.values())
+    material = sum(scrap_cost[level]["material"] for level, s in by.items() if s["orders"])
+    operations = sum(scrap_cost[level]["operations"] for level, s in by.items() if s["orders"])
     note = "Per order level; the value is over every order in scope (all levels together)."
     return [
         _metric("first_pass_yield", _pct(total("good_qty") - total("rework_qty"), started),
@@ -1725,7 +1726,8 @@ def _yields(data, orders):
         _metric("rework_rate", _pct(total("rework_qty"), started),
                 [{k: r[k] for k in ("level", "orders", "started_qty", "rework_qty", "rework_pct", "rework_cost_inr")}
                  for r in rows],
-                {"rework_qty": int(total("rework_qty")), "rework_cost_inr": _r(sum(rework_cost.values()))}, note),
+                {"rework_qty": int(total("rework_qty")),
+                 "rework_cost_inr": _r(sum(rework_cost[level] for level, s in by.items() if s["orders"]))}, note),
     ]
 
 
@@ -1733,22 +1735,11 @@ def _delay_h(o):
     return _hours(o.get("planned_finish"), o.get("actual_finish"))
 
 
-def _schedule(orders):
-    by = defaultdict(lambda: {"orders": 0, "on_time": 0, "late_hours": []})
-    for o in orders:
-        delay = _delay_h(o)
-        if delay is None:
-            continue
-        s = by[o["order_level"]]
-        s["orders"] += 1
-        if delay <= 0:
-            s["on_time"] += 1
-        else:
-            s["late_hours"].append(delay)
-    rows = [{"level": level, "orders": s["orders"], "on_time": s["on_time"], "late": len(s["late_hours"]),
+def _schedule(by):
+    rows = [{"level": level, "orders": s["orders"], "on_time": s["on_time"], "late": s["late"],
              "on_time_pct": _pct(s["on_time"], s["orders"]),
-             "avg_delay_hours_of_late": _r(sum(s["late_hours"]) / len(s["late_hours"]), 1) if s["late_hours"] else None,
-             "max_delay_hours": _r(max(s["late_hours"]), 1) if s["late_hours"] else None}
+             "avg_delay_hours_of_late": _r(s["late_sum"] / s["late"], 1) if s["late"] else None,
+             "max_delay_hours": _r(s["late_max"], 1) if s["late"] else None}
             for level, s in sorted(by.items(), key=lambda kv: LEVEL_ORDER.index(kv[0])
                                    if kv[0] in LEVEL_ORDER else 9)]
     count = sum(s["orders"] for s in by.values())
@@ -1757,36 +1748,28 @@ def _schedule(orders):
                    {"orders": count, "on_time": on_time, "late": count - on_time})
 
 
-def _delivery(data, f):
-    rows = [s for s in data["shipments"] if _in(s.get("invoice_date"), f)
-            and (not f["product"] or f["product"] in data["shipment_products"].get(s["shipment_no"], ()))]
-    delivered = [s for s in rows if s.get("status") == "Delivered"]
-    on_time = [s for s in delivered if s.get("on_time") == "Y"]
-    by = defaultdict(lambda: {"shipments": 0, "delivered": 0, "on_time": 0})
-    for s in rows:
-        day = _day(s.get("invoice_date"))
-        m = by[day.strftime("%Y-%m") if day else "unknown"]
-        m["shipments"] += 1
-        m["delivered"] += int(s.get("status") == "Delivered")
-        m["on_time"] += int(s.get("status") == "Delivered" and s.get("on_time") == "Y")
-    breakdown = [{"month": k, **v, "on_time_pct": _pct(v["on_time"], v["delivered"])}
+def _delivery(by):
+    breakdown = [{"month": k, "shipments": int(v["shipments"]), "delivered": int(v["delivered"]),
+                  "on_time": int(v["on_time"]), "on_time_pct": _pct(v["on_time"], v["delivered"])}
                  for k, v in sorted(by.items(), reverse=True)]
-    late = [_num(s.get("days_late")) for s in delivered if s.get("on_time") != "Y"]
-    return _metric("delivery_adherence", _pct(len(on_time), len(delivered)), breakdown,
-                   {"shipments": len(rows), "delivered": len(delivered), "on_time": len(on_time),
-                    "in_transit": len(rows) - len(delivered),
-                    "avg_days_late_of_late": _r(sum(late) / len(late), 1) if late else None},
+    shipments = int(sum(v["shipments"] for v in by.values()))
+    delivered = int(sum(v["delivered"] for v in by.values()))
+    on_time = int(sum(v["on_time"] for v in by.values()))
+    late = sum(v["late"] for v in by.values())
+    return _metric("delivery_adherence", _pct(on_time, delivered), breakdown,
+                   {"shipments": shipments, "delivered": delivered, "on_time": on_time,
+                    "in_transit": shipments - delivered,
+                    "avg_days_late_of_late": _r(sum(v["late_days"] for v in by.values()) / late, 1) if late else None},
                    note="Newest months first. Delivery dates are simulated; the promised dates are real.")
 
 
-def _cost_variance(data, tops):
-    planned, actual, units = _rollup(data, tops)
+def _cost_variance(planned, actual, units, tops):
     rows = [{k: r[k] for k in ("key", "label", "planned_inr", "actual_inr", "variance_inr", "variance_pct")}
             for r in _elements(planned, actual, units) if r["key"] != "freight"]
     t = _totals(planned, actual, units)
     return _metric("cost_variance", t["variance_inr"], rows,
                    {"planned_inr": t["planned_inr"], "actual_inr": t["actual_inr"], "variance_pct": t["variance_pct"],
-                    "units": int(units), "orders": len(tops)})
+                    "units": int(units), "orders": tops})
 
 
 def _ranked(rows, key):
@@ -1794,30 +1777,12 @@ def _ranked(rows, key):
     return [{"rank": n, **r} for n, r in enumerate(rows[:TOP_N], 1)]
 
 
-def _delays(data, orders, tops):
-    by = defaultdict(list)
-    counts = defaultdict(int)
-    for o in tops:
-        counts[o["item_code"]] += 1
-        delay = _delay_h(o)
-        if delay is not None and delay > 0:
-            by[o["item_code"]].append(delay)
-    products = [{"product_code": code, "description": _description(data, code), "orders": counts[code],
-                 "late_orders": len(d), "late_pct": _pct(len(d), counts[code]), "total_delay_hours": _r(sum(d), 1),
-                 "avg_delay_hours": _r(sum(d) / len(d), 1), "max_delay_hours": _r(max(d), 1)}
-                for code, d in by.items()]
-    ops = defaultdict(lambda: defaultdict(float))
-    for o, g in _scope_logs(data, orders):
-        s = ops[_op_key(data, o, g)]
-        planned = _num(g["planned_setup_min"]) + _num(g["planned_run_min"])
-        actual = _num(g["actual_setup_min"]) + _num(g["actual_run_min"]) + _num(g["downtime_min"])
-        s["logs"] += 1
-        s["planned"] += planned
-        s["actual"] += actual
-        s["downtime"] += _num(g["downtime_min"])
-        if actual > planned:
-            s["late_logs"] += 1
-            s["excess"] += actual - planned
+def _delays(descriptions, delays, ops, tops):
+    products = [{"product_code": code, "description": descriptions.get(code, code), "orders": d["orders"],
+                 "late_orders": d["late"], "late_pct": _pct(d["late"], d["orders"]),
+                 "total_delay_hours": _r(d["late_sum"], 1), "avg_delay_hours": _r(d["late_sum"] / d["late"], 1),
+                 "max_delay_hours": _r(d["late_max"], 1)}
+                for code, d in delays.items()]
     operations = [{"operation": _op_label(k), "level": k[0], "op_no": k[1], "description": k[2],
                    "logs": int(s["logs"]), "late_logs": int(s["late_logs"]), "planned_min": _r(s["planned"], 1),
                    "actual_min": _r(s["actual"], 1), "excess_min": _r(s["excess"], 1),
@@ -1825,36 +1790,27 @@ def _delays(data, orders, tops):
                   for k, s in ops.items()]
     return [_metric("top_delays_product", _r(sum(r["total_delay_hours"] for r in products), 1),
                     _ranked(products, "total_delay_hours"),
-                    {"late_orders": sum(r["late_orders"] for r in products), "finished_orders": len(tops)}),
+                    {"late_orders": sum(r["late_orders"] for r in products), "finished_orders": tops}),
             _metric("top_delays_operation", _r(sum(r["excess_min"] for r in operations), 1),
                     _ranked(operations, "excess_min"),
                     {"late_logs": sum(r["late_logs"] for r in operations)})]
 
 
-def _overruns(data, orders, tops):
-    by = defaultdict(list)
-    for o in tops:
-        by[o["item_code"]].append(o)
+def _overruns(descriptions, by_product, ops):
     products = []
-    for code, rows in by.items():
-        p, a, u = _rollup(data, rows)
+    for code, x in by_product.items():
+        p, a, u = x["planned"], x["actual"], x["units"]
         pt, at = sum(p.get(k, 0.0) for k in PRODUCTION_ELEMENTS), sum(a.get(k, 0.0) for k in PRODUCTION_ELEMENTS)
         worst = max(PRODUCTION_ELEMENTS, key=lambda k: a.get(k, 0.0) - p.get(k, 0.0))
-        products.append({"product_code": code, "description": _description(data, code), "orders": len(rows),
+        products.append({"product_code": code, "description": descriptions.get(code, code), "orders": x["orders"],
                          "units": int(u), "planned_inr": _r(pt), "actual_inr": _r(at), "overrun_inr": _r(at - pt),
                          "overrun_pct": _pct(at - pt, pt), "overrun_per_unit_inr": _r((at - pt) / u) if u else None,
                          "largest_element": worst,
                          "largest_element_overrun_inr": _r(a.get(worst, 0) - p.get(worst, 0))})
-    ops = defaultdict(lambda: defaultdict(float))
-    for o, g in _scope_logs(data, orders):
-        s = ops[_op_key(data, o, g)]
-        s["logs"] += 1
-        s["planned"] += _num(g["planned_cost_inr"])
-        s["actual"] += _num(g["actual_cost_inr"])
     operations = [{"operation": _op_label(k), "level": k[0], "op_no": k[1], "description": k[2],
-                   "logs": int(s["logs"]), "planned_inr": _r(s["planned"]), "actual_inr": _r(s["actual"]),
-                   "overrun_inr": _r(s["actual"] - s["planned"]), "overrun_pct": _pct(s["actual"] - s["planned"],
-                                                                                     s["planned"])}
+                   "logs": int(s["logs"]), "planned_inr": _r(s["planned_cost"]), "actual_inr": _r(s["actual_cost"]),
+                   "overrun_inr": _r(s["actual_cost"] - s["planned_cost"]),
+                   "overrun_pct": _pct(s["actual_cost"] - s["planned_cost"], s["planned_cost"])}
                   for k, s in ops.items()]
     positive = [r for r in products if (r["overrun_inr"] or 0) > 0]
     return [_metric("top_overruns_product", _r(sum(r["overrun_inr"] for r in positive)),
@@ -1862,253 +1818,3 @@ def _overruns(data, orders, tops):
             _metric("top_overruns_operation", _r(sum(r["overrun_inr"] for r in operations if r["overrun_inr"] > 0)),
                     _ranked(operations, "overrun_inr"),
                     {"operations_over_plan": sum(1 for r in operations if r["overrun_inr"] > 0)})]
-
-
-# ---------- /api/thread/make-or-buy ----------
-
-def _fraction(text):
-    return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
-
-
-def buy_factor(item_code):
-    """The assumed quote factor of an item: 0.9 - 1.4, fixed from its code (the same on every run)."""
-    return round(BUY_FACTOR_MIN + (BUY_FACTOR_MAX - BUY_FACTOR_MIN) * _fraction(f"quote:{item_code}"), 4)
-
-
-def buy_lead_days(item_code):
-    """The assumed supplier lead time of an item: 21 - 35 days, fixed from its code."""
-    return BUY_LEAD_MIN + int(_fraction(f"lead:{item_code}") * (BUY_LEAD_MAX - BUY_LEAD_MIN + 1)) % (
-        BUY_LEAD_MAX - BUY_LEAD_MIN + 1)
-
-
-def _window(data):
-    end = _as_of(data)
-    return (end - datetime.timedelta(days=WINDOW_DAYS), end) if end else (None, None)
-
-
-def _capacity(data):
-    start, end = _window(data)
-    machines = {w["work_centre_code"] for w in data["work_centres"] if str(w.get("kind")).lower() == "machine"}
-    by = defaultdict(list)
-    for c in data["capacity"]:
-        if c["work_centre_code"] not in machines:
-            continue
-        if start and end and not (start.strftime("%Y-%m") <= str(c["month"]) <= end.strftime("%Y-%m")):
-            continue
-        by[c["work_centre_code"]].append(c)
-    rows = []
-    for code in sorted(by):
-        cs = by[code]
-        util = [_num(c["utilisation_pct"]) for c in cs]
-        actual = [_num(c["actual_utilisation_pct"]) for c in cs]
-        rows.append({"work_centre_code": code, "months": len(cs), "avg_utilisation_pct": _r(sum(util) / len(util)),
-                     "max_utilisation_pct": _r(max(util)), "avg_actual_utilisation_pct": _r(sum(actual) / len(actual)),
-                     "max_actual_utilisation_pct": _r(max(actual))})
-    peak = max((r["max_actual_utilisation_pct"] for r in rows), default=None)
-    return {"work_centres": rows, "peak_utilisation_pct": peak,
-            "window": {"from": _iso(start), "to": _iso(end)} if start else None,
-            "note": None if rows else "No capacity plan (ml/order_to_sale_demo.py) for the machine work centres."}
-
-
-def _supplier_rejection(data):
-    by = defaultdict(lambda: [0.0, 0.0])
-    for g in data["grns"]:
-        iqc = data["iqc_of"].get(g["grn_no"])
-        by[g["vendor_id"]][0] += _num(g["delivered_qty"])
-        by[g["vendor_id"]][1] += _num(iqc["rejected_qty"]) if iqc else _num(g.get("rejected_qty"))
-    return {k: _pct(v[1], v[0], 3) for k, v in by.items() if v[0] > EPS}
-
-
-def _mob_item(data, code, capacity, rejection, cnc_all_min):
-    orders = [o for o in data["orders_of_item"][code] if o["order_level"] == MACHINED]
-    start, end = _window(data)
-    good = sum(_num(o["good_qty"]) for o in orders)
-    started = sum(_num(o["started_qty"]) for o in orders)
-    planned, actual, _ = _rollup(data, orders)
-    material = sum(sum(_order_material(data, o["order_no"]).values()) for o in orders)
-    operations = sum(sum(_order_ops(data, o["order_no"])[1].values()) for o in orders)
-    per_piece = (material + operations) / good if good else None
-    # lead time: the newest route, the average order size, a queue per operation
-    latest = max(orders, key=lambda o: (_day(o.get("order_date")) or datetime.date.min, o["order_no"]))
-    ops = data["route_ops_of"].get(latest.get("routing_id"), [])
-    batch = sum(_num(o["planned_qty"]) for o in orders) / len(orders)
-    route_min = sum(_num(r["setup_min"]) + _num(r["run_min_per_unit"]) * batch + QUEUE_MIN_PER_OP for r in ops)
-    hours = max((_num((data["wc"].get(r["work_centre_code"]) or {}).get("hours_per_day")) for r in ops),
-                default=0) or 16
-    actual_days = [h / 24 for h in (_hours(o.get("actual_start"), o.get("actual_finish")) for o in orders)
-                   if h is not None]
-    inspection = [r for r in ops if _wc_element(data, r["work_centre_code"]) == "inspection_test"]
-    # CNC in the last 12 months
-    machines = {w["work_centre_code"] for w in data["work_centres"] if str(w.get("kind")).lower() == "machine"}
-    recent = [o for o in orders if start is None or (_day(o.get("actual_finish")) and _day(o["actual_finish"]) > start)]
-    cnc_min = sum(_num(g["actual_setup_min"]) + _num(g["actual_run_min"]) + _num(g["downtime_min"])
-                  for o in recent for g in data["logs_of"].get(o["order_no"], ()) if g["work_centre_code"] in machines)
-    annual = sum(_num(o["good_qty"]) for o in recent)
-    # who supplies its raw stock
-    suppliers = defaultdict(float)
-    raw = None
-    for o in orders:
-        for i in data["issues_of"].get(o["order_no"], ()):
-            lot = data["lot"].get(i.get("lot_no")) or {}
-            if lot.get("supplier_id"):
-                suppliers[lot["supplier_id"]] += _num(i["qty"])
-                raw = raw or i["item_code"]
-    supplier = max(suppliers, key=lambda k: (suppliers[k], k)) if suppliers else None
-    # the buy option (assumption)
-    factor = buy_factor(code)
-    quote = per_piece * factor if per_piece is not None else None
-    freight = quote * FREIGHT_SHARE if quote is not None else None
-    if inspection and quote is not None:
-        rate = _num((data["wc"].get(inspection[0]["work_centre_code"]) or {}).get("hourly_rate_inr"))
-        check = sum(_num(r["run_min_per_unit"]) for r in inspection) * rate / 60.0
-    else:
-        check = quote * INSPECTION_SHARE if quote is not None else None
-    total = quote + freight + check if quote is not None else None
-    lead = buy_lead_days(code)
-    rej = rejection.get(supplier) if supplier else None
-    scrap_pct = _pct(sum(_num(o["scrap_qty"]) for o in orders), started)
-    route_days = route_min / (hours * 60.0) if hours else None
-    actual_lead = _median(actual_days)
-    peak = capacity["peak_utilisation_pct"]
-    in_house = {"material_per_piece_inr": _r(material / good) if good else None,
-                "operation_per_piece_inr": _r(operations / good) if good else None,
-                "cost_per_piece_inr": _r(per_piece),
-                "elements_per_piece": {k: _r(actual.get(k, 0.0) / good) for k in PRODUCTION_ELEMENTS
-                                       if actual.get(k)} if good else {},
-                "scrap_pct": scrap_pct, "rework_pct": _pct(sum(_num(o["rework_qty"]) for o in orders), started),
-                "lead_time_route_days": _r(route_days, 2), "lead_time_actual_days": _r(actual_lead, 2),
-                "cnc_hours_per_month": _r(cnc_min / 60.0 / 12.0, 1), "cnc_share_pct": _pct(cnc_min, cnc_all_min),
-                "cnc_peak_utilisation_pct": peak}
-    buy = {"assumption": True, "label": ASSUMPTION_NOTE, "supplier_id": supplier,
-           "supplier_name": data["supplier_name"].get(supplier, supplier) if supplier else None,
-           "quote_factor": factor, "quote_per_piece_inr": _r(quote), "freight_per_piece_inr": _r(freight),
-           "incoming_inspection_per_piece_inr": _r(check), "total_per_piece_inr": _r(total), "lead_time_days": lead,
-           "incoming_rejection_pct": rej,
-           "rejection_basis": (f"History of {supplier} (the supplier of its raw stock {raw}) at incoming inspection."
-                               if rej is not None else "No supply records for the supplier: rejection not known.")}
-    diff = total - per_piece if total is not None and per_piece is not None else None
-    diff_pct = _pct(diff, per_piece) if diff is not None else None
-    lead_in = actual_lead if actual_lead is not None else route_days
-    comparison = {"cost_difference_per_piece_inr": _r(diff), "cost_difference_pct": diff_pct,
-                  "annual_cost_difference_inr": _r(diff * annual) if diff is not None else None,
-                  "lead_time_difference_days": _r(lead - lead_in, 1) if lead_in is not None else None,
-                  "quality": (f"In-house scrap {scrap_pct} % against the supplier's incoming rejection {rej} %."
-                              if rej is not None else f"In-house scrap {scrap_pct} %; the supplier's rejection is "
-                                                       f"not known."),
-                  "capacity": (f"Buying frees about {in_house['cnc_hours_per_month']} CNC hours a month "
-                               f"({in_house['cnc_share_pct']} % of the CNC minutes); CNC peak utilisation "
-                               f"{peak} %." if peak is not None else
-                               f"Buying frees about {in_house['cnc_hours_per_month']} CNC hours a month; the "
-                               f"capacity plan is not there.")}
-    products = sorted({o["product_code"] for o in orders})
-    role = next((line["role"] for line in data["lines"] if line["component_item_code"] == code and line.get("role")),
-                None)
-    return {"item_code": code, "description": _description(data, code), "role": role, "raw_item_code": raw,
-            "products": products[:20], "orders": len(orders), "good_qty": int(good), "started_qty": int(started),
-            "annual_good_qty": int(annual), "in_house": in_house, "buy": buy, "comparison": comparison,
-            "recommendation": _recommend(diff_pct, lead, lead_in, scrap_pct, rej, peak, in_house)}
-
-
-def _recommend(diff_pct, lead, lead_in, scrap_pct, rej, peak, in_house):
-    reasons = []
-    if diff_pct is None:
-        return {"decision": "Not enough data", "text": "There is no in-house cost to compare. " + ASSUMPTION_NOTE,
-                "reasons": []}
-    cheaper, dearer = diff_pct <= -COST_MARGIN_PCT, diff_pct >= COST_MARGIN_PCT
-    tight = peak is not None and peak >= CAPACITY_TIGHT_PCT
-    worse = rej is not None and scrap_pct is not None and rej > scrap_pct
-    reasons.append(f"Cost: buying would cost {abs(diff_pct)} % {'less' if diff_pct < 0 else 'more'} per good piece "
-                   f"(quote, freight and incoming inspection included)"
-                   + ("" if cheaper or dearer else f" - under {COST_MARGIN_PCT:g} %, no clear difference") + ".")
-    if lead_in is not None:
-        reasons.append(f"Lead time: {lead} days from the supplier against about {round(lead_in, 1)} days in house - "
-                       "buying needs more stock on hand to cover it.")
-    reasons.append("Quality: " + (f"the supplier rejects {rej} % at incoming inspection against {scrap_pct} % in-house "
-                                  f"scrap ({'worse' if worse else 'not worse'} when bought)." if rej is not None else
-                                  f"in-house scrap is {scrap_pct} %; the supplier's history is not known."))
-    reasons.append("Capacity: " + (f"CNC peak utilisation {peak} % ({'tight' if tight else 'room left'}); buying "
-                                   f"frees about {in_house['cnc_hours_per_month']} CNC hours a month."
-                                   if peak is not None else "the CNC capacity plan is not there."))
-    if cheaper and (tight or not worse):
-        decision = "Buy - after a real quote confirms it"
-    elif cheaper:
-        decision = "Make for now - buying looks cheaper, but the supplier's quality is worse"
-    elif tight:
-        decision = "Make - but CNC capacity is tight; get a real quote to free it"
-    elif dearer:
-        decision = "Make"
-    else:
-        decision = "Make - buying gives no clear cost gain and a longer lead time"
-    return {"decision": decision, "text": f"{decision}. " + " ".join(reasons) + " " + ASSUMPTION_NOTE,
-            "reasons": reasons}
-
-
-def make_or_buy(item="", product=""):
-    """The /api/thread/make-or-buy reply."""
-    item = _code(item, ITEM_CODE, BAD_ITEM)
-    product = _code(product, ITEM_CODE, BAD_PRODUCT)
-    data = _data()
-    reply = {**_base(data), "request": {"item": item or None, "product": product or None},
-             "assumptions": _assumptions(), "assumption_note": ASSUMPTION_NOTE, "capacity": None, "total": 0,
-             "shown": 0, "truncated": False, "items": [],
-             "definitions": {k: METRIC_DEFINITIONS[k] for k in MOB_KEYS}}
-    if not data["ready"]:
-        return reply
-    machined = sorted(c for c, rows in data["orders_of_item"].items()
-                      if any(o["order_level"] == MACHINED for o in rows))
-    if item:
-        if item not in machined:
-            raise NotFound(NO_ITEM.format(code=item))
-        codes = [item]
-    elif product:
-        if not data["finished_of"].get(product):
-            raise NotFound(NO_PRODUCT.format(code=product))
-        mine = _product_items(data, product)
-        codes = [c for c in machined if c in mine]
-    else:
-        codes = machined
-    return _cached(("mob", tuple(codes), id(data)), lambda: {**reply, **_make_or_buy(data, codes)})
-
-
-def _make_or_buy(data, codes):
-    capacity = _capacity(data)
-    rejection = _supplier_rejection(data) if data["has"].get("supply") else {}
-    start, _ = _window(data)
-    machines = {w["work_centre_code"] for w in data["work_centres"] if str(w.get("kind")).lower() == "machine"}
-    cnc_all = sum(_num(g["actual_setup_min"]) + _num(g["actual_run_min"]) + _num(g["downtime_min"])
-                  for g in data["logs"] if g["work_centre_code"] in machines
-                  and (start is None or (_day(data["order"].get(g["order_no"], {}).get("actual_finish"))
-                                         and _day(data["order"][g["order_no"]]["actual_finish"]) > start)))
-    rows = [_mob_item(data, code, capacity, rejection, cnc_all) for code in codes[:MOB_LIMIT]]
-    return {"capacity": capacity, "total": len(codes), "shown": len(rows), "truncated": len(codes) > len(rows),
-            "items": rows}
-
-
-def _assumptions():
-    return [
-        {"key": "quote_factor", "statement": "Buy quote = in-house actual cost per good piece x a per-item factor, "
-                                             "fixed from the item code.",
-         "value": f"{BUY_FACTOR_MIN} - {BUY_FACTOR_MAX}"},
-        {"key": "lead_time", "statement": "Supplier lead time, fixed from the item code.",
-         "value": f"{BUY_LEAD_MIN} - {BUY_LEAD_MAX} days"},
-        {"key": "freight", "statement": "Inbound freight of a bought part, share of the quote.",
-         "value": f"{FREIGHT_SHARE * 100:g} %"},
-        {"key": "incoming_inspection", "statement": "The item's own inspection minutes x the inspection rate move to "
-                                                    "receiving; without an inspection operation a share of the quote.",
-         "value": f"{INSPECTION_SHARE * 100:g} % fallback"},
-        {"key": "queue", "statement": "Queue between operations in the route lead time.",
-         "value": f"{QUEUE_MIN_PER_OP} minutes per operation"},
-        {"key": "cost_margin", "statement": "A cost difference smaller than this is no clear difference.",
-         "value": f"{COST_MARGIN_PCT:g} %"},
-        {"key": "capacity_tight", "statement": "CNC utilisation from which capacity counts as tight.",
-         "value": f"{CAPACITY_TIGHT_PCT:g} %"},
-    ]
-
-
-# ---------- /api/thread/definitions ----------
-
-def definitions():
-    """Every formula (no database read)."""
-    return {"ready": True, "synthetic": True, "error": None,
-            "elements": [{"key": k, "label": label} for k, label in ELEMENTS],
-            "definitions": [{"key": k, **v} for k, v in METRIC_DEFINITIONS.items()]}

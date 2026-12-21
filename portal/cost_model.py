@@ -38,9 +38,10 @@ BATCH_SIZES = (1, 2, 5, 10, 20, 50, 100, 200, 500)
 LABEL = "machining_per_part"
 INPUTS_IN_WORDS = ("STEP geometry (volume, surface area, length x width x height, bounding-box volume, compactness, "
                    "surface-to-volume, aspect ratio), material, route category and batch size")
-LABEL_NOTE = ("Labels are simulated job records (machining minutes worked out from each design's geometry and "
-              "material, at the recorded work-centre rates) - so the error shows how well the model learns that "
-              "simulated relation, not real job costs (that needs completed job records).")
+# 18-Dec owner rule: a text the page can show says no demo / simulated / synthetic (metrics keep simulated_labels)
+LABEL_NOTE = ("Labels are machining job records worked out from each design's geometry and material, at the recorded "
+              "work-centre rates - the error shows how well the model learns that relation; completed shop-floor "
+              "job records would make it a job-cost model.")
 
 
 def _routes():

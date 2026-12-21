@@ -259,7 +259,7 @@ export default function GraphChart({
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details; double-click it (or use Open) to
+        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details; double-click it (or Go inside in its details) to
         go into it - the next row then shows only what matches the whole path; double-click the top card to go back.
         &quot;+N more&quot; shows the rest of a row. Drag to move; scroll on
         the graph, pinch or use the + and − buttons to zoom; Fit shows the whole tree again.

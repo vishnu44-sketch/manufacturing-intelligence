@@ -1,4 +1,4 @@
-"""The bill-of-materials views (15-Dec): read-only replies from the SYNTHETIC BOM demo of SS Manufacturing (a generic
+"""The bill-of-materials replies (15-Dec): read-only replies from the SYNTHETIC BOM demo of SS Manufacturing (a generic
 trochoid pump maker - every sim_ row is generated, none is real engineering data of any company).
 
 ml/bom_demo.py writes the item master, the product families and variants, the BOM headers (EBOM = design, MBOM =
@@ -10,11 +10,11 @@ ml/production_demo.py the production orders, the frozen order requirements, the 
 This module only READS them, with fixed SQL and driver parameters through warehouse.run_select_params as the
 read-only user - no AI call, nothing written. The BOM tables are read whole and kept CACHE_SECONDS (clear_cache()
 forgets them); the per-product counts of the production records are kept the same time. Every sum is worked out in
-Python with ml/material_plan.py (unit_factor, gross_qty, is_approved). The views are in bom_api.py.
+Python with ml/material_plan.py (unit_factor, gross_qty, is_approved). No address of its own (18-Dec): the Product
+Lifecycle page (journey.py) and the Knowledge graph (graph_bom.py) call it.
 
-products(q)                      GET /api/bom/products?q=
-explosion(product, date, qty, order)   GET /api/bom?product=FG00849&date=YYYY-MM-DD&qty=N  (or &order=PO-TP-0001)
-changes(change)                  GET /api/bom/changes?change=
+products(q)                            the products that match q
+explosion(product, date, qty, order)   e.g. product='FG00849', date='YYYY-MM-DD', qty=N  (or order='PO-TP-0001')
 
 Rules
 - Only an APPROVED revision is ever used (material_plan.is_approved; a status 'Proposed' / 'Draft' / 'Rejected' /
@@ -38,7 +38,7 @@ Rules
   bought explosion = sum over the paths, raw stock = explosion of the raw stock, qty N = N x qty 1, EBOM -> MBOM map,
   cost roll-up of the made items, every component known; with an order: its frozen lines = the explosion.
 
-Errors: a value that cannot be one raises BadRequest (400); a product / order / change that is not there NotFound
+Errors: a value that cannot be one raises BadRequest (400); a product / order that is not there NotFound
 (404); MySQL down raises Unavailable (503 MYSQL_DOWN). Without the BOM tables (or tables made before 15-Dec, without
 the approval columns) every reply is ready false with not_ready (the missing tables / columns and the command) -
 never a 500. The production records (instances) are optional: without them their counts are 0 with
@@ -50,7 +50,7 @@ Common to every reply:
   {"ready": bool, "synthetic": true, "error": str|null, "note": str,
    "not_ready": null | {"text", "command", "missing_tables": [str], "missing_columns": [str]}}
 
-GET /api/bom/products?q=  ->  common + {
+products(q)  ->  common + {
   "q": str, "total": int (products that match), "shown": int, "truncated": bool,
   "families": [{"family_code", "family_name", "product_category", "subassembly_name", "products": int}],
   "products": [{"product_code", "description", "family_code", "family_name", "series", "frame_no", "suffix",
@@ -58,8 +58,8 @@ GET /api/bom/products?q=  ->  common + {
                 "revisions": {"ebom": int, "mbom": int, "approved": int, "proposed": int, "letters": [str]},
                 "released_revision": str|null (the newest approved MBOM revision), "has_proposed": bool}]}
 
-GET /api/bom?product=FG00849&date=2026-12-15&qty=1 (or &order=PO-TP-0001: product, qty = its planned qty and date =
-its order date)  ->  common + {
+explosion(product='FG00849', date='2026-12-15', qty=1) (or order='PO-TP-0001': product, qty = its planned qty and
+date = its order date)  ->  common + {
   "request": {"product", "date", "qty", "order"},
   "product": {"product_code", "description", "family_code", "family_name", "series", "frame_no", "suffix",
               "power_kw", "size_class", "subassembly_code", "pilot"},
@@ -117,17 +117,6 @@ its order date)  ->  common + {
   "issues": [{"code", "item_code", "text"}],
   "checks": [{"key", "label", "ok": bool, "checked": int, "problems": int, "detail"}],
   "definitions": {name: text}}
-
-GET /api/bom/changes?change=ECN-0003  ->  common + {
-  "change": str (the filter, '' = all),
-  "changes": [{"change_no", "title", "reason", "change_type", "approval_status", "approved_by", "approved_at",
-               "effective_from", "source", "used": bool (approved), "affected_bom_count" (as stored),
-               "boms_found": int (headers that name the change), "count_matches": bool,
-               "by_type": {"EBOM": int, "MBOM": int}, "by_level": {"finished", "subassembly", "machined"},
-               "products": int (finished products touched),
-               "boms": [{"bom_id", "bom_type", "parent_item_code", "revision", "effective_from", "effective_to",
-                         "status", "approval_status"}] (the first BOM_LIST_LIMIT, or CHANGE_BOM_LIMIT with ?change=),
-               "boms_truncated": bool}]}
 """
 import datetime
 import decimal
@@ -140,6 +129,7 @@ from collections import defaultdict
 
 from ml import material_plan
 
+from . import production
 from .rag import warehouse
 
 log = logging.getLogger(__name__)
@@ -156,10 +146,7 @@ CACHE_SECONDS = 300
 FAILURE_SECONDS = 0
 MAX_ROWS = 200_000
 PRODUCT_LIST_LIMIT = 200
-BOM_LIST_LIMIT = 50
-CHANGE_BOM_LIMIT = 2000
 MAX_QTY = 1_000_000
-EPS = 1e-6
 MONEY_TOL = 0.011
 
 FINISHED, SUBASSEMBLY, MACHINED = "Finished product", "Subassembly", "Machined component"
@@ -170,7 +157,6 @@ LEVEL_KEY = {label: key for key, label in LEVELS.items()}
 NOT_USABLE_STATUSES = ("Proposed", "Draft", "Rejected", "Withdrawn")
 PATH_BUY, PATH_OSP, PATH_DIRECT = "Buy", "Buy + outside process", "Buy, direct to subcontractor"
 PATHS = {"buy": PATH_BUY, "outside_process": PATH_OSP, "direct": PATH_DIRECT}
-PATH_KEY = {name: key for key, name in PATHS.items()}
 PATH_TEXT = {
     PATH_BUY: "The supplier makes the item from its own material, delivers it to SS Manufacturing stores and "
               "invoices it.",
@@ -195,15 +181,12 @@ BAD_DATE = "Give the date as YYYY-MM-DD, e.g. 2026-12-15."
 BAD_QTY = f"Give a quantity above 0 and at most {MAX_QTY:,}, e.g. 1 or 50."
 BAD_ORDER = "Choose a finished-product order number, e.g. PO-TP-0001."
 BAD_QUERY = "Type up to 40 letters, digits, spaces or - . _ / to search."
-BAD_CHANGE = "Choose an engineering change number, e.g. ECN-0003."
 NO_PRODUCT = "{product} is not a finished product of the bill-of-materials demo."
 NO_ORDER = "There is no production order {order} in the production records."
 NOT_FINISHED_ORDER = "{order} is a {level} order; choose a finished-product order, e.g. PO-TP-0001."
 ORDER_OTHER_PRODUCT = "Order {order} makes {item}, not {product}."
-NO_CHANGE = "There is no engineering change {change}."
 ITEM_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,39}")
 ORDER_NO = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,29}")
-CHANGE_NO = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,19}")
 QUERY = re.compile(r"[A-Za-z0-9 ._/-]{0,40}")
 QTY_TEXT = re.compile(r"\d{1,7}(?:\.\d{1,4})?")
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -296,6 +279,29 @@ READS = {
     "planning": ("SELECT item_code, supplier_id, lead_time_days, lead_time_source, min_order_qty, order_multiple "
                  "FROM sim_item_planning ORDER BY item_code"),
     "suppliers": "SELECT supplier_id, supplier_name FROM sim_suppliers ORDER BY supplier_id",
+}
+# 18-Dec (speed): explosion() reads only the product's BOM tree (_data_for): the headers of the made items under it,
+# their lines, substitutes and EBOM-MBOM map, and the items, variants and planning rows they name - by key, in chunks of
+# IN_CHUNK (the {marks} are only '%s' placeholders). The whole-table read (_data) stays for products() and graph_bom.
+IN_CHUNK = 400
+SCOPE_READS = {
+    "headers": READS["headers"].replace(" ORDER BY", " WHERE parent_item_code IN ({marks}) ORDER BY"),
+    "ebom": READS["ebom"].replace(" ORDER BY", " WHERE bom_id IN ({marks}) ORDER BY"),
+    "mbom": READS["mbom"].replace(" ORDER BY", " WHERE bom_id IN ({marks}) ORDER BY"),
+    "substitutes": READS["substitutes"].replace(" ORDER BY", " WHERE bom_id IN ({marks}) ORDER BY"),
+    "map": READS["map"].replace(" ORDER BY", " WHERE mbom_bom_id IN ({marks}) ORDER BY"),
+    "items": READS["items"].replace(" ORDER BY", " WHERE item_code IN ({marks}) ORDER BY"),
+    "variants": READS["variants"].replace(" ORDER BY", " WHERE product_code IN ({marks}) ORDER BY"),
+    "planning": READS["planning"].replace(" ORDER BY", " WHERE item_code IN ({marks}) ORDER BY"),
+}
+SCOPE_WHOLE = ("families", "changes", "suppliers")          # a few rows each
+# products(): the finished products' variants, items and BOM headers only
+CATALOG_READS = {
+    "variants": READS["variants"], "families": READS["families"],
+    "items": READS["items"].replace(" ORDER BY", " WHERE item_code IN (SELECT product_code FROM sim_product_variants) "
+                                                 "ORDER BY"),
+    "headers": READS["headers"].replace(" ORDER BY", " WHERE parent_item_code IN (SELECT product_code FROM "
+                                                     "sim_product_variants) ORDER BY"),
 }
 SUBCONTRACTORS_SQL = ("SELECT vendor_id, vendor_name, service, supply_policy, osp_path, turnaround_days_min, "
                       "turnaround_days_max FROM sim_subcontractors ORDER BY vendor_id")
@@ -418,9 +424,6 @@ def _index(data):
     data["headers_of"] = defaultdict(list)
     for h in data["headers"]:
         data["headers_of"][(h["parent_item_code"], h["bom_type"])].append(h)
-    data["headers_of_change"] = defaultdict(list)
-    for h in data["headers"]:
-        data["headers_of_change"][h.get("change_no")].append(h)
     for name in ("ebom", "mbom"):
         by = defaultdict(list)
         for line in data[name]:
@@ -444,6 +447,77 @@ def _data():
     return _cached(("data",), _read, ok=lambda d: d["ready"])
 
 
+def _rows_in(name, keys):
+    keys = sorted({k for k in keys if k not in (None, "")})
+    out = []
+    for start in range(0, len(keys), IN_CHUNK):
+        part = keys[start:start + IN_CHUNK]
+        out += _rows(SCOPE_READS[name].format(marks=", ".join(["%s"] * len(part))), part)
+    return out
+
+
+def _read_for(product):
+    """The BOM rows of one product's tree (every revision of either type, down to the bought items) with the same
+    lookups as _read()."""
+    found = tables()
+    missing = [t for t in BOM_TABLES if t not in found]
+    if missing:
+        return {"ready": False, "missing": missing, "missing_columns": [], "found": found}
+    columns = defaultdict(set)
+    for row in _rows(COLUMNS_SQL, (warehouse.database_name(), *NEEDED_COLUMNS)):
+        columns[str(row["table_name"]).lower()].add(str(row["name"]).lower())
+    lacking = [f"{t}.{c}" for t, names in NEEDED_COLUMNS.items() for c in names if c not in columns[t]]
+    if lacking:
+        return {"ready": False, "missing": [], "missing_columns": lacking, "found": found}
+    data = {"ready": True, "missing": [], "missing_columns": [], "found": found,
+            **{name: [] for name in ("headers", "ebom", "mbom", "substitutes", "map")}}
+    seen, todo = set(), {product}
+    while todo:
+        seen |= todo
+        headers = _rows_in("headers", todo)
+        data["headers"] += headers
+        ebom = [h["bom_id"] for h in headers if h["bom_type"] == "EBOM"]
+        mbom = [h["bom_id"] for h in headers if h["bom_type"] == "MBOM"]
+        lines = production.together(lambda: _rows_in("ebom", ebom), lambda: _rows_in("mbom", mbom),
+                                    lambda: _rows_in("substitutes", mbom), lambda: _rows_in("map", mbom))
+        for name, rows in zip(("ebom", "mbom", "substitutes", "map"), lines):
+            data[name] += rows
+        todo = {line["component_item_code"] for part in lines[:2] for line in part} - seen
+    codes = seen | {s["substitute_item_code"] for s in data["substitutes"]}
+    names = ("items", "variants", "planning", *SCOPE_WHOLE, "subcontractors")
+    found_rows = production.together(
+        lambda: _rows_in("items", codes), lambda: _rows_in("variants", {product}),
+        lambda: _rows_in("planning", codes),
+        *[lambda name=name: _cached(("whole", name), lambda: _rows(READS[name])) for name in SCOPE_WHOLE],
+        lambda: _rows(SUBCONTRACTORS_SQL) if SUPPLY_TABLE in found else [])
+    data.update(zip(names, found_rows))
+    _index(data)
+    return data
+
+
+def _catalog_read():
+    found = tables()
+    missing = [t for t in BOM_TABLES if t not in found]
+    if missing:
+        return {"ready": False, "missing": missing, "missing_columns": [], "found": found}
+    data = {"ready": True, "missing": [], "missing_columns": [], "found": found,
+            **{name: [] for name in READS}, "subcontractors": []}
+    for name, sql in CATALOG_READS.items():
+        data[name] = _rows(sql)
+    _index(data)
+    return data
+
+
+def _catalog():
+    """The finished products with their variants and BOM headers (products(); kept a while)."""
+    return _cached(("catalog",), _catalog_read, ok=lambda d: d["ready"])
+
+
+def _data_for(product):
+    """One product's BOM tree (kept a while; Unavailable when MySQL is down)."""
+    return _cached(("scope", product), lambda: _read_for(product), ok=lambda d: d["ready"])
+
+
 # ---------- small helpers ----------
 
 def _base(data):
@@ -453,11 +527,6 @@ def _base(data):
                 "text": NOT_READY, "command": GENERATE_COMMAND,
                 "missing_tables": list(data["missing"]) if data else list(BOM_TABLES),
                 "missing_columns": list(data["missing_columns"]) if data else []}}
-
-
-def empty():
-    """A not-ready reply (MySQL down: the views add error)."""
-    return _base(None)
 
 
 def _code(value, pattern, message, required=False):
@@ -551,7 +620,7 @@ def _checks_list():
     return out, add
 
 
-# ---------- /api/bom/products ----------
+# ---------- products() ----------
 
 def _revision_counts(data, code):
     rows = data["headers_of"].get((code, "EBOM"), []) + data["headers_of"].get((code, "MBOM"), [])
@@ -564,11 +633,11 @@ def _revision_counts(data, code):
 
 
 def products(q=""):
-    """The /api/bom/products reply (see the module text)."""
+    """The products() reply (see the module text)."""
     text = (q or "").strip()
     if not QUERY.fullmatch(text):
         raise BadRequest(BAD_QUERY)
-    data = _data()
+    data = _catalog()
     reply = {**_base(data), "q": text, "total": 0, "shown": 0, "truncated": False, "families": [], "products": []}
     if not data["ready"]:
         return reply
@@ -597,7 +666,7 @@ def products(q=""):
     return reply
 
 
-# ---------- /api/bom: the trees ----------
+# ---------- explosion(): the trees ----------
 
 def _substitutes(data, bom_id, line_no):
     return [{"item_code": s["substitute_item_code"], "ratio": _num(s["ratio"]) or 1.0}
@@ -876,7 +945,7 @@ def _walk(node):
         yield from _walk(child)
 
 
-# ---------- /api/bom ----------
+# ---------- explosion() ----------
 
 def _order(data, order_no, product):
     """The finished-product order asked for, with its frozen requirement lines; NotFound / BadRequest."""
@@ -896,13 +965,20 @@ def _order(data, order_no, product):
 
 
 def explosion(product="", date="", qty="", order=""):
-    """The /api/bom reply (see the module text)."""
+    """The explosion() reply (see the module text)."""
     product = _code(product, ITEM_CODE, BAD_PRODUCT)
     order_no = _code(order, ORDER_NO, BAD_ORDER)
     if not product and not order_no:
         raise BadRequest(BAD_PRODUCT)
     day, amount = _date(date), _qty(qty)
-    data = _data()
+    if order_no and not product and "sim_production_orders" in tables():
+        rows = _rows(ORDER_SQL, (order_no,))
+        if not rows:
+            raise NotFound(NO_ORDER.format(order=order_no))
+        product_of_order = rows[0]["item_code"]
+    else:
+        product_of_order = product
+    data = _data_for(product_of_order) if product_of_order else _data()
     reply = {**_base(data), "request": {"product": product or None, "date": day.isoformat(), "qty": amount,
                                         "order": order_no or None},
              "product": None, "counts": None, "ebom": None, "mbom": None, "revisions": [], "map": [],
@@ -1157,46 +1233,3 @@ def _bom_checks(data, product, day, amount, lines, comps, unit_comps, bought, pa
         add("order_frozen", len(frozen), bad, f"Order {order_row['order_no']}: {len(frozen)} frozen lines against the "
             f"explosion of revision {order_row['bom_id']} for {amount:g}.")
     return out
-
-
-# ---------- /api/bom/changes ----------
-
-def changes(change=""):
-    """The /api/bom/changes reply (see the module text)."""
-    wanted = _code(change, CHANGE_NO, BAD_CHANGE)
-    data = _data()
-    reply = {**_base(data), "change": wanted, "changes": []}
-    if not data["ready"]:
-        return reply
-    if wanted and wanted not in data["change"]:
-        raise NotFound(NO_CHANGE.format(change=wanted))
-    limit = CHANGE_BOM_LIMIT if wanted else BOM_LIST_LIMIT
-    for c in data["changes"]:
-        if wanted and c["change_no"] != wanted:
-            continue
-        heads = sorted(data["headers_of_change"].get(c["change_no"], []), key=lambda h: h["bom_id"])
-        by_level = {k: 0 for k in LEVELS}
-        products_touched = set()
-        for h in heads:
-            kind = (data["item"].get(h["parent_item_code"]) or {}).get("item_type")
-            if kind in LEVEL_KEY:
-                by_level[LEVEL_KEY[kind]] += 1
-            if kind == FINISHED:
-                products_touched.add(h["parent_item_code"])
-        stored = None if c.get("affected_bom_count") is None else int(c["affected_bom_count"])
-        reply["changes"].append({
-            "change_no": c["change_no"], "title": c["title"], "reason": c.get("reason"),
-            "change_type": c.get("change_type"), "approval_status": c.get("approval_status"),
-            "approved_by": c.get("approved_by"), "approved_at": _iso(c.get("approved_at")),
-            "effective_from": _iso(c.get("effective_from")), "source": c.get("source"),
-            "used": material_plan.is_approved(c), "affected_bom_count": stored, "boms_found": len(heads),
-            "count_matches": stored == len(heads),
-            "by_type": {"EBOM": sum(1 for h in heads if h["bom_type"] == "EBOM"),
-                        "MBOM": sum(1 for h in heads if h["bom_type"] == "MBOM")},
-            "by_level": by_level, "products": len(products_touched),
-            "boms": [{"bom_id": h["bom_id"], "bom_type": h["bom_type"], "parent_item_code": h["parent_item_code"],
-                      "revision": h["revision"], "effective_from": _iso(h["effective_from"]),
-                      "effective_to": _iso(h.get("effective_to")), "status": h.get("status"),
-                      "approval_status": h.get("approval_status")} for h in heads[:limit]],
-            "boms_truncated": len(heads) > limit})
-    return reply

@@ -108,6 +108,8 @@ def wh(monkeypatch):
     fake = SqliteWarehouse()
     monkeypatch.setattr(warehouse, "run_select_params", fake)
     monkeypatch.setattr(kg, "document_pages", lambda: [])  # no PDFs here (test_knowledge_graph.py tests them)
+    from portal.tests.test_graph_bom import use_bom
+    use_bom(monkeypatch)  # 17-Dec: a generated but empty BOM - these paths are sales only (test_graph_bom.py)
     kg.clear_cache()
     yield fake
     kg.clear_cache()
@@ -262,7 +264,7 @@ def test_the_reply_is_kept_and_the_steps_are_read_once(wh):
     (["customer"], "node id such as"),
     (["customer:abc"], "is a number"),
     (["document:product_catalogue.pdf#2", "customer:1"], "never a step of a longer path"),
-    ([f"state:S{i}" for i in range(7)], "at most 6 steps"),
+    ([f"state:S{i}" for i in range(13)], "at most 12 steps"),  # 17-Dec: 12 (BOM steps); each type still once
 ])
 def test_a_bad_path_is_400(signed_in, wh, steps, words):
     r = path_get(signed_in, *steps)
@@ -336,7 +338,8 @@ def test_real_mysql_path_matches_a_hand_sql():
         customer = first["node"]["key"]
         person = next(n for n in first["neighbours"] if n["type"] == "sales_person")["key"]
         pair = kg.drill([f"customer:{customer}", f"sales_person:{person}"])
-        assert {n["type"] for n in pair["neighbours"]} <= {"product", "category", "sale_type"}
+        # 17-Dec: + the simulated RFQs of the pair (graph_lifecycle.py) when they are generated
+        assert {n["type"] for n in pair["neighbours"]} <= {"product", "category", "sale_type", "rfq"}
         rows = warehouse.run_select_params(
             "SELECT f.product_id, SUM(f.net_taxable_value) FROM fact_invoice_lines f WHERE f.customer_id = %s AND "
             "f.sales_person_id = %s AND f.product_id <> -1 AND f.invoice_date <= CURDATE() GROUP BY f.product_id",
@@ -347,6 +350,11 @@ def test_real_mysql_path_matches_a_hand_sql():
         assert next(g for g in pair["groups"] if g["type"] == "product")["total"] == len(hand)
         product = next(n for n in pair["neighbours"] if n["type"] == "product")["key"]
         end = kg.drill([f"customer:{customer}", f"sales_person:{person}", f"product:{product}"])
-        assert end["state"] == "end" and end["node"]["amount"] == pytest.approx(hand[product])
+        assert end["node"]["amount"] == pytest.approx(hand[product]) and end["left"] == []  # no more sales bands
+        # 17-Dec: a finished product with a simulated BOM is 'open' with its own makeup only, else it ends here
+        # 17-Dec: + the simulated lifecycle bands of that exact pair (graph_lifecycle.py)
+        assert end["state"] == ("open" if end["bom_left"] or end["lifecycle_left"] else "end")
+        assert {g["band"] for g in end["groups"]} <= {"MADE_OF", "SUPPLIED_BY", "RFQS", "PLANNED_BUILDS", "SHIPPED",
+                                                      "SERVICE", "WARRANTY"}
     finally:
         kg.clear_cache()

@@ -2,7 +2,8 @@
 
 Each generator of the thread keeps its own list ASSUMPTIONS (a module constant: {"id", "area", "statement", "source",
 "approval_status"}): the BOM demo (ml/bom_demo.py, BOM-..), the production records (ml/production_demo.py, PRD-..),
-the supply paths (ml/supply_demo.py, SUP-..) and the order-to-sale chain (ml/order_to_sale_demo.py, OTS-..). This
+the supply paths (ml/supply_demo.py, SUP-..), the order-to-sale chain (ml/order_to_sale_demo.py, OTS-..) and (18-Dec)
+the after-sale visits of the customer lifecycle (ml/lifecycle_demo.py, LCY-..). This
 command imports those lists (it never changes the generators), checks them and writes them into ss_gold as one table,
 sim_assumptions, so the page and the chat can list "what this demo rests on" in one place.
 
@@ -13,7 +14,7 @@ ml/maintenance.py and portal/cost_demo.py are read as text only: they are added 
 (16-Dec: neither has one, so the register has the four generators).
 
 Rules (verify(); one problem stops the run, nothing is written): every id is filled in, unique over all modules and
-starts with its module's prefix (BOM- / PRD- / SUP- / OTS-); the approval status is one of ALLOWED_STATUSES; the
+starts with its module's prefix (BOM- / PRD- / SUP- / OTS- / LCY-); the approval status is one of ALLOWED_STATUSES; the
 area, statement and source are not empty; the texts fit their columns; every row is marked synthetic.
 
 recorded_at = the stock date (the newest fact_stock_ledger.report_date up to today), the date the thread's data is
@@ -39,6 +40,7 @@ MODULES = [
     ("ml.production_demo", "ml/production_demo.py", "PRD-"),
     ("ml.supply_demo", "ml/supply_demo.py", "SUP-"),
     ("ml.order_to_sale_demo", "ml/order_to_sale_demo.py", "OTS-"),
+    ("ml.lifecycle_demo", "ml/lifecycle_demo.py", "LCY-"),           # 18-Dec: the after-sale visit rules
 ]
 # read as text only; imported (for their ASSUMPTIONS) only when the file has such a list
 OPTIONAL_MODULES = [

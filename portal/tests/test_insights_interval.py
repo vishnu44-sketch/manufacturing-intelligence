@@ -102,7 +102,7 @@ def test_the_wider_range_and_the_interval_of_a_new_run(monkeypatch):
     fc, fake = _forecast(monkeypatch)
     assert fc["months"][0] == {"month": "Nov 2026", "period_start": "2026-10-21", "period_end": "2026-11-20",
                                "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0,
-                               "low_wide": 470000000.0, "high_wide": 600000000.0}
+                               "low_wide": 470000000.0, "high_wide": 600000000.0, "last_year": None}
     assert fc["products"][0] == {"product_code": "FG00542", "product_description": "Pump", "month": "Nov 2026",
                                  "units": 143.0, "low_units": 120.5, "high_units": 170.2, "low_units_wide": 105.0,
                                  "high_units_wide": 190.4, "forecast": 5400000.0, "low": 4600000.0, "high": 6300000.0}
@@ -143,7 +143,7 @@ def test_an_older_run_without_the_table_and_the_columns_is_as_before(monkeypatch
     assert fc["interval"] is None
     assert fc["months"][0] == {"month": "Nov 2026", "period_start": "2026-10-21", "period_end": "2026-11-20",
                                "forecast": 535000000.0, "low": 498000000.0, "high": 571000000.0,
-                               "low_wide": None, "high_wide": None}
+                               "low_wide": None, "high_wide": None, "last_year": None}
     assert fc["products"][0]["units"] == 143.0 and fc["products"][0]["low_units"] == 120.5
     assert fc["products"][0]["low_units_wide"] is None and fc["products"][0]["high_units_wide"] is None
     assert fc["customers"][0]["low"] == 12400000.0 and fc["customers"][0]["low_wide"] is None

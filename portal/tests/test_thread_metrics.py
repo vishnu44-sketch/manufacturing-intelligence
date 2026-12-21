@@ -1,23 +1,26 @@
-"""Thread metrics (16-Dec): the read-only API of portal/thread_metrics.py + thread_metrics_api.py.
+"""Thread metrics (16-Dec): thread_metrics.metrics (18-Dec: the /api/thread views - cost, metrics, make-or-buy,
+definitions - were removed with the Manufacturing insights page; 19-Dec: the Analytics & ML Insights page that called
+metrics() too).
 
 - the data is a small hand-made order tree (finished pump PO-1 <- pump head PO-1-SA <- machined part PO-1-MC <- an
   outside-processed raw lot) with known numbers, its operation logs, lots, invoices, serials, allocations and the REAL
   freight line, in a throwaway SQLite copy (the module's own SQL, %s -> ?); the real MySQL is never used
-- every cost element worked out by hand: material followed down the made lots, the outside-processing share of the
-  invoices, scrap material moved pro rata, rework and scrap minutes inside the logs, the standard rollup with the BOM
-  scrap allowance and the service share; the elements add up to the total; one serial against the order average;
-  freight per unit and coverage; calibration beside the split; three-way match and material usage statuses
+- 18-Dec (speed): with a second order tree (FG2, another order-number part) the MySQL sums over all products
+  equal the sums of each product's own records worked out in Python (levels, scrap / rework cost, schedule,
+  operations, the planned / actual cost elements, delays, WIP); one product reads only its own records; all
+  products never read the big tables row by row; one query per part
 - the metrics on the same data (lead time avg / p90, vendor-held stock and age, rejection %, yields, scrap cost,
   schedule and delivery adherence, top lists), the product filter, the material plan shortages (a fake plan)
-- make-or-buy: the assumed buy option is fixed per item and in its range; the recommendation follows the numbers
-- missing tables -> ready false (core) or a part not checked (optional); MySQL down -> 503; bad values -> 400;
-  unknown ones -> 404; sign-in and GET only; definitions cover every metric shown
+- missing tables -> ready false (core) or a part not shown (optional); MySQL down -> Unavailable; bad values ->
+  BadRequest; an unknown product -> NotFound; every metric has its formula, source and refresh point
 
 No MySQL, no AI call. Run with:
     APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_thread_metrics.py -q -p no:cacheprovider
 """
+import calendar
 import copy
 import datetime
+import re
 import sqlite3
 
 import pytest
@@ -25,11 +28,13 @@ import pytest
 from portal import materials
 from portal import thread_metrics as tm
 from portal.rag import warehouse
-from portal.tests.test_views_ask import api_get, api_post
 
 D = datetime.date
 DT = datetime.datetime
-ENDPOINTS = ("api_thread_cost", "api_thread_metrics", "api_thread_make_or_buy", "api_thread_definitions")
+METRIC_KEYS = ("shortages", "supplier_lead_time", "vendor_held_stock", "incoming_rejection", "operation_cycle_time",
+               "wip_age", "first_pass_yield", "final_yield", "scrap_rate", "scrap_cost", "rework_rate",
+               "schedule_adherence", "delivery_adherence", "cost_variance", "top_delays_product",
+               "top_delays_operation", "top_overruns_product", "top_overruns_operation")
 CREATED = "2024-07-01 10:00:00"
 
 
@@ -41,12 +46,24 @@ def _sql(value):
     return value
 
 
+def _unix_time(text):
+    """MySQL UNIX_TIMESTAMP on the SQLite text of a DATETIME (the module only takes differences)."""
+    return None if text is None else calendar.timegm(datetime.datetime.fromisoformat(str(text)).timetuple())
+
+
+def _substring_index(text, sep, count):
+    """MySQL SUBSTRING_INDEX for a positive count: the text before the count-th separator."""
+    return None if text is None else sep.join(str(text).split(sep)[:count])
+
+
 class FakeWarehouse:
     """warehouse.run_select_params on SQLite: the module's own SQL (%s -> ?); information_schema answered from the
     tables loaded (name + create time)."""
 
     def __init__(self, tables):
-        self.conn = sqlite3.connect(":memory:")
+        self.conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self.conn.create_function("UNIX_TIMESTAMP", 1, _unix_time)
+        self.conn.create_function("SUBSTRING_INDEX", 3, _substring_index)
         self.calls = []
         for name, rows in tables.items():
             columns = sorted(set().union(*(r.keys() for r in rows))) if rows else ["empty"]
@@ -300,215 +317,73 @@ def mysql_copy(monkeypatch):
     tm.clear_cache()
 
 
-def _el(reply, key):
-    return next(e for e in reply["elements"] if e["key"] == key)
+def _get(product="", date_from="", date_to=""):
+    return tm.metrics(product, date_from, date_to)
 
 
 def _metric(reply, key):
     return next(m for m in reply["metrics"] if m["key"] == key)
 
 
-# ---------- sign-in, methods, errors ----------
+# ---------- errors ----------
 
-def test_a_stranger_must_sign_in_and_only_get_is_allowed(client, user, mysql_copy):
-    mysql_copy()
-    for name in ENDPOINTS:
-        assert api_get(client, name).status_code == 401
-    client.force_login(user)
-    for name in ENDPOINTS:
-        assert api_post(client, name, {}).status_code == 405
-        assert api_get(client, name).status_code == 200
-
-
-def test_without_the_core_tables_it_is_not_ready_never_a_500(client, user, mysql_copy):
+def test_without_the_core_tables_it_is_not_ready_never_an_error(mysql_copy):
     mysql_copy(drop=["sim_production_orders"])
-    client.force_login(user)
-    for name in ENDPOINTS[:3]:
-        r = api_get(client, name, data={"product": "FG1"})
-        assert r.status_code == 200
-        body = r.json()
-        assert body["ready"] is False and body["synthetic"] is True
-        assert body["not_ready"]["missing_tables"] == ["sim_production_orders"]
-        assert "production_demo" in body["not_ready"]["command"]
+    body = _get("FG1")
+    assert body["ready"] is False and body["synthetic"] is True
+    assert body["not_ready"]["missing_tables"] == ["sim_production_orders"]
+    assert "production_demo" in body["not_ready"]["command"]
 
 
-def test_without_the_optional_tables_the_parts_say_so(client, user, mysql_copy):
+def test_without_the_optional_tables_the_parts_say_so(mysql_copy):
     mysql_copy(drop=["sim_supplier_invoices", "sim_order_requirements", "sim_serial_allocations"])
-    client.force_login(user)
-    body = api_get(client, "api_thread_cost", data={"product": "FG1"}).json()
-    assert body["ready"] is True
-    assert body["sources"]["supply"] is False and body["sources"]["requirements"] is False
-    assert {"sim_supplier_invoices", "sim_order_requirements", "sim_serial_allocations"} <= set(
-        body["missing_optional"])
-    assert body["reconciliation"]["lots"]["checked"] is False
-    assert body["reconciliation"]["material_usage"]["checked"] is False
-    assert body["freight"]["known"] is False and _el(body, "outside_processing")["actual_inr"] == 0
-    m = api_get(client, "api_thread_metrics").json()
+    m = _get()
+    assert m["ready"] is True
+    assert m["sources"]["supply"] is False and m["sources"]["requirements"] is False
+    assert {"sim_supplier_invoices", "sim_order_requirements", "sim_serial_allocations"} <= set(m["missing_optional"])
     assert _metric(m, "supplier_lead_time")["value"] is None and "not there" in _metric(m, "supplier_lead_time")["note"]
     assert _metric(m, "delivery_adherence")["value"] is None
 
 
-def test_mysql_down_is_a_503(client, user, monkeypatch):
+def test_mysql_down_is_unavailable(monkeypatch):
     tm.clear_cache()
 
     def down(*args, **kwargs):
         raise warehouse.WarehouseUnavailable("no")
 
     monkeypatch.setattr(warehouse, "run_select_params", down)
-    client.force_login(user)
-    for name in ENDPOINTS[:3]:
-        r = api_get(client, name)
-        assert r.status_code == 503 and r.json()["error"] == tm.MYSQL_DOWN
-    assert api_get(client, "api_thread_definitions").status_code == 200     # no read
+    with pytest.raises(tm.Unavailable):
+        _get()
     tm.clear_cache()
 
 
-@pytest.mark.parametrize("name, params, status", [
-    ("api_thread_cost", {"product": "FG 1!"}, 400), ("api_thread_cost", {"order": "X-1"}, 400),
-    ("api_thread_cost", {"serial": "XX"}, 400), ("api_thread_cost", {"product": "FG1", "order": "PO-1"}, 400),
-    ("api_thread_cost", {"product": "FG9"}, 404), ("api_thread_cost", {"order": "PO-9"}, 404),
-    ("api_thread_cost", {"serial": "SN-9-001"}, 404),
-    ("api_thread_metrics", {"from": "2024/01/01"}, 400), ("api_thread_metrics", {"from": "2024-02-30"}, 400),
-    ("api_thread_metrics", {"from": "2024-06-01", "to": "2024-01-01"}, 400),
-    ("api_thread_metrics", {"product": "FG9"}, 404),
-    ("api_thread_make_or_buy", {"item": "RM1"}, 404), ("api_thread_make_or_buy", {"item": "a b"}, 400),
-    ("api_thread_make_or_buy", {"product": "FG9"}, 404)])
-def test_bad_values_are_400_and_unknown_ones_404(client, user, mysql_copy, name, params, status):
+@pytest.mark.parametrize("params, error", [
+    ({"date_from": "2024/01/01"}, tm.BadRequest), ({"date_from": "2024-02-30"}, tm.BadRequest),
+    ({"date_from": "2024-06-01", "date_to": "2024-01-01"}, tm.BadRequest), ({"product": "FG 1!"}, tm.BadRequest),
+    ({"product": "FG9"}, tm.NotFound)])
+def test_bad_values_are_bad_requests_and_an_unknown_product_not_found(mysql_copy, params, error):
     mysql_copy()
-    client.force_login(user)
-    r = api_get(client, name, data=params)
-    assert r.status_code == status and r.json()["error"]
-
-
-def test_typed_values_only_reach_the_sql_as_parameters(client, user, mysql_copy):
-    fake = mysql_copy()
-    client.force_login(user)
-    api_get(client, "api_thread_cost", data={"serial": "SN-1-001"})
-    assert all("SN-1-001" not in sql for sql, _ in fake.calls)
-    assert any("SN-1-001" in params for _, params in fake.calls)
-
-
-# ---------- the cost rollup ----------
-
-ACTUAL = {"raw_material": 184.0, "outside_processing": 16.0, "purchased_components": 2100.0, "packaging": 80.0,
-          "labour": 300.0, "machine_time": 766.67, "assembly": 200.0, "inspection_test": 100.0,
-          "rework": 300.0, "scrap": 433.33}
-PLANNED = {"raw_material": 184.0, "outside_processing": 16.0, "purchased_components": 2000.0, "packaging": 60.0,
-           "labour": 300.0, "machine_time": 500.0, "assembly": 200.0, "inspection_test": 100.0, "rework": 0.0,
-           "scrap": 8.0}
-
-
-def test_the_cost_of_a_product_element_by_element(client, user, mysql_copy):
-    """Actual: raw lot 300 for 3 pieces, 8 % of it outside processing (service 24 / 276 + 24); 1 piece scrapped
-    (100) moved pro rata out of raw / OSP -> raw 184, OSP 16; the scrapped piece's saw minutes (10 of 30) and CNC
-    minutes (70 / 3) -> 100 + 233.33 + material 100 = scrap 433.33; rework: 15 minutes (1 x 10 x 1.5) = 150 + the
-    rework replacement 150. Planned: standard rollup x 2 with the 3 % raw and 10 % carton scrap allowance; operations
-    on the good output (the saw at (10 + 10 x 2) x 10 = 300, CNC (10 + 20 x 2) x 10 = 500)."""
-    mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_cost", data={"product": "FG1"}).json()
-    assert body["scope"] == "product" and body["units"] == 2 and body["orders"] == 1
-    for key, value in ACTUAL.items():
-        assert _el(body, key)["actual_inr"] == pytest.approx(value, abs=0.01), key
-    for key, value in PLANNED.items():
-        assert _el(body, key)["planned_inr"] == pytest.approx(value, abs=0.01), key
-    t = body["totals"]
-    assert t["actual_inr"] == pytest.approx(4480, abs=0.01) == pytest.approx(sum(ACTUAL.values()), abs=0.02)
-    assert t["planned_inr"] == pytest.approx(3368, abs=0.01)
-    assert t["actual_per_unit_inr"] == 2240 and t["planned_per_unit_inr"] == 1684
-    assert t["variance_inr"] == 1112 and t["variance_pct"] == pytest.approx(33.02, abs=0.01)
-    # the actual total = the finished order's material + every operation of the tree (2470 + 100 more motor + 1910)
-    assert t["actual_inr"] == pytest.approx(450 + 2100 + 20 + 1400 + 350 + 160, abs=0.01)
-    assert body["cost_version"].startswith("data 2024-06-30 | bom 2024-07-01T10:00")
-    # freight: SN-1-001 on invoice line 501 = 300 / 3 per unit; SN-1-002 not allocated -> coverage 50 %
-    f = body["freight"]
-    assert f["known"] and f["per_unit_inr"] == 100 and f["units_allocated"] == 1 and f["coverage_pct"] == 50
-    assert _el(body, "freight")["planned_inr"] is None and t["actual_with_freight_per_unit_inr"] == 2340
-    # calibration beside the split, never in it
-    c = body["calibration"]
-    assert c["factor"] == 0.5 and c["calibrated_actual_per_unit_inr"] == 1120
-    assert c["calibrated_planned_per_unit_inr"] == 842
-    assert sum(e["actual_inr"] for e in body["elements"] if e["key"] != "freight") == pytest.approx(4480, abs=0.02)
-    assert body["per_order"][0]["order_no"] == "PO-1" and body["per_order"][0]["actual_inr"] == 4480
-
-
-def test_the_proposed_revision_is_never_the_standard(client, user, mysql_copy):
-    """MBOM-FG1-C (5 motors) is effective earlier on paper but Proposed: the standard stays revision A."""
-    mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_cost", data={"order": "PO-1"}).json()
-    assert _el(body, "purchased_components")["planned_inr"] == 2000
-
-
-def test_the_reconciliation_of_an_order_tree(client, user, mysql_copy):
-    mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_cost", data={"order": "PO-1"}).json()
-    assert [r["order_no"] for r in body["tree"]] == ["PO-1", "PO-1-SA", "PO-1-MC"]
-    lots = {r["lot_no"]: r for r in body["reconciliation"]["lots"]["rows"]}
-    assert set(lots) == {"LOT-RM1-001", "LOT-MOT-001", "LOT-MOT-002", "LOT-CTN-001"}   # down through the made lots
-    assert lots["LOT-RM1-001"]["status"] == "matched_explained" and lots["LOT-RM1-001"]["service_invoice_inr"] == 24
-    assert lots["LOT-RM1-001"]["delivered_qty"] == 3 and lots["LOT-RM1-001"]["accepted_qty"] == 3
-    assert lots["LOT-MOT-001"]["status"] == "matched" and lots["LOT-MOT-001"]["billed_qty"] == 9
-    assert lots["LOT-MOT-002"]["status"] == "no_invoice"
-    assert lots["LOT-CTN-001"]["status"] == "no_purchase_order"
-    r = body["reconciliation"]["lots"]
-    assert (r["total"], r["matched"], r["explained"], r["problems"]) == (4, 1, 1, 2)
-    assert r["rows"][0]["status"] not in ("matched", "matched_explained")          # problems first
-    usage = body["reconciliation"]["material_usage"]
-    lines = {(x["order_no"], x["line_no"]): x for x in usage["lines_rows"]}
-    assert lines[("PO-1", 30)]["status"] == "under" and lines[("PO-1", 30)]["variance_qty"] == pytest.approx(-0.2)
-    assert lines[("PO-1-SA", 10)]["status"] == "as_required" and lines[("PO-1-SA", 10)]["rework_qty"] == 1
-    assert lines[("PO-1-MC", 10)]["status"] == "as_required"
-    assert (usage["orders"], usage["lines"], usage["lines_over"], usage["lines_under"]) == (3, 5, 0, 1)
-
-
-def test_one_serial_against_its_order_average(client, user, mysql_copy):
-    """SN-1-002 used the 1,100 INR motor, SN-1-001 the 1,000 one: the order average 2,240 +/- 50; the two add up to
-    the order; freight only for the allocated pump."""
-    mysql_copy()
-    client.force_login(user)
-    one = api_get(client, "api_thread_cost", data={"serial": "SN-1-001"}).json()
-    two = api_get(client, "api_thread_cost", data={"serial": "SN-1-002"}).json()
-    assert one["scope"] == "serial" and one["units"] == 1
-    assert one["totals"]["actual_inr"] == 2190 and two["totals"]["actual_inr"] == 2290
-    assert _el(one, "purchased_components")["actual_inr"] == 1000
-    assert one["totals"]["planned_inr"] == 1684
-    motor = next(x for x in one["serial"]["own_lots"] if x["item_code"] == "MOT")
-    assert motor["order_average_inr"] == 1050 and motor["difference_inr"] == -50
-    assert one["freight"]["per_unit_inr"] == 100 and two["freight"]["known"] is False
-    assert one["serial"]["shipment_no"] == "SHP-1"
-
-
-def test_every_product_at_once(client, user, mysql_copy):
-    mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_cost").json()
-    assert body["scope"] == "all" and [p["product_code"] for p in body["products"]] == ["FG1"]
-    assert body["products"][0]["actual_per_unit_inr"] == 2240 and body["products"][0]["calibration_factor"] == 0.5
+    with pytest.raises(error) as exc:
+        _get(**params)
+    assert str(exc.value)
 
 
 # ---------- the metrics ----------
 
-def test_every_metric_has_its_formula_source_and_refresh_point(client, user, mysql_copy):
+def test_every_metric_has_its_formula_source_and_refresh_point(mysql_copy):
     mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_metrics").json()
-    assert [m["key"] for m in body["metrics"]] == list(tm.METRIC_KEYS)
+    body = _get()
+    assert [m["key"] for m in body["metrics"]] == list(METRIC_KEYS)
     for m in body["metrics"]:
         d = tm.METRIC_DEFINITIONS[m["key"]]
         assert m["formula"] == d["formula"] and m["source_tables"] and m["refresh_point"].strip()
         assert m["real_or_synthetic"] in ("synthetic", "real", "real + synthetic") and isinstance(m["breakdown"], list)
-    definitions = api_get(client, "api_thread_definitions").json()
-    keys = {d["key"] for d in definitions["definitions"]}
-    assert set(tm.METRIC_KEYS) | set(tm.COST_KEYS) | set(tm.MOB_KEYS) <= keys
-    assert all(d["formula"] and d["source_tables"] and d["refresh_point"] for d in definitions["definitions"])
+    assert set(METRIC_KEYS) <= set(tm.METRIC_DEFINITIONS)
 
 
-def test_the_metric_values_on_known_data(client, user, mysql_copy):
+def test_the_metric_values_on_known_data(mysql_copy):
     mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_metrics").json()
+    body = _get()
     s = _metric(body, "shortages")
     assert s["value"] == 2 and s["values"]["value_inr"] == 550 and s["breakdown"][0]["item_code"] == "RM1"
     lead = _metric(body, "supplier_lead_time")                   # 10, 20 and 30 days (the return is no receipt)
@@ -545,60 +420,116 @@ def test_the_metric_values_on_known_data(client, user, mysql_copy):
     assert prod["product_code"] == "FG1" and prod["overrun_inr"] == 1112 and prod["largest_element"] == "scrap"
 
 
-def test_the_product_and_date_filters(client, user, mysql_copy):
+def test_the_product_and_date_filters(mysql_copy):
     mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_metrics", data={"product": "FG1"}).json()
+    body = _get("FG1")
     assert body["filters"]["product"] == "FG1"
     assert _metric(body, "shortages")["value"] == 1                    # XX is not in FG1's tree
     assert _metric(body, "delivery_adherence")["values"]["shipments"] == 2     # SHP-2 is FG2's
-    late = api_get(client, "api_thread_metrics", data={"from": "2024-06-01"}).json()
+    late = _get(date_from="2024-06-01")
     assert _metric(late, "final_yield")["value"] is None and _metric(late, "cost_variance")["value"] == 0
     assert _metric(late, "supplier_lead_time")["value"] is None
 
 
-# ---------- make or buy ----------
+# ---------- 18-Dec (speed): one product from its own records, all products as MySQL sums ----------
 
-def test_make_or_buy_with_an_assumed_buy_option(client, user, mysql_copy):
-    mysql_copy()
-    client.force_login(user)
-    body = api_get(client, "api_thread_make_or_buy", data={"product": "FG1"}).json()
-    assert body["total"] == 1 and body["assumption_note"] == tm.ASSUMPTION_NOTE
-    item = body["items"][0]
-    h, b = item["in_house"], item["buy"]
-    assert item["item_code"] == "MC1" and h["cost_per_piece_inr"] == 850 and h["scrap_pct"] == pytest.approx(33.33)
-    assert h["lead_time_route_days"] == pytest.approx(170 / 960, abs=0.01) and h["cnc_share_pct"] == 100
-    assert body["capacity"]["peak_utilisation_pct"] == 95
-    factor = tm.buy_factor("MC1")
-    assert 0.9 <= factor <= 1.4 and factor == tm.buy_factor("MC1") and 21 <= b["lead_time_days"] <= 35
-    assert b["assumption"] is True and b["label"] == tm.ASSUMPTION_NOTE and b["supplier_id"] == "SUP01"
-    assert b["quote_per_piece_inr"] == pytest.approx(850 * factor, abs=0.01)
-    assert b["total_per_piece_inr"] == pytest.approx(850 * factor * 1.05, abs=0.02)      # + 3 % freight + 2 % check
-    assert b["incoming_rejection_pct"] == 0
-    diff = item["comparison"]["cost_difference_pct"]
-    rec = item["recommendation"]
-    assert len(rec["reasons"]) == 4 and tm.ASSUMPTION_NOTE in rec["text"]
-    assert any(r.startswith("Capacity:") for r in rec["reasons"]) and any(r.startswith("Lead time:") for r in
-                                                                           rec["reasons"])
-    if diff <= -tm.COST_MARGIN_PCT:
-        assert rec["decision"].startswith("Buy")          # cheaper, capacity tight
-    else:
-        assert rec["decision"].startswith("Make")
+F_ALL = {"product": None, "from": None, "to": None}
+BIG = ("sim_production_orders", "sim_operation_logs", "sim_material_issues", "sim_material_lots",
+       "sim_serial_allocations", "sim_shipments")
 
 
-def test_the_recommendation_rules():
-    h = {"cnc_hours_per_month": 10}
-    assert tm._recommend(-10, 30, 2, 3, 1, 50, h)["decision"].startswith("Buy")       # cheaper, quality not worse
-    assert tm._recommend(-10, 30, 2, 1, 3, 50, h)["decision"].startswith("Make for now")
-    assert tm._recommend(-10, 30, 2, 1, 3, 90, h)["decision"].startswith("Buy")       # capacity tight
-    assert tm._recommend(10, 30, 2, 1, 0, 50, h)["decision"] == "Make"
-    assert tm._recommend(2, 30, 2, 1, 0, 50, h)["decision"].startswith("Make - buying gives no clear")
-    assert tm._recommend(2, 30, 2, 1, 0, 90, h)["decision"].startswith("Make - but CNC capacity is tight")
+def _add_into(total, part):
+    for k, v in part.items():
+        total[k] = total.get(k, 0.0) + v
 
 
-def test_the_buy_assumptions_are_fixed_per_item_and_in_range():
-    codes = [f"MC-{n}" for n in range(200)]
-    factors = [tm.buy_factor(c) for c in codes]
-    leads = [tm.buy_lead_days(c) for c in codes]
-    assert min(factors) >= 0.9 and max(factors) <= 1.4 and len(set(factors)) > 50
-    assert min(leads) >= 21 and max(leads) <= 35 and len(set(leads)) > 5
+def _second_tree(tables):
+    """A second finished product: PO-1's tree copied as PO-2 for FG2 (its own made lots, the same supplier lots),
+    on time, with one more machined part scrapped - another order-number part (family)."""
+    def po(value):
+        return value.replace("PO-1", "PO-2") if isinstance(value, str) else value
+    for o in [o for o in tables["sim_production_orders"] if o["top_order_no"] == "PO-1"]:
+        new = {**o, "order_no": po(o["order_no"]), "parent_order_no": po(o["parent_order_no"]),
+               "top_order_no": "PO-2", "order_date": D(2024, 5, 20)}
+        if o["order_level"] == "Finished product":
+            new.update(item_code="FG2", bom_id="MBOM-FG2-A", actual_finish=new["planned_finish"])
+        if o["order_level"] == "Machined component":
+            new.update(started_qty=4, scrap_qty=2, scrap_material_cost_inr=200)
+        tables["sim_production_orders"].append(new)
+    tables["sim_operation_logs"] += [{**g, "log_id": g["log_id"] + "-2", "order_no": po(g["order_no"])}
+                                     for g in list(tables["sim_operation_logs"])]
+    tables["sim_material_issues"] += [{**i, "issue_id": i["issue_id"] + "-2", "order_no": po(i["order_no"]),
+                                       "lot_no": i["lot_no"].replace("FL-1-", "FL-2-")}
+                                      for i in list(tables["sim_material_issues"])]
+    tables["sim_material_lots"] += [{**lot, "lot_no": lot["lot_no"].replace("FL-1-", "FL-2-"),
+                                     "source_order_no": po(lot["source_order_no"])}
+                                    for lot in list(tables["sim_material_lots"]) if lot["source_order_no"]]
+
+
+def test_the_mysql_sums_of_all_products_are_the_sums_of_each_products_records(mysql_copy):
+    mysql_copy(change=_second_tree)
+    common = tm._common()
+    whole = tm._facts_all(common, F_ALL)
+    per = {p: tm._facts_product(tm._product_data(p), {**F_ALL, "product": p}) for p in ("FG1", "FG2")}
+    assert whole["tops"] == sum(f["tops"] for f in per.values()) == 2
+    for level in tm.LEVEL_ORDER:
+        for name in ("orders", "started_qty", "good_qty", "scrap_qty", "rework_qty"):
+            assert whole["levels"][level][name] == pytest.approx(sum(f["levels"][level][name] for f in per.values()))
+        for part in ("material", "operations"):
+            assert whole["scrap_cost"][level][part] == pytest.approx(
+                sum(f["scrap_cost"][level][part] for f in per.values()), abs=0.01), (level, part)
+        assert whole["rework_cost"][level] == pytest.approx(sum(f["rework_cost"][level] for f in per.values()),
+                                                            abs=0.01), level
+        for name in ("orders", "on_time", "late", "late_sum"):
+            got = (whole["schedule"].get(level) or {}).get(name, 0)
+            assert got == pytest.approx(sum(f["schedule"][level][name] for f in per.values())), (level, name)
+    ops = {}
+    for f in per.values():
+        for key, s in f["ops"].items():
+            ops.setdefault(key, {})
+            _add_into(ops[key], s)
+    assert set(whole["ops"]) == set(ops)
+    for key, s in ops.items():
+        for name, value in s.items():
+            assert whole["ops"][key][name] == pytest.approx(value, abs=0.01), (key, name)
+    for p, f in per.items():                                             # each product's planned / actual elements
+        mine = whole["products"][p]
+        assert mine["units"] == f["products"][p]["units"] and mine["orders"] == f["products"][p]["orders"]
+        for side in ("planned", "actual"):
+            elements = set(mine[side]) | set(f["products"][p][side])
+            for e in elements:
+                assert mine[side].get(e, 0.0) == pytest.approx(f["products"][p][side].get(e, 0.0), abs=0.01), \
+                    (p, side, e)
+    assert whole["delays"] == {p: {k: v for k, v in d.items() if k != "on_time"}
+                               for f in per.values() for p, d in f["delays"].items()}
+    assert {r["order_no"] for r in whole["wip"]} == {o["order_no"] for f in per.values() for o in f["wip"]}
+
+
+def test_a_product_reads_only_its_own_records(mysql_copy):
+    fake = mysql_copy(change=_second_tree)
+    tm._common()
+    start = len(fake.calls)
+    tm._product_data("FG1")
+    calls = fake.calls[start:]
+    big = [(sql, params) for sql, params in calls if any(re.search(rf"\b{t}\b", sql) for t in BIG)]
+    assert big and all(" WHERE " in sql for sql, _ in big)                   # never a whole table
+    assert all(params[:1] == ("FG1",) for sql, params in calls if sql in tm.SCOPE_READS.values())
+    assert not any("FG2" in params for _sql, params in calls)
+    assert not any(str(p).startswith(("PO-2", "FL-2")) for _sql, params in calls for p in params)   # not FG2's tree
+
+
+def test_all_products_never_read_the_big_tables_row_by_row(mysql_copy):
+    fake = mysql_copy()
+    _get()
+    big = [sql for sql, _ in fake.calls if any(re.search(rf"\b{t}\b", sql) for t in BIG)]
+    assert big and all(any(w in sql for w in ("COUNT(", "SUM(", "MAX(", "DISTINCT")) or sql == tm.WIP_SQL
+                       for sql in big), [s for s in big if "SUM(" not in s]
+    assert not any(sql in tm.SCOPE_READS.values() for sql, _ in fake.calls)
+
+
+def test_the_family_parts_split_the_sums(mysql_copy):
+    fake = mysql_copy(change=_second_tree)
+    _get()
+    parts = {params[-2] for sql, params in fake.calls if sql == tm.OPS_SQL}
+    assert parts == {"PO-1", "PO-2"}                                       # one query per part (order-number family)
+    assert tm._part_params("PO-TP") == ("PO-TP", "PO-TP-%") and tm._part_params("P_1%") == ("P_1%", "P\\_1\\%-%")

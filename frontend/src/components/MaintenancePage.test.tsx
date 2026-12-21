@@ -1,5 +1,5 @@
-// Machine Health (/maintenance, every user) - 09-Dec: Predictive Maintenance on simulated machine data. The
-// SIMULATED DATA note on every view, the model card (accuracy, false alarms, caught / missed per fault type), the
+// Machine Health (/maintenance, every user) - 09-Dec: Predictive Maintenance. The note on every view (18-Dec owner
+// rule: no demo / simulated / synthetic word anywhere on the page), the model card (accuracy, false alarms, caught / missed per fault type), the
 // machine -> runs -> run flow and the product way in (the SAP item code), the run's charts (flagged spans, event and
 // selected-reading lines), the reading selector's result in plain words against the simulated condition, the note
 // before the ML step has run, and the red boxes when a call fails. 10-Dec: all 5 conditions (normal, tool wear, heat
@@ -111,7 +111,17 @@ function openApp(path: string, replies: Replies = REPLIES) {
   return fetch
 }
 
-const banner = () => screen.getByRole('note', { name: 'Simulated data' })
+const banner = () => screen.getByRole('note', { name: 'About this page' })
+
+// 18-Dec owner rule: no demo / simulated / synthetic word on the page
+const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic)\b/i
+
+/** Every word on the page a person can see or hear: the text, the labels and the tooltips. */
+function pageWords(): string {
+  const attrs = [...document.querySelectorAll('[aria-label], [title]')]
+    .map((el) => `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''}`)
+  return `${document.body.textContent ?? ''} ${attrs.join(' ')}`
+}
 const selectedReading = () => within(screen.getByRole('region', { name: 'Selected reading' }))
 
 describe('Machine Health: the helpers', () => {
@@ -208,10 +218,10 @@ describe('Machine Health: the 5 conditions (10-Dec: power and overstrain added)'
 })
 
 describe('Machine Health: the start page', () => {
-  it('shows the SIMULATED DATA note and the model card in plain words', async () => {
+  it('shows the note on top and the model card in plain words', async () => {
     openApp('/maintenance')
     const model = await screen.findByRole('region', { name: 'The model' })
-    expect(banner()).toHaveTextContent('SIMULATED DATA')
+    expect(banner()).not.toHaveTextContent(DEMO_WORDS)
     expect(banner()).toHaveTextContent('does not forecast when a breakdown will happen')
     expect(model).toHaveTextContent('Checked on 4 whole runs held out of the training')
     expect(within(model).getByText('Random forest')).toBeInTheDocument()
@@ -286,7 +296,7 @@ describe('Machine Health: the start page', () => {
     expect(within(header).getByRole('link', { name: 'FG01484' })).toHaveAttribute('href', '/maintenance?product=FG01484')
     expect(header).toHaveTextContent('30-Oct-2026, 8:00 AM – 4:00 PM')
     expect(header).toHaveTextContent('Held-out test run')
-    expect(header).toHaveTextContent('Simulated run')
+    expect(header).not.toHaveTextContent(DEMO_WORDS)
     expect(header).toHaveTextContent('2 flagged (Tool wear 1 · Heat dissipation 1)')
     // the legend of the shading: normal and the 4 fault types
     const legend = screen.getByRole('list', { name: 'Shading' })
@@ -325,7 +335,7 @@ describe('Machine Health: the start page', () => {
 })
 
 describe('Machine Health: the reading selector', () => {
-  it('moves through the readings and shows the model result against the simulated condition', async () => {
+  it('moves through the readings and shows the model result against the actual condition', async () => {
     renderRun()
     const result = () => screen.getByRole('region', { name: 'Selected reading' }).querySelector('[data-model-result]')
     const actual = () => screen.getByRole('region', { name: 'Selected reading' }).querySelector('[data-actual]')
@@ -466,7 +476,7 @@ describe('Machine Health: the start page with the Isolation Forest', () => {
   it('shows the two models side by side with the key message, and the machines by status', async () => {
     openApp('/maintenance', ANOMALY_REPLIES)
     const two = await screen.findByRole('region', { name: 'Two models, side by side' })
-    expect(two).toHaveTextContent('SIMULATED')
+    expect(two).not.toHaveTextContent(DEMO_WORDS)
     // the Random Forest card (the model card, as before) and the Isolation Forest card
     const rf = within(two).getByRole('region', { name: 'The model' })
     expect(rf).toHaveTextContent('Random Forest: names the 4 known faults')
@@ -526,7 +536,8 @@ describe('Machine Health: the start page with the Isolation Forest', () => {
     expect(second).toHaveTextContent('Learned causes: Bearing wear')
     // the plant data
     const four = within(limits).getByRole('region', { name: /^Limit 4/ })
-    expect(four).toHaveTextContent('What we need from the plant for real use')
+    expect(four).toHaveTextContent('It learns only from the data it is given')
+    expect(four).toHaveTextContent('What the model needs from the plant')
     expect(four).toHaveTextContent('Temperature, spindle speed, torque, vibration and motor current')
     expect(four).toHaveTextContent('Many CNC controllers already record these')
     expect(four).toHaveTextContent('Which machine, when, and why')
@@ -583,16 +594,15 @@ describe('Machine Health: the alarms and the review', () => {
     expect(within(open).getByRole('button', { name: /False alarm/ })).toBeInTheDocument()
     expect(callsTo(fetch, '/api/maintenance/alarms?status=open', 'GET')).toHaveLength(1)
 
-    // reviewed: the demo review is marked 'demo', the false alarm shows who and the note
+    // reviewed: a seeded review carries no mark (18-Dec: no demo words), the false alarm shows who and the note
     fireEvent.click(screen.getByRole('button', { name: 'Reviewed' }))
     await waitFor(() => expect(document.querySelector('[data-alarm="A-R0089-4200"]')).not.toBeNull())
     const demo = document.querySelector('[data-alarm="A-R0089-4200"]') as HTMLElement
     expect(demo.querySelector('[data-alarm-review]')).toHaveTextContent('Confirmed: Bearing wear')
-    expect(demo.querySelector('[data-alarm-demo]')).toHaveTextContent('demo')
+    expect(demo).not.toHaveTextContent(DEMO_WORDS)
     expect(demo).toHaveTextContent('Change the review')
     const wrong = document.querySelector('[data-alarm="A-R0092-4500"]') as HTMLElement
     expect(wrong.querySelector('[data-alarm-review]')).toHaveTextContent('False alarm')
-    expect(wrong.querySelector('[data-alarm-demo]')).toBeNull()
     expect(wrong.querySelector('[data-alarm-reviewed]')).toHaveTextContent('Reviewed by asha · 15-Dec-2026, 10:00 AM · "Coolant changed"')
     expect(wrong.querySelector('[data-alarm-why]')).toHaveTextContent('Rotational speed 8.0 % below normal')
     expect(document.querySelector('[data-alarm="A-R0090-4321"]')).toBeNull()
@@ -736,6 +746,30 @@ describe('Machine Health: a run with the Isolation Forest', () => {
     await waitFor(() => expect(alarms.querySelector('[data-alarm-review]')).toHaveTextContent('Confirmed: Bearing wear'))
     expect(callsTo(fetch, '/api/maintenance/run?id=R0090', 'GET')).toHaveLength(2)
     expect(screen.getByRole('heading', { name: 'Reading 4 of 8' })).toBeInTheDocument()
+  })
+
+  it('no demo / simulated / synthetic word anywhere: start page, alarms (all), a machine\'s runs and a run', async () => {
+    const fetch = fakeFetch({
+      ...ANOMALY_REPLIES,
+      '/api/maintenance/run?id=R0090': { body: { ...ANOMALY_DETAIL,
+        events: [{ event_id: 9, event_time: '2026-11-02T11:00:00', event_type: 'Bearing service', outcome: 'Operator alarm (simulated)' }],
+        alarms: [{ ...OPEN_ALARM, review: { verdict: 'confirmed', cause: 'Bearing wear', note: 'Demo review (SIMULATED data).', reviewed_by: null, reviewed_at: '2026-12-15T11:00:00', demo: true } }] } },
+    })
+    window.history.pushState(null, '', '/maintenance')
+    const { unmount } = render(<App />)
+    await screen.findByRole('region', { name: 'Two models, side by side' })
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
+    fireEvent.click(within(screen.getByRole('group', { name: 'Machine Health view' })).getByRole('button', { name: /Alarms/ }))
+    await screen.findByRole('list', { name: 'Alarm list' })
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(document.querySelector('[data-alarm="A-R0089-4200"]')).not.toBeNull())
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
+    unmount()
+    renderAt('/maintenance?run=R0090', <MaintenancePage run="R0090" />)
+    await screen.findByRole('region', { name: 'Run' })
+    expect(screen.getByRole('list', { name: 'Events' })).toHaveTextContent('Bearing service')
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
+    expect(callsTo(fetch, '/api/maintenance/run?id=R0090', 'GET')).toHaveLength(1)
   })
 
   it('the run list shows the unusual readings and alarms of a run', async () => {

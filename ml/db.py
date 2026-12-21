@@ -52,7 +52,8 @@ def check_target(database, table_name):
 
 class MlTable:
     """One ML result table. columns: list of (column name, MySQL type, plain-English comment).
-    primary_key: the column(s) of the primary key. indexes: columns with an index."""
+    primary_key: the column(s) of the primary key. indexes: columns with an index - a column name, or a tuple of
+    column names for one index over several columns (ix_<table>_<col1>_<col2>...; the app's page reads use them)."""
 
     def __init__(self, name, comment, columns, primary_key, indexes=()):
         check_target(GOLD_DB, name)          # a wrong name fails at import time already
@@ -62,6 +63,18 @@ class MlTable:
         self.primary_key = list(primary_key)
         self.indexes = list(indexes)
 
+    def index_defs(self):
+        """[(index name, [columns])] of the indexes (not the primary key). A name longer than MySQL's 64 characters
+        becomes ix_<table>_<first column>_cover (a covering index for the app's reads)."""
+        out = []
+        for entry in self.indexes:
+            columns = [entry] if isinstance(entry, str) else list(entry)
+            name = f"ix_{self.name}_" + "_".join(columns)
+            if len(name) > 64:
+                name = f"ix_{self.name}_{columns[0]}_cover"
+            out.append((name, columns))
+        return out
+
     @property
     def column_names(self):
         return [c[0] for c in self.columns]
@@ -69,8 +82,8 @@ class MlTable:
     def create_sql(self, if_not_exists=False):
         lines = [f"  `{name}` {sql_type} COMMENT {sql_text(comment)}" for name, sql_type, comment in self.columns]
         lines.append("  PRIMARY KEY (" + ", ".join(f"`{c}`" for c in self.primary_key) + ")")
-        for column in self.indexes:
-            lines.append(f"  KEY `ix_{self.name}_{column}` (`{column}`)")
+        for name, columns in self.index_defs():
+            lines.append(f"  KEY `{name}` (" + ", ".join(f"`{c}`" for c in columns) + ")")
         exists = "IF NOT EXISTS " if if_not_exists else ""
         return (f"CREATE TABLE {exists}`{GOLD_DB}`.`{self.name}` (\n" + ",\n".join(lines) + "\n) ENGINE=InnoDB "
                 f"DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT={sql_text(self.comment)}")
