@@ -686,3 +686,34 @@ def test_a_follow_up_keeps_the_table_and_rule_of_the_earlier_turns(om):
     assert view["failed_records"][0]["rule"] == "quantity between"
     view = catalog_om.robot_context("What does DIM_PRODUCT hold?", earlier=["Tell me about FCT_SALES"])
     assert [t["table"] for t in view["named_tables"]] == ["DIM_PRODUCT"]   # a new table named: the old one is not used
+
+
+# 22-Dec: "give me the 15 passed rules" - the robot gets every rule in one short line
+def test_the_robot_gets_every_rule_in_one_line(om):
+    view = catalog_om.robot_context("how many data quality rules do we have?")
+    listed = view["all_rules"]
+    assert listed["shown"].endswith(" rules") and len(listed["rules"]) >= 2
+    assert any(line.endswith(": passed") for line in listed["rules"])
+    assert any(line.endswith(": failed") for line in listed["rules"])
+    assert any("FCT_SALES" in line for line in listed["rules"])
+
+
+def test_the_rule_list_puts_the_asked_result_first_and_says_how_many_are_shown():
+    rules = [{"name": f"R{n:03d}_check", "title": f"R{n:03d} check {n}", "table_name": "BRZ_X", "column": "c",
+              "status": "passed" if n % 3 else "failed"} for n in range(1, 31)]
+    passed = catalog_om._rule_list(rules, "give me the passed rules")
+    assert passed["shown"] == "20 of 30 rules"
+    assert all(line.endswith(": passed") for line in passed["rules"][:20])
+    failed = catalog_om._rule_list(rules, "which checks failed?")
+    assert failed["rules"][0].endswith(": failed")
+    assert catalog_om._rule_list(rules, "list all rules")["rules"][0].endswith(": failed")  # problems first
+    assert failed["rules"][0].startswith("R003 check 3 - BRZ_X.c")  # the code is not repeated
+    assert catalog_om._rule_list([{"name": "quantity_between", "title": "quantity between", "table_name": "FCT_SALES",
+                                   "column": "", "status": "aborted"}])["rules"] == [
+        "quantity between - FCT_SALES: aborted"]
+
+
+def test_catalog_prompt_lists_rules_from_the_rule_list():
+    prompt = page_help.CATALOG_SYSTEM_PROMPT
+    assert "all_rules lists every data quality rule" in prompt
+    assert "how many more there are" in prompt

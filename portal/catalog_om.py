@@ -954,6 +954,10 @@ ROBOT_TABLES = 2          # tables the question names, with their columns, SQL, 
 ROBOT_COLUMNS = 25
 ROBOT_SQL_CHARS = 450
 ROBOT_FAILED = 10
+ROBOT_RULE_LIST = 20      # 22-Dec: every rule in one short line (page_help keeps at most 20 items of a list)
+ROBOT_RULE_TITLE = 90
+_RULE_WORDS = (("passed", re.compile(r"\bpass(ed|es|ing)?\b|\bsuccess", re.I)),
+               ("failed", re.compile(r"\bfail(ed|s|ing|ures?)?\b|\bwarn(ing|ings)?\b", re.I)))
 
 
 def _tables_in(text, tables):
@@ -1045,8 +1049,28 @@ def _robot_records(r):
             "rows": rows, "rows_kept": len(records["rows"]), "note": records["note"]}
 
 
+def _rule_list(rules, question=""):
+    """22-Dec: every rule as one short line ("R006 - <title> - TABLE.column: passed") so the robot can list all,
+    the passed or the failed rules. The result the question asks for (passed / failed) comes first; then failed,
+    other, passed. At most ROBOT_RULE_LIST lines - "shown" says how many of how many."""
+    wanted = next((status for status, words in _RULE_WORDS if words.search(question or "")), None)
+    rank = {"failed": 0, "passed": 2}
+
+    def order(r):
+        return (0 if wanted and r["status"] == wanted else 1, rank.get(r["status"], 1),
+                str(r.get("table_name") or ""), str(r.get("title") or ""))
+
+    lines = []
+    for r in sorted(rules, key=order)[:ROBOT_RULE_LIST]:
+        code, title = rule_code(r), str(r.get("title") or r.get("name") or "")[:ROBOT_RULE_TITLE]
+        place = ".".join(x for x in (str(r.get("table_name") or ""), str(r.get("column") or "")) if x)
+        name = title if title.upper().startswith(code.upper()) else f"{code} - {title}"
+        lines.append(f"{name} - {place or 'no table'}: {r['status']}")
+    return {"shown": f"{len(lines)} of {len(rules)} rules", "rules": lines}
+
+
 def robot_context(question="", hints=(), earlier=()):
-    """What the page robot answers from: the overview, the failed rules, the tables the question names (their
+    """What the page robot answers from: the overview, every rule in one line (all_rules), the failed rules, the tables the question names (their
     columns, rules, dbt SQL and lineage) and the failed records of the rules it names (or the earlier turns named, for
     'show me those records'). CatalogError when the catalog cannot be read."""
     view = overview()
@@ -1075,6 +1099,7 @@ def robot_context(question="", hints=(), earlier=()):
         except (NotFound, Forbidden):
             continue
     return {"connected": True, "title": "Data Catalog", "summary": summary,
+            "all_rules": _rule_list(rules, question),
             "failed_rules": [{"rule": r["title"], "table": r["table_name"], "column": r["column"], "last_run": r["last_run"],
                               "message": r["message"][:300], "failed_rows": r["failed_rows"]} for r in failed[:ROBOT_FAILED]],
             "named_tables": named,
