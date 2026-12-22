@@ -599,7 +599,10 @@ def test_the_robot_gets_the_failed_records_of_a_named_rule(om):
 def test_catalog_prompt_shows_records_and_never_writes_sql():
     answer = page_help.CATALOG_SYSTEM_PROMPT
     assert "failed_records" in answer and "NEVER write a new SQL query" in answer
-    assert "Data quality, click the rule" in answer and "no code blocks" in answer
+    assert "no code blocks" in answer
+    # 22-Dec owner: never "the catalog does not store the records" for a rule that was only not loaded
+    assert "NEVER say the catalog does not store" in answer and "show the failed records of R019" in answer
+    assert "When the records are not in the catalog data" not in answer
     assert page_help.CATALOG_MAX_WORDS > page_help.MAX_WORDS
 
 
@@ -717,3 +720,29 @@ def test_catalog_prompt_lists_rules_from_the_rule_list():
     prompt = page_help.CATALOG_SYSTEM_PROMPT
     assert "all_rules lists every data quality rule" in prompt
     assert "how many more there are" in prompt
+
+
+# 22-Dec owner: "give me the records of the failed rules" - all 3 failed rules got their records (was 2), also with no
+# rule named anywhere; more rules share the rows
+def test_the_records_of_every_failed_rule_the_turns_named():
+    rules = [{"name": f"R0{n}_check", "title": f"R0{n} check", "status": "failed" if n in (17, 18, 19) else "passed"}
+             for n in range(11, 20)]
+    earlier = ["What rules failed?", "3 rules have failed:\n- R018 ...\n- R017 ...\n- R019 ..."]
+    named = catalog_om._named_rules("give me that list of records which is failed rules", earlier, rules)
+    assert [r["name"] for r in named] == ["R018_check", "R017_check", "R019_check"]
+    alone = catalog_om._named_rules("give me the records of the failed rules", [], rules)
+    assert [r["name"] for r in alone] == ["R017_check", "R018_check", "R019_check"]
+    assert catalog_om._named_rules("which tables are gold?", [], rules) == []
+    assert catalog_om._named_rules("show the passed rules", [], rules) == []
+
+
+def test_more_rules_share_the_record_rows():
+    assert catalog_om._record_rows(1) == catalog_om._record_rows(2) == catalog_om.ROBOT_RECORD_ROWS
+    assert catalog_om._record_rows(3) == 6 and catalog_om._record_rows(5) == 4
+    assert all(catalog_om._record_rows(n) >= 3 for n in range(1, 12))
+
+
+def test_the_records_come_before_the_tables_in_the_robot_data(om):
+    view = catalog_om.robot_context("Can I get the records of quantity_between?")
+    keys = list(view)
+    assert keys.index("failed_records") < keys.index("named_tables")

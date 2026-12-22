@@ -1005,8 +1005,9 @@ def _robot_table(fqn):
             "lineage_links": links, "dbt_sql": sql[:ROBOT_SQL_CHARS] + (" ..." if len(sql) > ROBOT_SQL_CHARS else "")}
 
 
-ROBOT_RECORD_RULES = 2    # rules whose failed records the robot gets
-ROBOT_RECORD_ROWS = 10
+ROBOT_RECORD_RULES = 5    # rules whose failed records the robot gets (22-Dec owner: was 2 - a third rule was left out)
+ROBOT_RECORD_ROWS = 10   # rows per rule with 1 or 2 rules; more rules share ROBOT_RECORD_TOTAL (at least 3 each)
+ROBOT_RECORD_TOTAL = 20
 ROBOT_RECORD_CELL = 60
 _RULE_CODE = re.compile(r"(?<![A-Za-z0-9])(R\d{2,4})(?![0-9])", re.I)
 _RECORD_WORDS = re.compile(r"\b(records?|rows?|samples?|examples?|entries|which (orders?|ids?|lines?)"
@@ -1037,13 +1038,21 @@ def _named_rules(question, earlier, rules):
             found = _rules_in(text, rules)
             if found:
                 break
+        # 22-Dec owner: "give me the records of the failed rules" with no rule named anywhere - every failed rule
+        if not found and _RULE_WORDS[1][1].search(str(question or "")):
+            found = [r for r in rules if r["status"] == "failed"]
     return found[:ROBOT_RECORD_RULES]
 
 
-def _robot_records(r):
+def _record_rows(n):
+    """Rows per rule when the robot gets the failed records of n rules (the prompt has room for about 20)."""
+    return ROBOT_RECORD_ROWS if n <= 2 else max(3, ROBOT_RECORD_TOTAL // n)
+
+
+def _robot_records(r, most=ROBOT_RECORD_ROWS):
     records = rule(r["fqn"])["failed_records"]
     rows = [[str(cell if cell is not None else "")[:ROBOT_RECORD_CELL] for cell in row]
-            for row in records["rows"][:ROBOT_RECORD_ROWS]]
+            for row in records["rows"][:most]]
     return {"rule": r["title"], "fqn": r["fqn"], "table": r["table_name"], "status": r["status"],
             "columns": records["columns"],
             "rows": rows, "rows_kept": len(records["rows"]), "note": records["note"]}
@@ -1093,15 +1102,17 @@ def robot_context(question="", hints=(), earlier=()):
         except (NotFound, Forbidden):
             continue
     records = []
-    for r in _named_rules(question, earlier, rules):
+    asked = _named_rules(question, earlier, rules)
+    for r in asked:
         try:
-            records.append(_robot_records(r))
+            records.append(_robot_records(r, _record_rows(len(asked))))
         except (NotFound, Forbidden):
             continue
     return {"connected": True, "title": "Data Catalog", "summary": summary,
             "all_rules": _rule_list(rules, question),
             "failed_rules": [{"rule": r["title"], "table": r["table_name"], "column": r["column"], "last_run": r["last_run"],
                               "message": r["message"][:300], "failed_rows": r["failed_rows"]} for r in failed[:ROBOT_FAILED]],
-            "named_tables": named,
+            # failed_records before named_tables: the prompt's size cut never drops the records that were asked for
             "failed_records": records,
+            "named_tables": named,
             "selection": {"tables": sorted(t["name"] for t in tables), "rules": [r["title"] for r in failed]}}
