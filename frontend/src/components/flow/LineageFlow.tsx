@@ -14,7 +14,7 @@ import {
   BaseEdge, Controls, type Edge, type EdgeProps, Handle, MarkerType, type Node, type NodeChangeset, type NodeProps,
   Position, ReactFlow, ReactFlowProvider, getBezierPath, useReactFlow,
 } from '@xyflow/react'
-import { ChevronDown, ChevronRight, Columns3, Layers, type LucideIcon, Maximize, Plus, RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronRight, Columns3, Info, Layers, type LucideIcon, Maximize, Plus, RotateCcw } from 'lucide-react'
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { cn } from '@/lib/utils'
@@ -40,6 +40,7 @@ export interface LineageFlowProps {
   busy?: string | null // the item whose next steps are loading
   onBadge?: (item: FlowItem, port: FlowPort, badge: string) => void // a row's badge (e.g. a failed rule's code) clicked
   onCount?: (item: FlowItem) => void // the card's count chip (e.g. "1 failed rule") clicked
+  foldLegend?: boolean // 22-Dec owner: the legend behind a "Legend" button (the full-screen page)
   onRecentre?: (item: FlowItem) => void
   onMore?: (item: FlowItem, way: 'before' | 'after') => void
 }
@@ -224,7 +225,8 @@ export default function LineageFlow(props: LineageFlowProps) {
 }
 
 function Flow({ graph, types, compact = false, height, statusText = { failed: 'Failed', warning: 'Warning' },
-  lineLegend, redText, moreText = 'Load the steps', notes, toolbar, busy = null, onBadge, onCount, onRecentre, onMore }: LineageFlowProps) {
+  lineLegend, redText, moreText = 'Load the steps', notes, toolbar, busy = null, onBadge, onCount, onRecentre, onMore, foldLegend = false }: LineageFlowProps) {
+  const [legendOpen, setLegendOpen] = useState(!foldLegend)
   const index = useMemo(() => portIndex(graph.portLinks), [graph])
   const red = useMemo(() => failedPath(graph, index), [graph, index])
   const redPorts = useMemo(() => portsByItem(red), [red])
@@ -392,6 +394,12 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
             <Columns3 aria-hidden="true" className="size-3.5" />{allOpen ? 'Hide columns' : 'Show columns'}
           </button>
         )}
+        {foldLegend && (
+          <button type="button" aria-pressed={legendOpen} className={toolButton} data-flow-legend-button=""
+            onClick={() => setLegendOpen((o) => !o)}>
+            <Info aria-hidden="true" className="size-3.5" />Legend
+          </button>
+        )}
         <span className="ml-auto flex items-center gap-2">{toolbar}</span>
       </div>
       {notes?.map((n) => <p key={n} className="m-0 text-[12px] text-muted-foreground" data-flow-note="">{n}</p>)}
@@ -411,7 +419,7 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
           <Controls showInteractive={false} position="bottom-left" />
         </ReactFlow>
       </div>
-      <ul className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 text-[11.5px] text-muted-foreground" aria-label="Legend" data-flow-legend="">
+      {legendOpen && <ul className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 text-[11.5px] text-muted-foreground" aria-label="Legend" data-flow-legend="">
         {typesShown.map((t) => {
           const T = types[t]
           const Icon = T.icon
@@ -439,7 +447,7 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
         <li className="inline-flex items-center gap-1.5"><span className="rounded-full border px-1 text-[10px] font-semibold text-primary">+ more</span>the chain goes on - click to load the next steps</li>
         <li className="inline-flex items-center gap-1.5"><span className="size-3 rounded ring-2 ring-primary" />Start - the item asked about</li>
         <li className="inline-flex items-center gap-1.5" data-flow-legend-tips="">Drag a card to move it · hover a column to follow its lineage</li>
-      </ul>
+      </ul>}
     </div>
   )
 }

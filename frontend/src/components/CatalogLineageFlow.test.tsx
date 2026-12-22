@@ -1,14 +1,15 @@
 // 22-Dec owner: the Data Catalog lineage in the shared React Flow diagram - under a chat answer (compact, "Open full
 // size") and full size on /catalog/lineage. Cards, start, red counts, amber "Affected", Backward / Forward / Both, the
-// side panel with columns and rules, "more" loading the next steps, re-centre, states and the UI wording rule.
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+// rule codes on the cards opening the failed records, the full-screen page, "more" loading the next steps, re-centre, states and the UI wording rule.
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { CatalogColumnLineage } from '../catalogTypes'
 import { parseRoute } from '../router'
 import { COLUMN_LINEAGE, CATALOG_REPLIES, R003, columnLineageUrl, fqn } from '../test/catalogReplies'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { useFakeReactFlow } from '../test/fakeReactFlow'
-import { renderAt } from '../test/render'
+import { ASHA, renderAt } from '../test/render'
+import App from '../App'
 import CatalogLineageFlow from './CatalogLineageFlow'
 import CatalogLineagePage from './CatalogLineagePage'
 
@@ -134,6 +135,25 @@ describe('Data Catalog lineage full size', () => {
     expect(screen.queryByRole('link', { name: 'Open full size' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Fit to screen' })).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(BANNED)
+    // 22-Dec owner (2): the legend waits behind a "Legend" button
+    expect(screen.queryByRole('list', { name: 'Legend' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Legend' }))
+    expect(screen.getByRole('list', { name: 'Legend' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Legend' }))
+    expect(screen.queryByRole('list', { name: 'Legend' })).toBeNull()
+  })
+
+  it('fills the whole screen: no sidebar, top bar or page robot around it', async () => {
+    fakeFetch({ ...CATALOG_REPLIES, '/api/me': { body: ASHA } })
+    window.history.pushState(null, '', `/catalog/lineage?fqn=${encodeURIComponent(fqn('FCT_SALES'))}`)
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Lineage of FCT_SALES' })).toBeInTheDocument()
+    expect(document.querySelector('[data-full-screen]')).not.toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Main menu' })).toBeNull()
+    expect(document.querySelector('.mi-shell')).toBeNull()
+    expect(document.querySelector('[data-page-help-panel]')).toBeNull()
+    await waitFor(() => expect(card(fqn('FCT_SALES'))).not.toBeNull())
+    window.history.pushState(null, '', '/')
   })
 })
 

@@ -154,6 +154,16 @@ function Site() {
   if (auth.state === 'out') return <Login onSignedIn={loadMe} />
   if (route.kind === 'login') return null // on its way to / (Home)
   const [title, active] = pageOf(route, auth.me)
+  // 22-Dec owner: the lineage full size fills the whole screen - no sidebar, top bar, title or page robot
+  if (route.kind === 'catalogLineage') {
+    return (
+      <PageHelpProvider user={auth.me.username}>
+        <div className="ui-scope bg-background text-foreground" data-full-screen="">
+          <Page route={route} me={auth.me} />
+        </div>
+      </PageHelpProvider>
+    )
+  }
   return (
     // Home has no title row (its banner shows the greeting and the clock), nor has the Assistant (16-Nov: the
     // conversation gets the room; the browser tab shows the open chat's title)

@@ -18,8 +18,8 @@ import { Empty, ErrorBox } from './maintenanceParts'
 export const lineagePageUrl = (fqn: string, type = 'table') =>
   `/catalog/lineage?fqn=${encodeURIComponent(fqn)}${type !== 'table' ? `&type=${encodeURIComponent(type)}` : ''}`
 
-export default function CatalogLineageFlow({ fqn, type = 'table', compact = false, height, onStart }:
-  { fqn: string; type?: string; compact?: boolean; height?: number; onStart?: (fqn: string, type: string) => void }) {
+export default function CatalogLineageFlow({ fqn, type = 'table', compact = false, height, onStart, foldLegend = false }:
+  { fqn: string; type?: string; compact?: boolean; height?: number; onStart?: (fqn: string, type: string) => void; foldLegend?: boolean }) {
   const [start, setStart] = useState({ fqn, type })
   const [reply, setReply] = useState<CatalogColumnLineage | null>(null)
   const [error, setError] = useState('')
@@ -87,7 +87,7 @@ export default function CatalogLineageFlow({ fqn, type = 'table', compact = fals
   return (
     <div className="flex flex-col gap-2" data-catalog-flow={graph.start}>
       {moreError && <p className="m-0 text-[12.5px] text-destructive" role="alert">{moreError}</p>}
-      <LineageFlow key={graph.start} graph={graph} types={CATALOG_TYPES} compact={compact} height={height}
+      <LineageFlow key={graph.start} graph={graph} types={CATALOG_TYPES} compact={compact} height={height} foldLegend={foldLegend}
         statusText={{ failed: 'Failed rule (count in red)', warning: 'Affected - gets data from a failed item' }}
         lineLegend={CATALOG_LINE_LEGEND} redText={CATALOG_RED_TEXT} moreText="Load the steps" notes={reply.notes} busy={busy}
         onRecentre={recentre} onMore={(item, way) => void more(item, way)}
