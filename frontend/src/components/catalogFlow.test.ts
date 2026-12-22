@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { CatalogColumnLineage } from '../catalogTypes'
 import { COLUMN_LINEAGE, fqn } from '../test/catalogReplies'
 import { catalogGraph, mergeLineage } from './catalogFlow'
+import { failedPath, portKey } from './flow/flowModel'
 
 const PAGE = 'powerbi_pbit_consumer_goods.Sales Overview'
 const FILE = 'consumer_goods_files.sales_2026.xlsx'
@@ -73,5 +74,11 @@ describe('Data Catalog lineage as a diagram', () => {
     expect(merged.node_edges.filter((e) => e.from === 'src.sftp')).toHaveLength(1)
     // merging the same again adds nothing twice
     expect(mergeLineage(merged, extra, FILE, 'before').node_edges).toHaveLength(merged.node_edges.length)
+  })
+
+  it('a failed column is followed downstream: the rows that carry it are red (22-Dec owner)', () => {
+    const red = failedPath(g)
+    expect([...red.ports].sort()).toEqual([portKey(fqn('FCT_SALES'), 'QUANTITY'), portKey(PAGE, 'Total Quantity')].sort())
+    expect(red.pairs).toEqual(new Set([`${fqn('FCT_SALES')}>${PAGE}`]))
   })
 })

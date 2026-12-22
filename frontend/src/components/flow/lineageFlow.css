@@ -15,3 +15,15 @@
 .lineage-flow .react-flow__controls-button { background: var(--surface); border-bottom: 1px solid var(--line); color: var(--ink); fill: var(--ink); }
 .lineage-flow .react-flow__controls-button:hover { background: var(--tint); }
 .lineage-flow .react-flow__controls-button svg { fill: currentColor; }
+/* 22-Dec owner (2): cards drag on their own; the red path (a failed column downstream) and a hovered column's path
+   get a flowing dash on top of their line - only bright, no movement, when the browser asks for reduced motion */
+.lineage-flow .react-flow__node.dragging { cursor: grabbing; }
+@keyframes lineage-dash { to { stroke-dashoffset: -36; } }
+.lineage-flow .lineage-flow-dash {
+  fill: none; stroke: var(--surface); stroke-opacity: 0.85; stroke-dasharray: 4 14; stroke-linecap: round;
+  pointer-events: none; animation: lineage-dash 1.2s linear infinite;
+}
+.lineage-flow .lineage-on-link .lineage-flow-dash { animation-duration: 0.8s; }
+@media (prefers-reduced-motion: reduce) {
+  .lineage-flow .lineage-flow-dash { animation: none; display: none; }
+}

@@ -10,7 +10,7 @@ import { catalogApi } from '../catalogApi'
 import type { CatalogColumnLineage } from '../catalogTypes'
 import { Link } from '../router'
 import { RuleDrawer } from './CatalogDrawer'
-import { CATALOG_LINE_LEGEND, CATALOG_TYPES, catalogGraph, failedRules, mergeLineage } from './catalogFlow'
+import { CATALOG_LINE_LEGEND, CATALOG_RED_TEXT, CATALOG_TYPES, catalogGraph, failedRules, mergeLineage } from './catalogFlow'
 import LineageFlow from './flow/LineageFlow'
 import type { FlowItem } from './flow/flowModel'
 import { Empty, ErrorBox } from './maintenanceParts'
@@ -89,7 +89,7 @@ export default function CatalogLineageFlow({ fqn, type = 'table', compact = fals
       {moreError && <p className="m-0 text-[12.5px] text-destructive" role="alert">{moreError}</p>}
       <LineageFlow key={graph.start} graph={graph} types={CATALOG_TYPES} compact={compact} height={height}
         statusText={{ failed: 'Failed rule (count in red)', warning: 'Affected - gets data from a failed item' }}
-        lineLegend={CATALOG_LINE_LEGEND} moreText="Load the steps" notes={reply.notes} busy={busy}
+        lineLegend={CATALOG_LINE_LEGEND} redText={CATALOG_RED_TEXT} moreText="Load the steps" notes={reply.notes} busy={busy}
         onRecentre={recentre} onMore={(item, way) => void more(item, way)}
         toolbar={compact ? (
           <Link to={lineagePageUrl(start.fqn, start.type)} data-flow-full=""
@@ -123,8 +123,9 @@ export default function CatalogLineageFlow({ fqn, type = 'table', compact = fals
                   <ul className="m-0 flex list-none flex-col p-0">
                     {node.columns.map((c) => (
                       <li key={c.name} className="flex items-center gap-1.5 py-0.5" data-panel-column={c.name}>
-                        <span className="size-1.5 shrink-0 rounded-full" style={{ background: c.failed ? 'var(--danger)' : c.affected ? 'var(--amber)' : 'var(--blue)' }} />
-                        <span className="truncate" style={c.failed ? { color: 'var(--danger)' } : c.affected ? { color: 'var(--amber)' } : undefined}>{c.name}</span>
+                        <span className="size-1.5 shrink-0 rounded-full" style={{ background: c.failed || c.affected ? 'var(--danger)' : 'var(--blue)' }} />
+                        <span className="truncate" style={c.failed || c.affected ? { color: 'var(--danger)' } : undefined}
+                          title={c.affected && !c.failed ? 'Carries a column that failed a rule' : undefined}>{c.name}</span>
                         {c.rules.map((r) => <span key={r.fqn} className="text-[10.5px] font-semibold" style={{ color: 'var(--danger)' }}>{r.code}</span>)}
                         {c.data_type && <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">{c.data_type}</span>}
                       </li>

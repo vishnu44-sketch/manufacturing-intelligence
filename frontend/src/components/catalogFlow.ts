@@ -21,6 +21,9 @@ export const CATALOG_LINE_LEGEND = [
   { dashed: true, label: 'Matched by column name only' },
 ]
 
+/** 22-Dec owner: the red rows / lines - a column that failed a rule, followed downstream through every table. */
+export const CATALOG_RED_TEXT = 'Red: carries a column that failed a rule'
+
 const RANK: Record<string, number> = { files: 0, bronze: 1, silver: 2, gold: 3, report: 4 }
 const STAGE_LABEL: Record<string, string> = { files: 'Files', bronze: 'Bronze', silver: 'Silver', gold: 'Gold', report: 'Power BI', pipeline: 'Pipelines', other: 'Other' }
 

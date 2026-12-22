@@ -154,10 +154,103 @@ export function groupItems(graph: FlowGraph, opened: Set<number>, most = MOST_CA
     links: fold(graph.links, false), portLinks: fold(graph.portLinks, true) }
 }
 
-/** The rows an opened card shows: problems first, then the ones with a link, then the rest (at most PORTS_SHOWN). */
-export function shownPorts(item: FlowItem, linked: Set<string>): FlowPort[] {
+// 22-Dec owner: column paths - the lineage of one row (a table's column) through every card. A row is
+// portKey(item, port); the column links are walked with a PortIndex built once per graph, so a hover only walks
+// its own path.
+const SEP = '\u0001'
+export const portKey = (item: string, port: string) => `${item}${SEP}${port}`
+export const splitPortKey = (key: string): [string, string] => {
+  const at = key.indexOf(SEP)
+  return [key.slice(0, at), key.slice(at + 1)]
+}
+
+/** The column links by their two ends (for walking a column's path). */
+export interface PortIndex { next: Map<string, FlowLink[]>; prev: Map<string, FlowLink[]> }
+
+export function portIndex(portLinks: FlowLink[]): PortIndex {
+  const next = new Map<string, FlowLink[]>()
+  const prev = new Map<string, FlowLink[]>()
+  for (const l of portLinks) {
+    if (!l.fromPort || !l.toPort) continue
+    const a = portKey(l.from, l.fromPort)
+    const b = portKey(l.to, l.toPort)
+    next.set(a, [...(next.get(a) ?? []), l])
+    prev.set(b, [...(prev.get(b) ?? []), l])
+  }
+  return { next, prev }
+}
+
+/** A column path: its rows (portKey), its column links (ids), the cards it touches and the card pairs
+ *  ("from>to") its links join - so a folded card's line can be marked too. */
+export interface PortPath { ports: Set<string>; links: Set<string>; items: Set<string>; pairs: Set<string> }
+
+function walk(starts: string[], index: PortIndex, way: 'before' | 'after', out: PortPath) {
+  const seen = new Set<string>(starts)
+  const todo = [...starts]
+  while (todo.length) {
+    const key = todo.pop()!
+    for (const l of (way === 'after' ? index.next : index.prev).get(key) ?? []) {
+      out.links.add(l.id)
+      out.pairs.add(`${l.from}>${l.to}`)
+      const other = way === 'after' ? portKey(l.to, l.toPort!) : portKey(l.from, l.fromPort!)
+      if (!seen.has(other)) { seen.add(other); todo.push(other) }
+    }
+  }
+  for (const key of seen) { out.ports.add(key); out.items.add(splitPortKey(key)[0]) }
+}
+
+const emptyPath = (): PortPath => ({ ports: new Set(), links: new Set(), items: new Set(), pairs: new Set() })
+
+/** Red: from every row that failed a rule, every column link downstream through every card to the end - the rows
+ *  that carry a failed column and the links between them. */
+export function failedPath(graph: FlowGraph, index: PortIndex = portIndex(graph.portLinks)): PortPath {
+  const starts = graph.items.flatMap((i) => (i.ports ?? []).filter((p) => p.status === 'failed').map((p) => portKey(i.id, p.id)))
+  const out = emptyPath()
+  if (starts.length) walk(starts, index, 'after', out)
+  return out
+}
+
+/** One row's full lineage: where it came from and where it went (not side branches), through every card. */
+export function columnPath(item: string, port: string, index: PortIndex): PortPath {
+  const out = emptyPath()
+  const start = portKey(item, port)
+  walk([start], index, 'before', out)
+  walk([start], index, 'after', out)
+  return out
+}
+
+/** A path's rows by card: item id -> its port ids. */
+export function portsByItem(path: PortPath): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const key of path.ports) {
+    const [item, port] = splitPortKey(key)
+    const had = out.get(item)
+    if (had) had.add(port)
+    else out.set(item, new Set([port]))
+  }
+  return out
+}
+
+/** A path's card pairs as the drawn (maybe folded) cards join them: a folded item stands for its group card. */
+export function shownPairs(pairs: Set<string>, items: FlowItem[]): Set<string> {
+  const groupOf = new Map<string, string>()
+  for (const i of items) for (const member of i.group ?? []) groupOf.set(member, i.id)
+  if (!groupOf.size) return pairs
+  const out = new Set<string>()
+  for (const p of pairs) {
+    const [a, b] = p.split('>')
+    const [x, y] = [groupOf.get(a) ?? a, groupOf.get(b) ?? b]
+    if (x !== y) out.add(`${x}>${y}`)
+  }
+  return out
+}
+
+/** The rows an opened card shows: failed rows first, then rows that carry a failed column (red), other problems,
+ *  then the ones with a link, then the rest (at most PORTS_SHOWN). */
+export function shownPorts(item: FlowItem, linked: Set<string>, red: Set<string> = new Set()): FlowPort[] {
   const ports = item.ports ?? []
-  const score = (p: FlowPort) => RANK[p.status] * 2 + (linked.has(p.id) ? 0 : 1)
+  const level = (p: FlowPort) => (p.status === 'failed' ? 0 : red.has(p.id) ? 1 : p.status === 'warning' ? 2 : 3)
+  const score = (p: FlowPort) => level(p) * 2 + (linked.has(p.id) ? 0 : 1)
   return [...ports].sort((a, b) => score(a) - score(b)).slice(0, PORTS_SHOWN)
 }
 
