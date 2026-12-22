@@ -6,7 +6,12 @@
 // 3. What-if: the same part at 2-3 batch sizes and / or a second material, side by side (one estimate each), with a
 // small bar per case. The costing rule (plan): material = raw stock kg x INR/kg; operation = (setup min / batch + run
 // min) / 60 x INR/h; total = material + machining; batch total = total x batch size.
-import { ArrowRightLeft, Calculator, Cpu, Info } from 'lucide-react'
+// 22-Dec redesign (owner: KPI tiles and charts, not walls of text): the estimate is 5 tiles (total per part, batch
+// total, material and machining with their share, the STEP-based ML estimate with its range) and 2 charts (the cost
+// heads donut, machining minutes per operation); the calculation (material line, operation table, model line,
+// assumptions) and the route's operations sit behind "Show ..." toggles. The what-if draws its cases as a stacked bar
+// chart (material + machining per part) above the table. Every number still comes from /api/cost/estimate.
+import { ArrowRightLeft, Calculator, Cpu } from 'lucide-react'
 import { type FormEvent, useEffect, useId, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,9 +21,10 @@ import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, CostPart, CostRoute } from '../costTypes'
-import { CAPTION, ErrorBox, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise } from './costShared'
+import {
+  CAPTION, type CostChartSpec, ChartCard, ErrorBox, FoldButton, KpiTile, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise,
+} from './costShared'
 import { type Subject, geometryOf, partOf } from './CostPartPicker'
-import { UsedInLine } from './costProductLink'
 import { cleanText } from './lifecycleData'
 
 /** What the estimate is for, in the request's words (a saved part by its id, else the geometry and its SAP code). */
@@ -34,101 +40,105 @@ const batchNumber = (text: string) => (/^\s*\d+\s*$/.test(text) ? Number(text) :
 
 // ------------------------------------------------------------------------------------------------ the breakdown
 
-function Tile({ label, value, sub, strong }: { label: string; value: string; sub?: string; strong?: boolean }) {
-  return (
-    <div className={cn('flex min-w-0 flex-col gap-0.5 rounded-lg border px-3.5 py-3',
-      strong ? 'border-primary/30 bg-primary-soft' : 'border-border bg-muted')} data-tile={label}>
-      <span className={CAPTION}>{label}</span>
-      <span className="mt-1 text-[22px] leading-tight font-semibold text-heading tabular-nums">{value}</span>
-      {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
-    </div>
-  )
-}
-
+/** The route's operations (its standard times) - folded away until asked for. */
 function RouteOperations({ route }: { route: CostRoute }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
   return (
-    <div className="flex flex-col gap-1.5" data-route-operations="">
-    <span className={CAPTION}>Rule-Based Cost · the route's standard times</span>
-    <div className="overflow-hidden rounded-lg border border-border">
-      <Table aria-label={`Operations of ${route.name}`} className="text-[12.5px]">
-        <TableHeader>
-          <TableRow>
-            <TableHead>#</TableHead>
-            <TableHead>Operation</TableHead>
-            <TableHead>Work centre</TableHead>
-            <TableHead className="text-right">Setup min / batch</TableHead>
-            <TableHead className="text-right">Run min / part</TableHead>
-            <TableHead className="text-right">Rate / hour</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {route.operations.map((op) => (
-            <TableRow key={op.seq}>
-              <TableCell className="tabular-nums">{op.seq}</TableCell>
-              <TableCell className="font-medium text-heading">{op.operation}</TableCell>
-              <TableCell>{op.work_centre}</TableCell>
-              <TableCell className={NUM}>{num(op.setup_min_per_batch)}</TableCell>
-              <TableCell className={NUM}>{num(op.run_min_per_part)}</TableCell>
-              <TableCell className={NUM}>{paise(op.hourly_rate_inr)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-    </div>
-  )
-}
-
-/** 16-Dec: the STEP-based model's machining estimate next to the rule's. */
-function MlEstimate({ model, rule }: { model: NonNullable<CostEstimate['model']>; rule: number | null }) {
-  const diff = model.machining_per_part != null && rule != null ? model.machining_per_part - rule : null
-  return (
-    <div className="flex items-start gap-2 rounded-lg border border-border bg-info-soft px-3.5 py-2.5 text-[13px]" data-model-line="">
-      <Cpu aria-hidden="true" className="mt-0.5 size-4 flex-none text-info" />
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-heading">{model.label || 'STEP-Based ML Estimate'}</span>
-        </div>
-        {model.machining_per_part != null ? (
-          <div>
-            Machining <b className="tabular-nums" data-ml-value="">{paise(model.machining_per_part)}</b> per part
-            {rule != null && <> · Rule-Based Cost machining {paise(rule)}{diff != null && Math.abs(diff) >= 0.005
-              ? ` (${diff > 0 ? '+' : '−'}${paise(Math.abs(diff))})` : ''}</>}
-            {model.mae_inr_per_part != null && <> · held-out error ±{paise(model.mae_inr_per_part)} per part</>}
+    <div className="flex flex-col gap-2" data-route-operations="">
+      <FoldButton open={open} controls={`${id}-ops`} onToggle={() => setOpen(!open)}
+        what={`the route's ${route.operations.length} operation${route.operations.length === 1 ? '' : 's'}`} />
+      {open && (
+        <div id={`${id}-ops`} className="flex flex-col gap-1.5">
+          <span className={CAPTION}>Rule-Based Cost · the route's standard times</span>
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <Table aria-label={`Operations of ${route.name}`} className="text-[12.5px]">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>#</TableHead>
+                  <TableHead>Operation</TableHead>
+                  <TableHead>Work centre</TableHead>
+                  <TableHead className="text-right">Setup min / batch</TableHead>
+                  <TableHead className="text-right">Run min / part</TableHead>
+                  <TableHead className="text-right">Rate / hour</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {route.operations.map((op) => (
+                  <TableRow key={op.seq}>
+                    <TableCell className="tabular-nums">{op.seq}</TableCell>
+                    <TableCell className="font-medium text-heading">{op.operation}</TableCell>
+                    <TableCell>{op.work_centre}</TableCell>
+                    <TableCell className={NUM}>{num(op.setup_min_per_batch)}</TableCell>
+                    <TableCell className={NUM}>{num(op.run_min_per_part)}</TableCell>
+                    <TableCell className={NUM}>{paise(op.hourly_rate_inr)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </div>
-        ) : null}
-        {model.note && <div className={NOTE}>{cleanText(model.note)}</div>}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
 
-export function Breakdown({ estimate }: { estimate: CostEstimate }) {
-  if (!estimate.ok) {
-    return (
-      <MissingBox title="An estimate needs more inputs" missing={estimate.missing}>
-        <p className="m-0 mt-1.5 text-[12.5px] text-muted-foreground">
-          Add them to the part (an approved drawing, the material and its rate, a route), or choose them above.
-        </p>
-      </MissingBox>
-    )
+/** A share of the cost per part: "42.5 % of the cost" ('' when it can't be said). */
+function shareText(part: number | null | undefined, total: number | null | undefined): string {
+  if (part == null || total == null || !Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return ''
+  return `${num((part / total) * 100, 1)} % of the cost`
+}
+
+/** 22-Dec: the cost heads of one part as a donut: the material, then each operation (the estimate's own amounts). */
+export function costHeadsChart(estimate: CostEstimate): CostChartSpec | null {
+  const slices = [
+    ...(estimate.material && Number.isFinite(estimate.material.cost_per_part)
+      ? [{ label: `Material (${estimate.material.grade})`, value: estimate.material.cost_per_part, basis: 'estimated' as const }] : []),
+    ...estimate.operations.filter((op) => Number.isFinite(op.cost_per_part))
+      .map((op) => ({ label: op.operation, value: op.cost_per_part, basis: 'estimated' as const })),
+  ].filter((x) => x.value > 0)
+  if (!slices.length) return null
+  return { key: 'cost-heads', type: 'donut', title: 'Cost per part by head', unit: 'inr', basis: 'estimated', slices, total: estimate.total_per_part }
+}
+
+/** 22-Dec: the machining minutes per part of each operation: its setup shared over the batch + its run time. */
+export function operationTimeChart(estimate: CostEstimate): CostChartSpec | null {
+  const ops = estimate.operations
+  if (!ops.length) return null
+  const n = estimate.batch_qty > 0 ? estimate.batch_qty : 1
+  const round = (v: number) => Math.round(v * 100) / 100
+  return {
+    key: 'operation-time', type: 'bars', title: 'Machining minutes per part by operation', unit: 'min', basis: 'estimated',
+    horizontal: true, stacked: true, categories: ops.map((op) => op.operation), keys: ops.map((op) => String(op.seq)),
+    series: [
+      { name: `Setup (shared over ${num(n, 0)} parts)`, basis: 'estimated', values: ops.map((op) => round(op.setup_min_per_batch / n)) },
+      { name: 'Run', basis: 'estimated', values: ops.map((op) => round(op.run_min_per_part)) },
+    ],
   }
+}
+
+/** The ML tile's line: its range (± its held-out error) and the difference to the rule's machining. */
+function mlSub(model: NonNullable<CostEstimate['model']>, rule: number | null): string {
+  const value = model.machining_per_part as number
+  const bits: string[] = []
+  if (model.mae_inr_per_part != null) {
+    bits.push(`range ${paise(Math.max(0, value - model.mae_inr_per_part))} – ${paise(value + model.mae_inr_per_part)}`)
+  }
+  if (rule != null) {
+    const diff = value - rule
+    bits.push(Math.abs(diff) < 0.005 ? 'same as the rule' : `${diff > 0 ? '+' : '−'}${paise(Math.abs(diff))} vs the rule`)
+  }
+  return bits.join(' · ')
+}
+
+/** The calculation behind the tiles (folded away): the material line, each operation, the model, the assumptions. */
+function Calculation({ estimate }: { estimate: CostEstimate }) {
   const material = estimate.material
   const model = estimate.model
+  const rule = estimate.machining_per_part
+  const diff = model?.machining_per_part != null && rule != null ? model.machining_per_part - rule : null
   return (
-    <div className="flex min-w-0 flex-col gap-4" data-breakdown="">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="m-0 text-[14px] font-semibold text-heading">Estimate</h3>
-      </div>
-      <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4">
-        <Tile label="Material per part" value={paise(material?.cost_per_part)} sub={material ? `${material.grade}` : undefined} />
-        <Tile label="Machining per part" value={paise(estimate.machining_per_part)}
-          sub={`${estimate.operations.length} operation${estimate.operations.length === 1 ? '' : 's'}`} />
-        <Tile label="Total per part" value={paise(estimate.total_per_part)} sub="material + machining" strong />
-        <Tile label="Total for the batch" value={paise(estimate.batch_total)}
-          sub={`${paise(estimate.total_per_part)} × ${num(estimate.batch_qty, 0)} parts`} strong />
-      </div>
-
+    <div className="flex min-w-0 flex-col gap-4" data-calculation="">
       {material && (
         <p className="m-0 text-[13px] text-foreground" data-material-line="">
           <span className="font-semibold text-heading">Material:</span>{' '}
@@ -139,51 +149,67 @@ export function Breakdown({ estimate }: { estimate: CostEstimate }) {
 
       {estimate.operations.length > 0 && (
         <div className="flex flex-col gap-1.5" data-rule-based="">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="text-[13px] font-semibold text-heading">Rule-Based Cost</span>
-          <span className={NOTE} data-rule-formula="">per operation: (Setup / Batch + Run) × Hourly Rate ÷ 60 · machining = the sum of the operations</span>
-        </div>
-        <div className="overflow-hidden rounded-lg border border-border">
-          <Table aria-label="Machining by operation" className="text-[12.5px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead>#</TableHead>
-                <TableHead>Operation</TableHead>
-                <TableHead className="text-right">Setup min / batch</TableHead>
-                <TableHead className="text-right">Setup / part</TableHead>
-                <TableHead className="text-right">Run min / part</TableHead>
-                <TableHead className="text-right">Rate / hour</TableHead>
-                <TableHead className="text-right">Cost / part</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {estimate.operations.map((op) => (
-                <TableRow key={op.seq} data-operation={op.seq}>
-                  <TableCell className="tabular-nums">{op.seq}</TableCell>
-                  <TableCell className="min-w-[150px]">
-                    <div className="font-medium text-heading">{op.operation}</div>
-                    <div className="text-[11px] text-muted-foreground">{op.work_centre}</div>
-                  </TableCell>
-                  <TableCell className={NUM}>{num(op.setup_min_per_batch)}</TableCell>
-                  <TableCell className={NUM} title="The setup cost shared over the batch">{paise(op.setup_share_per_part)}</TableCell>
-                  <TableCell className={NUM}>{num(op.run_min_per_part)}</TableCell>
-                  <TableCell className={NUM}>{paise(op.hourly_rate_inr)}</TableCell>
-                  <TableCell className={cn(NUM, 'font-semibold text-heading')}>{paise(op.cost_per_part)}</TableCell>
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-[13px] font-semibold text-heading">Rule-Based Cost</span>
+            <span className={NOTE} data-rule-formula="">per operation: (Setup / Batch + Run) × Hourly Rate ÷ 60 · machining = the sum of the operations</span>
+          </div>
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <Table aria-label="Machining by operation" className="text-[12.5px]">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>#</TableHead>
+                  <TableHead>Operation</TableHead>
+                  <TableHead className="text-right">Setup min / batch</TableHead>
+                  <TableHead className="text-right">Setup / part</TableHead>
+                  <TableHead className="text-right">Run min / part</TableHead>
+                  <TableHead className="text-right">Rate / hour</TableHead>
+                  <TableHead className="text-right">Cost / part</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-            <tfoot>
-              <TableRow>
-                <TableCell colSpan={6} className="font-semibold text-heading">Machining per part</TableCell>
-                <TableCell className={cn(NUM, 'font-semibold text-heading')}>{paise(estimate.machining_per_part)}</TableCell>
-              </TableRow>
-            </tfoot>
-          </Table>
-        </div>
+              </TableHeader>
+              <TableBody>
+                {estimate.operations.map((op) => (
+                  <TableRow key={op.seq} data-operation={op.seq}>
+                    <TableCell className="tabular-nums">{op.seq}</TableCell>
+                    <TableCell className="min-w-[150px]">
+                      <div className="font-medium text-heading">{op.operation}</div>
+                      <div className="text-[11px] text-muted-foreground">{op.work_centre}</div>
+                    </TableCell>
+                    <TableCell className={NUM}>{num(op.setup_min_per_batch)}</TableCell>
+                    <TableCell className={NUM} title="The setup cost shared over the batch">{paise(op.setup_share_per_part)}</TableCell>
+                    <TableCell className={NUM}>{num(op.run_min_per_part)}</TableCell>
+                    <TableCell className={NUM}>{paise(op.hourly_rate_inr)}</TableCell>
+                    <TableCell className={cn(NUM, 'font-semibold text-heading')}>{paise(op.cost_per_part)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+              <tfoot>
+                <TableRow>
+                  <TableCell colSpan={6} className="font-semibold text-heading">Machining per part</TableCell>
+                  <TableCell className={cn(NUM, 'font-semibold text-heading')}>{paise(estimate.machining_per_part)}</TableCell>
+                </TableRow>
+              </tfoot>
+            </Table>
+          </div>
         </div>
       )}
 
-      {model && <MlEstimate model={model} rule={estimate.machining_per_part} />}
+      {model && (
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-info-soft px-3.5 py-2.5 text-[13px]" data-model-line="">
+          <Cpu aria-hidden="true" className="mt-0.5 size-4 flex-none text-info" />
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="font-semibold text-heading">{model.label || 'STEP-Based ML Estimate'}</span>
+            {model.machining_per_part != null && (
+              <div>
+                Machining <b className="tabular-nums" data-ml-value="">{paise(model.machining_per_part)}</b> per part
+                {rule != null && <> · Rule-Based Cost machining {paise(rule)}{diff != null && Math.abs(diff) >= 0.005
+                  ? ` (${diff > 0 ? '+' : '−'}${paise(Math.abs(diff))})` : ''}</>}
+                {model.mae_inr_per_part != null && <> · held-out error ±{paise(model.mae_inr_per_part)} per part</>}
+              </div>
+            )}
+            {cleanText(model.note) && <div className={NOTE}>{cleanText(model.note)}</div>}
+          </div>
+        </div>
+      )}
 
       {estimate.assumptions.length > 0 && (
         <div className="flex flex-col gap-1">
@@ -197,9 +223,73 @@ export function Breakdown({ estimate }: { estimate: CostEstimate }) {
   )
 }
 
+/** 22-Dec: the estimate as KPI tiles and two charts; the calculation itself behind "Show how it was calculated". */
+export function Breakdown({ estimate, modelTrained = true }: { estimate: CostEstimate; modelTrained?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  if (!estimate.ok) {
+    return (
+      <MissingBox title="An estimate needs more inputs" missing={estimate.missing}>
+        <p className="m-0 mt-1.5 text-[12.5px] text-muted-foreground">
+          Add them to the part (an approved drawing, the material and its rate, a route), or choose them above.
+        </p>
+      </MissingBox>
+    )
+  }
+  const material = estimate.material
+  const model = estimate.model
+  const total = estimate.total_per_part
+  const ops = estimate.operations.length
+  const mlMissing = !model
+    ? (modelTrained ? 'the model gave no estimate for this part' : 'no machining-cost model is trained yet')
+    : model.machining_per_part == null ? (cleanText(model.note) || 'the model gave no estimate for this part') : undefined
+  return (
+    <div className="flex min-w-0 flex-col gap-4" data-breakdown="">
+      <h3 className="m-0 text-[14px] font-semibold text-heading">Estimate</h3>
+      <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-3 @min-[1200px]:grid-cols-5">
+        <KpiTile label="Total per part" value={paise(total)} sub="material + machining" strong
+          missing={total == null ? 'the server gave no total' : undefined} />
+        <KpiTile label="Total for the batch" value={paise(estimate.batch_total)}
+          sub={`${paise(total)} × ${num(estimate.batch_qty, 0)} parts`} strong
+          missing={estimate.batch_total == null ? 'the server gave no batch total' : undefined} />
+        <KpiTile label="Material per part" value={paise(material?.cost_per_part)}
+          sub={material ? [material.grade, shareText(material.cost_per_part, total)].filter(Boolean).join(' · ') : undefined}
+          missing={material ? undefined : 'the estimate has no material cost'} />
+        <KpiTile label="Machining per part" value={paise(estimate.machining_per_part)}
+          sub={[`${ops} operation${ops === 1 ? '' : 's'}`, shareText(estimate.machining_per_part, total)].filter(Boolean).join(' · ')}
+          missing={estimate.machining_per_part == null ? 'the estimate has no machining cost' : undefined} />
+        <KpiTile label={model?.label || 'STEP-Based ML Estimate'} data-ml-tile=""
+          value={model?.machining_per_part != null ? paise(model.machining_per_part) : undefined}
+          sub={model?.machining_per_part != null ? `machining per part · ${mlSub(model, estimate.machining_per_part)}` : undefined}
+          missing={mlMissing} />
+      </div>
+      <div className="grid grid-cols-1 gap-3 @min-[900px]:grid-cols-2">
+        <ChartCard title="Cost per part by head" chart={costHeadsChart(estimate)} missing="the estimate has no cost heads" />
+        <ChartCard title="Machining minutes per part by operation" chart={operationTimeChart(estimate)}
+          missing="the route has no operations" height={Math.max(160, ops * 34 + 50)} />
+      </div>
+      <FoldButton open={open} what="how it was calculated" controls={`${id}-calc`} onToggle={() => setOpen(!open)} />
+      {open && <div id={`${id}-calc`}><Calculation estimate={estimate} /></div>}
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------------------------------------ what-if
 
 interface Case { material: string; batch: number; estimate: CostEstimate }
+
+/** 22-Dec: the what-if cases as stacked bars: material + machining per part, one bar per material and batch size. */
+export function whatIfChart(priced: Case[]): CostChartSpec | null {
+  if (!priced.length) return null
+  return {
+    key: 'whatif', type: 'bars', title: 'Cost per part by case', unit: 'inr', basis: 'estimated', horizontal: false, stacked: true,
+    categories: priced.map((c) => `${c.material} · ${num(c.batch, 0)} parts`), keys: priced.map((c) => `${c.material}-${c.batch}`),
+    series: [
+      { name: 'Material', basis: 'estimated', values: priced.map((c) => c.estimate.material?.cost_per_part ?? null) },
+      { name: 'Machining', basis: 'estimated', values: priced.map((c) => c.estimate.machining_per_part ?? null) },
+    ],
+  }
+}
 
 function WhatIf({ base, material, batch, materials, onDone }: {
   base: Omit<CostEstimateRequest, 'material_grade' | 'batch_qty'>; material: string; batch: number
@@ -240,9 +330,7 @@ function WhatIf({ base, material, batch, materials, onDone }: {
   }
 
   const priced = (cases ?? []).filter((c) => c.estimate.ok && c.estimate.total_per_part != null)
-  const top = Math.max(1, ...priced.map((c) => c.estimate.total_per_part as number))
   const first = priced[0]?.estimate.total_per_part ?? null
-  const grades = [...new Set((cases ?? []).map((c) => c.material))]
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-whatif="">
@@ -271,24 +359,9 @@ function WhatIf({ base, material, batch, materials, onDone }: {
 
       {cases && (
         <>
-          {priced.length > 0 && (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Total per part by case" data-whatif-bars="">
-              {priced.map((c) => {
-                const total = c.estimate.total_per_part as number
-                return (
-                  <li key={`${c.material}-${c.batch}`} className="grid grid-cols-[minmax(110px,150px)_1fr_auto] items-center gap-2.5 text-[12.5px]">
-                    <span className="truncate text-muted-foreground">{c.material} · {num(c.batch, 0)} parts</span>
-                    <span className="h-3.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                      <span className={cn('block h-full rounded-full', grades.indexOf(c.material) === 0 ? 'bg-primary' : 'bg-warning')}
-                        style={{ width: `${Math.max(2, (total / top) * 100)}%` }} />
-                    </span>
-                    <span className="font-semibold text-heading tabular-nums">{paise(total)}</span>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          <div className="overflow-hidden rounded-lg border border-border">
+          <ChartCard title="Cost per part by case" chart={whatIfChart(priced)} missing="no case could be estimated"
+            height={Math.max(200, priced.length * 20 + 160)} />
+          <div className="overflow-x-auto rounded-lg border border-border">
             <Table aria-label="What-if comparison" className="text-[12.5px]">
               <TableHeader>
                 <TableRow>
@@ -422,13 +495,6 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
     <>
       <Section id="breakdown" step={2} icon={Calculator} title="Cost breakdown"
         note="Confirm the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
-        {part && part.used_in && part.used_in.status !== 'none' && (
-          <p className="m-0 flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12.5px] text-muted-foreground" data-estimate-part="">
-            <span className="font-semibold text-heading">{part.product_code}</span>
-            <span>{part.item_master?.description || part.description}{part.item_master?.item_group ? ` · ${part.item_master.item_group}` : ''} ·</span>
-            <UsedInLine part={part} className="text-[12.5px]" />
-          </p>
-        )}
         {part && part.missing.length > 0 && (
           <MissingBox title={`${part.product_code} still misses some costing inputs`} missing={part.missing} />
         )}
@@ -463,8 +529,8 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
           </div>
           {chosenMaterial && (
             <p className={cn(NOTE, 'm-0')} data-material-rate="">
-              {chosenMaterial.grade}: density {num(chosenMaterial.density_g_cm3, 3)} g/cm³ · {paise(chosenMaterial.inr_per_kg)}/kg
-              {chosenMaterial.rate_date ? ` as of ${chosenMaterial.rate_date}` : ''}{cleanText(chosenMaterial.source) ? ` · ${cleanText(chosenMaterial.source)}` : ''}
+              {chosenMaterial.grade}: {paise(chosenMaterial.inr_per_kg)}/kg{chosenMaterial.rate_date ? ` as of ${chosenMaterial.rate_date}` : ''}
+              {' '}· density {num(chosenMaterial.density_g_cm3, 3)} g/cm³
             </p>
           )}
           {route && (route.operations.length ? <RouteOperations route={route} /> : (
@@ -476,13 +542,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
             <Calculator aria-hidden="true" />{busy ? 'Estimating…' : 'Estimate'}
           </Button>
         </form>
-        {done && <Breakdown estimate={done.estimate} />}
-        {!options.model && done?.estimate.ok && (
-          <p className={cn(NOTE, 'm-0 flex items-start gap-1.5')}>
-            <Info aria-hidden="true" className="mt-0.5 size-3.5 flex-none" />
-            No machining-cost model is trained yet - the estimate uses the costing rule only.
-          </p>
-        )}
+        {done && <Breakdown estimate={done.estimate} modelTrained={!!options.model} />}
       </Section>
 
       {done?.estimate.ok && (

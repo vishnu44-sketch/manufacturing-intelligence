@@ -3,8 +3,9 @@
 // and the costing inputs it still misses; 18-Dec: no "Simulated" mark - owner rule), or upload a STEP file (for a chosen SAP item, when wanted):
 // the server reads its geometry. When the STEP reader is not running (options.step_reader false, or the upload got a
 // 503) the page says so and offers the geometry as typed fields. The chosen part's geometry shows under it.
-// 10-Dec: a card also says which finished products use the part ("Used in: …", SIMULATED - the synthetic demo BOM);
-// the chosen part shows its item master row and every such product (costProductLink.tsx).
+// 10-Dec: a card also says which finished products use the part ("Used in 3 products · 2 families"); 22-Dec: the
+// chosen part's products are a section of their own with tiles and a chart (costProductLink.tsx ProductUsage) - the
+// item master line and the long product list are gone from here.
 import { Box, Check, FileUp, PencilLine, Search } from 'lucide-react'
 import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -17,7 +18,7 @@ import { ApiError, AuthError, problemText } from '../api'
 import { STEP_MAX_BYTES, costApi } from '../costApi'
 import type { CostGeometry, CostMaterial, CostPart } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines } from './costShared'
-import { ProductLinkDetails, UsedInLine, productLinkText } from './costProductLink'
+import { UsedInLine, productLinkText } from './costProductLink'
 
 /** What the estimate is for: a saved part, a STEP file read by the server, or geometry typed in. */
 export type Subject =
@@ -305,6 +306,7 @@ export function SubjectSummary({ subject, parts, material, stockKg }:
     <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3" data-subject={subject.kind}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="min-w-0 text-[14px] font-semibold text-heading [overflow-wrap:anywhere]">{title}</span>
+        {part?.item_master?.item_group && <Badge variant="secondary" className="text-[11px]">{part.item_master.item_group}</Badge>}
         {part && <PartBadges part={part} />}
       </div>
       {part && (
@@ -313,7 +315,6 @@ export function SubjectSummary({ subject, parts, material, stockKg }:
           Drawing {part.drawing_no || '-'}{part.revision ? ` rev ${part.revision}` : ''} · material {part.material_grade || '-'}
         </div>
       )}
-      {part && <ProductLinkDetails part={part} />}
       <GeometryTiles geometry={weighedGeometry(geometryOf(subject), material, stockKg)} />
       {material && (
         <span className={NOTE} data-weights-for={material.grade}>

@@ -142,3 +142,26 @@
 /* 21-Dec: the top bar's global search and the Home FY target card */
 @source "./components/GlobalSearch.tsx";
 @source "./components/HomeTarget.tsx";
+/* 22-Dec: the Product Lifecycle popups (RFQ cost, customer ML, machines, quality, open-line note) - without these
+   their overlay / z-index / fixed classes were not made, so a popup opened behind the stage popup */
+@source "./components/RfqCostPopup.tsx";
+@source "./charts/RfqCostChart.tsx";
+@source "./components/LifecycleCustomerMl.tsx";
+@source "./charts/CustomerMlChart.tsx";
+@source "./components/LifecycleMachinesPopup.tsx";
+@source "./components/LifecycleQualityPopup.tsx";
+@source "./components/LifecycleInsightParts.tsx";
+@source "./components/LifecycleInsightLaunch.tsx";
+@source "./charts/LifecycleInsightChart.tsx";
+@source "./components/LifecycleFallback.tsx";
+/* 22-Dec: the Data Catalog page, its chats and the lineage diagram */
+@source "./components/CatalogPage.tsx";
+@source "./components/CatalogChats.tsx";
+@source "./components/CatalogConnection.tsx";
+@source "./components/CatalogDrawer.tsx";
+@source "./components/ColumnLineage.tsx";
+@source "./charts/LineageChart.tsx";
+@source "./components/CatalogLineageFlow.tsx";
+@source "./components/CatalogLineagePage.tsx";
+@source "./components/ChatLineage.tsx";
+@source "./components/flow/LineageFlow.tsx";

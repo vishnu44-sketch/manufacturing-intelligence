@@ -1,10 +1,21 @@
 // 09-Dec: small pieces the Cost Estimator's parts share: the type styles, money in INR with Indian grouping, the
 // numbers of a geometry, a section card and the red / amber message boxes. Theme colour names only (light + dark).
-import { CircleAlert, type LucideIcon, TriangleAlert } from 'lucide-react'
-import type { ReactNode } from 'react'
+// 22-Dec: the KPI tile (value or "Data unavailable - <reason>"), a chart card (ECharts, loaded lazily) and the
+// "Show ..." / "Hide ..." toggle that folds the details away.
+import { ChevronDown, CircleAlert, type LucideIcon, TriangleAlert } from 'lucide-react'
+import { type ReactNode, Suspense, lazy } from 'react'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { CostGeometry } from '../costTypes'
+import type { RfqCostChart } from '../rfqCostTypes'
+
+// the RFQ cost estimate popup's chart box draws the same two kinds (bars, the cost-heads donut)
+const ChartImage = lazy(() => import('../charts/RfqCostChart'))
+
+/** 22-Dec: one chart of the Cost Estimator: bars (grouped / stacked) or a donut, in the same shape as the RFQ popup's. */
+export type CostChartSpec = RfqCostChart
 
 export const CAPTION = 'text-[11px] font-semibold tracking-[.06em] uppercase text-muted-foreground'
 export const NOTE = 'text-xs leading-relaxed text-muted-foreground'
@@ -95,5 +106,63 @@ export function MissingBox({ title, missing, children }: { title: string; missin
         {children}
       </div>
     </div>
+  )
+}
+
+/** 22-Dec: a KPI tile: the label, the value big, a short line under it. missing = "Data unavailable" with the reason. */
+export function KpiTile({ label, value, sub, strong, missing, ...rest }:
+  { label: string; value?: string; sub?: ReactNode; strong?: boolean; missing?: string } & Record<`data-${string}`, string | undefined>) {
+  return (
+    <div className={cn('flex min-w-0 flex-col gap-0.5 rounded-lg border px-3.5 py-3',
+      strong && !missing ? 'border-primary/30 bg-primary-soft' : 'border-border bg-muted')} data-tile={label}
+      data-missing={missing ? '' : undefined} {...rest}>
+      <span className={CAPTION}>{label}</span>
+      {missing ? (
+        <>
+          <span className="mt-1 text-[15px] leading-tight font-semibold text-muted-foreground">Data unavailable</span>
+          <span className="text-xs text-muted-foreground">{missing}</span>
+        </>
+      ) : (
+        <>
+          <span className="mt-1 text-[22px] leading-tight font-semibold text-heading tabular-nums [overflow-wrap:anywhere]">{value}</span>
+          {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
+        </>
+      )}
+    </div>
+  )
+}
+
+export const TILE_GRID = 'grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4'
+
+/** 22-Dec: a chart in a bordered card with its title; null chart = "Data unavailable - <reason>". */
+export function ChartCard({ title, chart, missing, height = 220, onPick, className }: {
+  title: string; chart: CostChartSpec | null; missing?: string; height?: number; onPick?: (key: string) => void; className?: string
+}) {
+  return (
+    <figure className={cn('m-0 flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3.5 py-3', className)}
+      data-cost-chart={chart?.key ?? 'missing'}>
+      <figcaption className="text-[13px] font-semibold text-heading">{title}</figcaption>
+      {chart ? (
+        <Suspense fallback={<Skeleton className="w-full rounded-lg" style={{ height }} />}>
+          <ChartImage chart={chart} height={height} onPick={onPick} />
+        </Suspense>
+      ) : (
+        <div className="flex items-center rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground"
+          style={{ minHeight: 80 }}>
+          Data unavailable - {missing || 'nothing to draw'}
+        </div>
+      )}
+    </figure>
+  )
+}
+
+/** 22-Dec: "Show <what>" / "Hide <what>": folds a detail (a table, the calculation) away by default. */
+export function FoldButton({ open, what, onToggle, controls }: { open: boolean; what: string; onToggle: () => void; controls?: string }) {
+  return (
+    <Button type="button" variant="outline" size="sm" className="self-start" aria-expanded={open} aria-controls={controls}
+      onClick={onToggle}>
+      <ChevronDown aria-hidden="true" className={cn('transition-transform', open && 'rotate-180')} />
+      {open ? 'Hide' : 'Show'} {what}
+    </Button>
   )
 }

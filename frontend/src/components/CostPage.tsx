@@ -5,6 +5,9 @@
 //   2. Cost breakdown - material, route, batch size -> the estimate (CostEstimatePanel.tsx);
 //   3. What-if - 2-3 batch sizes and / or a second material side by side (CostEstimatePanel.tsx);
 //   4. Recent estimates.
+// 22-Dec redesign (owner: KPI tiles and charts for the IIT Palakkad presentation, no raw text dumps): a row of KPI
+// tiles under the banner (parts, materials, routes, the ML model's error) instead of the long model line; the chosen
+// part's "Where this part is used" is its own section (tiles + a chart, the product table only behind a toggle).
 // It reads /api/cost/options, /api/cost/parts and /api/cost/history (costApi.ts); no AI call. Tailwind + shadcn/ui in
 // the theme's colour names only, so it follows the light and the dark theme; the grids fold to one column on a phone.
 import { Boxes, Calculator, History } from 'lucide-react'
@@ -20,8 +23,9 @@ import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { runText } from './MlDashboard'
 import CostEstimatePanel from './CostEstimatePanel'
-import CostPartPicker, { type Subject, SubjectSummary } from './CostPartPicker'
-import { ErrorBox, NUM, Section, num, paise } from './costShared'
+import CostPartPicker, { type Subject, SubjectSummary, partOf } from './CostPartPicker'
+import { ProductUsage } from './costProductLink'
+import { ErrorBox, KpiTile, NUM, Section, TILE_GRID, num, paise } from './costShared'
 
 /** A key per subject: a new part or file starts the cost fields afresh. */
 function subjectKey(subject: Subject): string {
@@ -44,6 +48,37 @@ function Banner() {
   )
 }
 
+/** 22-Dec: the page's KPI row: what is set up for costing and how good the machining model is. */
+function OverviewTiles({ options, parts }: { options: CostOptions; parts: CostPart[] }) {
+  const m = options.model
+  const withStep = parts.filter((p) => p.has_step).length
+  const ops = options.routes.reduce((s, r) => s + r.operations.length, 0)
+  const rates = options.materials.map((x) => x.inr_per_kg).filter((x) => Number.isFinite(x))
+  const mlValue = m && !m.retrain_needed
+    ? (m.mae_pct != null ? `±${num(m.mae_pct, 1)} %` : m.mae_inr_per_part != null ? `±${paise(m.mae_inr_per_part)}` : undefined) : undefined
+  const mlSub = m && !m.retrain_needed
+    ? [`trained on ${num(m.cases, 0)} past jobs`, m.mae_inr_per_part != null ? `held-out designs MAE ${paise(m.mae_inr_per_part)} per part` : '']
+      .filter(Boolean).join(' · ')
+    : undefined
+  return (
+    <div className={TILE_GRID} aria-label="Cost Estimator at a glance" role="group" data-cost-overview="">
+      <KpiTile label="Parts set up for costing" value={num(parts.length, 0)}
+        sub={parts.length ? `${num(withStep, 0)} with a STEP file` : undefined}
+        missing={parts.length ? undefined : 'no part is set up for costing yet'} />
+      <KpiTile label="Materials with a rate" value={num(options.materials.length, 0)}
+        sub={rates.length ? `${paise(Math.min(...rates))} – ${paise(Math.max(...rates))} per kg` : undefined}
+        missing={options.materials.length ? undefined : 'no material rate is recorded yet'} />
+      <KpiTile label="Manufacturing routes" value={num(options.routes.length, 0)} sub={`${num(ops, 0)} operations in all`}
+        missing={options.routes.length ? undefined : 'no route is recorded yet'} />
+      <KpiTile label={m?.label || 'STEP-Based ML Estimate'} data-cost-model={m?.retrain_needed ? 'retrain' : m ? '' : 'none'}
+        value={mlValue} sub={mlSub}
+        missing={!m ? 'no machining-cost model is trained yet'
+          : m.retrain_needed ? 'the saved model is of an older kind - an admin must retrain it'
+            : mlValue ? undefined : 'the model has no held-out error'} />
+    </div>
+  )
+}
+
 function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] | null; error: string; onRetry: () => void }) {
   return (
     <Section id="history" icon={History} title="Recent estimates" note="The latest estimates made on this page">
@@ -54,7 +89,7 @@ function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] |
       ) : !items.length ? (
         <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">No estimates yet.</div>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border">
+        <div className="max-h-[420px] overflow-auto rounded-lg border border-border">
           <Table aria-label="Recent estimates" className="text-[12.5px]">
             <TableHeader>
               <TableRow>
@@ -132,6 +167,15 @@ export default function CostPage() {
     return () => { gone = true }
   }, [tries])
 
+  // 22-Dec: /cost?part=RM0008 (the Lifecycle page's RFQ cost estimate drills through to a part) picks that part once
+  const [asked] = useState(() => (new URLSearchParams(window.location.search).get('part') ?? '').trim().toUpperCase())
+  useEffect(() => {
+    if (!asked || !data || subject) return
+    const part = data.parts.find((p) => p.product_code.toUpperCase() === asked)
+    if (part) chooseSubject({ kind: 'part', part })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the parts arrive
+  }, [asked, data])
+
   const readHistory = useCallback(() => {
     setHistoryError('')
     costApi.history()
@@ -141,7 +185,7 @@ export default function CostPage() {
   useEffect(readHistory, [readHistory])
   usePageHelpContext('cost', costHelpContext(data, subject, inputs, history)) // 18-Dec: the page assistant
 
-  const model = data?.options.model
+  const chosenPart = data ? partOf(subject, data.parts) : null
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
       <Banner />
@@ -161,24 +205,9 @@ export default function CostPage() {
         </>
       ) : (
         <>
+          <OverviewTiles options={data.options} parts={data.parts} />
           <Section id="part" step={1} icon={Boxes} title="Part and drawing"
-            note="Pick a part set up for costing, or upload a STEP file of its drawing revision - the geometry is read from it"
-            aside={model ? (
-              model.retrain_needed ? (
-                <span className="text-xs text-warning" data-cost-model="retrain">
-                  {model.label || 'STEP-Based ML Estimate'}: the saved model is of an older kind - an admin must retrain it
-                </span>
-              ) : (
-                <span className="text-xs text-muted-foreground" data-cost-model="">
-                  {model.label || 'Machining model'}: trained on {num(model.cases, 0)} past jobs
-                  {model.designs ? ` from ${num(model.designs, 0)} designs` : ''}
-                  {model.mae_inr_per_part != null ? ` · held-out designs MAE ${paise(model.mae_inr_per_part)} per part` : ''}
-                  {model.mae_pct != null ? ` (${num(model.mae_pct, 1)} %)` : ''}
-                  {model.baseline_mae_inr_per_part != null ? ` · without geometry ${paise(model.baseline_mae_inr_per_part)}` : ''}
-                  {model.trained_at ? ` · trained ${runText(model.trained_at)}` : ''}
-                </span>
-              )
-            ) : undefined}>
+            note="Pick a part set up for costing, or upload a STEP file of its drawing revision - the geometry is read from it">
             <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} subject={subject} onSubject={chooseSubject} />
             {subject && (
               <SubjectSummary subject={subject} parts={data.parts} stockKg={inputs.stockKg}
@@ -189,6 +218,7 @@ export default function CostPage() {
             <CostEstimatePanel key={subjectKey(subject)} subject={subject} parts={data.parts} options={data.options}
               onEstimated={readHistory} onInputs={setInputs} />
           )}
+          {chosenPart && <ProductUsage key={chosenPart.part_id} part={chosenPart} />}
         </>
       )}
       <RecentEstimates items={history} error={historyError} onRetry={readHistory} />
