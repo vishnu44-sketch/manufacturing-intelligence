@@ -24,6 +24,7 @@ from .stage_analysis import plain
 log = logging.getLogger(__name__)
 
 LOT_STAGES = ("procurement", "planning", "costing")
+OPEN_LINE = "Open - in progress"
 
 
 def _target(label, sub, level, params, kpi=None, record_id=None):
@@ -116,7 +117,8 @@ def _down_product(key, sc, limit):
     items = []
     for r in rows:
         lid = int(v2._n(r["sales_order_line_id"]))
-        sub = " · ".join(x for x in (v2._iso(r.get("order_date")), r.get("customer_code"), r.get("status")) if x)
+        status = OPEN_LINE if r.get("status") == "Open" else r.get("status")     # 22-Dec: an open line is marked
+        sub = " · ".join(x for x in (v2._iso(r.get("order_date")), r.get("customer_code"), status) if x)
         items.append(_target(f"SO {int(v2._n(r['so_number']))} line {lid}", sub, "order",
                              _base(sc, line=lid, stage=key),
                              v2.kpi("ordered", "Ordered", v2._num(r.get("quantity")), "qty", "real",

@@ -55,6 +55,8 @@ GET /api/lifecycle?product=FG00849 | ?line=<sales_order_line_id> | ?so=<so_numbe
           "customer_name", "product_code"}
 GET /api/lifecycle/search?q=TEXT -> {"products": [{"code", "description", "coverage"}], "orders": [LINE],
   "example": {"kind": "product", "value": "FG00849"}, "error": null}
+  22-Dec: the orders come with the full chain first (Closed = invoiced), then the open ones, then the canceled ones;
+  each order also has "progress": "full" | "open" | "canceled" (the picker marks an open one "Open - in progress").
 
 Errors: BadRequest (400) a value that cannot be one; NotFound (404) an unknown product / line / sales order;
 Unavailable (503, MYSQL_DOWN) MySQL down - never a 500. The views are in lifecycle_api.py.
@@ -156,10 +158,14 @@ SEARCH_PRODUCTS_SQL = ("SELECT p.product_code, p.product_description AS descript
                        "WHERE p.product_id <> -1 AND (p.product_code LIKE %s OR p.product_description LIKE %s) "
                        "AND EXISTS (SELECT 1 FROM fact_sales_order_lines s WHERE s.product_id = p.product_id) "
                        "ORDER BY p.product_code LIMIT 40")
+# 22-Dec: the order lines with the full chain (Closed = invoiced) first, the open ones after, the canceled ones last
+LINE_PROGRESS_ORDER = "CASE s.status WHEN 'Closed' THEN 0 WHEN 'Open' THEN 1 ELSE 2 END"
+LINE_PROGRESS = {"Closed": "full", "Open": "open"}
 SEARCH_LINES_SQL = (LINE_COLUMNS + "WHERE s.product_id <> -1 AND (s.so_number = %s OR s.sales_order_line_id = %s) "
-                    "ORDER BY s.order_date DESC, s.sales_order_line_id LIMIT " + str(SEARCH_LIMIT))
-SEARCH_PRODUCT_LINES_SQL = (LINE_COLUMNS + "WHERE p.product_code = %s ORDER BY s.order_date DESC, "
-                            "s.sales_order_line_id DESC LIMIT " + str(SEARCH_LIMIT))
+                    "ORDER BY " + LINE_PROGRESS_ORDER + ", s.order_date DESC, s.sales_order_line_id LIMIT "
+                    + str(SEARCH_LIMIT))
+SEARCH_PRODUCT_LINES_SQL = (LINE_COLUMNS + "WHERE p.product_code = %s ORDER BY " + LINE_PROGRESS_ORDER
+                            + ", s.order_date DESC, s.sales_order_line_id DESC LIMIT " + str(SEARCH_LIMIT))
 
 _cache = {}
 _lock = threading.Lock()
@@ -1085,5 +1091,5 @@ def search(q=""):
         rows = _rows(SEARCH_PRODUCT_LINES_SQL, (needle,))
     else:
         rows = []
-    reply["orders"] = [_line_json(r) for r in rows]
+    reply["orders"] = [{**_line_json(r), "progress": LINE_PROGRESS.get(r.get("status"), "canceled")} for r in rows]
     return stage_analysis.clean(reply)

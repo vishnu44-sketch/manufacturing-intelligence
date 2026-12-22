@@ -29,6 +29,10 @@ scope = [product=CODE | line=<sales order line id> | so=<n>[&fy=2425]][&from=YYY
         [&order_no=..][&serial=..][&lot=..]   (the last three: drill levels below the customer order)
 The reply shapes are in docs_design/lifecycle_v2.md (section "API"). Errors as lifecycle.py: BadRequest (400),
 NotFound (404), Unavailable (503, MYSQL_DOWN) - the views are in lifecycle_api.py.
+22-Dec (additive): an order line's stage with no records of its own shows its product's history for that stage
+(lifecycle_fallback.py): the overview node and the stage reply then carry "fallback": {"level": "product", "product",
+"reason", "note", "line_status", "ordered", "promised", "late", "product_alert"} (else null), and a stage the open
+line has not reached has status "open" (not reached yet) unless a real lateness rule raises its alert.
 """
 import datetime
 import logging
@@ -1293,12 +1297,17 @@ def _build(sc):
                 log.exception("Lifecycle v2: the stage %s failed", key)
                 parts[key] = _no_data(_part(key, []), TITLES[key], "count", "This stage can't be worked out right now.",
                                       [], True)
+        from . import lifecycle_fallback     # 22-Dec: an order line's empty stages show its product's history
+        parts = lifecycle_fallback.apply(sc, parts, f)
         return {"facts": f, "parts": parts, "plan": plan, "plan_reason": plan_reason, "ctx": ctx}
     return _cached(("build",) + _key(sc), make)
 
 
 def _full_part(key, sc, built):
     """The stage's part with its popup-only reads (lifecycle_v2_sql.LAZY) - the overview's part when it has none."""
+    if built["parts"][key].get("fallback"):  # 22-Dec: the product's history (its popup-only reads at product level)
+        from . import lifecycle_fallback
+        return lifecycle_fallback.full_part(key, sc, built)
     extra = q.read_extra(sc, key)
     if not extra:
         return built["parts"][key], built["facts"]
@@ -1330,6 +1339,8 @@ def _availability(part):
 
 
 def _status(part):
+    if part.get("fallback") and not part["alert"]:     # 22-Dec: a stage the open line has not reached
+        return "open" if part["fallback"].get("line_status") == "Open" else "no_data"
     if part["kpis"] and part["kpis"][0]["basis"] == "missing" and not part["alert"]:
         return "no_data"
     return part["alert"]["level"] if part["alert"] else "ok"
@@ -1339,7 +1350,8 @@ def _node(part):
     key = part["key"]
     return {"key": key, "title": TITLES[key], "group": GROUPS[key], "status": _status(part),
             "availability": _availability(part), "status_text": part["status_text"][:40],
-            "kpi": part["kpis"][0], "visual": part["visual"], "alert": part["alert"], "bases": _bases(part)}
+            "kpi": part["kpis"][0], "visual": part["visual"], "alert": part["alert"], "bases": _bases(part),
+            "fallback": part.get("fallback")}
 
 
 SEVERITY = {"act": 0, "watch": 1}
@@ -1432,7 +1444,13 @@ def stage(params):
              "kpis": part["kpis"][:MAX_KPIS], "chart": part["chart"], "statements": part["statements"],
              "ml": blocks, "drill": drill_reply, "source": _source(part, f),
              "notes": part["notes"][:3], "gaps": [{k: v for k, v in g.items() if k != "connected"}
-                                                  for g in part["gaps"]]}
+                                                  for g in part["gaps"]],
+             "fallback": part.get("fallback")}
+    if key == "costing" and (reply["chart"] or {}).get("type") == "missing":
+        # 22-Dec owner feedback: no production-order cost -> the composition from the data that exists (the BOM's
+        # standard costs, the STEP parts' machining, the quote's cost); "missing" only when nothing exists
+        from . import lifecycle_rfq_cost
+        reply["chart"] = lifecycle_rfq_cost.costing_chart(sc, _rows(f, "rfq_m")) or reply["chart"]
     reply["ai_context"] = ai_context(reply, sc)
     return reply
 

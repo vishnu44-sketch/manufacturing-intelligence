@@ -12,7 +12,8 @@ import { parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { useFakeReactFlow } from '../test/fakeReactFlow'
-import { ASHA, renderAt } from '../test/render'
+import { ASHA, BOSS, renderAt } from '../test/render'
+import { forgetModels } from './AskThread'
 import {
   BRZ_LINEAGE, CATALOG_REPLIES, FAILED_RULE, LINEAGE, NOT_CONNECTED, OVERVIEW, TABLE_LIST, columnLineageUrl, fqn,
 } from '../test/catalogReplies'
@@ -514,7 +515,7 @@ describe('Data Catalog: chat like the Assistant', () => {
     chat_id: null, question_id: null, link: null, rows_preview: null, records: RECORDS, tokens: 300, error: null,
   }
 
-  function chatPage(ask: Replies[string]) {
+  function chatPage(ask: Replies[string], me = ASHA) {
     window.sessionStorage.clear()
     const fetch = fakeFetch({
       ...CATALOG_REPLIES,
@@ -523,11 +524,13 @@ describe('Data Catalog: chat like the Assistant', () => {
       '/api/page-help/start': { body: { greeting: 'This catalog has 26 tables.', suggestions: [] } },
       '/api/page-help/suggest': { body: { suggestions: ['Which rules failed and why?'] } },
       '/api/page-help/ask': ask,
+      '/api/models': { body: { models: [{ id: 'auto', label: 'Auto', available: true },
+        { id: 'groq-main', label: 'Main model', available: true }, { id: 'groq-backup', label: 'Backup model', available: true }] } },
     })
     renderAt('/catalog?view=chat', (
-      <PageHelpProvider user="asha">
+      <PageHelpProvider user={me.username}>
         <CatalogPage view="chat" />
-        <PageHelpWidget me={ASHA} title="Data Catalog" />
+        <PageHelpWidget me={me} title="Data Catalog" />
       </PageHelpProvider>
     ))
     return fetch
@@ -585,6 +588,29 @@ describe('Data Catalog: chat like the Assistant', () => {
     const saved = callsTo(fetch, '/api/catalog/chats/save')[0].messages
     expect(saved[saved.length - 1].lineage).toEqual({ fqn: fqn('FCT_SALES'), name: 'FCT_SALES' })
     expect(pageWords()).not.toMatch(BANNED)
+  })
+
+  // 22-Dec owner: the Assistant's model pill in the Data Catalog chat - administrators only
+  it('an administrator picks the AI model; everyone else asks with Auto and sees no pill', async () => {
+    forgetModels()
+    const fetch = chatPage({ body: ANSWER }, BOSS)
+    const chatArea = await screen.findByRole('region', { name: 'Chat' })
+    const pill = await within(chatArea).findByRole('combobox', { name: 'AI model' }, { timeout: 5000 })
+    fireEvent.change(pill, { target: { value: 'groq-backup' } })
+    await waitFor(() => expect(chatArea).toHaveTextContent('This catalog has 26 tables.'), { timeout: 5000 })
+    await askIt(chatArea, 'Which rules failed?')
+    await waitFor(() => expect(callsTo(fetch, '/api/page-help/ask')).toHaveLength(1))
+    expect(callsTo(fetch, '/api/page-help/ask')[0].model).toBe('groq-backup')
+    window.localStorage.clear()
+  })
+
+  it('a user who is not an administrator has no model pill', async () => {
+    forgetModels()
+    const fetch = chatPage({ body: ANSWER })
+    const chatArea = await screen.findByRole('region', { name: 'Chat' })
+    await waitFor(() => expect(chatArea).toHaveTextContent('This catalog has 26 tables.'), { timeout: 5000 })
+    expect(within(chatArea).queryByRole('combobox', { name: 'AI model' })).toBeNull()
+    expect(callsTo(fetch, '/api/models', 'GET')).toHaveLength(0)
   })
 
   it('Stop ends an answer that is being written', async () => {

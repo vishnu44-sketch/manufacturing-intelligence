@@ -563,7 +563,9 @@ PRODUCT_NAMES_SQL = "SELECT product_code AS code, product_description AS name FR
 LINES_SQL = ("SELECT s.sales_order_line_id, s.so_number, s.order_date, s.delivery_date AS promised_date, s.status, "
              "s.quantity, s.total_amount, c.customer_code, c.customer_name FROM fact_sales_order_lines s "
              "LEFT JOIN dim_customers c ON c.customer_id = s.customer_id WHERE s.product_id = %s{dates} "
-             "ORDER BY s.order_date DESC, s.sales_order_line_id DESC LIMIT %s")
+             # 22-Dec: the lines with the full chain (Closed = invoiced) first, the open ones after, canceled last
+             "ORDER BY CASE s.status WHEN 'Closed' THEN 0 WHEN 'Open' THEN 1 ELSE 2 END, s.order_date DESC, "
+             "s.sales_order_line_id DESC LIMIT %s")
 LINE_ORDERS_SQL = ("SELECT o.order_no, o.item_code, o.order_level, o.status, o.planned_qty, o.good_qty, o.scrap_qty, "
                    "o.planned_finish, o.actual_finish, COUNT(sr.serial_no) AS serials FROM sim_serial_allocations a "
                    "JOIN sim_serials sr ON sr.serial_no = a.serial_no JOIN sim_production_orders o "

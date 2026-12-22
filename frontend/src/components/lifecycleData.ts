@@ -142,7 +142,7 @@ export const BASIS_HINT: Record<LifecycleBasis, string> = {
 }
 
 export const STATUS_LABEL: Record<LifecycleStatus, string> = {
-  ok: 'On track', watch: 'Watch', act: 'Act now', no_data: 'No verified data',
+  ok: 'On track', watch: 'Watch', act: 'Act now', no_data: 'No verified data', open: 'Not reached yet',
 }
 
 export const statusLabel = (s: string | null | undefined) =>

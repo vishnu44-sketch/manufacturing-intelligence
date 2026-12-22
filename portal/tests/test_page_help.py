@@ -644,7 +644,7 @@ def test_split_follow_ups_reads_the_usual_ways_models_write_the_line():
 
 def pieces_call(monkeypatch, pieces, tokens=500):
     """_page_call streamed in these pieces (the model chain's on_token), as Groq sends them."""
-    def call(page, context, turns, question, on_token=None):
+    def call(page, context, turns, question, on_token=None, model=""):
         for piece in pieces:
             if on_token:
                 on_token(piece)

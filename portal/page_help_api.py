@@ -32,7 +32,7 @@ import logging
 from django.http import Http404, JsonResponse, StreamingHttpResponse
 
 from . import page_help
-from .api import _body, _error, api_view
+from .api import _body, _chosen_model, _error, api_view
 
 log = logging.getLogger(__name__)
 
@@ -87,11 +87,16 @@ def suggest(request):
 @api_view(["POST"])
 def ask(request):
     """{"page", "context", "question", "history", "chat_id"} -> the answer from the page (mode "page") or from the
-    Assistant (mode "data", saved in History)."""
+    Assistant (mode "data", saved in History). 22-Dec: "model" = the AI model an administrator chose (as on the
+    Assistant: staff only, '' / 'auto' = the chain's order; 400 for an unknown id)."""
+    model, refused = _chosen_model(request)
+    if refused:
+        return refused
+
     def make():
         data = _posted(request)
         return page_help.ask(request.user, data.get("page"), data.get("context"), data.get("question"),
-                             data.get("history"), data.get("chat_id"))
+                             data.get("history"), data.get("chat_id"), model=model)
     return _answer(make, page_help.empty_reply())
 
 
@@ -100,7 +105,10 @@ SSE_TYPE = "text/event-stream"
 
 @api_view(["POST"])
 def ask_stream(request):
-    """/ask streamed as Server-Sent Events (module text)."""
+    """/ask streamed as Server-Sent Events (module text); "model" as /ask."""
+    model, refused = _chosen_model(request)
+    if refused:
+        return refused
     try:
         data = _posted(request)
         prepared = page_help.prepare(request.user, data.get("page"), data.get("context"), data.get("question"),
@@ -109,7 +117,7 @@ def ask_stream(request):
         return _error(400, str(exc), **{**page_help.empty_reply(), "error": str(exc)})
     except page_help.Limited as exc:
         return _error(429, str(exc), **{**page_help.empty_reply(), "error": str(exc)})
-    response = StreamingHttpResponse(_events(request.user, prepared), content_type=SSE_TYPE)
+    response = StreamingHttpResponse(_events(request.user, prepared, model), content_type=SSE_TYPE)
     response["Cache-Control"] = "no-cache"
     response["X-Accel-Buffering"] = "no"  # nginx and similar proxies: pass each event on at once
     return response
@@ -119,10 +127,10 @@ def _event(event):
     return f"data: {json.dumps(event)}\n\n".encode("utf-8")
 
 
-def _events(user, prepared):
+def _events(user, prepared, model=""):
     """The events of ask_stream. When the browser stops listening, a question handed to the Assistant still runs to
     the end and is saved (as on the Assistant page) - only nothing more is sent."""
-    events = page_help.ask_events(user, prepared)
+    events = page_help.ask_events(user, prepared, model)
     gone = False
     while True:
         try:

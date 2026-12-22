@@ -78,6 +78,13 @@ urlpatterns = [
     path("api/lifecycle/v2/overview", lifecycle_api.v2_overview, name="api_lifecycle_v2_overview"),
     path("api/lifecycle/v2/stage", lifecycle_api.v2_stage, name="api_lifecycle_v2_stage"),
     path("api/lifecycle/v2/drill", lifecycle_api.v2_drill, name="api_lifecycle_v2_drill"),
+    # 22-Dec: the RFQ cost estimate popup (STEP files, the Cost Estimator's rule and model) - lifecycle_rfq_cost.py
+    path("api/lifecycle/v2/rfq-cost", lifecycle_api.v2_rfq_cost, name="api_lifecycle_v2_rfq_cost"),
+    # 22-Dec: the customer ML popups (segments | buyers | basket) - lifecycle_customers_ml.py
+    path("api/lifecycle/v2/ml/<slug:model>", lifecycle_api.v2_customer_ml, name="api_lifecycle_v2_customer_ml"),
+    # 22-Dec: machine maintenance prediction (lifecycle_machines.py) and quality at every stage (lifecycle_quality.py)
+    path("api/lifecycle/v2/machines", lifecycle_api.v2_machines, name="api_lifecycle_v2_machines"),
+    path("api/lifecycle/v2/quality", lifecycle_api.v2_quality, name="api_lifecycle_v2_quality"),
     # 21-Dec: the Data Catalog page (what the office OpenMetadata server holds; every user, read-only, GET only) -
     # catalog_api.py. A name is a fully qualified name (it may hold dots and quotes; the page sends it URL-encoded)
     path("api/catalog/connection", catalog_api.connection, name="api_catalog_connection"),

@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { lifecycleApi } from '../lifecycleApi'
 import type { LifecycleBasis, LifecycleSearch } from '../lifecycleTypes'
+import { progressMark } from './LifecycleFallback'
 import { BasisLegend } from './LifecycleParts'
 import { COVERAGE_LABEL, EMPTY_SCOPE, type LifecycleScope } from './lifecycleData'
 
@@ -73,7 +74,12 @@ function Finder({ onPick }: { onPick: (scope: Partial<LifecycleScope>) => void }
               {orders.map((o) => (
                 <li key={o.line_id}>
                   <button type="button" className={PICK} data-pick={`line:${o.line_id}`} onClick={() => pick({ line: String(o.line_id) })}>
-                    <b className="font-semibold text-heading">SO {o.so_number}{o.fy ? ` · FY ${o.fy}` : ''} · line {o.line_id}</b>
+                    <span className="flex items-center gap-2">
+                      <b className="font-semibold text-heading">SO {o.so_number}{o.fy ? ` · FY ${o.fy}` : ''} · line {o.line_id}</b>
+                      {progressMark(o.progress) && (
+                        <span className="text-[11px] text-muted-foreground" data-line-progress={o.progress}>{progressMark(o.progress)}</span>
+                      )}
+                    </span>
                     <span className="truncate text-muted-foreground">{o.product_code} · {o.order_date ?? '-'} · {o.status ?? '-'}</span>
                   </button>
                 </li>

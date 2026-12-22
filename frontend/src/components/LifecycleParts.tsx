@@ -4,7 +4,8 @@
 // of a stage node (an SVG sparkline, a progress bar or a variance bar - no chart library). Theme colour names only
 // (light + dark); a colour always has its word or an icon beside it.
 import {
-  BadgeCheck, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Eye, FlaskConical, type LucideIcon, Sparkles, Target,
+  BadgeCheck, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Eye, FlaskConical, Hourglass, type LucideIcon, Sparkles,
+  Target,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { LifecycleAlert, LifecycleBasis, LifecycleKpi, LifecycleMissing, LifecycleStatus, LifecycleVisual } from '../lifecycleTypes'
@@ -50,6 +51,7 @@ const STATUS_LOOK: Record<LifecycleStatus, { icon: LucideIcon; className: string
   watch: { icon: Eye, className: 'border-transparent bg-warning-soft text-warning' },
   act: { icon: CircleAlert, className: 'border-transparent bg-danger-soft text-destructive' },
   no_data: { icon: CircleDashed, className: 'border-dashed border-border bg-card text-muted-foreground' },
+  open: { icon: Hourglass, className: 'border-dashed border-primary/40 bg-primary-soft text-primary' }, // 22-Dec: not reached yet
 }
 
 export function StatusChip({ status, className }: { status: LifecycleStatus | string; className?: string }) {

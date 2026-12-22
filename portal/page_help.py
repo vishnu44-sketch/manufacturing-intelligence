@@ -942,13 +942,14 @@ def suggest(user, page, context, history=None, columns=None):
     return {"suggestions": picked, "tokens": tokens or 0}
 
 
-def _page_call(page, context, turns, question, on_token=None):
+def _page_call(page, context, turns, question, on_token=None, model=""):
     """(text, tokens, cut_off, model name) of the page call; AIUnavailable when no model answered. on_token = the
-    reply is streamed and each piece handed to it while it is written (19-Dec, the streamed panel)."""
+    reply is streamed and each piece handed to it while it is written (19-Dec, the streamed panel). model = the
+    model an administrator chose (22-Dec, the Data Catalog chat's model pill; '' = Auto, the chain's own order)."""
     chain = "page_help_catalog" if is_catalog(page) else "page_help_lifecycle" if keeps_basis(page) else "page_help"
     request = LcRequest(chain, {"page": PAGE_NAMES[page], "context": context_text(context, page),
                                 "history": _history_text(turns, page), "question": question})
-    text, tokens, cut_off, entry = agent._ask_models(request, MAX_TOKENS, EFFORT, agent.models_in_order(), {},
+    text, tokens, cut_off, entry = agent._ask_models(request, MAX_TOKENS, EFFORT, agent.models_in_order(model), {},
                                                      on_token=on_token)
     return text or "", tokens, cut_off, entry.model
 
@@ -1035,7 +1036,7 @@ def _catalog_offline(context, chat_id):
     return {**empty_reply(), "answer": context.get("message") or CATALOG_NOT_CONNECTED, "chat_id": chat_id}
 
 
-def ask(user, page, context, question, history=None, chat_id=None):
+def ask(user, page, context, question, history=None, chat_id=None, model=""):
     """One question of the panel -> the reply (module text). BadRequest / Limited / Unavailable; Http404 for a chat
     that is not the user's own."""
     page, context, turns, question, chat_id = prepared = prepare(user, page, context, question, history, chat_id)
@@ -1046,7 +1047,7 @@ def ask(user, page, context, question, history=None, chat_id=None):
     if traced is not None:
         return _trace_ask(user, prepared, traced)
     try:
-        text, tokens, cut_off, model = _page_call(page, context, turns, question)
+        text, tokens, cut_off, model = _page_call(page, context, turns, question, model=model)
     except agent.AIUnavailable as exc:
         if str(exc) == agent.AI_DAILY_LIMIT:
             raise Limited(DAILY_LIMIT) from None
@@ -1123,10 +1124,11 @@ def catalog_records(context):
 CHECKING = "Checking the database..."   # the status while a question handed to the Assistant has no word yet
 
 
-def _streamed_page_call(page, context, turns, question):
+def _streamed_page_call(page, context, turns, question, model=""):
     """_page_call streamed: a generator that yields each piece of the reply as it is written and returns what
     _page_call returns."""
-    return (yield from _streamed_call(lambda on_token: _page_call(page, context, turns, question, on_token=on_token)))
+    return (yield from _streamed_call(lambda on_token: _page_call(page, context, turns, question, on_token=on_token,
+                                                                  model=model)))
 
 
 def _streamed_call(call):
@@ -1215,7 +1217,7 @@ def _without_follow_ups(pieces):
             pending = pending[cut:]
 
 
-def ask_events(user, prepared):
+def ask_events(user, prepared, model=""):
     """ask() streamed (POST /api/page-help/ask/stream) for a question prepare() checked: a generator that yields
         {"type": "token", "text": ...}    a piece of the answer as it is written (page answer or the Assistant's)
         {"type": "status", "text": ...}   CHECKING while the question goes to the Assistant (until its first word)
@@ -1232,7 +1234,7 @@ def ask_events(user, prepared):
     result = {}
     try:
         was_marker = yield from _as_tokens(
-            _without_follow_ups(_held(_streamed_text(page, context, turns, question, result))))
+            _without_follow_ups(_held(_streamed_text(page, context, turns, question, result, model))))
     except agent.AIUnavailable as exc:
         if str(exc) == agent.AI_DAILY_LIMIT:
             raise Limited(DAILY_LIMIT) from None
@@ -1267,9 +1269,9 @@ def _as_tokens(texts):
         yield {"type": "token", "text": text}
 
 
-def _streamed_text(page, context, turns, question, result):
+def _streamed_text(page, context, turns, question, result, model=""):
     """The pieces of the streamed page call; its whole return value goes to result["call"]."""
-    result["call"] = yield from _streamed_page_call(page, context, turns, question)
+    result["call"] = yield from _streamed_page_call(page, context, turns, question, model)
 
 
 def hand_over_events(user, chat_id, question, page_tokens=0, page_model=""):

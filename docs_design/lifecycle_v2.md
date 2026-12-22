@@ -321,6 +321,24 @@ No supplier-delay, production-delay, actual lead-time or warranty-risk predictio
   - Dropped as duplicates or by the one-chart rule: orders booked / open lines (Order), sales forecast and reorder plan
     (ML Dashboard), first-pass inspection (Production first-pass yield), customer returns (Invoice credit notes),
     machine health (Production ML blocks, Machine Health), and the Analytics cards' own charts.
+- 22-Dec (owner decision), the product history of an order line (`portal/lifecycle_fallback.py`): an open, new line
+  (e.g. SO 7899 line 99389, ordered 29-Oct-2026, data to 31-Oct-2026) has no production / shipment / invoice ...
+  records. Its stages costing, procurement, planning, production, shipment, delivery, invoice, support and warranty
+  whose decisive KPI has no value then show the SAME product's part for that stage (`_build` at level product, same
+  date range; the popup's lazy reads too) - KPIs, chart, statements and their bases unchanged; "have" starts with
+  "<code>'s past orders: ". RFQ and Order always show the line itself; the line's own records always come first; the
+  product with nothing either keeps "No verified data" + the reason.
+  - Overview node and stage reply: `fallback` = {"level": "product", "product", "reason" (the line's own missing
+    reason), "note" ("This order is open (ordered 29 Oct 2026, promised 31 Oct 2026) - showing FG01484's past
+    orders." / "This order line has no <stage> records - showing <code>'s past orders."), "line_status", "ordered",
+    "promised", "late", "product_alert"} or null; `notes[0]` = the note; `status_text` = "<code> history: ...".
+  - Status: a new value `open` ("Not reached yet") for a stage the open line has not reached - the product's alert
+    moves to `fallback.product_alert`, its signals and evidence never feed the line's decision summary. Only a real
+    lateness rule raises an alert: promised date before the data date and no record -> Delivery `act` ("Promised
+    <date> has passed - not delivered yet"), Invoice `watch` (basis real). A Closed line without records: `no_data`.
+  - The order-line picker (`/api/lifecycle/search`) and the product drill down (`LINES_SQL`): Closed lines (the full
+    chain) first, then Open, then Canceled, newest first within each; the search orders carry `progress` = full | open
+    | canceled and the picker / drill marks an open line "Open - in progress".
 
 ### Popup view names (owner decision 21-Dec, "Set B")
 
@@ -340,6 +358,82 @@ for the open tab. The page assistant's stage context carries `VIEWS_LINE`, so it
   ML Dashboard.
 - Ask AI (unchanged): Ask a question about these numbers. The answer uses only this stage's records.
 - No backend reply text carried the drill words, so `portal/lifecycle_v2*.py` is unchanged.
+
+### RFQ cost estimate popup (22-Dec, owner's request item 1) - `portal/lifecycle_rfq_cost.py`
+
+`GET /api/lifecycle/v2/rfq-cost?{SCOPE}[&status=Won|Lost|Open|No quote][&rfq=RFQ-..[&rfq_line=N]]` (view
+`lifecycle_api.v2_rfq_cost`; the reply shape is the module docstring). The RFQ stage popup has a button "Cost estimate of
+these RFQs from STEP files" that opens a second dialog (`RfqCostPopup.tsx`, `rfqCostApi.ts`, `rfqCostTypes.ts`,
+`charts/RfqCostChart.tsx` + `rfqCostOption.ts`).
+- Data: `sim_rfqs` (product, qty, quoted price) + the Cost Estimator's parts (`CadPart`, newest revision per code, with
+  a STEP file) + their "Used in" BOM link (`cost_links.links`, qty per finished unit with scrap). Per RFQ line and STEP
+  part: batch = ceil(RFQ qty x qty per unit), `cost.estimate` with the part's rate / route / geometry - the same
+  numbers as `/api/cost/estimate`; at the RFQ / line level also `cost.model_prediction` (machining +/- held-out MAE).
+  Basis: estimates "estimated", the ML range "predicted", RFQ counts / quotes "simulated". A product with no STEP part
+  (or no manufacturing BOM) = "Data unavailable - <reason>", never 0.
+- Covers only the machined STEP parts (direct material + machining); bought-out parts, assembly, overheads, margin are
+  not in it (`notes`). 13 STEP parts (RM0001 - RM0014, no RM0013) reach ~2,800 of ~4,000 products (~70 % of lines).
+- KPIs: RFQs, lines with a STEP estimate, coverage %, estimated STEP-part cost, cost per unit, cost / quoted value;
+  charts: cost-heads donut, estimate by product (click = drill down to the product), by RFQ result (click = filter), by
+  STEP part (click = drill through to `/cost?part=<code>`, which picks that part); RFQ rows -> one RFQ (lines stacked
+  material / machining, cost share of the quoted price) -> one line (heads per part, costing rule vs ML). Zoom out =
+  the breadcrumb / footer; Next stages = the product's other RFQs, To Be Costing.
+- To Be Costing, no production-order cost (owner feedback 22-Dec): `stage()` replaces the "missing" Cost composition
+  by `lifecycle_rfq_cost.costing_chart` - the BOM's bought items by type (`bom.explosion`, standard costs, simulated) +
+  the STEP parts' machining (estimated) + the rest of the quote's estimated cost, with `missing` (a short note under
+  the chart); the quote's own cost when no product is in scope; "missing" only when nothing exists.
+
+### Customer ML popups (22-Dec, owner's request items 2, 4, 5) - `portal/lifecycle_customers_ml.py`
+
+`GET /api/lifecycle/v2/ml/<segments|buyers|basket>?{SCOPE}[&segment=..][&item=<code>][&rule=<A>~<B>][&customer=<code>]`
+(view `lifecycle_api.v2_customer_ml`; the reply shape is the module docstring). Under the ML blocks of a stage popup
+(ML_AT: segments at RFQ / Order, demand forecast at Order / Planning, cross-sell at RFQ) "Explore the customers" has a
+button per model and a chip per segment; each opens a second dialog (`LifecycleCustomerMl.tsx`, `customerMlApi.ts`,
+`customerMlTypes.ts`, `charts/CustomerMlChart.tsx` + `customerMlOption.ts`). No new table, no ML run, no AI call.
+- Customers by segment (`ml_customer_segments` + `dim_customers`): 5 groups (share of customers vs sales, sales,
+  profile bubbles) -> a segment's customers (top by sales, the model's features recency x invoices x sales, by state)
+  -> a customer (sales per sales month + the ML sales forecast `ml_sales_forecast` CUSTOMER rows, products, invoices).
+- Who will buy what next: the ML demand forecast (`ml_demand_forecast`, its 80 % band only for one product - never
+  added over products) vs invoiced units; likely buyers = customer-product pairs with >= 3 purchase dates whose next
+  purchase (last + average days between purchases) falls in the 3 months after the data end, or is less than one
+  cycle overdue (a rule, basis "predicted", the method in one line, no probability claimed); customer x product
+  heatmap; products most likely bought; the ML sales forecast per customer -> a product -> a customer.
+- Buy-together offers (`ml_cross_sell`): the 12 best rules (strong evidence; with a product: the rules from / to it):
+  lift bars, support x confidence bubbles, a network (arrows A -> B), customers to offer per rule (bought A, never B,
+  from `fact_invoice_lines`); expected value = customers x B's value per invoice x confidence ("estimated") -> a rule
+  -> a customer (the rules where it bought A but not B).
+- Drills: down = a bar / bubble / matrix row / arrow / list row; up = the crumbs and Back; across = the other segments /
+  products / rules and the tabs (the same customer in the other two popups); through = Knowledge graph
+  (`customer:<id>`, `product:<code>`), ML Dashboard, Assistant. An order line offers "This order's customer".
+- A customer with no invoice in the last 12 months shows its older sales months with a one-line note.
+
+### Machine health and quality popups (22-Dec, owner's request items 3 and 6) - `portal/lifecycle_machines.py`, `portal/lifecycle_quality.py`
+
+Every stage popup's Overview has "KPIs and charts" (`LifecycleInsightLaunch.tsx`): "Quality at this stage" (all 11
+stages) and, at Production, "Machine health and failures". Each opens a second dialog (`LifecycleMachinesPopup.tsx`,
+`LifecycleQualityPopup.tsx`, shared parts `LifecycleInsightParts.tsx`, `lifecycleInsightApi.ts`,
+`lifecycleInsightTypes.ts`, `charts/LifecycleInsightChart.tsx` + `lifecycleInsightOption.ts` + `echartsInsight.ts`).
+The drill state of these dialogs is local (Back / crumbs), not in the address. No new table, no ML run, no AI call.
+- `GET /api/lifecycle/v2/machines?[machine=MC01][&run=R0001][&alarm=A-R0001-123][&from][&to]` (view
+  `lifecycle_api.v2_machines`; reply shape = module docstring): reuses `maintenance.py` (overview, runs, run_detail,
+  alarms) + grouped reads of `ml_maintenance_scores` / `ml_maintenance_anomaly_scores`. Levels all -> machine -> run
+  -> anomaly: KPIs (machines, running, at risk, anomalies, most likely failure, health score), health per machine,
+  what may fail (donut), readings mix, alarms per month, run-by-run fault probability + anomaly score, the readings
+  with anomaly / fault points, the anomaly window and the normal value. Across = other machines and the work centre's
+  production orders (MC01 / MC02 only: MC03 / MC04 are not work centres); through = Machine Health, Knowledge graph
+  `work_centre:`. Plant-wide (machines are not split per product).
+- `GET /api/lifecycle/v2/quality?stage=<key>&{SCOPE}[&code=..][&record=..]` (view `lifecycle_api.v2_quality`):
+  Procurement = incoming inspection (acceptance, rejected PPM, reasons Pareto, PPM by supplier); Production = first
+  pass acceptance (`sim_inspection_results` attempt 1, index only) + nonconformances (Pareto of defect codes, by work
+  centre, per month by disposition); Shipment = final checks of every unit (final inspection, run test, insulation,
+  leak test, concession, held) and a serial's measured values against its limits; Support = product-fault tickets;
+  Warranty = claims by failure mode, suspected item, traced lot, cost. Down = stage -> code -> record; across = the
+  stage chips and the record's stage on this page; through = `/graph?trace=nc|lot|serial|supplier|work_centre|plan|
+  ticket|claim:<key>`. The other stages show the related data (owner feedback 22-Dec) with a "Missing:" line: RFQ lost
+  on specification, cost of poor quality (estimated), credit notes traced to serials, inspection plans, early-life
+  faults after delivery, real credit notes per month. "Data unavailable - <reason>" only when nothing exists.
+- Speed (laptop, cold, all products): machines 2.2 s; quality 0.2-2.7 s per stage (Production 2-2.7 s, Shipment 2-6 s:
+  the grouped `sim_serials` read), product / order scope under 1 s; kept `CACHE_SECONDS`.
 
 ## 4. Speed (live, laptop MySQL, full simulated data, 19-Dec)
 

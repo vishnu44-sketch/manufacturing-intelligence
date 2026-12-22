@@ -337,7 +337,7 @@ export function useModelChoice(staff: boolean): ModelChoice {
 /** The small model pill in the question box (administrators only): a quiet "Auto" with a chip icon; a model
  *  chosen by hand shows its name in the brand colour, so it is not forgotten. It is a real <select> (keyboard,
  *  screen reader) laid invisibly over the pill; models that cannot be used today are greyed out with the reason. */
-function ModelPicker({ choice, big }: { choice: ModelChoice; big: boolean }) {
+export function ModelPicker({ choice, big }: { choice: ModelChoice; big: boolean }) {
   const models = choice.models ?? []
   const forced = choice.model !== 'auto'
   const picked = forced ? models.find((m) => m.id === choice.model) : undefined

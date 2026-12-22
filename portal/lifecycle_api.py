@@ -73,3 +73,38 @@ def v2_drill(request):
     """{"ready", "error", "scope", "stage", "dir", "drill"}."""
     from . import lifecycle_v2
     return _answer(lambda: lifecycle_v2.drill(request.GET), {**_v2_empty(), "drill": None})
+
+
+# 22-Dec: the RFQ stage's cost estimate popup (STEP files + the Cost Estimator's rule and model) - lifecycle_rfq_cost.py
+@api_view(["GET"])
+def v2_rfq_cost(request):
+    """{"ready", "error", "level", "scope", "kpis", "charts", "rfqs", "rfq", "line", "unavailable", "drill", ...}."""
+    from . import lifecycle_rfq_cost
+    return _answer(lambda: lifecycle_rfq_cost.rfq_cost(request.GET),
+                   {**_v2_empty(), "level": None, "kpis": [], "charts": [], "rfqs": [], "rfq": None, "line": None})
+
+
+# 22-Dec: the customer ML popups (segments, future buyers, market basket) - lifecycle_customers_ml.py
+@api_view(["GET"])
+def v2_customer_ml(request, model):
+    """{"ready", "error", "model", "scope", "view", "run", "kpis", "charts", "items", "across", "through", ...}."""
+    from . import lifecycle_customers_ml
+    return _answer(lambda: lifecycle_customers_ml.view(model, request.GET), lifecycle_customers_ml.empty(model))
+
+
+# 22-Dec: machine maintenance prediction (machines, runs, anomalies, failure types) - lifecycle_machines.py
+@api_view(["GET"])
+def v2_machines(request):
+    """{"ready", "error", "level", "title", "kpis", "charts", "machines", "runs", "alarms", "readings", ...}."""
+    from . import lifecycle_machines
+    return _answer(lambda: lifecycle_machines.machines(request.GET),
+                   {**_v2_empty(), "level": None, "kpis": [], "charts": [], "machines": []})
+
+
+# 22-Dec: quality at every stage (KPIs, Pareto, drill to the NC / inspection / serial / claim) - lifecycle_quality.py
+@api_view(["GET"])
+def v2_quality(request):
+    """{"ready", "error", "stage", "level", "code", "record", "available", "kpis", "charts", "items", ...}."""
+    from . import lifecycle_quality
+    return _answer(lambda: lifecycle_quality.quality(request.GET),
+                   {**_v2_empty(), "stage": None, "level": None, "kpis": [], "charts": [], "items": []})

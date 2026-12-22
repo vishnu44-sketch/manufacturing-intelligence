@@ -95,7 +95,8 @@ export const pageHelpApi = {
     request<PageHelpStartReply>('POST', '/api/page-help/start', { page, context }),
   suggest: (body: PageHelpSuggestBody) =>
     request<PageHelpSuggestReply>('POST', '/api/page-help/suggest', body),
-  ask: (body: { page: PageHelpPage; context: PageHelpContext; question: string; history: PageHelpTurn[]; chat_id: number | null },
+  // 22-Dec: model = the AI model an administrator chose (the Data Catalog chat's model pill; 'auto' = the chain)
+  ask: (body: { page: PageHelpPage; context: PageHelpContext; question: string; history: PageHelpTurn[]; chat_id: number | null; model?: string },
     signal?: AbortSignal) =>
     request<PageHelpAskReply>('POST', '/api/page-help/ask', body, signal),
 }

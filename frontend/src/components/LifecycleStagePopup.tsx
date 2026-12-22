@@ -28,13 +28,17 @@ import type {
 } from '../lifecycleTypes'
 import { usePageHelpHost } from '../pageHelp'
 import { Link } from '../router'
+import { FallbackNote } from './LifecycleFallback'
 import { BasisBadge, CAPTION, KpiTile, MissingNote, NOTE, StatusChip } from './LifecycleParts'
+import { CustomerMlLaunch } from './LifecycleCustomerMl'
+import { InsightLaunch } from './LifecycleInsightLaunch'
 import {
   LEVEL_LABEL, type LifecycleScope, STAGE_KEYS, STAGE_TITLE, VIEW_HINT, VIEW_NAME, dayOf, kpiText, levelOf, safeThrough,
   scopeKeep, scopeWith,
 } from './lifecycleData'
 
 const LifecycleChartBox = lazy(() => import('../charts/LifecycleChart'))
+const RfqCostPopup = lazy(() => import('./RfqCostPopup')) // 22-Dec: the RFQ stage's cost estimate from STEP files
 
 type Labels = Partial<Record<LifecycleBasis, string>>
 export type PopupTab = 'analysis' | 'down' | 'across' | 'through' | 'ask'
@@ -166,6 +170,8 @@ function ChartCard({ chart, notes, labels }: { chart: LifecycleChart; notes: str
           )}
         </span>
       )}
+      {/* 22-Dec: what the composition still misses - a short note under the chart, never instead of it */}
+      {chart.type === 'composition' && chart.missing && <MissingNote missing={chart.missing} className="line-clamp-2" />}
       {!!notes.length && (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-label="Rules" data-stage-notes="">
           {notes.slice(0, 3).map((n) => <li key={n} className={cn(NOTE, 'line-clamp-1')} title={n}>{n}</li>)}
@@ -217,6 +223,8 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
   usePageHelpHost(host, true) // the robot stays usable over the dialog
   const [tab, setTab] = useState<PopupTab>('analysis')
   useEffect(() => setTab('analysis'), [stageKey])
+  const [costOpen, setCostOpen] = useState(false) // 22-Dec: the RFQ cost estimate popup (RFQ stage only)
+  useEffect(() => setCostOpen(false), [stageKey])
 
   // below the customer order the drill endpoint has the levels (the stage reply stops at the order)
   const deep = !!(scope.order_no || scope.serial || scope.lot)
@@ -293,6 +301,10 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
           <Statement label="We see" statement={reply.statements?.see} labels={labels} />
           <Statement label="Next action" statement={reply.statements?.next} labels={labels} />
           {(reply.ml ?? []).slice(0, 2).map((m) => <MlBlock key={m.key} ml={m} labels={labels} />)}
+          {/* 22-Dec: the customer ML popups (segments, future buyers, buy-together offers) - LifecycleCustomerMl.tsx */}
+          <CustomerMlLaunch ml={(reply.ml ?? []).slice(0, 2)} scope={scope} labels={labels} />
+          {/* 22-Dec: quality at every stage + machine health and failures (Production) - LifecycleInsightLaunch.tsx */}
+          <InsightLaunch stageKey={stageKey} ml={reply.ml ?? []} scope={scope} labels={labels} onStage={onGo} />
         </div>
       )
     } else if (tab === 'down') {
@@ -385,6 +397,7 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                   {(head?.bases ?? []).filter((b) => b !== badge).map((b) => <BasisBadge key={b} basis={b} labels={labels} className="opacity-80" />)}
                   {head?.status_text && <span className="min-w-0 truncate text-[12px] text-muted-foreground">{head.status_text}</span>}
                 </div>
+                <FallbackNote fallback={reply ? reply.fallback : node?.fallback} className="text-[12px]" />
                 <nav aria-label="Scope" className="min-w-0">
                   <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[11.5px] text-muted-foreground" data-scope-crumbs="">
                     {crumbs(scope).map((c, i, all) => (
@@ -434,6 +447,18 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="Key figures">
                     {reply!.kpis.slice(0, 3).map((k) => <KpiTile key={k.key} kpi={k} labels={labels} />)}
                   </div>
+                  {stageKey === 'rfq' && (
+                    <button type="button" onClick={() => setCostOpen(true)} data-rfq-cost-open=""
+                      className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-left transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-ring">
+                      <Sparkles aria-hidden="true" className="size-4 flex-none text-primary" />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-[13px] font-semibold text-heading">Cost estimate of these RFQs from STEP files</span>
+                        <span className="truncate text-[11px] text-muted-foreground">Material and machining of each RFQ's parts by the Cost Estimator - KPIs, charts, drill to an RFQ and its parts</span>
+                      </span>
+                      <BasisBadge basis="estimated" labels={labels} />
+                      <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
+                    </button>
+                  )}
                   <ChartCard chart={reply!.chart} notes={reply!.notes ?? []} labels={labels} />
                 </div>
                 <div className="flex min-h-0 min-w-0 flex-col gap-2">
@@ -476,6 +501,12 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
               </Button>
             </footer>
           </div>
+          {stageKey === 'rfq' && costOpen && (
+            <Suspense fallback={null}>
+              <RfqCostPopup scope={scope} labels={labels} onClose={() => setCostOpen(false)}
+                onStage={(next, nextStage) => { setCostOpen(false); onGo(next, nextStage) }} />
+            </Suspense>
+          )}
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>
     </AlertDialogPrimitive.Root>

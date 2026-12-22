@@ -5,7 +5,8 @@
 
 /** Where a number comes from. Owner decision 19-Dec: the Lifecycle page shows it as a badge. */
 export type LifecycleBasis = 'real' | 'simulated' | 'estimated' | 'predicted' | 'missing'
-export type LifecycleStatus = 'ok' | 'watch' | 'act' | 'no_data'
+// 22-Dec: 'open' = a stage the open order line has not reached yet (it shows the product's history, lifecycle_fallback.py)
+export type LifecycleStatus = 'ok' | 'watch' | 'act' | 'no_data' | 'open'
 export type LifecycleAvailability = 'real' | 'simulated' | 'mixed' | 'missing'
 export type LifecycleUnit = 'count' | 'qty' | 'inr' | 'pct' | 'days' | 'hours' | 'months'
 export type LifecycleMainKey = 'rfq' | 'costing' | 'order' | 'procurement' | 'planning' | 'production' | 'shipment' | 'delivery'
@@ -57,6 +58,21 @@ export interface LifecycleLine {
   customer_code: string | null
   customer_name: string | null
   product_code: string | null
+  /** 22-Dec (search only): full = Closed (invoiced, the full chain), open = still in progress, canceled */
+  progress?: 'full' | 'open' | 'canceled'
+}
+
+/** 22-Dec: an order line's stage without records of its own shows its product's history for that stage. */
+export interface LifecycleFallback {
+  level: 'product'
+  product: string
+  reason: string // why the line itself has no records here
+  note: string // "This order is open (ordered 29 Oct 2026, promised 31 Oct 2026) - showing FG01484's past orders."
+  line_status: string | null
+  ordered: string | null
+  promised: string | null
+  late: boolean
+  product_alert: LifecycleAlert | null
 }
 
 export interface LifecycleScopeReply {
@@ -89,6 +105,7 @@ export interface LifecycleNode {
   visual: LifecycleVisual | null
   alert: LifecycleAlert | null
   bases: LifecycleBasis[]
+  fallback?: LifecycleFallback | null
 }
 
 export interface LifecycleEvidence {
@@ -181,6 +198,8 @@ export type LifecycleChart =
     total: number | null; price: number | null; margin_pct: number | null
     // 19-Dec (from the removed Analytics cost card): the planned cost per finished unit and the actual against it
     plan_total?: number | null; vs_plan_pct?: number | null
+    // 22-Dec: what the composition still misses (a short note under the chart)
+    missing?: LifecycleMissing | null
   }
   | { type: 'missing'; title: string; basis: 'missing'; missing: LifecycleMissing }
 
@@ -268,6 +287,7 @@ export interface LifecycleStageReply {
   source: LifecycleSource | null
   ai_context: LifecycleAiContext | null
   notes: string[]
+  fallback?: LifecycleFallback | null
 }
 
 export interface LifecycleDrillReply {

@@ -51,6 +51,7 @@ import { ApiError, AuthError, StreamUnavailable } from '../api'
 import { type PageHelpMessage, EMPTY_CONVERSATION, usePageHelpQuestion, usePageHelpStore } from '../pageHelp'
 import { type PageHelpAskReply, type PageHelpContext, type PageHelpRecords, type PageHelpPage, type PageHelpStreamEvent, type PageHelpTurn, askStream, pageHelpApi } from '../pageHelpApi'
 import { Link } from '../router'
+import { ModelPicker, useModelChoice } from './AskThread'
 import type { Me } from '../types'
 import { cleanText } from '@/lib/cleanText'
 
@@ -350,6 +351,8 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   latest.current = { page, context }
 
   const open = !!store?.open || !!dock
+  // 22-Dec owner: the docked chat (Data Catalog) has the Assistant's model pill - administrators pick the AI model
+  const modelChoice = useModelChoice(!!dock && me.is_staff)
   const conversation = store?.conversation ?? EMPTY_CONVERSATION
   const busy = !!store?.busy
   const shownMessages = useRef(conversation.messages)
@@ -494,7 +497,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     setLive({ text: '', status: '', page })
     const stop = new AbortController()
     stopper.current = stop
-    const body = { page, context, question: q, history, chat_id: chatId }
+    const body = { page, context, question: q, history, chat_id: chatId, ...(dock ? { model: modelChoice.model } : {}) }
     const onEvent = (event: PageHelpStreamEvent) => setLive((now) => {
       const was = now ?? { text: '', status: '', page }
       if (event.type === 'token') return { ...was, text: was.text + event.text, status: '' }
@@ -658,6 +661,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
                   onChange={(e) => setText(e.target.value.slice(0, max))} onKeyDown={onBoxKey} />
                 {near && <span className="self-end pt-0.5 text-[10.5px] text-muted-foreground" data-count="">{text.length}/{max}</span>}
               </div>
+              {dock && modelChoice.models && <ModelPicker choice={modelChoice} big={false} />}
               {dock && busy ? (
                 <button type="button" aria-label="Stop" title="Stop" onClick={() => stopper.current?.abort()}
                   className="inline-flex size-9 flex-none items-center justify-center rounded-full bg-foreground text-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">

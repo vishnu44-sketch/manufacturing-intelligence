@@ -6,6 +6,7 @@
 import { ArrowDown, ChevronLeft, ChevronRight, Repeat } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { LifecycleBasis, LifecycleNode, LifecycleStageKey } from '../lifecycleTypes'
+import { FallbackNote } from './LifecycleFallback'
 import { AlertDot, BasisBadge, CAPTION, MissingNote, StatusChip, TinyVisual } from './LifecycleParts'
 import { MAIN_KEYS, POST_KEYS, kpiText } from './lifecycleData'
 
@@ -13,6 +14,7 @@ type Labels = Partial<Record<LifecycleBasis, string>>
 
 const STATUS_EDGE: Record<string, string> = {
   ok: 'border-l-success', watch: 'border-l-warning', act: 'border-l-destructive', no_data: 'border-l-muted-foreground/40 border-dashed',
+  open: 'border-l-primary/50', // 22-Dec: a stage the open order line has not reached (the product's history)
 }
 
 const CONNECTOR = 'pointer-events-none absolute z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground @min-[600px]:inline-flex'
@@ -50,6 +52,7 @@ export function StageNode({ node, number, labels, onOpen }:
           {showVisualBasis && <BasisBadge basis={node.visual!.basis} labels={labels} />}
         </span>
       )}
+      <FallbackNote fallback={node.fallback} compact className="text-[10.5px]" />
       <span className="mt-auto flex min-w-0 items-center gap-1.5 pt-0.5">
         <StatusChip status={node.status} />
         <span className="min-w-0 truncate text-[11px] text-muted-foreground" title={node.status_text}>{node.status_text}</span>
