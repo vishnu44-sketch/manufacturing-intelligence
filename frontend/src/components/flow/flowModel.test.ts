@@ -140,4 +140,13 @@ describe('lineage diagram: column paths', () => {
     expect(shown.slice(0, 3).map((p) => p.id)).toEqual(['c15', 'c18', 'c19'])
     expect(shown).toHaveLength(PORTS_SHOWN)
   })
+
+  it('"+ N more columns" clicked: every row, failed and red still first; the card grows with its rows', () => {
+    const ports = Array.from({ length: 20 }, (_, n) => ({ id: `c${n}`, label: `c${n}`, status: (n === 15 ? 'failed' : 'normal') as 'failed' | 'normal' }))
+    const all = shownPorts(item('t', 0, { ports }), new Set(), new Set(['c19']), true)
+    expect(all).toHaveLength(20)
+    expect(all.slice(0, 2).map((p) => p.id)).toEqual(['c15', 'c19'])
+    const t = item('t', 0, { ports })
+    expect(cardHeight(t, true, 20) - cardHeight(t, true, PORTS_SHOWN)).toBe((20 - PORTS_SHOWN) * (cardHeight(t, true, 2) - cardHeight(t, true, 1)))
+  })
 })

@@ -247,16 +247,17 @@ export function shownPairs(pairs: Set<string>, items: FlowItem[]): Set<string> {
 
 /** The rows an opened card shows: failed rows first, then rows that carry a failed column (red), other problems,
  *  then the ones with a link, then the rest (at most PORTS_SHOWN). */
-export function shownPorts(item: FlowItem, linked: Set<string>, red: Set<string> = new Set()): FlowPort[] {
+export function shownPorts(item: FlowItem, linked: Set<string>, red: Set<string> = new Set(), all = false): FlowPort[] {
   const ports = item.ports ?? []
   const level = (p: FlowPort) => (p.status === 'failed' ? 0 : red.has(p.id) ? 1 : p.status === 'warning' ? 2 : 3)
   const score = (p: FlowPort) => level(p) * 2 + (linked.has(p.id) ? 0 : 1)
-  return [...ports].sort((a, b) => score(a) - score(b)).slice(0, PORTS_SHOWN)
+  const sorted = [...ports].sort((a, b) => score(a) - score(b))
+  return all ? sorted : sorted.slice(0, PORTS_SHOWN)  // all: "+ N more columns" clicked
 }
 
 export function cardHeight(item: FlowItem, open: boolean, shown: number): number {
   if (!open || !item.ports?.length) return CARD_H
-  return CARD_H + 8 + shown * PORT_H + (item.ports.length > shown ? PORT_H : 0)
+  return CARD_H + 8 + shown * PORT_H + (item.ports.length > Math.min(shown, PORTS_SHOWN) ? PORT_H : 0)
 }
 
 export interface Placed { x: number; y: number; h: number; column: number }

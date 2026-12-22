@@ -1,8 +1,8 @@
 // 22-Dec owner: the Data Catalog lineage in the shared diagram (flow/LineageFlow.tsx) - under a chat answer (compact,
 // with "Open full size") and on its own page (/catalog/lineage, CatalogLineagePage.tsx). Reads the column lineage of the
 // start (/api/catalog/column-lineage/<fqn>); "more" on an edge card reads that card's lineage and adds the next steps;
-// double-click (or "Centre the lineage here") starts again from that table; a rule in the side panel opens its
-// details and failed records (RuleDrawer).
+// double-click starts again from that table; a failed rule's code on a column (R003) opens its details and
+// failed records (RuleDrawer). 22-Dec owner: no side panel.
 import { useEffect, useMemo, useState } from 'react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AuthError, problemText } from '../api'
@@ -97,44 +97,18 @@ export default function CatalogLineageFlow({ fqn, type = 'table', compact = fals
             Open full size
           </Link>
         ) : null}
-        renderPanel={(item) => {
+        onBadge={(item, _port, code) => {
+          // 22-Dec owner: no side panel - a failed rule's code on a column opens its failed records
           const node = byFqn.get(item.id)
-          if (!node) return null
-          const rules = failedRules(node)
-          return (
-            <div className="flex flex-col gap-2 text-[12.5px]">
-              <p className="m-0 text-muted-foreground">{[node.layer !== 'other' ? node.layer : '', node.service].filter(Boolean).join(' · ')}</p>
-              {item.status === 'warning' && <p className="m-0" style={{ color: 'var(--amber)' }}>Gets data from an item with a failed rule.</p>}
-              {rules.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <span className="font-semibold text-heading">Failed rules</span>
-                  {rules.map((r) => (
-                    <button key={r.fqn} type="button" onClick={() => setRule({ fqn: r.fqn, title: r.title })}
-                      className="rounded-lg border px-2 py-1 text-left hover:bg-accent" style={{ borderColor: 'var(--danger)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--danger)' }}>{r.code}</span>
-                      <span className="text-muted-foreground"> · {r.column ? `column ${r.column}` : 'whole table'} - failed records</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {node.columns.length > 0 && (
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-semibold text-heading">Columns ({node.columns.length})</span>
-                  <ul className="m-0 flex list-none flex-col p-0">
-                    {node.columns.map((c) => (
-                      <li key={c.name} className="flex items-center gap-1.5 py-0.5" data-panel-column={c.name}>
-                        <span className="size-1.5 shrink-0 rounded-full" style={{ background: c.failed || c.affected ? 'var(--danger)' : 'var(--blue)' }} />
-                        <span className="truncate" style={c.failed || c.affected ? { color: 'var(--danger)' } : undefined}
-                          title={c.affected && !c.failed ? 'Carries a column that failed a rule' : undefined}>{c.name}</span>
-                        {c.rules.map((r) => <span key={r.fqn} className="text-[10.5px] font-semibold" style={{ color: 'var(--danger)' }}>{r.code}</span>)}
-                        {c.data_type && <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">{c.data_type}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )
+          const found = node ? failedRules(node).find((r) => r.code === code) : undefined
+          if (found) setRule({ fqn: found.fqn, title: found.title })
+        }}
+        onCount={(item) => {
+          // the card's "1 failed rule" chip: the whole-table rule first, else the first column rule
+          const node = byFqn.get(item.id)
+          const rules = node ? failedRules(node) : []
+          const found = rules.find((r) => !r.column) ?? rules[0]
+          if (found) setRule({ fqn: found.fqn, title: found.title })
         }} />
       {rule && (
         <RuleDrawer key={rule.fqn} fqn={rule.fqn} title={rule.title} onClose={() => setRule(null)}

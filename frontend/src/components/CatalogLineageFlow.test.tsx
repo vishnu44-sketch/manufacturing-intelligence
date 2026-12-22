@@ -61,27 +61,35 @@ describe('Data Catalog lineage diagram', () => {
     await waitFor(() => expect(card(FILE)).not.toBeNull())
   })
 
-  it('a click opens the side panel and the card with its columns; a rule opens its failed records', async () => {
+  it('a click opens or closes the card\'s columns (no side panel); the rule code and the count open the failed records', async () => {
     show()
     await waitFor(() => expect(card(fqn('FCT_SALES'))).not.toBeNull())
+    const wasOpen = card(fqn('FCT_SALES'))!.getAttribute('data-flow-open') === 'true'
+    if (wasOpen) { fireEvent.click(nodeOf(fqn('FCT_SALES'))); await waitFor(() => expect(card(fqn('FCT_SALES'))).not.toHaveAttribute('data-flow-open')) }
     fireEvent.click(nodeOf(fqn('FCT_SALES')))
-    const panel = await screen.findByRole('complementary', { name: 'Details of FCT_SALES' })
-    expect(within(panel).getByText('Failed rules')).toBeInTheDocument()
-    expect(panel.querySelector('[data-panel-column="QUANTITY"]')).toHaveTextContent('R003')
     await waitFor(() => expect(card(fqn('FCT_SALES'))).toHaveAttribute('data-flow-open', 'true'))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(document.querySelector('[data-flow-panel]')).toBeNull()
     expect(card(fqn('FCT_SALES'))!.querySelector('[data-flow-port="QUANTITY"]')).toHaveAttribute('data-flow-status', 'failed')
-    fireEvent.click(within(panel).getAllByRole('button').find((b) => b.textContent?.includes('R003'))!)
+    fireEvent.click(within(card(fqn('FCT_SALES'))!).getByRole('button', { name: 'R003 on QUANTITY: show the failed records' }))
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(card(fqn('FCT_SALES'))!.querySelector('button[data-flow-count]')!)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(nodeOf(fqn('FCT_SALES')))
+    await waitFor(() => expect(card(fqn('FCT_SALES'))).not.toHaveAttribute('data-flow-open'))
   })
 
-  it('re-centres on a table (double-click or the panel button)', async () => {
+  it('re-centres on a table with a double-click', async () => {
     const fetch = show()
     await waitFor(() => expect(card(fqn('SLV_SALES_CLEAN'))).not.toBeNull())
     fireEvent.doubleClick(nodeOf(fqn('SLV_SALES_CLEAN')))
     await waitFor(() => expect(callsTo(fetch, columnLineageUrl(fqn('SLV_SALES_CLEAN')), 'GET')).toHaveLength(1))
     await waitFor(() => expect(card(fqn('SLV_SALES_CLEAN'))).toHaveAttribute('data-flow-start', 'true'))
-    fireEvent.click(nodeOf(fqn('BRZ_SALES')))
-    fireEvent.click(await screen.findByRole('button', { name: 'Centre the lineage here' }))
+    fireEvent.doubleClick(nodeOf(fqn('BRZ_SALES')))
     await waitFor(() => expect(callsTo(fetch, columnLineageUrl(fqn('BRZ_SALES')), 'GET')).toHaveLength(1))
   })
 

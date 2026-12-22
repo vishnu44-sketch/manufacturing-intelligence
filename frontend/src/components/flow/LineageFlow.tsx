@@ -2,8 +2,8 @@
 // and later the product trace. Left to right in fixed stage columns; each item a small card (type icon, name, one key
 // fact); curved lines with an arrow; big stages fold into one "152 items" card that opens on click (never more than
 // about 60 cards). Colour: one calm colour per type (legend); red = failed, amber = warning / affected, neutral = normal;
-// the start item is highlighted. Hover = the full path through the item, the rest dimmed; click = the side panel (and
-// the card's rows, e.g. columns, with their links); double-click = re-centre; Backward / Forward / Both; zoom, pan,
+// the start item is highlighted. Hover = the full path through the item, the rest dimmed; click = the card's rows
+// (e.g. columns, with their links) open / close (22-Dec owner: no side panel); double-click = re-centre; Backward / Forward / Both; zoom, pan,
 // fit to screen. Compact in the chat (sideways), full size on its own page. The pure parts: flowModel.ts.
 // 22-Dec owner (2): a row that failed a rule is followed downstream through every card - those rows and lines are red
 // and flow gently; each card can be dragged on its own (kept while the diagram stays, "Reset layout" puts it back);
@@ -14,12 +14,12 @@ import {
   BaseEdge, Controls, type Edge, type EdgeProps, Handle, MarkerType, type Node, type NodeChangeset, type NodeProps,
   Position, ReactFlow, ReactFlowProvider, getBezierPath, useReactFlow,
 } from '@xyflow/react'
-import { ChevronDown, ChevronRight, Columns3, Layers, type LucideIcon, Maximize, Plus, RotateCcw, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Columns3, Layers, type LucideIcon, Maximize, Plus, RotateCcw } from 'lucide-react'
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { cn } from '@/lib/utils'
 import {
-  CARD_H, CARD_W, type FlowDirection, type FlowGraph, type FlowItem, type FlowLink, type FlowPort, PORT_H,
+  CARD_H, CARD_W, type FlowDirection, type FlowGraph, type FlowItem, type FlowLink, type FlowPort, PORT_H, PORTS_SHOWN,
   byDirection, cardHeight, columnPath, failedPath, groupItems, layout, pathThrough, portIndex, portsByItem, shownPairs,
   shownPorts,
 } from './flowModel'
@@ -38,7 +38,8 @@ export interface LineageFlowProps {
   notes?: string[]
   toolbar?: ReactNode // e.g. "Open full size"
   busy?: string | null // the item whose next steps are loading
-  renderPanel?: (item: FlowItem) => ReactNode
+  onBadge?: (item: FlowItem, port: FlowPort, badge: string) => void // a row's badge (e.g. a failed rule's code) clicked
+  onCount?: (item: FlowItem) => void // the card's count chip (e.g. "1 failed rule") clicked
   onRecentre?: (item: FlowItem) => void
   onMore?: (item: FlowItem, way: 'before' | 'after') => void
 }
@@ -71,12 +72,16 @@ interface CardData extends Record<string, unknown> {
   order: number
   busy: boolean
   moreText: string
+  allPorts: boolean // every row shown ("+ N more columns" clicked)
+  onAllPorts: (item: string) => void
+  onBadge?: (item: FlowItem, port: FlowPort, badge: string) => void
+  onCount?: (item: FlowItem) => void
   onMore?: (item: FlowItem, way: 'before' | 'after') => void
   onPortHover: (item: string | null, port: string | null) => void
 }
 
 const Card = memo(function Card({ data }: NodeProps<Node<CardData, 'card'>>) {
-  const { item, type, start, open, ports, red, hot, dim, order, busy, moreText, onMore, onPortHover } = data
+  const { item, type, start, open, ports, red, hot, dim, order, busy, moreText, allPorts, onAllPorts, onBadge, onCount, onMore, onPortHover } = data
   const Icon = type.icon
   const status = item.status
   const redNames = (item.ports ?? []).filter((p) => red.has(p.id)).map((p) => p.label)
@@ -115,8 +120,15 @@ const Card = memo(function Card({ data }: NodeProps<Node<CardData, 'card'>>) {
           {item.fact && <span className="truncate text-[11.5px] text-muted-foreground" title={item.fact}>{item.fact}</span>}
           <span className="flex min-w-0 items-center gap-1 overflow-hidden">
             {item.count && item.count.n > 0 && (
-              <span className="shrink-0 rounded px-1 text-[11px] font-semibold" style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }}
-                data-flow-count={item.count.n}>{item.count.text}</span>
+              onCount ? (
+                <button type="button" className="nodrag nopan shrink-0 rounded px-1 text-[11px] font-semibold hover:underline"
+                  style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }} data-flow-count={item.count.n}
+                  title="Show the failed records" onClick={(e) => { e.stopPropagation(); onCount(item) }}
+                  onDoubleClick={(e) => e.stopPropagation()}>{item.count.text}</button>
+              ) : (
+                <span className="shrink-0 rounded px-1 text-[11px] font-semibold" style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }}
+                  data-flow-count={item.count.n}>{item.count.text}</span>
+              )
             )}
             {item.statusText && (
               <span className="shrink-0 rounded px-1 text-[11px] font-semibold"
@@ -154,14 +166,22 @@ const Card = memo(function Card({ data }: NodeProps<Node<CardData, 'card'>>) {
                 <span className={cn('size-1.5 shrink-0 rounded-full', on && 'size-2')} style={{ background: tone ? `var(${tone})` : 'var(--blue)' }} />
                 <span className={cn('truncate', on ? 'font-semibold' : 'font-medium', !tone && 'text-foreground')}
                   style={tone ? { color: `var(${tone})` } : undefined} title={p.label}>{p.label}</span>
-                {p.badges?.map((b) => <span key={b} className="rounded px-1 text-[10px] font-semibold" style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }}>{b}</span>)}
+                {p.badges?.map((b) => (onBadge ? (
+                  <button key={b} type="button" className="nodrag nopan rounded px-1 text-[10px] font-semibold hover:underline"
+                    style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }} data-flow-badge={b}
+                    aria-label={`${b} on ${p.label}: show the failed records`} title="Show the failed records"
+                    onClick={(e) => { e.stopPropagation(); onBadge(item, p, b) }} onDoubleClick={(e) => e.stopPropagation()}>{b}</button>
+                ) : <span key={b} className="rounded px-1 text-[10px] font-semibold" style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }}>{b}</span>))}
                 {p.sub && <span className="ml-auto truncate font-mono text-[10.5px] text-muted-foreground">{p.sub}</span>}
               </li>
             )
           })}
-          {item.ports.length > ports.length && (
-            <li className="px-3 text-[11px] text-muted-foreground" style={{ height: PORT_H, lineHeight: `${PORT_H}px` }}>
-              + {item.ports.length - ports.length} more columns (see the side panel)
+          {(item.ports.length > ports.length || (allPorts && item.ports.length > PORTS_SHOWN)) && (
+            <li className="px-3" style={{ height: PORT_H, lineHeight: `${PORT_H}px` }}>
+              <button type="button" className="nodrag nopan text-[11px] font-medium text-primary hover:underline" data-flow-all-ports={item.id}
+                onClick={(e) => { e.stopPropagation(); onAllPorts(item.id) }} onDoubleClick={(e) => e.stopPropagation()}>
+                {allPorts ? 'Show fewer columns' : `+ ${item.ports.length - ports.length} more columns`}
+              </button>
             </li>
           )}
         </ul>
@@ -204,14 +224,14 @@ export default function LineageFlow(props: LineageFlowProps) {
 }
 
 function Flow({ graph, types, compact = false, height, statusText = { failed: 'Failed', warning: 'Warning' },
-  lineLegend, redText, moreText = 'Load the steps', notes, toolbar, busy = null, renderPanel, onRecentre, onMore }: LineageFlowProps) {
+  lineLegend, redText, moreText = 'Load the steps', notes, toolbar, busy = null, onBadge, onCount, onRecentre, onMore }: LineageFlowProps) {
   const index = useMemo(() => portIndex(graph.portLinks), [graph])
   const red = useMemo(() => failedPath(graph, index), [graph, index])
   const redPorts = useMemo(() => portsByItem(red), [red])
   const [direction, setDirection] = useState<FlowDirection>('both')
   const [hovered, setHovered] = useState<string | null>(null)
   const [hoveredPort, setHoveredPort] = useState<{ item: string; port: string } | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [allPortsOf, setAllPortsOf] = useState<Set<string>>(new Set()) // cards showing every row
   // the full-size diagram starts with the cards that carry a failed row opened (when only a few), so the red rows show
   const [open, setOpen] = useState<Set<string>>(() => {
     if (compact) return new Set()
@@ -230,8 +250,8 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
     for (const l of shown.portLinks) { add(l.from, l.fromPort); add(l.to, l.toPort) }
     return out
   }, [shown])
-  const ports = useMemo(() => new Map(shown.items.map((i) => [i.id, shownPorts(i, linkedPorts.get(i.id) ?? NO_PORTS, redPorts.get(i.id))])),
-    [shown, linkedPorts, redPorts])
+  const ports = useMemo(() => new Map(shown.items.map((i) => [i.id, shownPorts(i, linkedPorts.get(i.id) ?? NO_PORTS, redPorts.get(i.id), allPortsOf.has(i.id))])),
+    [shown, linkedPorts, redPorts, allPortsOf])
   const placed = useMemo(() => layout(shown, (i) => cardHeight(i, open.has(i.id), ports.get(i.id)?.length ?? 0)), [shown, open, ports])
   const redPairs = useMemo(() => shownPairs(red.pairs, shown.items), [red, shown])
   // a hovered row: its full lineage through every card; else a hovered card: the path through the card
@@ -240,8 +260,11 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
   const colPairs = useMemo(() => (colPath ? shownPairs(colPath.pairs, shown.items) : null), [colPath, shown])
   const path = useMemo(() => (!colPath && hovered ? pathThrough(hovered, shown.links) : null), [colPath, hovered, shown])
   const itemOf = useMemo(() => new Map(shown.items.map((i) => [i.id, i])), [shown])
-  const picked = selected ? graph.items.find((i) => i.id === selected) ?? null : null
   const startItem = graph.items.find((i) => i.id === graph.start)
+
+  const onAllPorts = useCallback((id: string) => {
+    setAllPortsOf((now) => { const n = new Set(now); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  }, [])
 
   const onPortHover = useCallback((item: string | null, port: string | null) => {
     setHoveredPort((now) => (!item || !port ? null : now?.item === item && now.port === port ? now : { item, port }))
@@ -254,10 +277,10 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
       ports: ports.get(item.id) ?? [], red: redPorts.get(item.id) ?? NO_PORTS,
       hot: colPorts ? colPorts.get(item.id) ?? NO_PORTS : null,
       dim: colPath ? !colPath.items.has(item.id) : !!path && !path.ids.has(item.id),
-      order: placed.at.get(item.id)?.column ?? 0, busy: busy === item.id, moreText, onMore, onPortHover,
+      order: placed.at.get(item.id)?.column ?? 0, busy: busy === item.id, moreText, allPorts: allPortsOf.has(item.id), onAllPorts, onBadge, onCount, onMore, onPortHover,
     }
     return [item.id, data] as const
-  })), [shown, types, graph.start, open, ports, redPorts, colPorts, colPath, path, placed, busy, moreText, onMore, onPortHover])
+  })), [shown, types, graph.start, open, ports, redPorts, colPorts, colPath, path, placed, busy, moreText, allPortsOf, onAllPorts, onBadge, onCount, onMore, onPortHover])
 
   const nodes = useMemo<Node[]>(() => {
     const cards: Node[] = shown.items.map((item) => {
@@ -322,8 +345,6 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
       : direction === 'forward' ? `The catalog has no link after ${startItem.label}.`
         : `The catalog has no link for ${startItem.label}.`
     : null
-  const pickedNoPortLinks = picked && open.has(picked.id) && picked.ports?.length
-    && !graph.portLinks.some((l) => l.from === picked.id || l.to === picked.id)
   const typesShown = [...new Set(graph.items.map((i) => i.type))].filter((t) => types[t])
   const withPorts = shown.items.filter((i) => i.ports?.length).map((i) => i.id)
   const allOpen = withPorts.length > 0 && withPorts.every((id) => open.has(id))
@@ -332,12 +353,9 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
     const item = itemOf.get(id)
     if (!item) return
     if (item.group) { setOpenGroups((g) => new Set([...g, item.stage])); return }
-    const again = selected === id
-    setSelected(id)
     if (!item.ports?.length) return
-    // a first click opens the card (and its panel); a click on the card already picked opens / closes its rows
+    // a click opens / closes the card's rows (22-Dec owner: no side panel)
     setOpen((o) => {
-      if (!again && o.has(id)) return o
       const n = new Set(o)
       if (n.has(id)) n.delete(id); else n.add(id)
       return n
@@ -389,29 +407,9 @@ function Flow({ graph, types, compact = false, height, statusText = { failed: 'F
           onNodeDoubleClick={(_e, n) => { const item = itemOf.get(n.id); if (item?.centrable && onRecentre) onRecentre(item) }}
           onNodeMouseEnter={(_e, n) => { if (n.type === 'card' && !itemOf.get(n.id)?.group) setHovered(n.id) }}
           onNodeMouseLeave={() => { setHovered(null); setHoveredPort(null) }}
-          onPaneClick={() => setSelected(null)}
           aria-label={`Lineage of ${startItem?.label ?? 'the item'}: ${shown.items.length} cards`}>
           <Controls showInteractive={false} position="bottom-left" />
         </ReactFlow>
-        {picked && (
-          <aside className="absolute inset-y-2 right-2 z-10 flex flex-col gap-2 overflow-auto rounded-xl border bg-card p-3 shadow-lg"
-            style={{ width: compact ? 260 : 320 }} aria-label={`Details of ${picked.label}`} data-flow-panel={picked.id}>
-            <div className="flex items-start gap-2">
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[14px] font-semibold text-heading" title={picked.label}>{picked.label}</span>
-                <span className="text-[11.5px] text-muted-foreground">{types[picked.type]?.label ?? picked.type}{picked.fact ? ` · ${picked.fact}` : ''}</span>
-              </span>
-              <button type="button" onClick={() => setSelected(null)} aria-label="Close the details"
-                className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><X aria-hidden="true" className="size-4" /></button>
-            </div>
-            {picked.centrable && onRecentre && picked.id !== graph.start && (
-              <button type="button" onClick={() => onRecentre(picked)}
-                className="self-start rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-accent">Centre the lineage here</button>
-            )}
-            {pickedNoPortLinks && <p className="m-0 text-[12px] text-muted-foreground" data-flow-no-port-links="">The catalog has no column links for this item.</p>}
-            {renderPanel?.(picked)}
-          </aside>
-        )}
       </div>
       <ul className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 text-[11.5px] text-muted-foreground" aria-label="Legend" data-flow-legend="">
         {typesShown.map((t) => {
