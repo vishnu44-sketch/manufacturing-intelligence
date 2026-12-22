@@ -9,7 +9,7 @@
 import { ApiError, StreamUnavailable, check, request, send } from './api'
 
 /** The pages the server knows; any other page is "other" (with its title). */
-export type PageHelpPage = 'home' | 'lifecycle' | 'graph' | 'ml-dashboard' | 'maintenance' | 'cost' | 'history' | 'other'
+export type PageHelpPage = 'home' | 'lifecycle' | 'graph' | 'ml-dashboard' | 'maintenance' | 'cost' | 'history' | 'catalog' | 'other'
 
 /** One Past / Present / Future analysis block the page shows. */
 export interface PageHelpAnalysis {
@@ -78,17 +78,26 @@ export interface PageHelpAskReply {
   question_id: number | null
   link: string | null
   rows_preview: { headers: string[]; rows: unknown[][] } | null
+  records?: PageHelpRecords[] // 21-Dec: the Data Catalog page only
+  lineage?: PageHelpLineage | null // 22-Dec: the Data Catalog page only - the table a lineage question is about
   tokens: number
   error: string | null
 }
+
+/** 22-Dec: the table whose end-to-end column lineage the Chat tab draws under a lineage answer. */
+export interface PageHelpLineage { fqn: string; name: string }
+
+/** 21-Dec: the failed records of one catalog rule an answer used (portal/page_help.catalog_records). */
+export interface PageHelpRecords { rule: string; fqn: string; table: string; columns: string[]; rows: string[][]; rows_kept: number }
 
 export const pageHelpApi = {
   start: (page: PageHelpPage, context: PageHelpContext) =>
     request<PageHelpStartReply>('POST', '/api/page-help/start', { page, context }),
   suggest: (body: PageHelpSuggestBody) =>
     request<PageHelpSuggestReply>('POST', '/api/page-help/suggest', body),
-  ask: (body: { page: PageHelpPage; context: PageHelpContext; question: string; history: PageHelpTurn[]; chat_id: number | null }) =>
-    request<PageHelpAskReply>('POST', '/api/page-help/ask', body),
+  ask: (body: { page: PageHelpPage; context: PageHelpContext; question: string; history: PageHelpTurn[]; chat_id: number | null },
+    signal?: AbortSignal) =>
+    request<PageHelpAskReply>('POST', '/api/page-help/ask', body, signal),
 }
 
 /** One event of the streamed ask (besides "done" / "error", which end it). */
@@ -112,10 +121,10 @@ type AskBody = Parameters<typeof pageHelpApi.ask>[0]
  *  no event came back at all (the caller then asks the plain way). 19-Dec: the stream is always let go at the end
  *  (done, error, a broken stream: reader.cancel), and nothing for idleMs = STREAM_STALLED (an ApiError 0). */
 export async function askStream(body: AskBody, onEvent: (event: PageHelpStreamEvent) => void,
-  idleMs = STREAM_IDLE_MS): Promise<PageHelpAskReply> {
+  idleMs = STREAM_IDLE_MS, signal?: AbortSignal): Promise<PageHelpAskReply> {
   let response: Response
   try {
-    response = await send('POST', '/api/page-help/ask/stream', body, SSE_TYPE)
+    response = await send('POST', '/api/page-help/ask/stream', body, SSE_TYPE, signal)
   } catch {
     throw new StreamUnavailable('The stream could not be opened.')
   }

@@ -100,6 +100,16 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "nopsite.wsgi.application"
 
+# 21-Dec: the Data Catalog page reads the office OpenMetadata server (portal/catalog_om.py, GET only).
+# OM_URL = its address, e.g. http://host.docker.internal:8591 (empty = "not connected"); OM_API_TOKEN = a READ-ONLY
+# bot's token (secret: never logged, never sent to the browser); OM_TIMEOUT = seconds per call. See DEPLOY.md.
+OM_URL = os.getenv("OM_URL", "").strip()
+OM_API_TOKEN = os.getenv("OM_API_TOKEN", "").strip()
+try:
+    OM_TIMEOUT = max(1.0, min(120.0, float(os.getenv("OM_TIMEOUT", "").strip() or 15)))
+except ValueError:
+    OM_TIMEOUT = 15.0
+
 
 # Django's own tables only (users, sessions, Question) - a local SQLite file
 APP_DB_NAME = os.getenv("APP_DB_NAME", "").strip()

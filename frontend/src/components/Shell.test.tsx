@@ -116,7 +116,7 @@ describe('Shell: the menu (05-Nov)', () => {
     // 18-Dec: the client-facing menu - Product Lifecycle first; Production, Bill of materials, Supply, Order to sale,
     // Manufacturing insights and Document registry removed; the Cost Estimator stays. 19-Dec: Analytics & ML Insights
     // removed too (its cards live on in the Product Lifecycle's stage popups)
-    expect(names('Intelligence')).toEqual(['Product Lifecycle', 'Knowledge graph', 'ML Dashboard', 'Machine Health', 'Cost Estimator'])
+    expect(names('Intelligence')).toEqual(['Product Lifecycle', 'Knowledge graph', 'ML Dashboard', 'Machine Health', 'Cost Estimator', 'Data Catalog'])
     expect(menu().getByRole('link', { name: 'Product Lifecycle' })).toHaveAttribute('href', '/lifecycle')
     expect(menu().queryByRole('link', { name: 'Analytics & ML Insights' })).toBeNull()
     expect(menu().getByRole('link', { name: 'Machine Health' })).toHaveAttribute('href', '/maintenance')   // 09-Dec

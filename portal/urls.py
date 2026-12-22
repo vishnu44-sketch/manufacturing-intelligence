@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, cost_api, graph_trace_api, lifecycle_api, maintenance_api, page_help_api, views
+from . import api, catalog_api, cost_api, graph_trace_api, lifecycle_api, maintenance_api, page_help_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -78,6 +78,24 @@ urlpatterns = [
     path("api/lifecycle/v2/overview", lifecycle_api.v2_overview, name="api_lifecycle_v2_overview"),
     path("api/lifecycle/v2/stage", lifecycle_api.v2_stage, name="api_lifecycle_v2_stage"),
     path("api/lifecycle/v2/drill", lifecycle_api.v2_drill, name="api_lifecycle_v2_drill"),
+    # 21-Dec: the Data Catalog page (what the office OpenMetadata server holds; every user, read-only, GET only) -
+    # catalog_api.py. A name is a fully qualified name (it may hold dots and quotes; the page sends it URL-encoded)
+    path("api/catalog/connection", catalog_api.connection, name="api_catalog_connection"),
+    path("api/catalog/connection/test", catalog_api.connection_test, name="api_catalog_connection_test"),
+    path("api/catalog/connection/save", catalog_api.connection_save, name="api_catalog_connection_save"),
+    path("api/catalog/connection/remove", catalog_api.connection_remove, name="api_catalog_connection_remove"),
+    path("api/catalog/chats", catalog_api.chats, name="api_catalog_chats"),
+    path("api/catalog/chats/save", catalog_api.chat_save, name="api_catalog_chat_save"),
+    path("api/catalog/chats/<int:pk>", catalog_api.chat, name="api_catalog_chat"),
+    path("api/catalog/chats/<int:pk>/delete", catalog_api.chat_delete, name="api_catalog_chat_delete"),
+    path("api/catalog/records.xlsx", catalog_api.records_excel, name="api_catalog_records_excel"),
+    path("api/catalog/overview", catalog_api.overview, name="api_catalog_overview"),
+    path("api/catalog/quality", catalog_api.quality, name="api_catalog_quality"),
+    path("api/catalog/quality/<path:fqn>", catalog_api.rule, name="api_catalog_rule"),
+    path("api/catalog/tables", catalog_api.tables, name="api_catalog_tables"),
+    path("api/catalog/table/<path:fqn>", catalog_api.table, name="api_catalog_table"),
+    path("api/catalog/lineage/<path:fqn>", catalog_api.lineage, name="api_catalog_lineage"),
+    path("api/catalog/column-lineage/<path:fqn>", catalog_api.column_lineage, name="api_catalog_column_lineage"),
     # 18-Dec: the page chat assistant (robot button on every page; every signed-in user, POST) - page_help_api.py
     path("api/page-help/start", page_help_api.start, name="api_page_help_start"),  # greeting, no AI call
     path("api/page-help/suggest", page_help_api.suggest, name="api_page_help_suggest"),  # 19-Dec: the AI's chips

@@ -241,6 +241,9 @@ class AuditLog(models.Model):
         ("registry_downloaded", "Registry: file downloaded"),
         # 15-Dec: a technician's review of a Machine Health alarm (maintenance_api.py)
         ("maintenance_reviewed", "Machine Health: alarm reviewed"),
+        # 21-Dec: an admin connected / disconnected the Data Catalog page (catalog_api.py; never the token)
+        ("catalog_connected", "Data Catalog: connection saved"),
+        ("catalog_disconnected", "Data Catalog: connection removed"),
     ]
     USER_AGENT_CHARS = 200
 
@@ -583,3 +586,40 @@ class MachineAlarmReview(models.Model):
 
     def __str__(self):
         return f"{self.alarm_id}: {self.verdict}" + (f" ({self.cause})" if self.cause else "")
+
+
+class CatalogConnection(models.Model):
+    """21-Dec: the Data Catalog page's OpenMetadata address and read-only bot token, saved by an admin on the page
+    (portal/catalog_connection.py). One row (pk 1). token = the token ENCRYPTED with a key made from SECRET_KEY (never
+    the plain token); token_hint = its last 4 characters for the page. No row = the page uses OM_URL / OM_API_TOKEN
+    of .env."""
+    url = models.CharField(max_length=500)
+    token = models.TextField()
+    token_hint = models.CharField(max_length=8, blank=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Data catalog at {self.url}"
+
+
+class CatalogChat(models.Model):
+    """21-Dec: one saved chat of the Data Catalog's Chat tab (catalog_api.py /api/catalog/chats...) - the person's own,
+    listed under "Chats" there (New chat / open / delete). Kept apart from the Assistant's chats (Conversation), so the
+    Assistant and History lists are unchanged. messages = [{role, kind, text}] (greeting / question / answer, at most
+    MOST_MESSAGES), suggestions = the AI's last chips (restored with the chat)."""
+    MOST_MESSAGES = 60
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    title = models.CharField(max_length=200)
+    messages = models.JSONField(default=list, blank=True)
+    suggestions = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-updated_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.user_id}: {self.title}"

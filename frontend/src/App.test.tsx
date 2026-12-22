@@ -43,7 +43,7 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Assistant' })).toHaveAttribute('href', '/ask')
     expect(menu().getByRole('link', { name: 'History' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Memory' })).not.toBeInTheDocument()   // 19-Nov: no Memory page
-    for (const name of [/Users/, /Documents/, /Data/, /Audit/, /System/]) {
+    for (const name of [/Users/, /Documents/, /^Data$/, /Audit/, /System/]) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
     }
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/me'])   // no staff data was asked for
@@ -129,7 +129,7 @@ describe('App', () => {
 
     open('/data')
 
-    const data = await screen.findByRole('link', { name: /Data/ })
+    const data = await screen.findByRole('link', { name: /^Data$/ })
     expect(data).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: /Users/ })).toHaveAttribute('href', '/users')
     expect(screen.getByRole('link', { name: /Documents/ })).toHaveAttribute('href', '/documents')

@@ -96,6 +96,8 @@ The search model's load (21-Dec, optional, in .env): `EMBED_BATCH` (default 8) =
 of the search model, in the ingest commands and in the running website / MCP server. Before 21-Dec the model ran
 all ~200 notes in one go on every core (over 6 GB of memory), and the run was killed on the shared Docker host.
 
+The Data Catalog page (21-Dec, optional, in .env): `OM_URL`, `OM_API_TOKEN`, `OM_TIMEOUT` - see section 12.
+
 ## 2. Build and start
 
     docker compose build
@@ -512,3 +514,35 @@ and is saved in History when the browser leaves during the stream.
 19-Dec: every suggested question (chip) is written by the AI through `POST /api/page-help/suggest` (one small call,
 ~700-900 tokens, at most 20 a minute per user, apart from the 10 asks); the greeting itself still costs 0 tokens and
 nothing needs configuring - with no AI model answering, the panel simply shows no chips.
+
+## 12. Data Catalog page (21-Dec)
+
+The Data Catalog page (/catalog, every signed-in user) shows what the office OpenMetadata server holds - its
+services, the tables by layer (bronze BRZ_, silver SLV_, gold DIM_ / FCT_ / RPT_), the data quality rules with their
+results, history and failed records, each table's columns, description and dbt SQL, and the lineage from the Excel
+files to the Power BI report pages. It only READS (GET requests to the OpenMetadata REST API, `<OM_URL>/api/v1/...`,
+cached 60 seconds); its page robot answers from the same catalog data (the AI model chain as in section 11).
+
+In `.env` (never in chat or git):
+
+    OM_URL=http://host.docker.internal:8591     (OpenMetadata on this PC; or http://<its office IP>:8591)
+    OM_API_TOKEN=...                            (the read-only bot's JWT token - without or with "Bearer ")
+    OM_TIMEOUT=15                               (optional: seconds per call, default 15)
+
+- Without `OM_URL` (or without the token) the page says "The data catalog is not connected yet" and the robot says
+  so too - nothing else changes.
+- The token: in OpenMetadata, Settings -> Bots -> Add bot (e.g. `mi-catalog-reader`), give it a role with only
+  view rights (e.g. a new role with a policy that allows ViewAll / ViewBasic, ViewTests and "View Test Case Failed
+  Rows Sample" - nothing that edits), save, and copy its token (JWT). NEVER use or regenerate `ingestion-bot`: the
+  Airflow pipelines run with that token, a new one would stop them.
+- The token stays on the server: it is sent only to OpenMetadata, never to the browser, never written to a log or an
+  error text. A wrong / expired token shows "The data catalog refused the access token"; a token without the right
+  to read failed records shows that note in the rule's drawer.
+- mi-web reads the three keys from `.env` (env_file); mi-mcp does not need them. After a change:
+  `docker compose up -d --build mi-web` (a new .env alone: `docker compose up -d mi-web`).
+- Check (signed in, in the browser): http://127.0.0.1:8094/api/catalog/overview - `"connected": true` with the
+  table and rule counts; `"state": "not_connected"` = OM_URL / token missing in the container's .env;
+  503 `"state": "unreachable"` = the address cannot be reached from the container (try the office IP instead of
+  host.docker.internal); `"token_refused"` = the token is wrong; `"forbidden"` = the bot's role lacks a view right.
+  From the PC itself: `docker compose exec mi-web python -c "import httpx,os; print(httpx.get(os.environ['OM_URL'] +
+  '/api/v1/system/version', timeout=10).status_code)"` (200 = reachable; it sends no token).

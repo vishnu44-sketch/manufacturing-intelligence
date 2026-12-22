@@ -128,6 +128,9 @@ services:
       PUBLIC_LINK: "off"                          # the quick link is the MCP server's, not the website's
       CLOUDFLARE_TUNNEL_TOKEN: ""
       CAD_SERVICE_URL: http://mi-cad:8000         # 09-Dec: the STEP reader of the Cost Estimator (mi-cad below)
+      # 21-Dec: the Data Catalog page reads OM_URL, OM_API_TOKEN (a read-only bot token) and OM_TIMEOUT from .env
+      # (env_file above) - nothing is set here, so the token stays only in .env. OpenMetadata on this PC:
+      # OM_URL=http://host.docker.internal:8591 (extra_hosts below). mi-mcp does not need them.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # one worker = one copy of the search model in memory; its threads answer several people at once.

@@ -141,6 +141,8 @@ PAGE_FIXTURES = {
              "summary": ["Machining model: 1,200 cases, held-out error INR 4.10 per part (3.2 %)",
                          "Estimate 19-Dec: FG00849, EN8, batch 50, per part INR 812.40"]},
     "history": {"title": "History", "summary": ["Questions: 42", "Tokens used: 120,000"]},
+    # 21-Dec: the Data Catalog page (its robot's data comes from the catalog itself - test_catalog.py)
+    "catalog": {"title": "Data Catalog", "summary": ["Tables: 30", "Rules failed: 3"]},
     "other": {"title": "Users", "summary": ["Users: 12", "Staff: 3"]},
 }
 

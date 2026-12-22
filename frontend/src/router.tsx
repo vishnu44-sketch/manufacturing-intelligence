@@ -28,6 +28,8 @@
 //   /maintenance[?machine=MC01|?product=FG01484|?run=R0001]  09-Dec: Machine Health (Predictive Maintenance, every user):
 //                          the machines and products, a machine's / product's runs, or one run
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
+//   /catalog               21-Dec: the Data Catalog - what the office data catalog (OpenMetadata) holds (every user);
+//                          ?view=chat = its Chat tab (the page assistant drawn full size in the page)
 // 18-Dec: Production, Bill of materials (with its Product journey tab), Supply, Order to sale, Manufacturing insights,
 // the Document registry and the old /materials address were removed: their addresses are unknown now.
 //   /audit[?page=2&user=..&action=..&from=..&to=..&q=..]       the Audit log (staff)
@@ -62,6 +64,8 @@ export type Route =
   | { kind: 'oldAnalytics'; product: string }
   | { kind: 'maintenance'; machine: string; product: string; run: string } // 09-Dec: Machine Health
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
+  | { kind: 'catalog'; view?: 'chat' } // 21-Dec: the Data Catalog (?view=chat: its Chat tab)
+  | { kind: 'catalogLineage'; fqn: string; type: string } // 22-Dec: a lineage full size (/catalog/lineage?fqn=&type=)
   // 19-Dec: Product Lifecycle - the scope (product, customer order, production order / serial / lot, date range) and
   // the stage whose popup is open ('' none)
   | ({ kind: 'lifecycle'; stage: string } & LifecycleScope)
@@ -110,6 +114,8 @@ export function parseRoute(pathname: string, search = ''): Route {
     return { kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run') }
   }
   if (rest === '/cost') return { kind: 'cost' }
+  if (rest === '/catalog') return params.get('view') === 'chat' ? { kind: 'catalog', view: 'chat' } : { kind: 'catalog' }
+  if (rest === '/catalog/lineage') return { kind: 'catalogLineage', fqn: (params.get('fqn') ?? '').trim(), type: (params.get('type') ?? '').trim() || 'table' }
   if (rest === '/lifecycle') return { kind: 'lifecycle', ...parseLifecycle(params) }
   if (rest === '/audit') {
     return {

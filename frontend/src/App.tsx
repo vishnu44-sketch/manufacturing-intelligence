@@ -10,6 +10,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { ApiError, api, setUnauthorizedHandler } from './api'
 import AskPage from './components/AskPage'
 import AuditPage from './components/AuditPage'
+import CatalogPage from './components/CatalogPage' // 21-Dec: the Data Catalog (/catalog, every user)
+import CatalogLineagePage from './components/CatalogLineagePage' // 22-Dec: a lineage full size (/catalog/lineage)
 import CostPage from './components/CostPage' // 09-Dec: the Cost Estimator (/cost, every user)
 import DataPage from './components/DataPage'
 import DocumentsPage from './components/DocumentsPage'
@@ -45,6 +47,8 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Health', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
+    case 'catalog': return ['Data Catalog', 'catalog'] // 21-Dec
+    case 'catalogLineage': return ['Data Catalog', 'catalog'] // 22-Dec
     case 'lifecycle': return ['Product Lifecycle', 'lifecycle'] // 18-Dec
     case 'users': return ['Users', 'users']
     case 'documents': return ['Documents', 'documents']
@@ -68,6 +72,8 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'oldAnalytics': return null // on its way to the Product Lifecycle
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} />
     case 'cost': return <CostPage />
+    case 'catalog': return <CatalogPage view={route.view} />
+    case 'catalogLineage': return <CatalogLineagePage fqn={route.fqn} type={route.type} />
     case 'lifecycle': {
       const { kind: _kind, ...pick } = route // 19-Dec: the scope, the drill level and the open stage
       return <LifecyclePage {...pick} />

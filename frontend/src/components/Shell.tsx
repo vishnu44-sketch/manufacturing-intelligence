@@ -2,7 +2,7 @@
 // in the middle; on the right "New chat" (a new Assistant chat) and the user's round badge, which opens a small menu with
 // the name, the role, the dark-mode switch, History, the Administration pages for staff and "Sign out"), and under it
 // the light menu on the left, in groups: Home (Home, Assistant),
-// Intelligence (Product Lifecycle, Knowledge graph, ML Dashboard, Machine Health, Cost Estimator), Tools (History) and - for staff only - Administration (Users,
+// Intelligence (Product Lifecycle, Knowledge graph, ML Dashboard, Machine Health, Cost Estimator, Data Catalog), Tools (History) and - for staff only - Administration (Users,
 // Documents, Data, SQL, Audit, System). The page it is on is a filled pill. The browser tab shows "<page> · SS Manufacturing".
 // Above the page is a row with its title (a page can go without it: header={false}, as Home and the Assistant do).
 // The « button under the menu makes it small (icons only, the name on hover) on every page; » opens it again. The
@@ -20,7 +20,7 @@
 // Manufacturing insights and the Document registry are removed (pages and all). 19-Dec: Analytics & ML Insights too
 // (its cards live on in the Product Lifecycle's stage popups).
 import {
-  Calculator, ChevronsLeft, ChevronsRight, Clock, Database, FileText, HeartPulse, History, House, LayoutDashboard, LogOut, type LucideIcon, Menu,
+  Calculator, ChevronsLeft, ChevronsRight, Clock, Database, FileText, HeartPulse, History, House, LayoutDashboard, LibraryBig, LogOut, type LucideIcon, Menu,
   MessageSquareText, Moon, Network, Plus, Server, ShieldCheck, SquareTerminal, Sun, Users, Workflow,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
@@ -34,7 +34,7 @@ import BrandMark from './BrandMark'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import './shell.css'
 
-export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | 'lifecycle' | ''
+export type MenuItem = 'home' | 'ask' | 'history' | 'graph' | 'mldashboard' | 'users' | 'documents' | 'data' | 'sql' | 'audit' | 'system' | 'cost' | 'maintenance' | 'lifecycle' | 'catalog' | ''
 
 /** A time as the clock shows it, in India time: "Friday, 06 November 2026 · 10:56 AM IST". */
 export function istText(at: Date): string {
@@ -78,6 +78,8 @@ const MENU: Group[] = [
     { to: '/maintenance', item: 'maintenance', name: 'Machine Health', icon: HeartPulse },
     // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user; under Intelligence since 15-Dec
     { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
+    // 21-Dec: the Data Catalog (the office data catalog's tables, quality rules and lineage), every user
+    { to: '/catalog', item: 'catalog', name: 'Data Catalog', icon: LibraryBig },
   ] },
   { name: 'Tools', entries: [
     { to: '/history', item: 'history', name: 'History', icon: History },

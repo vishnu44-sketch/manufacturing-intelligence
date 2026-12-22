@@ -39,18 +39,23 @@
 // owner decision: on the Product Lifecycle only, the basis words (Real / Simulated / Estimated / Predicted / Missing)
 // stay in answers and chips (cleanFor).
 // Tailwind + shadcn/ui theme colours only, so it follows the light and the dark theme.
-import { ArrowUp, Bot, Cog, ExternalLink, Minus, RotateCcw, X } from 'lucide-react'
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Bot, Check, Cog, Copy, Download, ExternalLink, Minus, Pencil, RefreshCw, RotateCcw, Square, X } from 'lucide-react'
+import { type KeyboardEvent, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Dots } from '@/components/ui/dots'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { ApiError, AuthError, StreamUnavailable } from '../api'
 import { type PageHelpMessage, EMPTY_CONVERSATION, usePageHelpQuestion, usePageHelpStore } from '../pageHelp'
-import { type PageHelpAskReply, type PageHelpContext, type PageHelpPage, type PageHelpStreamEvent, type PageHelpTurn, askStream, pageHelpApi } from '../pageHelpApi'
+import { type PageHelpAskReply, type PageHelpContext, type PageHelpRecords, type PageHelpPage, type PageHelpStreamEvent, type PageHelpTurn, askStream, pageHelpApi } from '../pageHelpApi'
 import { Link } from '../router'
 import type { Me } from '../types'
 import { cleanText } from '@/lib/cleanText'
+
+// 22-Dec: the Data Catalog Chat tab's lineage drawing - loaded only when an answer has one
+const ChatLineage = lazy(() => import('./ChatLineage'))
 
 export const BUTTON_NAME = 'Ask about this page'
 
@@ -198,12 +203,67 @@ function RowsPreview({ rows }: { rows: NonNullable<PageHelpMessage['rows']> }) {
   )
 }
 
-function Message({ message, onLink }: { message: PageHelpMessage; onLink: () => void }) {
+const ACTION = 'inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40'
+
+/** 21-Dec: Copy under a question / an answer (every page); shows "Copied" for a moment. */
+function CopyButton({ text, what }: { text: string; what: string }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    if (await copyText(text)) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    }
+  }
+  const name = copied ? 'Copied' : `Copy ${what}`
+  return (
+    <button type="button" className={ACTION} onClick={() => void copy()} aria-label={name} title={name}>
+      {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
+    </button>
+  )
+}
+
+/** 21-Dec (the Data Catalog's Chat tab): the failed records an answer used - a small table and the Excel file. */
+function RecordsTable({ records }: { records: PageHelpRecords }) {
+  const excel = `/api/catalog/records.xlsx?rule=${encodeURIComponent(records.fqn)}`
+  return (
+    <div className="mt-2 flex flex-col gap-1.5" data-help-records={records.rule}>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+        <span><span className="font-semibold text-heading">{records.rule}</span> · {records.table} · showing {records.rows.length} of {records.rows_kept}</span>
+        <a href={excel} download className="inline-flex items-center gap-1 font-semibold text-primary! hover:underline" data-help-excel="">
+          <Download aria-hidden="true" className="size-3.5" />Download Excel
+        </a>
+      </div>
+      <div className="max-h-64 overflow-auto rounded-lg border border-border bg-card">
+        <Table className="text-[12px]">
+          <TableHeader>
+            <TableRow>{records.columns.map((c) => <TableHead key={c} className="h-8 px-2 whitespace-nowrap">{c}</TableHead>)}</TableRow>
+          </TableHeader>
+          <TableBody>
+            {records.rows.map((row, i) => (
+              <TableRow key={i}>{row.map((cell, j) => <TableCell key={j} className="px-2 py-1 whitespace-nowrap">{cell || '-'}</TableCell>)}</TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  )
+}
+
+function Message({ message, onLink, docked = false, busy = false, onEdit, onAgain }:
+  { message: PageHelpMessage; onLink: () => void; docked?: boolean; busy?: boolean; onEdit?: () => void; onAgain?: () => void }) {
   if (message.role === 'user') {
     return (
-      <li className="flex justify-end" data-help-message="question">
+      <li className="group flex flex-col items-end gap-0.5" data-help-message="question">
         <div className="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-primary-foreground">
           {message.text}
+        </div>
+        <div className="flex gap-0.5">
+          <CopyButton text={message.text} what="question" />
+          {docked && onEdit && (
+            <button type="button" className={ACTION} onClick={onEdit} disabled={busy} aria-label="Edit this question" title="Edit this question">
+              <Pencil aria-hidden="true" className="size-3.5" />
+            </button>
+          )}
         </div>
       </li>
     )
@@ -226,6 +286,7 @@ function Message({ message, onLink }: { message: PageHelpMessage; onLink: () => 
       <div className="max-w-[92%] rounded-2xl rounded-bl-md bg-muted px-3 py-2 text-[13px] leading-relaxed text-foreground">
         <AnswerText text={message.text} />
         {message.rows && <RowsPreview rows={message.rows} />}
+        {docked && message.records?.map((r) => <RecordsTable key={r.fqn} records={r} />)}
         {link && (
           <Link to={link} onClick={onLink} data-help-link=""
             className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] font-semibold text-primary! hover:underline">
@@ -239,6 +300,21 @@ function Message({ message, onLink }: { message: PageHelpMessage; onLink: () => 
           </Link>
         )}
       </div>
+      {docked && message.lineage && (
+        <Suspense fallback={<Dots />}>
+          <ChatLineage fqn={message.lineage.fqn} name={message.lineage.name} />
+        </Suspense>
+      )}
+      {message.kind === 'answer' && (
+        <div className="flex gap-0.5">
+          <CopyButton text={message.text} what="answer" />
+          {docked && onAgain && (
+            <button type="button" className={ACTION} onClick={onAgain} disabled={busy} aria-label="Ask again" title="Ask again">
+              <RefreshCw aria-hidden="true" className="size-3.5" />
+            </button>
+          )}
+        </div>
+      )}
     </li>
   )
 }
@@ -253,11 +329,15 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const button = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLOListElement>(null)
   const root = useRef<HTMLDivElement>(null)
+  const stopper = useRef<AbortController | null>(null) // 21-Dec: the question on its way (Stop, the Chat tab)
+  const [atEnd, setAtEnd] = useState(true)             // 21-Dec: the list is scrolled to its end (Jump to latest)
 
   // 19-Dec: where it is drawn - inside the browser's full-screen element, else inside a page's own full-screen layer,
   // else in its own place (see the file note)
   const fullscreen = useFullscreenHost()
-  const host = fullscreen ?? store?.host ?? null
+  // 21-Dec: a page's chat area (usePageHelpDock - the Data Catalog's Chat tab): drawn there full size, always open
+  const dock = fullscreen ? null : store?.dock ?? null
+  const host = fullscreen ?? dock ?? store?.host ?? null
 
   const published = store?.published ?? null
   const page: PageHelpPage = published ? published.page : 'other'
@@ -269,7 +349,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const latest = useRef({ page, context })
   latest.current = { page, context }
 
-  const open = !!store?.open
+  const open = !!store?.open || !!dock
   const conversation = store?.conversation ?? EMPTY_CONVERSATION
   const busy = !!store?.busy
   const shownMessages = useRef(conversation.messages)
@@ -316,12 +396,16 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   // chips only while the greeting is the last word (after CHIPS_WAIT_MS, so quick clicks through cards make one call),
   // an answer's follow-ups stay. Never /start just to change chips.
   const startedKey = conversation.startedKey
+  // 21-Dec: the newest startedKey - a saved chat opened during the short wait below must not get a greeting
+  const startedNow = useRef(startedKey)
+  startedNow.current = startedKey
   // (not while an answer is being written: a new page's greeting waits for it, so it cannot end the busy state early)
   useEffect(() => {
     if (!store || hidden || !open || busy || key === startedKey) return
     const { setConversation, setBusy } = store
     const newPage = startedKey.split('||')[0] !== pageKey
     const wait = window.setTimeout(() => {
+      if (startedNow.current === key) return // already started meanwhile (a saved chat was opened)
       const { page: p, context: c } = latest.current
       setConversation((conv) => ({ ...conv, startedKey: key }))
       if (!newPage) {
@@ -389,6 +473,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const max = me.max_question_chars
 
   function close() {
+    if (dock) return // the page's chat area stays
     setOpen(false)
     button.current?.focus()
   }
@@ -398,7 +483,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     if (!q || busy) return
     const history: PageHelpTurn[] = conversation.messages
       .filter((m) => m.kind === 'question' || m.kind === 'answer')
-      .slice(-6)
+      .slice(dock ? -10 : -6) // 21-Dec: the Chat tab remembers more of the chat (follow-up questions)
       .map((m) => ({ role: m.role, text: m.text }))
     const chatId = conversation.chatId
     const before = conversation.suggestions // they come back when the question fails
@@ -407,6 +492,8 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     setConversation((conv) => ({ ...conv, suggestions: [], messages: [...conv.messages, { id: newId(), role: 'user', kind: 'question', text: q }] }))
     setBusy(true)
     setLive({ text: '', status: '', page })
+    const stop = new AbortController()
+    stopper.current = stop
     const body = { page, context, question: q, history, chat_id: chatId }
     const onEvent = (event: PageHelpStreamEvent) => setLive((now) => {
       const was = now ?? { text: '', status: '', page }
@@ -417,10 +504,10 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     try {
       let reply: PageHelpAskReply
       try {
-        reply = await askStream(body, onEvent)
+        reply = await askStream(body, onEvent, undefined, stop.signal)
       } catch (err) {
-        if (!(err instanceof StreamUnavailable)) throw err
-        reply = await pageHelpApi.ask(body)
+        if (!(err instanceof StreamUnavailable) || stop.signal.aborted) throw err
+        reply = await pageHelpApi.ask(body, stop.signal)
       }
       if (reply.error && !reply.answer) {
         setConversation((conv) => ({ ...conv, suggestions: before, messages: [...conv.messages, { id: newId(), role: 'assistant', kind: 'error', text: clean(reply.error) }] }))
@@ -437,6 +524,8 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
             link: reply.mode === 'data' ? reply.link : null,
             rows: reply.mode === 'data' && reply.rows_preview ? reply.rows_preview : null,
             traceLink: reply.mode === 'trace' ? reply.trace?.link ?? null : null,
+            records: reply.records?.length ? reply.records : null,
+            lineage: reply.lineage?.fqn ? reply.lineage : null,
           }],
         }))
         // no AI follow-ups with the answer (a data answer never has them): the AI writes them once for this chat
@@ -446,10 +535,13 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
         }
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) {
+      if (stop.signal.aborted) {
+        setConversation((conv) => ({ ...conv, suggestions: before, messages: [...conv.messages, { id: newId(), role: 'assistant', kind: 'error', text: 'Stopped - ask again when you are ready.' }] }))
+      } else if (!(err instanceof AuthError)) {
         setConversation((conv) => ({ ...conv, suggestions: before, messages: [...conv.messages, { id: newId(), role: 'assistant', kind: 'error', text: failText(err) }] }))
       }
     } finally {
+      if (stopper.current === stop) stopper.current = null
       setLive(null)
       setBusy(false)
     }
@@ -463,6 +555,9 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   }
 
   const near = text.length >= max * 0.8
+  // 21-Dec (the Chat tab): "Ask again" sits under the newest answer and asks its question once more
+  const lastAnswer = conversation.messages.map((m) => m.kind).lastIndexOf('answer')
+  const lastQuestion = [...conversation.messages.slice(0, Math.max(lastAnswer, 0))].reverse().find((m) => m.kind === 'question')?.text ?? ''
   // the chips' caption: under an answer they are its follow-ups, else (the greeting) suggestions
   const lastKind = [...conversation.messages].reverse().find((m) => m.role === 'assistant')?.kind
   const chipsCaption = lastKind === 'answer' ? 'Follow-up questions' : 'Suggested questions'
@@ -470,36 +565,49 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const widget = (
     <div ref={root} className="ui-scope contents" data-page-help="" data-page-help-place={host ? 'full-screen' : 'page'}>
       {open && (
-        <div role="dialog" aria-label="Page assistant" data-page-help-panel=""
+        <div role={dock ? 'region' : 'dialog'} aria-label={dock ? 'Chat' : 'Page assistant'} data-page-help-panel=""
           onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}
+          data-page-help-docked={dock ? '' : undefined}
           className={cn(
-            'fixed right-5 bottom-24 z-50 flex h-[520px] max-h-[calc(100vh-8rem)] w-[380px] flex-col overflow-hidden rounded-2xl',
-            'border border-border bg-card text-foreground shadow-[0_18px_50px_-12px_color-mix(in_srgb,var(--shadow-c)_40%,transparent)]',
-            'max-[520px]:right-2 max-[520px]:left-2 max-[520px]:bottom-22 max-[520px]:w-auto')}>
+            'flex flex-col overflow-hidden rounded-2xl border border-border bg-card text-foreground',
+            dock ? 'h-full w-full' : cn(
+              'fixed right-5 bottom-24 z-50 h-[520px] max-h-[calc(100vh-8rem)] w-[380px]',
+              'shadow-[0_18px_50px_-12px_color-mix(in_srgb,var(--shadow-c)_40%,transparent)]',
+              'max-[520px]:right-2 max-[520px]:left-2 max-[520px]:bottom-22 max-[520px]:w-auto'))}>
           <header className="flex flex-none items-center gap-2.5 border-b border-border bg-primary-soft px-3 py-2.5">
             <span className="relative inline-flex size-9 flex-none items-center justify-center rounded-full bg-primary text-primary-foreground">
               <Bot aria-hidden="true" className="size-5" />
               <Cog aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full bg-card p-px text-primary" />
             </span>
             <div className="flex min-w-0 flex-1 flex-col leading-tight">
-              <h2 className="m-0 text-[14px] font-semibold text-heading">Page assistant</h2>
+              <h2 className="m-0 text-[14px] font-semibold text-heading">{dock ? 'Chat' : 'Page assistant'}</h2>
               <span className="truncate text-[11.5px] text-muted-foreground" data-page-help-title="">{context.title}</span>
             </div>
             <button type="button" className={ICON_BUTTON} aria-label="New conversation" title="New conversation" disabled={busy}
               onClick={() => { stopChips(); setConversation(() => EMPTY_CONVERSATION) }}>
               <RotateCcw aria-hidden="true" className="size-4" />
             </button>
-            <button type="button" className={ICON_BUTTON} aria-label="Minimise" title="Minimise" onClick={close}>
-              <Minus aria-hidden="true" className="size-4" />
-            </button>
-            <button type="button" className={ICON_BUTTON} aria-label="Close" title="Close" onClick={close}>
-              <X aria-hidden="true" className="size-4" />
-            </button>
+            {!dock && (
+              <>
+                <button type="button" className={ICON_BUTTON} aria-label="Minimise" title="Minimise" onClick={close}>
+                  <Minus aria-hidden="true" className="size-4" />
+                </button>
+                <button type="button" className={ICON_BUTTON} aria-label="Close" title="Close" onClick={close}>
+                  <X aria-hidden="true" className="size-4" />
+                </button>
+              </>
+            )}
           </header>
 
+          <div className="relative flex min-h-0 flex-1 flex-col">
           <ol ref={list} role="log" aria-label="Conversation" aria-live="polite"
+            onScroll={(e) => { const el = e.currentTarget; setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight < 40) }}
             className="m-0 flex min-h-0 flex-1 list-none flex-col gap-2.5 overflow-y-auto p-3">
-            {conversation.messages.map((m) => <Message key={m.id} message={m} onLink={() => setOpen(false)} />)}
+            {conversation.messages.map((m, i) => (
+              <Message key={m.id} message={m} onLink={() => setOpen(false)} docked={!!dock} busy={busy}
+                onEdit={m.kind === 'question' ? () => { setText(m.text); box.current?.focus() } : undefined}
+                onAgain={m.kind === 'answer' && i === lastAnswer && lastQuestion ? () => void ask(lastQuestion) : undefined} />
+            ))}
             {busy && live?.text ? (
               <li className="flex flex-col gap-1" data-help-message="answer" data-streaming="">
                 <div className="max-w-[92%] rounded-2xl rounded-bl-md bg-muted px-3 py-2 text-[13px] leading-relaxed text-foreground">
@@ -533,6 +641,14 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
               </li>
             )}
           </ol>
+          {dock && !atEnd && (
+            <button type="button" aria-label="Jump to latest" title="Jump to latest"
+              onClick={() => { const el = list.current; if (el) el.scrollTop = el.scrollHeight; setAtEnd(true) }}
+              className="absolute right-4 bottom-3 inline-flex size-8 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+              <ArrowDown aria-hidden="true" className="size-4" />
+            </button>
+          )}
+          </div>
 
           <div className="flex flex-none flex-col gap-2 border-t border-border p-2.5">
             <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); void ask(text) }}>
@@ -542,16 +658,21 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
                   onChange={(e) => setText(e.target.value.slice(0, max))} onKeyDown={onBoxKey} />
                 {near && <span className="self-end pt-0.5 text-[10.5px] text-muted-foreground" data-count="">{text.length}/{max}</span>}
               </div>
-              <button type="submit" aria-label="Send" title="Send" disabled={busy || !text.trim()}
+              {dock && busy ? (
+                <button type="button" aria-label="Stop" title="Stop" onClick={() => stopper.current?.abort()}
+                  className="inline-flex size-9 flex-none items-center justify-center rounded-full bg-foreground text-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                  <Square aria-hidden="true" className="size-3.5 fill-current" />
+                </button>
+              ) : <button type="submit" aria-label="Send" title="Send" disabled={busy || !text.trim()}
                 className="inline-flex size-9 flex-none items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <ArrowUp aria-hidden="true" className="size-4" />
-              </button>
+              </button>}
             </form>
           </div>
         </div>
       )}
 
-      <button ref={button} type="button" aria-label={BUTTON_NAME} title={BUTTON_NAME} aria-expanded={open}
+      {!dock && <button ref={button} type="button" aria-label={BUTTON_NAME} title={BUTTON_NAME} aria-expanded={open}
         aria-haspopup="dialog" data-page-help-button="" onClick={() => setOpen(!open)}
         className={cn(
           'fixed right-5 bottom-5 z-50 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground',
@@ -559,7 +680,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
           'focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-ring max-[520px]:right-3 max-[520px]:bottom-3')}>
         <Bot aria-hidden="true" className="size-7" strokeWidth={1.8} />
         <Cog aria-hidden="true" className="absolute right-2 bottom-2 size-4 rounded-full bg-card p-px text-primary" strokeWidth={2.2} />
-      </button>
+      </button>}
     </div>
   )
   return host ? createPortal(widget, host) : widget

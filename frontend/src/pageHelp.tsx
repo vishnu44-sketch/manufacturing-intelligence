@@ -12,7 +12,7 @@
 //   Knowledge graph when the browser refuses its full screen) tells it with usePageHelpHost. Only the place changes:
 //   the conversation, the open panel and an answer being written stay.
 import { type ReactNode, type RefObject, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import type { PageHelpAnalysis, PageHelpContext, PageHelpPage } from './pageHelpApi'
+import type { PageHelpAnalysis, PageHelpContext, PageHelpPage, PageHelpLineage, PageHelpRecords } from './pageHelpApi'
 
 /** The most JSON a page context may be (the server trims too). */
 export const CONTEXT_LIMIT = 8000
@@ -28,6 +28,8 @@ export interface PageHelpMessage {
   link?: string | null
   traceLink?: string | null // 19-Dec: a trace answer's "Open in Knowledge graph" (/graph?trace=...)
   rows?: { headers: string[]; rows: unknown[][] } | null
+  records?: PageHelpRecords[] | null // 21-Dec: the catalog's failed records the answer used (the Chat tab's table)
+  lineage?: PageHelpLineage | null // 22-Dec: the table whose column lineage the Chat tab draws under the answer
 }
 
 export interface PageHelpConversation {
@@ -55,12 +57,14 @@ interface Store {
   busy: boolean // a question or a greeting is on its way
   setBusy: (busy: boolean) => void
   host: HTMLElement | null // a page's own full-screen layer the assistant is drawn in (usePageHelpHost), or null
+  dock: HTMLElement | null // 21-Dec: a page's chat area the assistant is drawn in full size, always open (usePageHelpDock)
 }
 
 interface Publisher {
   publish: (owner: object, page: PageHelpPage, json: string) => void
   unpublish: (owner: object) => void
   host: (owner: object, element: HTMLElement | null) => void
+  dock: (owner: object, element: HTMLElement | null) => void
 }
 
 const StoreContext = createContext<Store | null>(null)
@@ -150,6 +154,7 @@ export function PageHelpProvider({ user, children }: { user: string; children: R
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [host, setHost] = useState<{ owner: object; element: HTMLElement } | null>(null)
+  const [dock, setDock] = useState<{ owner: object; element: HTMLElement } | null>(null)
   const [question, setQuestion] = useState<PageHelpQuestion | null>(null) // 19-Dec: usePageHelpAsk
 
   const setConversation = useCallback((change: (c: PageHelpConversation) => PageHelpConversation) => {
@@ -180,11 +185,16 @@ export function PageHelpProvider({ user, children }: { user: string; children: R
       if (element) return prev && prev.owner === owner && prev.element === element ? prev : { owner, element }
       return prev && prev.owner === owner ? null : prev
     }),
+    dock: (owner, element) => setDock((prev) => {
+      if (element) return prev && prev.owner === owner && prev.element === element ? prev : { owner, element }
+      return prev && prev.owner === owner ? null : prev
+    }),
   }), [])
 
   const hostElement = host?.element ?? null
-  const store = useMemo<Store>(() => ({ published, conversation, setConversation, open, setOpen, busy, setBusy, host: hostElement }),
-    [published, conversation, setConversation, open, busy, hostElement])
+  const dockElement = dock?.element ?? null
+  const store = useMemo<Store>(() => ({ published, conversation, setConversation, open, setOpen, busy, setBusy, host: hostElement, dock: dockElement }),
+    [published, conversation, setConversation, open, busy, hostElement, dockElement])
 
   return (
     <PublisherContext.Provider value={publisher}>
@@ -223,6 +233,18 @@ export function usePageHelpHost(ref: RefObject<HTMLElement | null>, active: bool
     publisher?.host(owner, active ? ref.current : null)
   })
   useEffect(() => () => publisher?.host(owner, null), [publisher, owner])
+}
+
+/** 21-Dec (the Data Catalog's Chat tab): while `active`, the page assistant is drawn INSIDE the element of `ref`, full
+ *  size and always open (no robot button, no minimise) - the same conversation, greeting and AI chips as the robot's
+ *  panel. Without the provider it does nothing. */
+export function usePageHelpDock(ref: RefObject<HTMLElement | null>, active: boolean) {
+  const publisher = useContext(PublisherContext)
+  const [owner] = useState(() => ({}))
+  useEffect(() => {
+    publisher?.dock(owner, active ? ref.current : null)
+  })
+  useEffect(() => () => publisher?.dock(owner, null), [publisher, owner])
 }
 
 // 19-Dec (Product Lifecycle, "Ask AI about this"): a page asks the page assistant a question for the user - the panel
