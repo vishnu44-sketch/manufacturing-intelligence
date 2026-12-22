@@ -18,8 +18,9 @@ import { Empty, ErrorBox } from './maintenanceParts'
 export const lineagePageUrl = (fqn: string, type = 'table') =>
   `/catalog/lineage?fqn=${encodeURIComponent(fqn)}${type !== 'table' ? `&type=${encodeURIComponent(type)}` : ''}`
 
-export default function CatalogLineageFlow({ fqn, type = 'table', compact = false, height, onStart, foldLegend = false }:
-  { fqn: string; type?: string; compact?: boolean; height?: number; onStart?: (fqn: string, type: string) => void; foldLegend?: boolean }) {
+export default function CatalogLineageFlow({ fqn, type = 'table', compact = false, height, onStart, foldLegend = false, fullLink = compact }:
+  { fqn: string; type?: string; compact?: boolean; height?: number; onStart?: (fqn: string, type: string) => void; foldLegend?: boolean
+    fullLink?: boolean /* the "Open full size" link (the chat and the Overview) */ }) {
   const [start, setStart] = useState({ fqn, type })
   const [reply, setReply] = useState<CatalogColumnLineage | null>(null)
   const [error, setError] = useState('')
@@ -91,7 +92,7 @@ export default function CatalogLineageFlow({ fqn, type = 'table', compact = fals
         statusText={{ failed: 'Failed rule (count in red)', warning: 'Affected - gets data from a failed item' }}
         lineLegend={CATALOG_LINE_LEGEND} redText={CATALOG_RED_TEXT} moreText="Load the steps" notes={reply.notes} busy={busy}
         onRecentre={recentre} onMore={(item, way) => void more(item, way)}
-        toolbar={compact ? (
+        toolbar={fullLink ? (
           <Link to={lineagePageUrl(start.fqn, start.type)} data-flow-full=""
             className="inline-flex h-8 items-center rounded-lg border bg-card px-2.5 text-xs font-semibold text-primary! hover:bg-accent">
             Open full size

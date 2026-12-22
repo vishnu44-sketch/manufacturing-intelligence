@@ -3,7 +3,7 @@
 // the tables (search, layer, the table drawer with columns and SQL, "Show its lineage"), the lineage flow chart (its
 // columns, a click centres it), the not-connected and error states, the page robot's context and the wording rule.
 // ECharts and fetch are fakes (test/catalogReplies.ts); no real server.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
@@ -15,7 +15,7 @@ import { useFakeReactFlow } from '../test/fakeReactFlow'
 import { ASHA, BOSS, renderAt } from '../test/render'
 import { forgetModels } from './AskThread'
 import {
-  BRZ_LINEAGE, CATALOG_REPLIES, FAILED_RULE, LINEAGE, NOT_CONNECTED, OVERVIEW, TABLE_LIST, columnLineageUrl, fqn,
+  CATALOG_REPLIES, FAILED_RULE, LINEAGE, NOT_CONNECTED, OVERVIEW, TABLE_LIST, columnLineageUrl, fqn,
 } from '../test/catalogReplies'
 import type { CatalogConnectionState } from '../catalogTypes'
 import { PageHelpProvider } from '../pageHelp'
@@ -49,11 +49,6 @@ function openPage(replies: Replies = CATALOG_REPLIES) {
   const fetch = fakeFetch(replies)
   renderAt('/catalog', <CatalogPage />)
   return fetch
-}
-
-/** The lineage chart (the fake ECharts chart with a graph series of layer heads). */
-function lineageChart() {
-  return charts.filter((c) => !c.disposed).find((c) => (c.option?.series?.[0]?.data ?? []).some((d: Option) => String(d.id).startsWith('head:')))
 }
 
 describe('Data Catalog: the helpers', () => {
@@ -191,22 +186,23 @@ describe('Data Catalog page', () => {
     expect(pageWords()).not.toMatch(BANNED)
   })
 
-  it('draws the lineage around a silver table, shows its column links and centres on a clicked card', async () => {
+  // 22-Dec owner: the Overview's lineage is the same diagram as a chat answer (React Flow)
+  it('draws the lineage around a silver table in the chat\'s diagram, with "Open full size" and the table picker', async () => {
     const fetch = openPage()
     const lineage = await screen.findByRole('region', { name: 'Lineage' })
-    await waitFor(() => expect(lineageChart()).toBeDefined())
-    expect(callsTo(fetch, `/api/catalog/lineage/${encodeURIComponent(fqn('SLV_SALES_CLEAN'))}`, 'GET')).toHaveLength(1)
-    const links = within(lineage).getByRole('list', { name: 'Column links' })
-    expect(links).toHaveTextContent('BRZ_SALES.QTY → SLV_SALES_CLEAN.QUANTITY')
-    expect(lineage.querySelector('[role="img"]')!.getAttribute('aria-label')).toBe('Lineage of SLV_SALES_CLEAN: 5 items, 4 links')
-
-    const chart = lineageChart()!
-    const click = chart.on.mock.calls.find(([name]) => name === 'click')![1] as (p: unknown) => void
-    act(() => click({ dataType: 'node', data: { id: fqn('BRZ_SALES') } }))
-    await waitFor(() => expect(callsTo(fetch, `/api/catalog/lineage/${encodeURIComponent(fqn('BRZ_SALES'))}`, 'GET')).toHaveLength(1))
-    await waitFor(() => expect(within(lineage).getByRole('img')).toHaveAttribute('aria-label', `Lineage of BRZ_SALES: ${BRZ_LINEAGE.nodes.length} items, 3 links`))
-    act(() => click({ dataType: 'node', data: { id: 'head:0' } }))                     // a layer name: nothing
-    expect(callsTo(fetch, `/api/catalog/lineage/${encodeURIComponent(fqn('SLV_SALES_CLEAN'))}`, 'GET')).toHaveLength(1)
+    const flowCard = (name: string) => lineage.querySelector(`[data-flow-card="${CSS.escape(fqn(name))}"]`)
+    await waitFor(() => expect(flowCard('SLV_SALES_CLEAN')).toHaveAttribute('data-flow-start', 'true'), { timeout: 5000 })
+    expect(callsTo(fetch, columnLineageUrl(fqn('SLV_SALES_CLEAN')), 'GET')).toHaveLength(1)
+    expect(callsTo(fetch, `/api/catalog/lineage/${encodeURIComponent(fqn('SLV_SALES_CLEAN'))}`, 'GET')).toHaveLength(0)  // the old chart
+    expect(within(lineage).getByRole('link', { name: 'Open full size' }))
+      .toHaveAttribute('href', `/catalog/lineage?fqn=${encodeURIComponent(fqn('SLV_SALES_CLEAN'))}`)
+    expect(within(lineage).queryByRole('button', { name: 'Columns' })).toBeNull()   // no Tables | Columns switch
+    expect(lineage.querySelector('[data-flow-red]')).not.toBeNull()                  // the failed column's red path
+    // the picker starts it from another table
+    fireEvent.change(within(lineage).getByRole('combobox'), { target: { value: fqn('BRZ_SALES') } })
+    await waitFor(() => expect(callsTo(fetch, columnLineageUrl(fqn('BRZ_SALES')), 'GET')).toHaveLength(1))
+    await waitFor(() => expect(flowCard('BRZ_SALES')).toHaveAttribute('data-flow-start', 'true'))
+    expect(pageWords()).not.toMatch(BANNED)
   })
 
   it('"Show its lineage" in a table drawer shows the column lineage of that table', async () => {
@@ -225,8 +221,7 @@ describe('Data Catalog page', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await waitFor(() => expect(callsTo(fetch, `/api/catalog/column-lineage/${encodeURIComponent(fqn('BRZ_SALES'))}?type=table`, 'GET')).toHaveLength(1))
     const lineage = screen.getByRole('region', { name: 'Lineage' })
-    expect(within(lineage).getByRole('button', { name: 'Columns' })).toHaveAttribute('aria-pressed', 'true')
-    await waitFor(() => expect(lineage.querySelector('[data-lineage-card="BRZ_SALES"]')).toHaveAttribute('data-center', 'true'))
+    await waitFor(() => expect(lineage.querySelector(`[data-flow-card="${CSS.escape(fqn('BRZ_SALES'))}"]`)).toHaveAttribute('data-flow-start', 'true'))
   })
 
   it('says clearly when the catalog is not connected and reads nothing else', async () => {

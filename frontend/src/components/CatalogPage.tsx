@@ -5,16 +5,16 @@
 //   Passed; a click opens the rule's drawer (its history and the failed records).
 // - Tables: a search box (names, descriptions, column names) and Bronze / Silver / Gold; a click opens the table's
 //   drawer (columns, description, dbt SQL, its rules, "Show its lineage").
-// - Lineage: the flow chart Files -> Bronze -> Silver -> Gold -> Power BI around one table (a silver table at first;
-//   the picker or a click on a card centres it on another one), with the column links of the centre. "Tables | Columns":
-//   Columns = the end-to-end column lineage (ColumnLineage.tsx; failed rule columns red, the others blue) - opened
-//   from a rule's "Show end-to-end lineage" and a table's "Show its lineage".
+// - Lineage: 22-Dec owner - the same diagram as a chat answer (CatalogLineageFlow: React Flow, failed columns red
+//   through every table, cards that drag, column hover, "+ more", rule codes opening the failed records, "Open full
+//   size") around one table (a silver table at first; the picker or a double-click on a card centres it on another
+//   one) - also opened from a rule's "Show end-to-end lineage" and a table's "Show its lineage".
 // Not connected / cannot be reached / token refused: one clear card, no empty sections. The page robot (PageHelpWidget)
 // gets the table open in a drawer and the lineage start; its answers come from the catalog on the server.
 import {
-  ArrowRight, Columns3, Database, Info, LayoutDashboard, MessagesSquare, Network, Search, Settings2, ShieldCheck, ShieldX, Workflow,
+  ArrowRight, Database, Info, LayoutDashboard, MessagesSquare, Search, Settings2, ShieldCheck, ShieldX, Workflow,
 } from 'lucide-react'
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -25,25 +25,23 @@ import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { catalogApi } from '../catalogApi'
 import type {
-  CatalogConnectionState, CatalogLineage, CatalogOverview, CatalogQuality, CatalogRule, CatalogTables, RuleFilter,
+  CatalogConnectionState, CatalogOverview, CatalogQuality, CatalogRule, CatalogTables, RuleFilter,
 } from '../catalogTypes'
 import { usePageHelpContext, usePageHelpDock } from '../pageHelp'
 import { useRouter } from '../router'
 import CatalogChats from './CatalogChats'
 import CatalogConnectionForm from './CatalogConnection'
-import ColumnLineage from './ColumnLineage'
 import { RuleDrawer, StatusBadge, TableDrawer } from './CatalogDrawer'
 import {
-  FLOW, LAYER_TEXT, STATE_TITLE, catalogHelpContext, columnLinks, defaultLineageStart, flowLayout, runText, whenText,
+  FLOW, LAYER_TEXT, STATE_TITLE, catalogHelpContext, defaultLineageStart, runText, whenText,
 } from './catalogData'
 import { CAPTION, Empty, ErrorBox, NOTE, Panel, TILE, count } from './maintenanceParts'
 
-const LineageChart = lazy(() => import('../charts/LineageChart'))
 
+const CatalogLineageFlow = lazy(() => import('./CatalogLineageFlow')) // React Flow only when the lineage shows
 const SEARCH_WAIT = 250
 const ROW = 'flex w-full min-w-0 items-start gap-3 rounded-lg border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 type LayerFilter = 'all' | 'bronze' | 'silver' | 'gold'
-type LineageView = 'tables' | 'columns'
 
 function Tile({ caption, value, sub, icon, tone }: { caption: string; value: ReactNode; sub?: ReactNode; icon: ReactNode; tone?: 'good' | 'bad' }) {
   return (
@@ -217,89 +215,27 @@ function Tables({ onOpen }: { onOpen: (fqn: string, name: string) => void }) {
   )
 }
 
-function Lineage({ start, type, choices, view, onView, onStart, onOpenTable, onRule }:
-  { start: string; type: string; choices: { fqn: string; name: string }[]; view: LineageView; onView: (view: LineageView) => void
-    onStart: (fqn: string, type: string) => void; onOpenTable: (fqn: string, name: string) => void
-    onRule: (fqn: string, title: string) => void }) {
-  const columns = view === 'columns'
-  const [reply, error, retry] = useCatalog<CatalogLineage>(start && !columns ? () => catalogApi.lineage(start, type) : null, `${start}|${type}`)
-  const lineage = reply?.connected ? reply : null
-  const layout = useMemo(() => (lineage ? flowLayout(lineage) : null), [lineage])
-  const [selected, setSelected] = useState<string | null>(null)
-  useEffect(() => { setSelected(null) }, [start])
-  const center = lineage?.nodes.find((n) => n.fqn === lineage.center)
-  const links = lineage && lineage.center ? columnLinks(lineage, lineage.center) : []
-  const picked = lineage?.nodes.find((n) => n.fqn === selected)
-
-  function pick(fqn: string) {
-    const node = lineage?.nodes.find((n) => n.fqn === fqn)
-    if (!node) return
-    if (node.centrable && fqn !== lineage?.center) onStart(fqn, node.type || 'table')
-    else setSelected(fqn)
-  }
-
+function Lineage({ start, type, choices, onStart }:
+  { start: string; type: string; choices: { fqn: string; name: string }[]; onStart: (fqn: string, type: string) => void }) {
+  const name = choices.find((c) => c.fqn === start)?.name ?? start.split('.').pop() ?? ''
   return (
     <Panel title="Lineage"
-      note={columns
-        ? `Every column from end to end: ${FLOW.map((f) => f.name).join(' → ')}. Red columns failed a data quality rule, the others are blue. Hover a column to follow its path; click a card's name to centre on it, a red column to open its rule.`
-        : `How the data flows: ${FLOW.map((f) => f.name).join(' → ')}. Click a card to centre the lineage on it.`}
-      action={(
-        <div className="flex flex-wrap items-center gap-3">
-          <Segmented aria-label="Lineage view">
-            <SegmentedItem pressed={!columns} onClick={() => onView('tables')}><Network aria-hidden="true" />Tables</SegmentedItem>
-            <SegmentedItem pressed={columns} onClick={() => onView('columns')}><Columns3 aria-hidden="true" />Columns</SegmentedItem>
-          </Segmented>
-          {choices.length > 0 && (
-            <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-              <span>Start at</span>
-              <select className="h-8 max-w-[240px] rounded-md border border-border bg-card px-2 text-[12.5px] text-heading"
-                value={choices.some((c) => c.fqn === start) ? start : ''} onChange={(e) => onStart(e.target.value, 'table')}>
-                {!choices.some((c) => c.fqn === start) && <option value="">{center?.name ?? 'Choose a table'}</option>}
-                {choices.map((c) => <option key={c.fqn} value={c.fqn}>{c.name}</option>)}
-              </select>
-            </label>
-          )}
-        </div>
+      note={`How the data flows: ${FLOW.map((f) => f.name).join(' → ')}. A column that failed a rule is red through every table. Click a card to open its columns, hover a column to follow it, double-click a card to start from it.`}
+      action={choices.length > 0 && (
+        <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+          <span>Start at</span>
+          <select className="h-8 max-w-[240px] rounded-md border border-border bg-card px-2 text-[12.5px] text-heading"
+            value={choices.some((c) => c.fqn === start) ? start : ''} onChange={(e) => onStart(e.target.value, 'table')}>
+            {!choices.some((c) => c.fqn === start) && <option value="">{name || 'Choose a table'}</option>}
+            {choices.map((c) => <option key={c.fqn} value={c.fqn}>{c.name}</option>)}
+          </select>
+        </label>
       )}>
-      {columns ? <ColumnLineage start={start} type={type} onCentre={onStart} onRule={onRule} />
-        : !start ? <Empty>Data unavailable - the catalog has no table to start the lineage from.</Empty>
-        : error ? <ErrorBox onRetry={retry}>{error}</ErrorBox>
-        : !reply ? <Skeleton className="h-64 w-full rounded-lg" />
-        : !lineage || !layout ? <Empty>{reply.error || 'Data unavailable - the lineage could not be read.'}</Empty>
-        : lineage.nodes.length <= 1 ? <Empty>The catalog has no lineage for {center?.name ?? 'this table'} yet.</Empty>
+      {!start ? <Empty>Data unavailable - the catalog has no table to start the lineage from.</Empty>
         : (
-          <>
-            <Suspense fallback={<Skeleton className="h-64 w-full rounded-lg" />}>
-              <LineageChart layout={layout} selected={selected} onSelect={pick}
-                label={`Lineage of ${center?.name ?? ''}: ${lineage.nodes.length} items, ${lineage.edges.length} links`} />
-            </Suspense>
-            <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5" data-lineage-center="">
-                <span className={CAPTION}>Centre</span>
-                <span className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-heading">
-                  {center?.name}
-                  {center?.type === 'table' && (
-                    <button type="button" className="text-[12.5px] font-medium text-primary hover:underline" onClick={() => onOpenTable(center.fqn, center.name)}>
-                      Columns and SQL
-                    </button>
-                  )}
-                </span>
-                {links.length ? (
-                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px] text-muted-foreground" aria-label="Column links" data-column-links="">
-                    {links.slice(0, 12).map((l, i) => <li key={i} className="[overflow-wrap:anywhere]">{l.text}</li>)}
-                    {links.length > 12 && <li>+{links.length - 12} more column links</li>}
-                  </ul>
-                ) : <span className="text-[12.5px] text-muted-foreground">The catalog has no column links for it.</span>}
-              </div>
-              {picked && (
-                <div className="flex min-w-0 flex-1 flex-col gap-1" data-lineage-picked="">
-                  <span className={CAPTION}>Picked</span>
-                  <span className="text-[13.5px] font-semibold text-heading [overflow-wrap:anywhere]">{picked.title}</span>
-                  <span className="text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">{picked.type} · {picked.fqn}</span>
-                </div>
-              )}
-            </div>
-          </>
+          <Suspense fallback={<Skeleton className="h-[620px] w-full rounded-xl" />}>
+            <CatalogLineageFlow fqn={start} type={type} height={620} fullLink onStart={onStart} />
+          </Suspense>
         )}
     </Panel>
   )
@@ -315,7 +251,6 @@ export default function CatalogPage({ view }: { view?: 'chat' } = {}) {
   const [rule, setRule] = useState<{ fqn: string; title: string } | null>(null)
   const [table, setTable] = useState<{ fqn: string; name: string } | null>(null)
   const [start, setStart] = useState({ fqn: '', type: 'table' }) // the lineage's centre
-  const [lineageView, setLineageView] = useState<LineageView>('tables') // the flow of tables, or every column end to end
   const [choices, setChoices] = useState<{ fqn: string; name: string }[]>([])
   const [connection, setConnection] = useState<CatalogConnectionState | null>(null)
   const [editing, setEditing] = useState(false) // the connection form above a connected page (admins)
@@ -369,7 +304,6 @@ export default function CatalogPage({ view }: { view?: 'chat' } = {}) {
     setRule(null)
     setTable(null)
     setStart({ fqn, type: 'table' })
-    setLineageView('columns')
     window.setTimeout(() => document.querySelector('[aria-label="Lineage"]')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }), 0)
   }
 
@@ -423,9 +357,8 @@ export default function CatalogPage({ view }: { view?: 'chat' } = {}) {
               <Quality onOpen={(r) => setRule({ fqn: r.fqn, title: r.title })} />
               <Tables onOpen={(fqn, name) => setTable({ fqn, name })} />
             </div>
-            <Lineage start={start.fqn} type={start.type} choices={choices} view={lineageView} onView={setLineageView}
-              onStart={(fqn, type) => setStart({ fqn, type })} onOpenTable={(fqn, name) => setTable({ fqn, name })}
-              onRule={(fqn, title) => setRule({ fqn, title })} />
+            <Lineage start={start.fqn} type={start.type} choices={choices}
+              onStart={(fqn, type) => setStart((now) => (now.fqn === fqn && now.type === type ? now : { fqn, type }))} />
           </>
         )}
       {rule && <RuleDrawer key={rule.fqn} fqn={rule.fqn} title={rule.title} onClose={() => setRule(null)} onLineage={chat ? undefined : showLineage} />}
