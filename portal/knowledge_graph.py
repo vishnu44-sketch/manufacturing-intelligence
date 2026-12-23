@@ -42,6 +42,16 @@ search(q, types, offset, limit)  up to 20 nodes whose name holds q (2 characters
                           says how many there are in all (total), and offset / limit page through them ("Show
                           more": 10 at a time, never past the 50th)
 node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours of each edge type
+                          22-Dec: connections=True (?connections=1, "Show connections" of the 3D view): a product
+                          also has the sales people who sold it and the states / countries it is sold in (the same
+                          invoice lines, so each of these groups adds up to the product's net sales, less the
+                          Unknown rows); every group is in order of its link's amount, by name when its links have
+                          none; band + offset: the next page of one group; q: the connections whose name or code
+                          holds a text, of every group. Without it the reply is as before ("Explain this" uses it)
+                          23-Dec: a products group with more than CATEGORY_FROM products of 2 or more categories has
+                          its categories: [{key, label, products, amount ...}] - ALL the products of the group by
+                          category, the biggest first (they add up to the group's total and net sales); band=product
+                          + category (+ offset): the products of one of them; a product a search finds has its category
 similar(customer, fy, limit) the customers who buy the most of the same products
 browse_types(fy)          09-Dec: the Browse start page - for each list (customers, products, categories, sales
                           people, states, sale types) how many have sales in the period and their net sales
@@ -193,6 +203,15 @@ LINKS = {
     "state": [("IN_STATE", "customer", False)],
     "sale_type": [("BUYS_AS", "customer", False)],
 }
+# 22-Dec: the same for Show connections (node(connections=True)): a product also has its sales people and states
+CONNECTIONS = {**LINKS, "product": [("BOUGHT", "customer", False), ("HANDLED_BY", "sales_person", True),
+                                    ("IN_STATE", "state", True), ("IN_CATEGORY", "category", True)]}
+CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
+CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
+# what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
+FIND_IN = {"customer": ("cu.customer_name", "cu.customer_code"), "product": ("p.product_description", "p.product_code"),
+           "category": (CATEGORY,), "sales_person": ("sp.sales_person_name",), "state": (STATE,),
+           "sale_type": ("f.sale_type",)}
 # the Unknown (-1) rows: in the totals, never a node
 UNKNOWN = {
     "customer": ("f.customer_id = -1", "Unknown customer"),
@@ -535,10 +554,10 @@ def _info(kind, key):
 
 
 # ------------------------------------------------------------------ the numbers of a node and its links
-def _totals(kind, key, fy):
+def _totals(kind, key, fy, linked=LINKS):
     """The node's own numbers in the period, how many neighbours of each type it has, and its Unknown amounts."""
     join, where, params = _period_sql(fy)
-    neighbours = [other for _, other, _ in LINKS[kind]]
+    neighbours = [other for _, other, _ in linked[kind]]
     counts = [f"COUNT(DISTINCT CASE WHEN {GROUP[o][3]} THEN {GROUP[o][0]} END)" for o in neighbours]
     unknowns = [o for o in neighbours if o in UNKNOWN]
     sums = [f"SUM(CASE WHEN {UNKNOWN[o][0]} THEN f.net_taxable_value ELSE 0 END)" for o in unknowns]
@@ -552,23 +571,73 @@ def _totals(kind, key, fy):
             "from": _day(first), "to": _day(last), "found": found, "unknown": unknown}
 
 
-def _links(kind, key, fy, limit):
+def _links(kind, key, fy, limit, linked=LINKS):
     """[(edge, neighbour type, out, key, label, sub, amount, quantity, invoices)]: the top `limit` neighbours of
-    each edge type by net sales - one UNION query."""
+    each edge type by net sales (then the name, then the key) - one UNION query."""
     join, where, params = _period_sql(fy)
     parts, args = [], []
-    for edge, other, out in LINKS[kind]:
+    for edge, other, out in linked[kind]:
         group_key, label, sub, keep = GROUP[other]
         grouped = list(dict.fromkeys(part for part in (group_key, label, sub) if part))
         parts.append(
             f"(SELECT '{edge}' AS edge, '{other}' AS other, {group_key} AS k, {label} AS label, "
             f"{sub or chr(39) * 2} AS sub, SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, "
             f"{INVOICES} AS invoices FROM {FACTS}{join} WHERE {NODE_FILTER[kind]} AND {keep}{where} "
-            f"GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label LIMIT %s)")
+            f"GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label, k LIMIT %s)")
         args += [key, *params, limit]
-    outs = {edge + other: out for edge, other, out in LINKS[kind]}
+    outs = {edge + other: out for edge, other, out in linked[kind]}
     return [(edge, other, outs[edge + other], k, label, sub, amount, qty, invoices)
             for edge, other, k, label, sub, amount, qty, invoices in _rows(" UNION ALL ".join(parts), args)]
+
+
+def _links_page(kind, key, fy, links, limit, offset=0, q="", category=""):
+    """22-Dec: ([the rows of _links], {neighbour type: how many there are in all}) of the given links of a node, in
+    the same order as _links: the `limit` after the first `offset`, only those whose name or code holds q (a
+    parameter; its own % and _ are plain characters) and, 23-Dec, only the lines of `category` when given. A page
+    past the end has no row, and so no count."""
+    join, where, params = _period_sql(fy)
+    parts, args = [], []
+    for edge, other, _ in links:
+        group_key, label, sub, keep = GROUP[other]
+        grouped = list(dict.fromkeys(part for part in (group_key, label, sub) if part))
+        found = f" AND ({' OR '.join(f'{column} LIKE %s' for column in FIND_IN[other])})" if q else ""
+        like = [f"%{escape_like(q)}%"] * len(FIND_IN[other]) if q else []
+        inside = f" AND {CATEGORY} = %s" if category else ""
+        parts.append(
+            f"(SELECT '{edge}' AS link, '{other}' AS other, {group_key} AS k, {label} AS label, "
+            f"{sub or chr(39) * 2} AS sub, SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, "
+            f"{INVOICES} AS invoices, COUNT(*) OVER () AS found FROM {FACTS}{join} "
+            f"WHERE {NODE_FILTER[kind]} AND {keep}{found}{inside}{where} "
+            f"GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label, k LIMIT %s OFFSET %s)")
+        args += [key, *like, *([category] if category else []), *params, limit, offset]
+    outs = {other: out for _, other, out in links}
+    rows = _rows(" UNION ALL ".join(parts), args) if parts else []
+    return ([(edge, other, outs[other], k, label, sub, amount, qty, invoices)
+             for edge, other, k, label, sub, amount, qty, invoices, _ in rows], {row[1]: int(row[8]) for row in rows})
+
+
+def _product_categories(kind, key, fy):
+    """23-Dec: the products group of a node by category, the biggest net sales first: [{key, label, products (how many
+    of them it bought), amount, amount_text, quantity, quantity_text, invoices, invoices_text}] - the same lines as
+    the group (the Unknown product left out), so they add up to it."""
+    join, where, params = _period_sql(fy)
+    rows = _rows(f"SELECT {CATEGORY} AS category, COUNT(DISTINCT f.product_id) AS products, "
+                 f"SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, {INVOICES} AS invoices "
+                 f"FROM {FACTS}{join} WHERE {NODE_FILTER[kind]} AND {GROUP['product'][3]}{where} "
+                 f"GROUP BY {CATEGORY} ORDER BY amount DESC, category", [key, *params])
+    return [{"key": name, "label": name, "products": int(products), "amount": round(_num(amount), 2),
+             "amount_text": indian(amount), "quantity": _num(quantity), "quantity_text": quantity_text(quantity),
+             "invoices": int(invoices or 0), "invoices_text": indian(invoices, 0)}
+            for name, products, amount, quantity, invoices in rows]
+
+
+def _categories_of(products):
+    """{product id (text): its category} of the given product cards."""
+    keys = [int(card["key"]) for card in products]
+    if not keys:
+        return {}
+    return {str(k): name for k, name in _rows(f"SELECT p.product_id, {CATEGORY} FROM dim_products p "
+                                              f"WHERE p.product_id IN ({', '.join(['%s'] * len(keys))})", keys, len(keys))}
 
 
 def _small_totals(fy):
@@ -1083,12 +1152,18 @@ def _name_search(text, wanted, offset=0, size=SEARCH_LIMIT):
     return mixed[offset:upto], sum(counts.values())
 
 
-def node(kind, key, fy="", limit=DEFAULT_LIMIT):
+def node(kind, key, fy="", limit=DEFAULT_LIMIT, connections=False, band="", offset=None, q="", category=""):
     """{node, period, neighbours, edges, groups, notes}: one node with its totals in the period and its top
     `limit` neighbours of each edge type (by net sales), the edges carrying their numbers raw and as text.
     17-Dec: an item / supplier (the simulated BOM) or a lifecycle record (rfq, plan, shipment, serial, ticket,
-    claim) is its one-step path (drill's reply)."""
+    claim) is its one-step path (drill's reply).
+    22-Dec: connections, band, offset, q, category - Show connections (_connections below); without connections they are
+    refused, and the reply is as it always was."""
     kind = parse_type(kind, GRAPH_TYPES)
+    if connections:
+        return _connections(kind, key, fy, limit, band, offset, q, category)
+    if band or offset not in (None, "") or q or category:
+        raise BadRequest("band, offset, q and category go with connections=1.")
     if kind in BOM_TYPES or kind in LIFE_TYPES:
         return drill([f"{kind}:{str(key or '').strip()}"], fy, limit)
     fy = parse_fy(fy)
@@ -1096,26 +1171,23 @@ def node(kind, key, fy="", limit=DEFAULT_LIMIT):
     key = parse_key(kind, key)
     if kind == "document":
         return _document_reply(key, fy)
+    return _sales_node(kind, key, fy, limit, LINKS)
+
+
+def _sales_node(kind, key, fy, limit, linked):
+    """node()'s reply of a card of the sales lines, with the given links (LINKS / CONNECTIONS)."""
     label, sub = _info(kind, key)
     when = period(fy)
-    totals = _totals(kind, key, fy)
+    totals = _totals(kind, key, fy, linked)
     center = _node(kind, key, label, sub, totals["amount"])
     center.update(quantity=totals["quantity"], quantity_text=quantity_text(totals["quantity"]),
                   invoices=totals["invoices"], invoices_text=indian(totals["invoices"], 0), lines=totals["lines"],
                   data_from=totals["from"], data_to=totals["to"], ask=_ask(kind, label, when))
-    links = _links(kind, key, fy, limit) if totals["lines"] else []
-    amounts = _neighbour_amounts({(other, str(k)) for _, other, _, k, *_ in links}, fy) if links else {}
-    neighbours, edges, seen = [], [], set()
-    for edge, other, out, k, other_label, other_sub, amount, qty, invoices in links:
-        neighbour = _node(other, k, other_label, other_sub, amounts.get((other, str(k)), amount))
-        if neighbour["id"] not in seen:
-            seen.add(neighbour["id"])
-            neighbours.append(neighbour)
-        source, target = (center["id"], neighbour["id"]) if out else (neighbour["id"], center["id"])
-        edges.append(_edge(source, target, edge, amount, qty, invoices))
+    neighbours, edges = _link_cards(center["id"], _links(kind, key, fy, limit, linked) if totals["lines"] else [], fy)
     groups = []
-    for edge, other, _ in LINKS[kind]:
-        shown = sum(1 for link in links if link[0] == edge and link[1] == other)
+    for edge, other, _ in linked[kind]:
+        shown = sum(1 for e in edges if e["type"] == edge and (e["target"] if e["source"] == center["id"]
+                                                               else e["source"]).startswith(f"{other}:"))
         groups.append({"edge": edge, "type": other, "shown": shown, "total": totals["found"][other]})
     notes = []
     if not totals["lines"]:
@@ -1126,6 +1198,175 @@ def node(kind, key, fy="", limit=DEFAULT_LIMIT):
     _add_documents(kind, key, center, neighbours, edges, groups)
     return {"node": center, "period": when, "neighbours": neighbours, "edges": edges, "groups": groups,
             "notes": notes}
+
+
+def _link_cards(center, links, fy):
+    """(neighbours, edges) of the rows of _links: each neighbour once with its OWN net sales in the period (its size
+    on the graph), each edge with the amount of the link (what this customer bought of this product)."""
+    amounts = _neighbour_amounts({(other, str(k)) for _, other, _, k, *_ in links}, fy) if links else {}
+    neighbours, edges, seen = [], [], set()
+    for edge, other, out, k, other_label, other_sub, amount, qty, invoices in links:
+        neighbour = _node(other, k, other_label, other_sub, amounts.get((other, str(k)), amount))
+        if neighbour["id"] not in seen:
+            seen.add(neighbour["id"])
+            neighbours.append(neighbour)
+        source, target = (center, neighbour["id"]) if out else (neighbour["id"], center)
+        edges.append(_edge(source, target, edge, amount, qty, invoices))
+    return neighbours, edges
+
+
+# ------------------------------------------------------------------ Show connections (22-Dec)
+def parse_find(q):
+    """The text of Show connections' search box ('' for none), at most MAX_SEARCH_CHARS."""
+    text = str(q or "").strip()
+    if len(text) > MAX_SEARCH_CHARS:
+        raise BadRequest(f"The search text is too long (at most {MAX_SEARCH_CHARS} characters).")
+    return text
+
+
+def _by_category(kind):
+    """May the products group of this node type be opened by category? (Not a category's own: they are all in it.)"""
+    return kind != "category" and any(other == "product" for _, other, _ in CONNECTIONS.get(kind, []))
+
+
+def _connections(kind, key, fy, limit, band, offset, q, category=""):
+    """The node's reply for Show connections. No band, offset or q: node()'s reply with the links of CONNECTIONS (a
+    product: its customers, sales people, states / countries, category, document pages). band (a group's band, else
+    its type) with offset: the next `limit` cards of that group; q: the cards whose name or code holds it, of every
+    group (or of band), groups[].total = how many match in all. A page / search reply has the bare node (no
+    totals) and only the groups with a card - total 0 for a page past the end. 23-Dec: a products group with more
+    than CATEGORY_FROM products has its categories (_product_categories; a BOM card's: _group_by_category) when there
+    are 2 or more; category (with that group's band): only the products of that one."""
+    fy, limit, offset, q = parse_fy(fy), parse_limit(limit), parse_offset(offset), parse_find(q)
+    band = str(band or "").strip()
+    if offset and not band:
+        raise BadRequest("offset goes with band: the group to read more of.")
+    category = str(category or "").strip()
+    if len(category) > MAX_SEARCH_CHARS:
+        raise BadRequest(f"The category is too long (at most {MAX_SEARCH_CHARS} characters).")
+    if category and (not band or kind in LINKS and (band != "product" or not _by_category(kind))):
+        raise BadRequest("category goes with the band of the products of a card, when they are in more than one category.")
+    if kind not in LINKS:  # a document page, or a BOM / lifecycle card: its few groups are read whole, then cut
+        reply = (_document_reply(parse_key(kind, key), fy) if kind == "document"
+                 else drill([f"{kind}:{str(key or '').strip()}"], fy, CONNECTIONS_MOST, CONNECTIONS_MOST))
+        if band and band not in [_band_of(group) for group in reply["groups"]]:
+            raise BadRequest("This card has no such group of connections.")
+        return _cut(_group_by_category(reply, band, q, category), limit, band, offset, q)
+    key = parse_key(kind, key)
+    links = CONNECTIONS[kind]
+    with_pages = kind in ("category", "product")
+    if band and band not in [other for _, other, _ in links] + (["document"] if with_pages else []):
+        raise BadRequest("This card has no such group of connections.")
+    if not band and not q:
+        reply = _sales_node(kind, key, fy, limit, CONNECTIONS)
+        for group in reply["groups"]:
+            if group["type"] == "product" and group["total"] > CATEGORY_FROM and _by_category(kind):
+                categories = _product_categories(kind, key, fy)
+                if len(categories) > 1:
+                    group["categories"] = categories
+        pages = _cut({**reply, "groups": [g for g in reply["groups"] if g["type"] == "document"]}, limit)
+        rest = [n for n in reply["neighbours"] if n["type"] != "document"]
+        return {**reply, "neighbours": rest + pages["neighbours"],
+                "edges": [e for e in reply["edges"] if e["type"] != "COVERED_BY"] + pages["edges"],
+                "groups": [g for g in reply["groups"] if g["type"] != "document"] + pages["groups"]}
+    label, sub = _info(kind, key)
+    center = _node(kind, key, label, sub)
+    rows, found = _links_page(kind, key, fy, [link for link in links if band in ("", link[1])], limit, offset, q,
+                              category)
+    neighbours, edges = _link_cards(center["id"], rows, fy)
+    products = [n for n in neighbours if n["type"] == "product"] if q and _by_category(kind) else []
+    of = _categories_of(products)  # where each one found belongs (the page opens that category)
+    for card in products:
+        card["category"] = of.get(card["key"], "")
+    groups = [{"edge": edge, "type": other, "shown": sum(1 for row in rows if row[1] == other), "total": found.get(other, 0)}
+              for edge, other, _ in links if other in found or band == other]
+    reply = {"node": center, "period": period(fy), "neighbours": neighbours, "edges": edges, "groups": groups,
+             "notes": []}
+    if with_pages and band in ("", "document"):
+        whole = {**reply, "neighbours": [], "edges": [], "groups": []}
+        _add_documents(kind, key, center, whole["neighbours"], whole["edges"], whole["groups"])
+        pages = _cut(whole, limit, "", offset, q)
+        for part in ("neighbours", "edges", "groups"):
+            reply[part] += pages[part]
+    return reply
+
+
+def _group_by_category(reply, band, q, category):
+    """23-Dec: the whole reply of a BOM / lifecycle card for its many products (a bought part is used in 1,000 of
+    them): a group of only products, more than CATEGORY_FROM in 2 or more categories, has its categories - their
+    number of products, the most first; such a link has no sales, so no amount. category: only that group's
+    products of it. q: each product has its category."""
+    center = reply["node"]["id"]
+    by_id = {n["id"]: n for n in reply["neighbours"]}
+    groups, edges = [], reply["edges"]
+    for group in reply["groups"]:
+        mine = [(e, by_id.get(e["target"] if e["source"] == center else e["source"])) for e in reply["edges"]
+                if e["type"] == group["edge"]]
+        cards = [card for _, card in mine if card]
+        many = len(cards) > CATEGORY_FROM and all(card["type"] == "product" for card in cards)
+        if category and _band_of(group) == band and not many:
+            raise BadRequest("category goes with the band of the products of a card, when they are in more than one category.")
+        if many and (not band or _band_of(group) == band):
+            of = _categories_of(cards)
+            counts = {}
+            for card in cards:
+                name = of.get(card["key"], "Not classified")
+                counts[name] = counts.get(name, 0) + 1
+                if q:
+                    card["category"] = name
+            if category:
+                out = {e["id"] for e, card in mine if card and of.get(card["key"], "Not classified").lower() != category.lower()}
+                edges = [e for e in edges if e["id"] not in out]
+                group = {**group, "total": len(cards) - len(out)}
+            elif not band and not q and len(counts) > 1:
+                group = {**group, "categories": [{"key": name, "label": name, "products": count, "amount": None, "amount_text": ""}
+                                                 for name, count in sorted(counts.items(), key=lambda one: (-one[1], one[0]))]}
+        groups.append(group)
+    return {**reply, "edges": edges, "groups": groups}
+
+
+def _band_of(group):
+    """The name of a group of links: its band (BOM / lifecycle), else the type of its cards."""
+    return group.get("band") or group["type"]
+
+
+def _by_name(text):
+    """A sort key that reads the numbers in a name as numbers: 'page 2' before 'page 10', upper case as lower."""
+    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in re.split(r"(\d+)", str(text).lower()) if part]
+
+
+def _cut(reply, limit, band="", offset=0, q=""):
+    """The reply with each of its groups (only `band`, when given) put in order - the biggest amount of the link
+    first, by name when the links have none - and cut to the `limit` cards after `offset` that hold q in their name
+    or code. Every group but a searched / paged one stays, also without a card."""
+    center = reply["node"]["id"]
+    by_id = {n["id"]: n for n in reply["neighbours"]}
+    needle = q.lower()
+    neighbours, edges, groups, seen = [], [], [], set()
+    for group in reply["groups"]:
+        if band and _band_of(group) != band:
+            continue
+        cards = []
+        for edge in reply["edges"]:
+            card = by_id.get(edge["target"] if edge["source"] == center else edge["source"])
+            if edge["type"] != group["edge"] or not card:
+                continue
+            code = card["sub"] if card["type"] == "product" else card["key"]
+            if needle in card["label"].lower() or needle in code.lower():
+                cards.append((card, edge))
+        cards.sort(key=lambda pair: (pair[1].get("amount") is None, -(pair[1].get("amount") or 0),
+                                     _by_name(pair[0]["label"]), pair[0]["id"]))
+        total = len(cards) if q else max(group["total"], len(cards))
+        shown = cards[offset:offset + limit]
+        if q and not shown:
+            continue
+        for card, edge in shown:
+            edges.append(edge)
+            if card["id"] not in seen:
+                seen.add(card["id"])
+                neighbours.append(card)
+        groups.append({**group, "shown": len(shown), "total": total})
+    return {**reply, "neighbours": neighbours, "edges": edges, "groups": groups}
 
 
 def _add_documents(kind, key, center, neighbours, edges, groups):
@@ -1538,7 +1779,7 @@ def _path_ask(nodes, left, end, when):
     return f"Net sales by {TYPE_ONE.get(left[0], 'sale type')} for {names}{period_words}"
 
 
-def drill(steps, fy="", limit=DEFAULT_LIMIT):
+def drill(steps, fy="", limit=DEFAULT_LIMIT, most=MAX_LIMIT):
     """{node, path, period, neighbours, edges, groups, notes, state, left, fixed}: the last step of the path as
     the top card with the numbers of the WHOLE combination (net sales, quantity, invoices, lines, the dates of its
     lines; last_invoice = the last INVOICE line's date, not a credit note's), and under it one band per type still
@@ -1555,10 +1796,11 @@ def drill(steps, fy="", limit=DEFAULT_LIMIT):
     bom_moves (the direction of each BOM move) and bom_left (the BOM bands with cards at the top card).
     17-Dec: the customer lifecycle (graph_lifecycle.py, "the customer lifecycle" below): rfq / plan / shipment /
     serial / ticket / claim steps and their simulated bands; lifecycle_left (the lifecycle bands with cards at the
-    top card), lifecycle_facts on a customer / product / sales person top card, stage on every node."""
+    top card), lifecycle_facts on a customer / product / sales person top card, stage on every node.
+    most: the highest limit (22-Dec: only _connections asks for more than MAX_LIMIT)."""
     parsed = parse_drill(steps)
     fy = parse_fy(fy)
-    limit = parse_limit(limit)
+    limit = parse_limit(limit, most=most)
     path = parsed["path"]
     if path[0][0] == "document":
         reply = node("document", path[0][1], fy, limit)

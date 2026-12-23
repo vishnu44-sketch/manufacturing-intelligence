@@ -433,6 +433,9 @@ def test_names_are_shown_without_the_generator_tags(wh, monkeypatch):
     head are left out of the reply (the data keeps them)."""
     assert graph_bom.plain_name("Shaft TP-50 (synthetic item)") == "Shaft TP-50"
     assert graph_bom.plain_name("Synthetic Road Carrier 01") == "Road Carrier 01"
+    # 23-Dec (owner): a machined part never carries its raw material's name
+    assert graph_bom.plain_name("Ground pump shaft from Shaft FC200 type 2 (synthetic item)") == "Ground pump shaft"
+    assert graph_bom.plain_name("Shaft FC200 type 2") == "Shaft FC200 type 2"
     assert graph_bom.plain_name("Seal kit") == "Seal kit" and graph_bom.plain_name(None) == ""
     items = [dict(i, description=f"{i['description']} (synthetic item)") if i["item_code"] == "PP-MOT-1" else i
              for i in ITEMS]

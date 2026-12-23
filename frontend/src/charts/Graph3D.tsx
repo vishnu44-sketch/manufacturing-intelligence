@@ -43,6 +43,19 @@
 // 17-Dec (the customer lifecycle): a graph with an RFQ, planned build, shipment, serial, service ticket or warranty
 // claim is layered the same way in the lifecycle's order (graphLayers.layersOf): customers & sales people, RFQs,
 // categories & products, the BOM's layers, planned builds, shipments, serials, service tickets, warranty claims.
+// 22-Dec: Show connections (GraphGuided, `across`): the cards linked to one card (its anchor) are left out of the
+// layers. Every other card (the band, the BOM parts) HIDES: first it shrinks and flies into the anchor and fades
+// out (with its links and the layers' captions), then the connections come out of the anchor and spread to their
+// places, band by band (Products, then Sales people ...). They stand around the anchor (acrossLayout): each band a
+// block of cards (columns and rows, spaced by the real card width) with its heading ("Products · 25") above it, the
+// blocks stacked right of the anchor (and left of it when one side does not fit the drawing). Each band has one
+// thick "trunk" line in its colour from the anchor to a small junction dot just inside its block, and thin, faint
+// lines from there to each of its cards - a band of more than FEW_LINES cards only to the hovered and selected one (the junction is no card: never picked, not in the legend or the PNG's).
+// While shown, the hidden cards stay where they were (held there, not drawn, never hovered or clicked, their links
+// and the captions not drawn either). Back to chain plays it in reverse: the connections fly back into the anchor,
+// then the hidden cards come out of it to exactly their places again. About a second each way; at once for people
+// who asked for less motion. The camera shows the anchor and its connections (Fit brings that picture back).
+// 23-Dec: each of these cards is a chip, and the drawing is as tall as they need (acrossLayout.ts): none covers another.
 import ForceGraph3D, { type ForceGraph3DInstance } from '3d-force-graph'
 import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -51,15 +64,23 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
+import { ACROSS_EDGE, isCategoryCard } from '../components/graphAcrossData'
 import { type GraphData, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
-import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours } from './chartOption'
+import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours, wantsMotion } from './chartOption'
+import {
+  type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
+  wrapName,
+} from './acrossLayout'
 import { type LayerCaption, type LayerPlan, guidedLayers, layerPlan, layersOf } from './graphLayers'
 import { ICON_BOX, TYPE_ICONS, cutName, factLine, linkPill } from './graphLook'
 import { LINK_OPACITY, LINK_OPACITY_DARK, MONEY_EDGES, describeGraph, edgeTip, edgeWidth, nodeTip } from './graphOption'
+import { shortIndian } from './pickChart'
 import useThemeName from './useThemeName'
 import './chart.css'
 import './graph3d.css'
+
+export { ACROSS_HEAD, type AcrossCard, BACK, MORE, type Room, acrossLayout } from './acrossLayout'
 
 export interface Graph3DProps {
   data: GraphData
@@ -72,6 +93,63 @@ export interface Graph3DProps {
   height?: number // full screen: the graph as tall as the screen
   onNoWebGL?: () => void // the browser could not start WebGL: GraphPage goes back to 2D
   guided?: boolean // 17-Dec: the guided Lifecycle mode - always the lifecycle's layers (graphLayers.guidedLayers)
+  // 22-Dec: Drill across - the cards of `data` across the anchor card (drawn beside it, not in the layers); null: none
+  across?: Across3D | null
+  onMore?: (group: string) => void // 23-Dec: a click on a band's "+5 more" tile (its key)
+  onBack?: (group: string) => void // ... on the "All categories" tile of an open category
+}
+
+const GATHER_MS = 280 // ms: one card flies into the anchor (it shrinks and fades out)
+const GATHER_LATE = 100 // ms: the last of them starts this much after the first
+export const GATHER_TOTAL = GATHER_MS + GATHER_LATE // ms: the longest the cards take to go into the anchor
+const SPREAD_MS = 340 // ms: one card comes out of the anchor to its place (it grows a little past its size, fades in)
+const SPREAD_LATE = 360 // ms: the last one starts this much after the first (band by band)
+const SPREAD_BAND = 90 // ms: the most one band waits for the one before it (within SPREAD_LATE)
+export const ACROSS_MS = SPREAD_MS + SPREAD_LATE // ms: the longest the cards take to come out to their places
+const ACROSS_SMALL = 0.3 // a card going into the anchor ends (and one coming out starts) this small
+const TRUNK_WIDTH = 1.3 // the width of a band's trunk (thicker than every other link)
+const BRANCH_WIDTH = 0.4 // the width of the line from a band's junction to one of its cards
+const JUNCTION_PX = 8 // px: a band's junction dot
+/** The id start of a band's junction (a dot in the 3D drawing, no card: never picked, never in the legend). */
+export const JUNCTION = 'junction|'
+const MORE_WAIT = 300 // ms: the 2nd click of a double-click on the tile adds nothing more
+const FEW_LINES = 10 // a band with more cards draws no line to each of them: only to the hovered and the selected one
+const BRANCH_FAINT = 0.5 // how strong the line to a card of a smaller band is
+const HEAD_FONT = `700 ${11.5 * 2}px ${FONT}` // a band's heading (captionSprite, head)
+
+/** A band's heading width in px (as captionSprite draws it, head). */
+function headWidth(caption: string): number {
+  const probe = drawing(1, 1)
+  if (!probe) return caption.length * 7
+  probe.ctx.font = HEAD_FONT
+  return Math.ceil(probe.ctx.measureText(caption).width) / 2 + 4
+}
+
+/** The bands of the cards across: as given (only the ids drawn across, each once), any id in none of them at the
+ *  end by its type; none given: one band per card type, in the order of the ids. */
+export function acrossGroups(ids: string[], typeOf: (id: string) => GraphNodeType | undefined, given?: AcrossGroup3D[]): AcrossGroup3D[] {
+  const wanted = new Set(ids)
+  const used = new Set<string>()
+  const groups: AcrossGroup3D[] = []
+  for (const group of given ?? []) {
+    const mine = group.ids.filter((id) => wanted.has(id) && !used.has(id))
+    mine.forEach((id) => used.add(id))
+    if (mine.length) groups.push({ ...group, ids: mine })
+  }
+  const byType = new Map<string, AcrossGroup3D>()
+  for (const id of ids) {
+    if (used.has(id)) continue
+    const type = typeOf(id)
+    const key = type ?? 'other'
+    let group = byType.get(key)
+    if (!group) {
+      group = { title: type ? TYPE_NAMES[type] : 'Other', ids: [] }
+      byType.set(key, group)
+      groups.push(group)
+    }
+    group.ids.push(id)
+  }
+  return groups
 }
 
 export const DOUBLE = 300 // ms: two clicks on the same node within this go into it
@@ -89,7 +167,6 @@ const LEGEND = 28 // px: the legend row above the drawing
 const EDGE = 0.07 // a link's width per px of the 2D line (thin), on top of EDGE_MIN; documents and "buys like"
 const EDGE_MIN = 0.25 // are the thinnest lines
 const MOVE_MS = 800 // camera moves: slow and gentle
-const FIT_PAD = 24 // px kept free around the nodes and their cards, in the first picture and after Fit
 const CARD_GAP = 5 // px between a disc and the card under it
 const MIDDLE_BELOW = 1.4 // the middle node's card starts this many radii under its middle (under its soft ring)
 const HALO = 1.22 // the middle node's soft ring, in radii of its disc
@@ -138,6 +215,9 @@ interface Node3D {
   node: GraphNode
   r: number
   card: CardSize
+  junction?: string // 22-Dec: a band's junction (its heading): no card, never picked, not in nodes.current
+  colour?: string // ... in its band's colour
+  more?: { group: string; count: number; back?: boolean } // 23-Dec: a band's "+N more" (back: "All categories") tile (kept with the junctions: no card either)
   x?: number
   y?: number
   z?: number
@@ -167,6 +247,88 @@ interface Link3D {
   target: string | Node3D
   edge: GraphEdge
   width: number
+  colour?: string // 22-Dec: a line of the connections (a band's trunk, or junction to card) - in the band's colour
+  quiet?: boolean // 23-Dec: a line of a big band: drawn only while its card is hovered or selected
+  trunk?: string // 22-Dec: a band's trunk (anchor to junction): the band's heading is its tooltip; no pill
+}
+
+/** 22-Dec: a link's end's id (the library swaps the ids for the node objects). */
+function endId(end: string | Node3D): string {
+  return typeof end === 'object' ? end.id : end
+}
+
+/** 22-Dec: the cards drawn now: every card, or - while the connections are shown (the anchor and at least one card
+ *  across it in the data) - only the anchor and the cards across. */
+export function visibleNodes(data: GraphData, across: Across3D | null | undefined): GraphNode[] {
+  if (!across || !data.nodes.some((node) => node.id === across.anchor)) return data.nodes
+  const ids = new Set(across.ids.filter((id) => id !== across.anchor))
+  if (!data.nodes.some((node) => ids.has(node.id))) return data.nodes
+  return data.nodes.filter((node) => node.id === across.anchor || ids.has(node.id))
+}
+
+/** 22-Dec: a link's colour: a line of the connections in its band's colour, the others in the muted colour. */
+function linkColour(link: Link3D, muted: string): string {
+  return link.colour ?? muted
+}
+
+/** 22-Dec: a card (or junction) as its move has it now: its whole group this size, every picture of it this opaque. */
+function popLook(group: Group, size: number, opacity: number) {
+  group.scale.set(size, size, size)
+  for (const sprite of group.children as Sprite[]) sprite.material.opacity = opacity
+}
+
+/** 22-Dec: one card (or junction) moving while the connections come or go: from, to, when it starts (ms after the
+ *  first) and how long it takes. pin: it stays held at its end (the middle node, a junction). */
+interface Move {
+  item: Node3D
+  from: Spot
+  to: Spot
+  delay: number
+  ms: number
+  pin: boolean
+  glide?: boolean // 23-Dec: a card shown already that only moves over ("+5 more"): full size and strength all the way
+}
+
+/** 22-Dec: a band's junction dot - a small disc in the band's colour; never picked (another layer: no hover, no
+ *  click, no drag). */
+function junctionSprite(colour: string): Sprite | null {
+  const made = drawing(32, 32)
+  if (!made) return null
+  made.ctx.fillStyle = colour
+  made.ctx.beginPath()
+  made.ctx.arc(16, 16, 14, 0, Math.PI * 2)
+  made.ctx.fill()
+  const sprite = spriteOf(made.canvas, 2, false)
+  sprite.userData = { kind: 'junction', colour }
+  sprite.layers.set(1)
+  return sprite
+}
+
+/** 23-Dec: a band's "+5 more" (or "All categories") tile: a dashed box in the band's colour with the words in it, no
+ *  disc - clearly not a card. */
+function moreSprite(more: { count: number; back?: boolean }, colour: string, colours: Colours): Sprite | null {
+  const scale = CARD_SCALE
+  const size = more.back ? BACK_SIZE : MORE_SIZE
+  const made = drawing(size.w * scale, size.h * scale)
+  if (!made) return null
+  const { canvas, ctx } = made
+  const text = more.back ? '‹ All categories' : `+${more.count} more`
+  ctx.fillStyle = colours.box
+  ctx.strokeStyle = colour
+  ctx.lineWidth = 1.5 * scale
+  ctx.setLineDash?.([5 * scale, 4 * scale])
+  ctx.beginPath()
+  ctx.roundRect?.(scale, scale, canvas.width - 2 * scale, canvas.height - 2 * scale, 10 * scale)
+  ctx.fill()
+  ctx.stroke()
+  ctx.font = NAME_FONT
+  ctx.fillStyle = colours.ink
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + scale / 2)
+  const sprite = spriteOf(canvas, 3, true)
+  sprite.userData = { kind: 'more', width: size.w, height: size.h, text, colour }
+  return sprite
 }
 
 /** What is drawn for one node: its disc with the icon, its label card, its full card (only a node with a short
@@ -304,6 +466,75 @@ function cardSprite(name: string, fact: string, short: boolean, colours: Colours
   return sprite
 }
 
+const CHIP_SCALE = 3 // a chip is drawn at three times its size: sharp also when zoomed in
+const CHIP_DISC = 26 // px: its disc
+const CHIP_PAD = 7 // px: around the disc and the words
+
+/** 23-Dec: the numbers of a chip, the longest first (the first that fits is shown): a category card's products and
+ *  their net sales; any other card's amount with its invoices, or its second line. */
+function chipFacts(node: GraphNode): string[] {
+  const money = node.amount ? `INR ${shortIndian(node.amount)}` : ''
+  if (isCategoryCard(node.id)) return [[node.sub, money].filter(Boolean).join(' · '), node.sub]
+  return [factLine(node), money].filter(Boolean)
+}
+
+/** 23-Dec: a card of the connections: a rounded box with the disc (its type's colour and icon) on the left, the name on
+ *  up to two lines and its numbers beside it; selected: a strong border. One sprite, the node at its middle. */
+function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: Colours): Sprite | null {
+  const scale = CHIP_SCALE
+  const made = drawing(size.w * scale, size.h * scale)
+  if (!made) return null
+  const { canvas, ctx } = made
+  const at = 2 * CHIP_PAD + CHIP_DISC // where the words start
+  const room = (size.w - at - CHIP_PAD) * scale
+  const fits = (text: string) => ctx.measureText(text).width <= room
+  const line = chosen ? 2.5 : 1
+  ctx.fillStyle = colours.surface
+  ctx.strokeStyle = chosen ? colours.ink : colours.line
+  ctx.lineWidth = line * scale
+  ctx.beginPath()
+  ctx.roundRect?.((line / 2) * scale, (line / 2) * scale, (size.w - line) * scale, (size.h - line) * scale, 9 * scale)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = TYPE_COLOURS[node.type]
+  ctx.beginPath()
+  ctx.arc((CHIP_PAD + CHIP_DISC / 2) * scale, (size.h / 2) * scale, (CHIP_DISC / 2) * scale, 0, Math.PI * 2)
+  ctx.fill()
+  if (typeof Path2D !== 'undefined') {
+    const icon = (CHIP_DISC * 0.54 * scale) / ICON_BOX
+    ctx.save()
+    ctx.translate((CHIP_PAD + CHIP_DISC / 2) * scale - (ICON_BOX * icon) / 2, (size.h / 2) * scale - (ICON_BOX * icon) / 2)
+    ctx.scale(icon, icon)
+    ctx.fillStyle = ICON_WHITE
+    ctx.fill(new Path2D(TYPE_ICONS[node.type]))
+    ctx.restore()
+  }
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.font = `600 ${12 * scale}px ${FONT}`
+  const name = wrapName(node.label, fits)
+  ctx.font = `400 ${10.5 * scale}px ${FONT}`
+  const facts = chipFacts(node)
+  const fact = facts.find(fits) ?? wrapName(facts[facts.length - 1] ?? '', fits, 1)[0] ?? ''
+  const rows = [...name, ...(fact ? [fact] : [])]
+  const pitch = 14.5
+  rows.forEach((text, i) => {
+    const small = i >= name.length
+    ctx.font = small ? `400 ${10.5 * scale}px ${FONT}` : `600 ${12 * scale}px ${FONT}`
+    ctx.fillStyle = small ? colours.muted : colours.ink
+    ctx.fillText(text, at * scale, (size.h / 2 + (i - (rows.length - 1) / 2) * pitch) * scale)
+  })
+  const sprite = spriteOf(canvas, 3, false)
+  sprite.userData = { kind: 'chip', width: size.w, height: size.h, text: `${name.join(' ')}\n${fact}`, name: node.label, fact, chosen,
+    key: chipKey(node, size, chosen) }
+  return sprite
+}
+
+/** What a chip's picture is made of: another key, another picture. */
+function chipKey(node: GraphNode, size: CardSize, chosen: boolean): string {
+  return [node.type, node.label, ...chipFacts(node), size.w, size.h, chosen].join('|')
+}
+
 /** A link's pill: its plain words on a small rounded box, a sprite that keeps its size on the screen. */
 function pillSprite(text: string, colours: Colours): Sprite | null {
   const scale = 2
@@ -335,9 +566,10 @@ function pillSprite(text: string, colours: Colours): Sprite | null {
 
 /** 17-Dec: a layer's caption ('Subassemblies'): small semibold words in the muted colour, on up to two lines as
  *  wide as `most` px, no box. A sprite that keeps its size on the screen, its left end at its place. */
-function captionSprite(text: string, most: number, colours: Colours): Sprite | null {
+function captionSprite(text: string, most: number, colours: Colours, head = false): Sprite | null {
   const scale = 2
-  const font = `600 ${10.5 * scale}px ${FONT}`
+  // 22-Dec: a band's heading across (head): a little bigger, in the ink colour
+  const font = `${head ? 700 : 600} ${(head ? 11.5 : 10.5) * scale}px ${FONT}`
   const probe = drawing(1, 1)
   if (!probe) return null
   probe.ctx.font = font
@@ -359,13 +591,13 @@ function captionSprite(text: string, most: number, colours: Colours): Sprite | n
   if (!made) return null
   const { canvas, ctx } = made
   ctx.font = font
-  ctx.fillStyle = colours.muted
+  ctx.fillStyle = head ? colours.ink : colours.muted
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   lines.forEach((one, i) => ctx.fillText(one, 2 * scale, 2 * scale + line * (i + 0.5)))
   const sprite = spriteOf(canvas, 1, true)
   sprite.center.set(0, 0.5) // its left end at its place, on the layer's line
-  sprite.userData = { kind: 'caption', width: Math.max(1, width) / scale, height: height / scale, text, lines }
+  sprite.userData = { kind: 'caption', width: Math.max(1, width) / scale, height: height / scale, text, lines, head }
   return sprite
 }
 
@@ -415,15 +647,6 @@ function nodesBox(graph: ForceGraph3DInstance, nodes: Iterable<Node3D>) {
       : { left: at.x, top: at.y, right: at.x, bottom: at.y }
   }
   return box
-}
-
-/** What one node takes in the first picture, in px around its middle (y up): side = half its width (its disc or
- *  its card, the wider), up = above its middle (its disc; the middle node's soft ring), down = under it (the disc,
- *  the gap and the card). */
-export interface Room {
-  side: number
-  up: number
-  down: number
 }
 
 /** A node to place: its room and its place (px from the middle of the first picture, y up). fixed: it has its
@@ -615,13 +838,13 @@ async function withLegend(url: string, types: GraphNodeType[], paper: Paper): Pr
 }
 
 export default function Graph3D({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false, across = null, onMore, onBack,
 }: Graph3DProps) {
   const box = useRef<HTMLDivElement>(null) // the outer box: the wheel is caught here first
   const mount = useRef<HTMLDivElement>(null) // where the library draws
   const graph = useRef<ForceGraph3DInstance | null>(null)
-  const handlers = useRef({ onSelect, onOpen, onNoWebGL })
-  handlers.current = { onSelect, onOpen, onNoWebGL }
+  const handlers = useRef({ onSelect, onOpen, onNoWebGL, onMore, onBack })
+  handlers.current = { onSelect, onOpen, onNoWebGL, onMore, onBack }
   const nodes = useRef(new Map<string, Node3D>()) // the node objects the library moves (kept while the centre stays)
   const marks = useRef(new Map<string, Marks>())
   const links = useRef<Link3D[]>([]) // the links drawn now
@@ -632,7 +855,8 @@ export default function Graph3D({
   // the first picture's scale (graph units per px) and disc size, chosen for a new middle node by how many nodes
   // there are; kept while the middle node stays (the nodes Similar customers adds get the same size). short: the
   // nodes around the middle one show a short card at rest (more than FULL_CARDS, or the full ones did not fit)
-  const plan = useRef({ unit: layoutUnit(0), disc: discSize(0), short: false })
+  // (own: `short` as the layout of a new middle node chose it - the cards across add to it only while shown)
+  const plan = useRef({ unit: layoutUnit(0), disc: discSize(0), short: false, own: false })
   const homes = useRef(new Map<string, Spot>()) // each ball's own place, where the layout holds it (see 'home' below)
   const firstSpots = useRef(new Map<string, Spot>()) // the first picture: where each ball was when the layout first settled
   const keepSpots = useRef(false) // the next settle keeps the places of the balls that have none kept yet
@@ -643,13 +867,47 @@ export default function Graph3D({
   const layered = useRef<{ camera: Spot; target: Spot } | null>(null)
   const captions = useRef<LayerCaption[]>([])
   const captionBox = useRef<Group | null>(null)
+  // 22-Dec: Show connections - the cards across drawn now (anchor + ids, '' none), their anchor and ids, the camera
+  // that shows them (Fit goes back there while they are shown), the bands' junctions (in the library's data, never
+  // in nodes.current) and their dots, the bands' headings (delay: when its band comes out, ms)
+  const acrossDrawn = useRef('')
+  const acrossSize = useRef('') // 23-Dec: the drawing's size and the chips' they were laid out for
+  const acrossAnchor = useRef<string | null>(null)
+  const acrossIds = useRef(new Set<string>())
+  const acrossCamera = useRef<{ camera: Spot; target: Spot } | null>(null)
+  const junctions = useRef(new Map<string, Node3D>())
+  const dots = useRef(new Map<string, Group>())
+  const heads = useRef<{ caption: string; x: number; y: number; z: number; delay: number }[]>([])
+  // the cards moving now (gather: into the anchor, before the next state is drawn; spread: out to their places),
+  // its next frame (0: none), the state a gather goes to, what follows it; each moving card's look now
+  const moving = useRef({ frame: 0, kind: '' as '' | 'gather' | 'spread', moves: [] as Move[], target: '' })
+  const looks = useRef(new Map<string, { size: number; opacity: number }>())
+  const gatheredFor = useRef<string | null>(null) // the state the cards were gathered for: draw it now, no gather
+  const [gathered, setGathered] = useState(0)
   const lastClick = useRef({ id: '', at: 0 })
+  const lastMore = useRef({ tile: '', at: 0 }) // the last click on a tile
   const [width, setWidth] = useState(0)
   const narrow = width > 0 && width < NARROW
   const total = height ?? (narrow ? 440 : 580)
-  const drawHeight = Math.max(200, total - LEGEND)
+  const baseHeight = Math.max(200, total - LEGEND)
+  // 23-Dec: the connections' picture (acrossLayout.ts): their places and how tall the drawing must be for them
+  const picture = useMemo(() => {
+    const drawn = across ? visibleNodes(data, across) : data.nodes
+    const anchor = across ? drawn.find((node) => node.id === across.anchor) : undefined
+    if (!across || !anchor || drawn === data.nodes) return null
+    const types = new Map(drawn.map((node) => [node.id, node.type]))
+    const groups = acrossGroups(drawn.filter((node) => node !== anchor).map((node) => node.id), (id) => types.get(id), across.groups)
+    const text = cardText(anchor, false, narrow)
+    const card = cardSize(text.name, text.fact, false) ?? { w: 0, h: 0 }
+    const disc = MIDDLE_DISC / 2 // (a card of the band as the anchor: its disc is smaller)
+    const room: Room = { side: Math.max(disc * HALO, card.w / 2), up: disc * HALO, down: disc * MIDDLE_BELOW + CARD_GAP + card.h }
+    return { groups, ...acrossPicture(groups, room, { width: width || 800, height: baseHeight, screen: height !== undefined }, headWidth) }
+  }, [across, data, narrow, width, baseHeight, height])
+  const drawHeight = picture ? Math.max(baseHeight, picture.height) : baseHeight
   // what the marks show now (read by the library's callbacks, outside React) (short: as plan.short)
-  const view = useRef({ center, selected, hovered: null as string | null, short: false, height: drawHeight, narrow })
+  // (22-Dec hidden: the cards hidden while the connections are shown - held at their places, not drawn, never picked)
+  const view = useRef({ center, selected, hovered: null as string | null, short: false, height: drawHeight, narrow,
+    hidden: new Set<string>(), anchor: null as string | null, chips: new Map<string, CardSize>() })
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const theme = useThemeName()
@@ -662,12 +920,42 @@ export default function Graph3D({
     return (2 * Math.tan((fov * Math.PI) / 360)) / Math.max(1, view.current.height)
   }, [])
 
+  /** Sizes a sprite of the drawing: on the screen in px, or (world, while the connections are shown) in the graph's own
+   *  units, 1 px of the first picture each - then it grows and shrinks with the places as the camera moves. */
+  const sizeSprite = useCallback((sprite: Sprite, world: boolean) => {
+    const per = world ? plan.current.unit : pxScale()
+    if (sprite.material.sizeAttenuation !== world) {
+      sprite.material.sizeAttenuation = world
+      sprite.material.needsUpdate = true
+    }
+    sprite.scale.set(sprite.userData.width * per, sprite.userData.height * per, 1)
+  }, [pxScale])
+
   /** Makes (when needed), shows, sizes and places the disc, card and rings of one node, as the view is now. */
   const mark = useCallback((id: string, made: Marks) => {
     const item = nodes.current.get(id)
     if (!item || !graph.current) return
     const { center: middle, selected: chosen, hovered, narrow: small } = view.current
-    const perPx = pxScale()
+    const chip = view.current.chips.get(id)
+    if (chip) { // 23-Dec: a card of the connections: one chip, nothing else
+      const isChosen = id === chosen
+      if (made.label && made.label.userData.key !== chipKey(item.node, chip, isChosen)) {
+        drop(made.group, made.label)
+        made.label = null
+      }
+      if (!made.label) {
+        made.label = chipSprite(item.node, chip, isChosen, tint.current)
+        if (made.label) made.group.add(made.label)
+      }
+      if (made.label) {
+        show(made.label, true)
+        sizeSprite(made.label, true)
+      }
+      const look = looks.current.get(id)
+      popLook(made.group, look?.size ?? 1, look?.opacity ?? 1)
+      return
+    }
+    const isAnchor = id === view.current.anchor
     // the disc: the type's colour and icon (09-Dec: the node in the middle too)
     const colour = TYPE_COLOURS[item.node.type]
     if (made.icon && (made.icon.userData.colour !== colour || made.icon.userData.type !== item.node.type)) {
@@ -683,7 +971,7 @@ export default function Graph3D({
     // for the middle node), made with the node; `full` the full card of a node with a short one, made the first
     // time it is hovered or selected and then kept (shown instead of the short one while hovered or selected).
     // Each is made again when its texts changed.
-    const short = view.current.short && id !== middle
+    const short = view.current.short && id !== middle && !isAnchor
     const open = short && (id === chosen || id === hovered)
     const below = item.r * (id === middle ? MIDDLE_BELOW : 1) // the middle node: under its soft ring
     for (const key of ['label', 'full'] as const) {
@@ -702,7 +990,7 @@ export default function Graph3D({
       show(card, key === 'label' ? !open : open)
       card.userData.below = below
       card.position.set(0, -below, 0)
-      card.scale.set(card.userData.width * perPx, card.userData.height * perPx, 1)
+      sizeSprite(card, isAnchor)
     }
     if (id === middle && !made.middle) {
       // a wide, soft ring in the disc's own colour, light
@@ -723,7 +1011,33 @@ export default function Graph3D({
       const size = (item.r * (id === middle ? 1.6 : 1.3)) / made.ring.userData.at
       made.ring.scale.set(size, size, 1)
     }
-  }, [pxScale])
+    // 22-Dec: the connections shown - every other card hidden: not drawn, and on another layer (the library's hover,
+    // click and drag skip only other layers); a card moving into or out of the anchor gets its move's look of now
+    const hidden = view.current.hidden.has(id)
+    made.group.visible = !hidden
+    if (hidden) for (const sprite of made.group.children as Sprite[]) sprite.layers.set(1)
+    else made.icon?.layers.set(0)
+    const look = looks.current.get(id)
+    popLook(made.group, look?.size ?? 1, look?.opacity ?? 1)
+  }, [sizeSprite])
+
+  /** 23-Dec: draws a band's "+N more" tile (again: another count, another theme) in its group, its size on the screen. */
+  const paintMore = useCallback((item: Node3D, group: Group) => {
+    if (!item.more) return
+    for (const sprite of [...group.children] as Sprite[]) drop(group, sprite)
+    const sprite = moreSprite(item.more, item.colour ?? tint.current.muted, tint.current)
+    if (!sprite) return
+    sizeSprite(sprite, true)
+    group.add(sprite)
+    const look = looks.current.get(item.id)
+    popLook(group, look?.size ?? 1, look?.opacity ?? 1)
+  }, [sizeSprite])
+  const paintTiles = useCallback(() => {
+    for (const item of junctions.current.values()) {
+      const group = dots.current.get(item.id)
+      if (group) paintMore(item, group)
+    }
+  }, [paintMore])
 
   /** Frees everything drawn for one node. */
   const dropMarks = useCallback((made: Marks) => {
@@ -755,7 +1069,8 @@ export default function Graph3D({
     const wanted = new Map<string, Link3D>()
     for (const id of new Set([hovered, chosen === middle ? null : chosen])) {
       if (!id || !nodes.current.has(id)) continue
-      links.current.filter((link) => link.edge.source === id || link.edge.target === id)
+      // (23-Dec: none on the lines of the connections - it would cover their cards; the band's heading says it)
+      links.current.filter((link) => !link.trunk && !link.colour && (link.edge.source === id || link.edge.target === id))
         .sort((a, b) => Math.abs(b.edge.amount ?? 0) - Math.abs(a.edge.amount ?? 0)).slice(0, PILLS)
         .forEach((link) => wanted.set(link.edge.id, link))
     }
@@ -781,6 +1096,20 @@ export default function Graph3D({
     }
   }, [pxScale])
 
+  /** 23-Dec: is this link drawn now? Not one of a hidden card; one of a big band only to the hovered or selected card. */
+  const linkShown = useCallback((link: Link3D) => {
+    const { hidden, hovered, selected: chosen } = view.current
+    const [from, to] = [endId(link.source), endId(link.target)]
+    return !hidden.has(from) && !hidden.has(to) && (!link.quiet || to === hovered || to === chosen)
+  }, [])
+  /** ... and drawn again after another card was hovered or selected (only when such a band is shown). */
+  const showLinks = useCallback(() => {
+    const made = graph.current
+    if (!made || !links.current.some((link) => link.quiet)) return
+    made.linkVisibility((l) => linkShown(l as Link3D))
+    engineOf(made)?.resetCountdown() // the library places the lines while its engine runs
+  }, [linkShown])
+
   /** 17-Dec: the layers' captions of a BOM graph as the view is now: made (again when `fresh`: new layers, another
    *  theme) in their own group in the scene, each the same size on the screen. A graph without layers has none
    *  (their group leaves the scene). */
@@ -788,10 +1117,11 @@ export default function Graph3D({
     const made = graph.current
     if (!made) return
     let holder = captionBox.current
-    if (holder && (fresh || !captions.current.length)) {
+    const count = captions.current.length + heads.current.length // 22-Dec: and the bands' headings across
+    if (holder && (fresh || !count)) {
       for (const sprite of [...holder.children] as Sprite[]) drop(holder, sprite)
     }
-    if (!captions.current.length) {
+    if (!count) {
       if (holder) made.scene().remove(holder)
       captionBox.current = null
       return
@@ -809,10 +1139,35 @@ export default function Graph3D({
         sprite.position.set(one.x, one.y, one.z)
         holder.add(sprite)
       }
+      for (const one of heads.current) {
+        const sprite = captionSprite(one.caption, 1000, tint.current, true) // (one line: acrossLayout made room for it)
+        if (!sprite) continue
+        sprite.position.set(one.x, one.y, one.z)
+        sprite.userData.delay = one.delay
+        holder.add(sprite)
+      }
     }
-    const perPx = pxScale()
-    for (const sprite of holder.children as Sprite[]) sprite.scale.set(sprite.userData.width * perPx, sprite.userData.height * perPx, 1)
-  }, [pxScale])
+    const hide = view.current.hidden.size > 0 // the connections shown: the layers' captions hidden, the headings shown
+    for (const sprite of holder.children as Sprite[]) {
+      sizeSprite(sprite, Boolean(sprite.userData.head))
+      sprite.visible = !(hide && !sprite.userData.head)
+      sprite.material.opacity = 1
+    }
+  }, [sizeSprite])
+
+  /** 22-Dec: the captions while cards move - gather: the ones that go fade out (the headings; the layers' captions
+   *  when cards will hide); spread: each band's heading fades in when its band comes out. */
+  const fadeWords = useCallback((kind: 'gather' | 'spread', elapsed: number, hiding: boolean) => {
+    const holder = captionBox.current
+    if (!holder) return
+    for (const sprite of holder.children as Sprite[]) {
+      if (kind === 'gather') {
+        if (sprite.userData.head || hiding) sprite.material.opacity = Math.max(0, 1 - elapsed / GATHER_MS)
+      } else if (sprite.userData.head) {
+        sprite.material.opacity = Math.max(0, Math.min(1, (elapsed - Number(sprite.userData.delay ?? 0)) / 200))
+      }
+    }
+  }, [])
 
   /** Stops Fit's move back where it is now: the balls it held are let go (the middle one stays pinned). */
   const stopGlide = useCallback(() => {
@@ -826,6 +1181,74 @@ export default function Graph3D({
     }
     glide.current = { frame: 0, items: [] }
   }, [])
+
+  /** 22-Dec: gives one moving card (or junction) its look of now. */
+  const lookNow = useCallback((id: string, size: number, opacity: number) => {
+    looks.current.set(id, { size, opacity })
+    const group = marks.current.get(id)?.group ?? dots.current.get(id)
+    if (group) popLook(group, size, opacity)
+  }, [])
+
+  /** 22-Dec: ends the cards' moves at once. end: a spread - each one at its place, let go (a pinned one held),
+   *  fully shown; a gather - each one stays in the anchor, unseen, until the next state is drawn. undo (a gather
+   *  only: another state was asked for before it ended): each one back where it was, shown in full. */
+  const endMoves = useCallback((how: 'end' | 'undo') => {
+    const { frame, kind, moves } = moving.current
+    if (frame) cancelAnimationFrame(frame)
+    moving.current = { frame: 0, kind: '', moves: [], target: '' }
+    if (kind === 'gather' && how === 'end') return
+    for (const move of moves) {
+      const spot = how === 'undo' ? move.from : move.to
+      Object.assign(move.item, spot, { vx: 0, vy: 0, vz: 0 })
+      if (move.pin) Object.assign(move.item, { fx: spot.x, fy: spot.y, fz: spot.z })
+      else {
+        delete move.item.fx
+        delete move.item.fy
+        delete move.item.fz
+      }
+      looks.current.delete(move.item.id)
+      const group = marks.current.get(move.item.id)?.group ?? dots.current.get(move.item.id)
+      if (group) popLook(group, 1, 1)
+    }
+  }, [])
+
+  /** 22-Dec: moves the cards (held on each frame, so the layout does not pull them elsewhere). gather: each one
+   *  into the anchor, shrinking and fading out (eased in and out); spread: each one out of the anchor to its place,
+   *  growing a little past its size and settling back, fading in (quickly out, gently into its place). Then `after`. */
+  const runMoves = useCallback((kind: 'gather' | 'spread', moves: Move[], target: string, words: (elapsed: number) => void,
+    after: () => void) => {
+    const made = graph.current
+    if (!made || !moves.length) return
+    const engine = engineOf(made)
+    let begin: number | null = null
+    const step = (now: number) => {
+      begin ??= now
+      let left = false
+      for (const move of moves) {
+        const done = Math.max(0, Math.min(1, (now - begin - move.delay) / move.ms))
+        if (done < 1) left = true
+        const eased = kind === 'gather' ? (done < 0.5 ? 4 * done ** 3 : 1 - (-2 * done + 2) ** 3 / 2) : 1 - (1 - done) ** 3
+        const { from, to } = move
+        const at = { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased, z: from.z + (to.z - from.z) * eased }
+        Object.assign(move.item, at, { fx: at.x, fy: at.y, fz: at.z, vx: 0, vy: 0, vz: 0 })
+        if (move.glide) continue
+        if (kind === 'gather') lookNow(move.item.id, 1 - (1 - ACROSS_SMALL) * eased, 1 - eased)
+        else {
+          const back = done >= 1 ? 1 : 1 + 2.2 * (done - 1) ** 3 + 1.2 * (done - 1) ** 2
+          lookNow(move.item.id, ACROSS_SMALL + (1 - ACROSS_SMALL) * back, Math.min(1, done * 1.8))
+        }
+      }
+      words(now - begin)
+      engine?.resetCountdown() // the library draws the balls and links where they are now
+      if (left) {
+        moving.current.frame = requestAnimationFrame(step)
+        return
+      }
+      endMoves('end')
+      after()
+    }
+    moving.current = { frame: requestAnimationFrame(step), kind, moves, target }
+  }, [endMoves, lookNow])
 
   // the library is made once (and taken apart when 3D is left): the drawing loop stops, the WebGL context is freed
   useEffect(() => {
@@ -851,8 +1274,10 @@ export default function Graph3D({
     pills.current = new Map()
     scene.add(holder)
 
+    // 22-Dec: a band's junction or a card hidden while the connections are shown: no tooltip, never picked
+    const unseen = (n: object) => (n as Node3D).junction !== undefined || view.current.hidden.has(String((n as Node3D).id))
     // how long the layout wants a link: as far apart as its two ends' own places (see the forces below)
-    const ofEnd = (end: string | Node3D) => (typeof end === 'object' ? end : nodes.current.get(end))
+    const ofEnd = (end: string | Node3D) => (typeof end === 'object' ? end : nodes.current.get(end) ?? junctions.current.get(end))
     const linkLength = (l: Link3D) => {
       const [a, b] = [ofEnd(l.source), ofEnd(l.target)]
       const [from, to] = [a && homes.current.get(a.id), b && homes.current.get(b.id)]
@@ -867,10 +1292,33 @@ export default function Graph3D({
       .nodeId('id').nodeRelSize(1)
       .nodeVal((n) => (n as Node3D).r ** 3) // the size the library takes a node to have: a link's arrow stops at its edge
       .nodeColor((n) => TYPE_COLOURS[(n as Node3D).node.type])
-      .nodeLabel((n) => nodeTip((n as Node3D).node))
+      .nodeLabel((n) => {
+        const { more } = n as Node3D
+        if (more) return `<div class="chart-tip-label">${more.back ? 'Back to all categories' : `Show ${more.count} more`}</div>`
+        return unseen(n) ? '' : nodeTip((n as Node3D).node)
+      })
       // a node is our own group (the disc, the card, the rings) instead of the library's ball
       .nodeThreeObject((n) => {
         const item = n as Node3D
+        if (item.junction !== undefined) {
+          // 22-Dec: a band's junction: only its dot (never picked), in the look its move has now
+          const group = new Group()
+          group.renderOrder = 20
+          if (item.more) { // 23-Dec: a band's "+N more" tile (a click: onNodeClick)
+            dots.current.set(item.id, group)
+            paintMore(item, group)
+            return group
+          }
+          const dot = junctionSprite(item.colour ?? tint.current.muted)
+          if (dot) {
+            dot.scale.set(item.r * 2, item.r * 2, 1)
+            group.add(dot)
+          }
+          dots.current.set(item.id, group)
+          const look = looks.current.get(item.id)
+          popLook(group, look?.size ?? 1, look?.opacity ?? 1)
+          return group
+        }
         const before = marks.current.get(item.id)
         if (before) dropMarks(before) // drawn before (another middle node since): its pictures are freed
         const group = new Group()
@@ -880,14 +1328,16 @@ export default function Graph3D({
         mark(item.id, made3)
         return group
       })
-      // thin, light lines in the theme's muted colour
-      .linkColor(() => tint.current.muted)
+      // thin, light lines in the theme's muted colour (22-Dec: the lines of the connections in their band's colour,
+      // straight, no arrow; a link of a hidden card is not drawn)
+      .linkColor((l) => linkColour(l as Link3D, tint.current.muted))
       .linkWidth((l) => (l as Link3D).width)
+      .linkVisibility((l) => linkShown(l as Link3D))
       .linkOpacity(tint.current.dark ? LINK_OPACITY_DARK : LINK_OPACITY)
-      .linkDirectionalArrowLength((l) => 2.5 + (l as Link3D).width * 2)
+      .linkDirectionalArrowLength((l) => ((l as Link3D).colour ? 0 : 2.5 + (l as Link3D).width * 2))
       .linkDirectionalArrowRelPos(1)
-      .linkDirectionalArrowColor(() => tint.current.muted)
-      .linkLabel((l) => edgeTip((l as Link3D).edge, byId.current))
+      .linkDirectionalArrowColor((l) => linkColour(l as Link3D, tint.current.muted))
+      .linkLabel((l) => (l as Link3D).trunk ?? edgeTip((l as Link3D).edge, byId.current))
       // each time the library moves a link (the layout running, a ball dragged, Fit), its pill moves to its middle
       .linkPositionUpdate((_line, { start, end }, l) => {
         const pill = pills.current.get((l as Link3D).edge.id)
@@ -895,6 +1345,16 @@ export default function Graph3D({
         return false // the library draws the line itself
       })
       .onNodeClick((n) => {
+        const { more } = n as Node3D
+        if (more) { // 23-Dec: the next cards of its band; the 2nd click of a double-click adds nothing
+          const again = lastMore.current.tile === String((n as Node3D).id) && Date.now() - lastMore.current.at < MORE_WAIT
+          lastMore.current = { tile: String((n as Node3D).id), at: Date.now() }
+          if (again || moving.current.kind) return
+          if (more.back) handlers.current.onBack?.(more.group)
+          else handlers.current.onMore?.(more.group)
+          return
+        }
+        if (unseen(n)) return // 22-Dec: a junction, a hidden card (the library never picks them: to be sure)
         const id = String((n as Node3D).id)
         const now = Date.now()
         const again = lastClick.current.id === id && now - lastClick.current.at < DOUBLE
@@ -909,12 +1369,13 @@ export default function Graph3D({
       })
       .onNodeHover((n) => {
         const before = view.current.hovered
-        view.current.hovered = n ? String((n as Node3D).id) : null
+        view.current.hovered = n && !unseen(n) ? String((n as Node3D).id) : null
         for (const id of [before, view.current.hovered]) {
           const found = id ? marks.current.get(id) : undefined
           if (id && found) mark(id, found)
         }
         showPills() // the hovered node's links are named
+        if (before !== view.current.hovered) showLinks()
       })
       .onNodeDrag(() => {
         if (glide.current.frame) stopGlide() // a ball dragged during Fit's move: the hand wins
@@ -922,7 +1383,7 @@ export default function Graph3D({
       .onNodeDragEnd((n) => {
         // a ball dropped somewhere: that is its own place now (the layout does not pull it back)
         const item = n as Node3D
-        if (item.id === view.current.center || ![item.x, item.y, item.z].every(Number.isFinite)) return
+        if (item.junction !== undefined || item.id === view.current.center || ![item.x, item.y, item.z].every(Number.isFinite)) return
         homes.current.set(item.id, { x: item.x as number, y: item.y as number, z: item.z as number })
         relink.current() // its links as long as its new place asks
       })
@@ -969,7 +1430,8 @@ export default function Graph3D({
     // a wheel away from the balls never reaches the library's controls (they listen on its canvas, inside this
     // box), so the page scrolls instead of the graph zooming. Nothing is prevented here: the browser scrolls as usual.
     const wheel = (event: Event) => {
-      const found = nodesBox(made, nodes.current.values())
+      const found = nodesBox(made, [...[...nodes.current.values()].filter((item) => !view.current.hidden.has(item.id)),
+        ...[...junctions.current.values()].filter((item) => item.more)])
       if (!found) return // where the balls are is not known: the library zooms
       const rect = el.getBoundingClientRect()
       const { clientX, clientY } = event as MouseEvent
@@ -983,6 +1445,21 @@ export default function Graph3D({
 
     return () => {
       stopGlide()
+      endMoves('end')
+      acrossDrawn.current = ''
+      acrossAnchor.current = null
+      acrossIds.current = new Set()
+      acrossCamera.current = null
+      heads.current = []
+      looks.current = new Map()
+      gatheredFor.current = null
+      acrossSize.current = ''
+      view.current.hidden = new Set()
+      view.current.anchor = null
+      view.current.chips = new Map()
+      for (const group of dots.current.values()) for (const sprite of [...group.children] as Sprite[]) drop(group, sprite)
+      dots.current = new Map()
+      junctions.current = new Map()
       outer.removeEventListener('wheel', wheel, how)
       watch?.disconnect()
       graph.current = null
@@ -1015,7 +1492,11 @@ export default function Graph3D({
       if (global.scene === scene) delete global.scene // the library leaves its scene on window
       el.replaceChildren()
     }
-  }, [mark, dropMarks, showPills, stopGlide])
+  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, linkShown, showLinks])
+
+  // (23-Dec: the drawing's size lays out only the connections again, never the chain)
+  const acrossWidth = picture ? width : 0
+  const acrossHeight = picture ? drawHeight : 0
 
   // new data or another node in the middle: the graph again. Another node in the middle: every node gets a new
   // place (placeNodes: clear of each other's cards in the first picture, at different depths), the middle one
@@ -1025,17 +1506,82 @@ export default function Graph3D({
   useEffect(() => {
     const made = graph.current
     if (!made) return
+    view.current.height = drawHeight // (23-Dec: the connections make the drawing taller, or lower again, with the data)
+    made.width(width || mount.current?.clientWidth || 800).height(drawHeight)
+    // 22-Dec: the cards across an anchor (Show connections) stand around it: left out of the layers and the rings
+    // (only the ids drawn: none of them in the data - nothing across, nothing hidden)
+    const inData = new Set(data.nodes.map((node) => node.id))
+    const aside = new Set(across && inData.has(across.anchor) ? across.ids.filter((id) => inData.has(id) && id !== across.anchor) : [])
+    const anchorId = aside.size && across ? across.anchor : null
+    const acrossNow = anchorId ? [anchorId, ...aside,
+      ...(across?.groups ?? []).map((group) => `${acrossCaption(group)}+${group.more ?? 0}`)].join('\n') : ''
+    // (23-Dec: another width or height - Hide details, full screen: laid out again, the cards move over)
+    const sizeNow = anchorId && picture ? `${width}x${drawHeight}|${picture.chip.w}` : ''
+    const acrossChanged = acrossNow !== acrossDrawn.current || sizeNow !== acrossSize.current
+    const base = aside.size ? {
+      nodes: data.nodes.filter((node) => !aside.has(node.id)),
+      edges: data.edges.filter((edge) => !edge.id.startsWith(ACROSS_EDGE) && !aside.has(edge.source) && !aside.has(edge.target)),
+    } : data
     // 17-Dec: a BOM graph is drawn in layers, a lifecycle graph in the lifecycle's layers (null: neither)
-    const layers = guided ? guidedLayers(data) : layersOf(data)
+    const layers = guided ? guidedLayers(base) : layersOf(base)
     // (the same middle node, but now with layers or without them: laid out afresh)
     const same = drawnCenter.current === center && nodes.current.size > 0 && Boolean(layers) === Boolean(layered.current)
+    // 23-Dec: the same anchor, other cards of its connections ("+5 more", a card found, a category opened or closed): the
+    // cards that stay move over to their new places and only the new ones come out of the anchor
+    const grows = acrossChanged && same && anchorId !== null && acrossAnchor.current === anchorId && acrossIds.current.size > 0
+    // 22-Dec: while the connections are shown every card but the anchor and those across is hidden
+    const hiddenNext = new Set(anchorId ? data.nodes.map((node) => node.id).filter((id) => !aside.has(id) && id !== anchorId) : [])
+    const animate = wantsMotion() && typeof requestAnimationFrame === 'function'
+    // where a card is now (else its own place, else the middle)
+    const posOf = (item: Node3D | undefined): Spot => (item && [item.x, item.y, item.z].every(Number.isFinite)
+      ? { x: item.x as number, y: item.y as number, z: item.z as number } : homes.current.get(item?.id ?? '') ?? { ...MIDDLE })
+    // 22-Dec: the connections come or go with motion - first the cards that go fly into their anchor and fade out
+    // (the drawing does not change yet); once there, this is drawn again (gathered) and the new cards come out
+    if (moving.current.kind === 'gather') {
+      if (moving.current.target === acrossNow && same) return // on its way there already
+      endMoves('undo') // another state asked for: the cards back where they were, and on from there
+      showCaptions(false)
+    }
+    if (acrossChanged && !grows && same && animate && gatheredFor.current !== acrossNow) {
+      // 23-Dec: closed (or opened) while cards still come out: that move ends first, else it would stop the new one
+      if (moving.current.kind === 'spread') endMoves('end')
+      const oldAnchor = acrossAnchor.current ? nodes.current.get(acrossAnchor.current) : undefined
+      const newAnchor = anchorId ? nodes.current.get(anchorId) : undefined
+      // the cards that go: shown now, but gone (the cards across, closed) or hidden (the band) in the next state
+      const going = [...nodes.current.values()].filter((item) => !view.current.hidden.has(item.id) && item.id !== anchorId
+        && (!inData.has(item.id) || hiddenNext.has(item.id)))
+      // the band goes first, then the cards across (the last band first), then the junctions
+      const leaving = [...going.filter((item) => !acrossIds.current.has(item.id)),
+        ...going.filter((item) => acrossIds.current.has(item.id)).reverse(), ...junctions.current.values()]
+      if (leaving.length) {
+        const moves: Move[] = leaving.map((item, i) => {
+          // a card across (or junction) goes into its own anchor, a card of the band into the new one
+          const into = acrossIds.current.has(item.id) || item.junction !== undefined ? oldAnchor ?? newAnchor : newAnchor ?? oldAnchor
+          return { item, from: posOf(item), to: posOf(into), delay: (GATHER_LATE * i) / Math.max(1, leaving.length - 1), ms: GATHER_MS,
+            pin: item.junction !== undefined || item.id === center }
+        })
+        const hiding = hiddenNext.size > 0 && view.current.hidden.size === 0 // the layers' captions go too
+        runMoves('gather', moves, acrossNow, (elapsed) => fadeWords('gather', elapsed, hiding), () => {
+          gatheredFor.current = acrossNow
+          setGathered((n) => n + 1)
+        })
+        return
+      }
+    }
+    gatheredFor.current = null
+    endMoves('end') // cards still coming out: at their places at once
+    if (acrossChanged) stopGlide() // (Fit's move back: the cards it moves change now)
+    looks.current = new Map() // (the cards gathered into the anchor are hidden or gone now)
     drawnCenter.current = center
     view.current.center = center
+    view.current.anchor = anchorId
+    view.current.chips = new Map(picture ? [...aside].map((id) => [id, picture.chip]) : [])
     const outer = data.nodes.filter((node) => node.id !== center).length
+    const own = base.nodes.filter((node) => node.id !== center).length // the cards of the drawing without those across
     if (!same) {
-      plan.current = { unit: layoutUnit(outer), disc: discSize(outer), short: outer > FULL_CARDS }
+      plan.current = { unit: layoutUnit(own), disc: discSize(own), short: own > FULL_CARDS, own: own > FULL_CARDS }
       homes.current = new Map()
-    } else if (outer > FULL_CARDS) plan.current.short = true // more nodes now (Similar customers): short cards
+    } else plan.current.short = plan.current.own || own > FULL_CARDS // more nodes now (Similar customers): short cards
     const { unit, disc } = plan.current
     const viewWidth = made.width() || mount.current?.clientWidth || 800
     const viewHeight = view.current.height
@@ -1087,7 +1633,7 @@ export default function Graph3D({
     }
     const placeAll = () => {
       view.current.short = plan.current.short
-      const placing = [...next.values()].map((item) => {
+      const placing = [...next.values()].filter((item) => !aside.has(item.id)).map((item) => {
         const room = roomOf(item)
         // a node with a place: where the camera of the first picture sees it
         const seen = placed(item) ? distance / Math.max(1, distance - (item.z as number)) / unit : 0
@@ -1115,22 +1661,168 @@ export default function Graph3D({
         homes.current.set(one.item.id, { x: one.item.x as number, y: one.item.y as number, z })
       }
     }
+    // 22-Dec: the cards across their anchor, around it (picture: px from the anchor, in the graph's units at the anchor's
+    // depth). A card across drawn before for the same anchor moves over; the new ones come out of the anchor (see
+    // below). Each band gets its junction.
+    const acrossPlaces: { item: Node3D; to: Spot; from: Spot | null; glide?: boolean }[] = []
+    const junctionsNext = new Map<string, Node3D>()
+    const junctionMoves: Move[] = []
+    const bandOf = new Map<string, string>() // a card across: its band's junction
+    const bandSize = new Map<string, number>() // a junction: how many cards its band has
+    const delays = new Map<string, number>() // a card across: when it comes out (ms), band by band
+    const headsBefore = JSON.stringify(heads.current)
+    let anchorAt: Spot = { ...MIDDLE }
+    let acrossView: { camera: Spot; target: Spot } | null = null
+    if (anchorId && picture) {
+      const anchorItem = next.get(anchorId) as Node3D
+      anchorAt = anchorId === center ? { ...MIDDLE } : homes.current.get(anchorId) ?? posOf(anchorItem)
+      const items = [...aside].map((id) => next.get(id)).filter((item): item is Node3D => Boolean(item))
+      const { groups, plan: laidOut } = picture
+      const world = (spot: { x: number; y: number }): Spot => ({ x: anchorAt.x + spot.x * unit, y: anchorAt.y + spot.y * unit, z: anchorAt.z })
+      // band by band: when each band's cards (one after another) and its heading come out
+      const pause = Math.min(SPREAD_BAND, SPREAD_LATE / (2 * Math.max(1, groups.length - 1)))
+      const late = Math.min(45, (SPREAD_LATE - pause * Math.max(0, groups.length - 1)) / Math.max(1, items.length - 1))
+      const starts: number[] = []
+      let begin = 0
+      const kept = new Set(grows ? acrossIds.current : []) // 23-Dec: shown already: only the new ones come out, one by one
+      const fresh = items.filter((item) => !kept.has(item.id))
+      if (grows) {
+        fresh.forEach((item, i) => delays.set(item.id, Math.min(45 * i, SPREAD_LATE)))
+        // (a heading shown already stays; one that moves comes in again once its cards are nearly there, never over them)
+        const before = new Map(heads.current.map((head) => [head.caption, `${head.x},${head.y}`]))
+        laidOut.heads.forEach((head) => {
+          const at = world(head)
+          starts[head.band] = before.get(head.caption) === `${at.x},${at.y}` ? -1000 : SPREAD_MS * 0.7
+        })
+      } else groups.forEach((group, band) => {
+        starts[band] = begin
+        group.ids.forEach((id, i) => delays.set(id, begin + i * late))
+        begin += (group.ids.length - 1) * late + pause
+      })
+      heads.current = laidOut.heads.map((head) => ({ caption: head.caption, ...world(head), delay: starts[head.band] ?? 0 }))
+      for (const spot of laidOut.junctions) {
+        const group = groups[spot.band]
+        const first = next.get(group.ids[0]) as Node3D
+        const id = `${JUNCTION}${spot.band}`
+        const caption = acrossCaption(group)
+        const colour = TYPE_COLOURS[first.node.type]
+        // (one drawn before stays - of another colour now, a category opened: a new one)
+        const kept3d = (one: string) => {
+          const old = acrossChanged && !grows ? undefined : junctions.current.get(one)
+          return old?.colour === colour ? old : undefined
+        }
+        const before = kept3d(id)
+        const from = before && posOf(before)
+        const item: Node3D = before ?? { id, node: { ...first.node, id, label: caption }, r: (JUNCTION_PX / 2) * unit, card: { w: 0, h: 0 } }
+        const to = world(spot)
+        Object.assign(item, { junction: caption, colour }, to, { fx: to.x, fy: to.y, fz: to.z })
+        if (!from) junctionMoves.push({ item, from: { ...anchorAt }, to, delay: starts[spot.band] ?? 0, ms: SPREAD_MS * 0.7, pin: true })
+        else if (grows) junctionMoves.push({ item, from, to, delay: 0, ms: SPREAD_MS, pin: true, glide: true })
+        junctionsNext.set(id, item)
+        for (const card of group.ids) bandOf.set(card, id)
+        bandSize.set(id, group.ids.length)
+        // 23-Dec: the band's tiles: "All categories" before its cards, "+N more" after the last one
+        const name = group.key ?? group.title
+        const tiles = [...(group.back ? [{ tile: backId(group), more: { group: name, count: 0, back: true } }] : []),
+          ...(group.more ? [{ tile: moreId(group), more: { group: name, count: group.more } }] : [])]
+        for (const { tile, more } of tiles) {
+          const tileAt = laidOut.spots.get(tile)
+          if (!tileAt) continue
+          const old = kept3d(tile)
+          const start = old && posOf(old)
+          const one: Node3D = old ?? { id: tile, node: { ...first.node, id: tile, label: '' }, r: (MORE_SIZE.h / 2) * unit, card: { w: 0, h: 0 } }
+          const end = world(tileAt)
+          Object.assign(one, { junction: '', colour, more }, end, { fx: end.x, fy: end.y, fz: end.z })
+          if (!start) junctionMoves.push({ item: one, from: { ...anchorAt }, to: end, delay: more.back ? 0 : delays.get(group.ids[group.ids.length - 1]) ?? 0, ms: SPREAD_MS, pin: true })
+          else if (grows) junctionMoves.push({ item: one, from: start, to: end, delay: 0, ms: SPREAD_MS, pin: true, glide: true })
+          junctionsNext.set(tile, one)
+        }
+      }
+      for (const item of items) {
+        item.r = (picture.chip.h / 2) * unit
+        const spot = laidOut.spots.get(item.id)
+        if (!spot) continue
+        const to = world(spot)
+        const drawnBefore = same && placed(item) && acrossIds.current.has(item.id)
+        if (drawnBefore && !acrossChanged) continue // the same connections drawn before: it stays
+        homes.current.set(item.id, to)
+        acrossPlaces.push(drawnBefore ? { item, to, from: grows ? posOf(item) : null, glide: grows } : { item, to, from: { ...anchorAt } })
+      }
+      // the camera straight in front of them, as far as the first picture's (1 px = unit), further when too big
+      const box = laidOut.box
+      const back = Math.max(1, laidOut.scale) // (a little to the right of them: room for the zoom buttons)
+      const target = world({ x: (box.left + box.right + ZOOM_ROOM * back) / 2, y: (box.top + box.bottom) / 2 })
+      acrossView = { camera: { x: target.x, y: target.y, z: target.z + distance * back }, target }
+    } else heads.current = []
+    const headsMoved = JSON.stringify(heads.current) !== headsBefore
+    // 22-Dec: the hidden cards - held at their own places (not drawn, never picked); the ones shown again (Back to
+    // chain) are let go there (with motion they come out of the anchor first, see below)
+    const hiddenBefore = view.current.hidden
+    const hidden = new Set([...hiddenNext].filter((id) => next.has(id)))
+    view.current.hidden = hidden
+    for (const id of hidden) {
+      const item = next.get(id) as Node3D
+      const home = id === center ? { ...MIDDLE } : homes.current.get(id) ?? posOf(item)
+      Object.assign(item, home, { fx: home.x, fy: home.y, fz: home.z, vx: 0, vy: 0, vz: 0 })
+    }
+    const backFrom = posOf(nodes.current.get(acrossAnchor.current ?? '') ?? next.get(anchorId ?? ''))
+    const shownAgain = same ? [...hiddenBefore].filter((id) => next.has(id) && !hidden.has(id)) : []
+    const moves: Move[] = []
+    shownAgain.forEach((id, i) => {
+      const item = next.get(id) as Node3D
+      const home = id === center ? { ...MIDDLE } : homes.current.get(id) ?? posOf(item)
+      Object.assign(item, home, { vx: 0, vy: 0, vz: 0 })
+      if (id === center) Object.assign(item, { fx: home.x, fy: home.y, fz: home.z })
+      else {
+        delete item.fx
+        delete item.fy
+        delete item.fz
+      }
+      // a card shown again comes out of the anchor it went into (a new anchor only fades in at its place)
+      moves.push({ item, from: id === anchorId ? { ...home } : { ...backFrom }, to: home,
+        delay: (GATHER_LATE * i) / Math.max(1, shownAgain.length - 1), ms: SPREAD_MS, pin: id === center })
+    })
+    for (const { item, to, from, glide: over } of acrossPlaces) {
+      if (from) moves.push({ item, from, to, delay: over ? 0 : delays.get(item.id) ?? 0, ms: SPREAD_MS, pin: false, glide: over })
+      Object.assign(item, to, { vx: 0, vy: 0, vz: 0 })
+      delete item.fx
+      delete item.fy
+      delete item.fz
+    }
     if (center && next.has(center)) homes.current.set(center, { ...MIDDLE })
     for (const id of homes.current.keys()) if (!next.has(id)) homes.current.delete(id)
+    // 22-Dec: a junction's own place too - the link force makes its lines as long as the places of their ends ask
+    // (so a trunk or a band's line pulls no card off its place); it is held there, never in nodes.current
+    for (const item of junctionsNext.values()) homes.current.set(item.id, { x: item.x as number, y: item.y as number, z: item.z as number })
     nodes.current = next
     byId.current = new Map(data.nodes.map((node) => [node.id, node]))
     const biggestEdge = Math.max(0, ...data.edges.filter((e) => MONEY_EDGES.has(e.type)).map((e) => Math.abs(e.amount ?? 0)))
     // a link with an amount is a thin line, a little wider for more; a document or "buys like" link the thinnest
-    const drawn: Link3D[] = data.edges.filter((edge) => next.has(edge.source) && next.has(edge.target)).map((edge) => (
-      { source: edge.source, target: edge.target, edge, width: MONEY_EDGES.has(edge.type) ? EDGE_MIN + edgeWidth(edge, biggestEdge) * EDGE : 0 }
-    ))
+    // (22-Dec: the connections - a thick trunk in its band's colour from the anchor to each band's junction, a thin
+    // straight line from there to each card of the band, keeping the link's own data: its tooltip and pill)
+    const drawn: Link3D[] = [...junctionsNext.values()].filter((item) => !item.more).map((item) => ({ source: anchorId as string, target: item.id,
+      edge: { id: `${item.id}|trunk`, source: anchorId as string, target: item.id, type: 'other' }, width: TRUNK_WIDTH,
+      colour: item.colour, trunk: item.junction }))
+    for (const edge of data.edges) {
+      if (!next.has(edge.source) || !next.has(edge.target)) continue
+      const width = MONEY_EDGES.has(edge.type) ? EDGE_MIN + edgeWidth(edge, biggestEdge) * EDGE : 0
+      const other = anchorId && edge.id.startsWith(ACROSS_EDGE)
+        ? (edge.source === anchorId ? edge.target : edge.target === anchorId ? edge.source : '') : ''
+      const junction = other ? bandOf.get(other) : undefined
+      const strong = junction ? junctionsNext.get(junction)?.colour : undefined
+      const quiet = junction ? (bandSize.get(junction) ?? 0) > FEW_LINES : false
+      if (junction && strong) drawn.push({ source: junction, target: other, edge, width: BRANCH_WIDTH, quiet, colour: quiet ? strong : fade(strong, BRANCH_FAINT) })
+      else drawn.push({ source: edge.source, target: edge.target, edge, width })
+    }
     links.current = drawn
-    if (view.current.hovered && !next.has(view.current.hovered)) view.current.hovered = null
+    if (view.current.hovered && (!next.has(view.current.hovered) || hidden.has(view.current.hovered))) view.current.hovered = null
     if (!same) {
-      // the push between two balls: stronger for more nodes, reaching only a little past a disc
+      // the push between two balls: stronger for more nodes, reaching only a little past a disc (22-Dec: none from a
+      // card hidden while the connections are shown, or a junction - read again each time the data is given)
       const charge = made.d3Force('charge') as unknown as
-        { strength?: (value: number) => unknown; distanceMax?: (value: number) => unknown } | undefined
-      charge?.strength?.(-(30 + 2 * outer))
+        { strength?: (value: (n: Node3D) => number) => unknown; distanceMax?: (value: number) => unknown } | undefined
+      const push = -(30 + 2 * outer)
+      charge?.strength?.((n) => (n.junction !== undefined || view.current.hidden.has(n.id) || view.current.chips.has(n.id) ? 0 : push))
       charge?.distanceMax?.(PUSH_REACH * disc * unit)
       stopGlide()
       firstSpots.current = new Map() // a new first picture, kept when this layout settles
@@ -1143,20 +1835,56 @@ export default function Graph3D({
     } else {
       // the same middle node (Similar customers): the places kept stay; new nodes get theirs when the layout settles
       for (const id of firstSpots.current.keys()) if (!next.has(id)) firstSpots.current.delete(id)
-      if ([...next.keys()].some((id) => !firstSpots.current.has(id))) keepSpots.current = true
+      if ([...next.keys()].some((id) => !firstSpots.current.has(id) && !aside.has(id))) keepSpots.current = true
     }
-    made.graphData({ nodes: [...next.values()], links: drawn })
+    // 22-Dec: the cards across - their places are Fit's too; the camera eases over to show them (and back to the
+    // first picture again when they are closed)
+    for (const { item, to } of acrossPlaces) firstSpots.current.set(item.id, { ...to })
+    if (acrossChanged) {
+      const was = acrossDrawn.current
+      acrossDrawn.current = acrossNow
+      acrossSize.current = sizeNow
+      acrossCamera.current = acrossView
+      if (acrossView) made.cameraPosition(acrossView.camera, acrossView.target, MOVE_MS)
+      else if (was && same) {
+        if (layered.current) made.cameraPosition(layered.current.camera, layered.current.target, MOVE_MS)
+        else startCamera(made, [...next.values()], unit, center)
+      }
+    } else if (acrossView) acrossCamera.current = acrossView
+    acrossAnchor.current = anchorId
+    acrossIds.current = new Set(aside)
+    // the junctions no longer drawn (or drawn anew): their dots freed
+    for (const [id, group] of dots.current) {
+      if (junctionsNext.get(id) === junctions.current.get(id) && junctionsNext.has(id)) continue
+      for (const sprite of [...group.children] as Sprite[]) drop(group, sprite)
+      dots.current.delete(id)
+    }
+    junctions.current = junctionsNext
+    // with motion: the cards come out of the anchor - each one held small and unseen at its start until its move
+    // begins (mark() and the junctions' dots give every picture of it, made now or later, its look of the moment)
+    const spread = animate ? [...moves, ...junctionMoves] : []
+    for (const move of spread) {
+      Object.assign(move.item, move.from, { fx: move.from.x, fy: move.from.y, fz: move.from.z, vx: 0, vy: 0, vz: 0 })
+      if (!move.glide) looks.current.set(move.item.id, { size: ACROSS_SMALL, opacity: 0 })
+    }
+    made.graphData({ nodes: [...next.values(), ...junctionsNext.values()], links: drawn })
     markAll()
+    paintTiles() // (a tile kept: its number may be another one now)
     showPills()
-    showCaptions(!same)
-  }, [data, center, guided, markAll, showPills, showCaptions, stopGlide])
+    showCaptions(!same || acrossChanged || headsMoved) // (22-Dec: the bands' headings come and go with them)
+    if (spread.length) {
+      fadeWords('spread', 0, false)
+      runMoves('spread', spread, acrossNow, (elapsed) => fadeWords('spread', elapsed, false), () => {})
+    }
+  }, [data, center, guided, across, picture, acrossWidth, acrossHeight, gathered, markAll, showPills, showCaptions, stopGlide, endMoves, runMoves, fadeWords, paintTiles])
 
   // the panel or a search can select a node too: its ring moves (nothing is laid out again)
   useEffect(() => {
     view.current.selected = selected
     markAll()
     showPills() // the selected node's links are named
-  }, [selected, markAll, showPills])
+    showLinks()
+  }, [selected, markAll, showPills, showLinks])
 
   // another theme: the scene's background, the links' colour and strength, and every disc, card, ring and pill
   // painted again in the new colours. The data is not given again: the layout does not run, the balls and the
@@ -1166,7 +1894,8 @@ export default function Graph3D({
     if (!made || tint.current === colours) return
     tint.current = colours
     made.backgroundColor(colours.box).linkOpacity(colours.dark ? LINK_OPACITY_DARK : LINK_OPACITY)
-      .linkColor(() => colours.muted).linkDirectionalArrowColor(() => colours.muted) // given again: the lines are recoloured
+      // given again: the lines are recoloured (a link to a card across keeps that card's colour)
+      .linkColor((l) => linkColour(l as Link3D, colours.muted)).linkDirectionalArrowColor((l) => linkColour(l as Link3D, colours.muted))
     for (const [id, item] of marks.current) {
       dropMarks(item) // `mark` makes what is still needed again, in the new colours
       mark(id, item)
@@ -1176,7 +1905,8 @@ export default function Graph3D({
     pills.current = new Map()
     showPills()
     showCaptions(true) // the layers' captions in the new colours
-  }, [colours, mark, dropMarks, showPills, showCaptions])
+    paintTiles()
+  }, [colours, mark, dropMarks, showPills, showCaptions, paintTiles])
 
   // full screen (the height) and Hide details (the width) resize the drawing
   useEffect(() => {
@@ -1188,7 +1918,8 @@ export default function Graph3D({
     markAll() // the cards, pills and captions keep their size on the screen
     showPills()
     showCaptions(false)
-  }, [width, drawHeight, narrow, markAll, showPills, showCaptions])
+    paintTiles()
+  }, [width, drawHeight, narrow, markAll, showPills, showCaptions, paintTiles])
 
   // Fit: back to the first picture, as 2D's Fit. Every ball with a kept place glides back to it in MOVE_MS
   // (held there on each frame, so the layout does not pull it elsewhere); at the end the middle node is pinned at
@@ -1201,10 +1932,13 @@ export default function Graph3D({
     const made = graph.current
     if (!made) return
     stopGlide()
-    const all = [...nodes.current.values()]
+    if (moving.current.kind === 'gather') return // 22-Dec: the connections are coming or going: their picture follows
+    endMoves('end')
+    const all = [...nodes.current.values()].filter((item) => !view.current.hidden.has(item.id)) // (22-Dec: not the hidden)
     const spots = firstSpots.current
     const items = all.filter((item) => spots.has(item.id))
-    const layers = layered.current // a BOM graph: back to the camera above its layers
+    // a BOM graph: back to the camera above its layers (22-Dec: with the connections shown, the camera over them)
+    const layers = acrossCamera.current ?? layered.current
     if (layers) made.cameraPosition(layers.camera, layers.target, MOVE_MS)
     else startCamera(made, all.map((item) => ({ ...item, ...spots.get(item.id) })), plan.current.unit, view.current.center) // the first picture's distance
     if (!items.length) return // no first picture yet: only the camera
@@ -1218,8 +1952,9 @@ export default function Graph3D({
       const done = Math.min(1, (now - begin) / MOVE_MS)
       const eased = 1 - (1 - done) ** 3 // fast at first, gently at the end
       for (const item of items) {
-        const a = from.get(item.id) as Spot
-        const b = spots.get(item.id) as Spot
+        const a = from.get(item.id)
+        const b = spots.get(item.id)
+        if (!a || !b) continue // 22-Dec: no longer drawn (the connections closed)
         const at = { x: a.x + (b.x - a.x) * eased, y: a.y + (b.y - a.y) * eased, z: a.z + (b.z - a.z) * eased }
         Object.assign(item, at, { fx: at.x, fy: at.y, fz: at.z, vx: 0, vy: 0, vz: 0 })
       }
@@ -1263,7 +1998,7 @@ export default function Graph3D({
     if (!made) return
     setSaving(true)
     setSaveError('')
-    const types = TYPE_ORDER.filter((type) => data.nodes.some((node) => node.type === type))
+    const types = present // 22-Dec: only the types drawn now (the connections shown: not the hidden chain's)
     const paper = pngPaper(colours) // white in the light theme, the dark card in the dark one
     new Promise<string>((resolve) => {
       // drawn once more at twice the size, read at once (the canvas keeps no copy of its last picture)
@@ -1282,7 +2017,13 @@ export default function Graph3D({
       .finally(() => setSaving(false))
   }
 
-  const present = TYPE_ORDER.filter((type) => data.nodes.some((node) => node.type === type))
+  // 22-Dec (owner): the legend names only the cards drawn now - while the connections are shown, the anchor and the
+  // cards across (the hidden chain's types, e.g. Item, are left out)
+  const shownNow = visibleNodes(data, across)
+  // (the text for screen readers too: the cards and links drawn now, never the "+5 more" tiles)
+  const told = shownNow === data.nodes ? data : { nodes: shownNow, edges: data.edges.filter((edge) => edge.id.startsWith(ACROSS_EDGE)) }
+  const toldLabel = (shownNow === data.nodes ? null : data.nodes.find((node) => node.id === across?.anchor)?.label)
+  const present = TYPE_ORDER.filter((type) => shownNow.some((node) => node.type === type))
   const centerLabel = data.nodes.find((node) => node.id === center)?.label ?? 'the search'
   const selectedLabel = data.nodes.find((node) => node.id === selected)?.label
   return (
@@ -1300,7 +2041,7 @@ export default function Graph3D({
         </span>
       </div>
       <div ref={box} className="graph3d relative w-full min-w-0 overflow-hidden rounded-lg border border-border bg-muted">
-        <div role="img" aria-label={`${describeGraph(data, centerLabel)} Drawn in 3D.`}>
+        <div role="img" aria-label={`${describeGraph(told, toldLabel ?? centerLabel)} Drawn in 3D.`}>
           <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-3.5 gap-y-1 overflow-hidden px-2 text-[11px] text-muted-foreground max-[480px]:gap-x-2 max-[480px]:text-[10px]"
             aria-hidden="true">
             {present.map((type) => (
@@ -1328,7 +2069,9 @@ export default function Graph3D({
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a node for its details; double-click it (or Go inside in its details) to
+        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}
+        {across?.ids.length ? `The connections of ${data.nodes.find((node) => node.id === across.anchor)?.label ?? 'the card'} stand around it, one line per band in its colour; the other cards are hidden until Back to chain. ${across.groups?.some((group) => group.more) ? 'A dashed "+5 more" card adds the next ones of its band. ' : ''}${shownNow.some((node) => isCategoryCard(node.id)) ? 'A category card opens its products. ' : ''}` : ''}
+        Click a node for its details; double-click it (or Go inside in its details) to
         go into it; click the node in the middle to go back. Drag a ball to move it, drag the space to turn the
         graph, right-drag to move it; scroll on the graph or pinch to zoom; Fit brings back the first picture.
       </div>

@@ -399,6 +399,16 @@ describe('the Knowledge graph page is the guided chain (17-Dec)', () => {
     expect(stepsInAddress()).toHaveLength(10)
   })
 
+  it('Back is there on the first card too, also in full screen: it goes to the Browse start page', async () => {
+    fakeFetch(replies())
+    renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
+    await waitFor(() => expect(nodeIds()[0]).toBe(SAKURA.id))
+    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
+    fireEvent.click(within(path()).getByRole('button', { name: '↩ Back' }))
+    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Knowledge graph, full screen' })).toBeNull()
+  })
+
   it('the panel list goes on too; the stepper and the breadcrumb go back (no new call); so does the browser Back', async () => {
     const fetch = fakeFetch(replies())
     renderAt(guidedAddress([SAKURA.id]), <GraphPage />)

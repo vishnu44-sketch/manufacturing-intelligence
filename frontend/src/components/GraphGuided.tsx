@@ -24,23 +24,36 @@
 //  - Each click is a new address (history entry), so Back and Forward walk the chain; a reply is kept
 //    (graphData.guidedReplies), so going back asks nothing again.
 //  - 3D: the same top card and band, in the lifecycle's layers (Graph3D guided -> graphLayers.guidedLayers).
+//  - 22-Dec, 3D only: Show connections of the selected card (the top card when none): GET /api/graph/node for it
+//    (kept for the session), its cards drawn around it while the other cards hide (Graph3D across) and listed per
+//    band in the panel (GraphAcross); a double-click on one (Start a new chain here) starts a new chain from it.
+//    Back to chain, 2D or another step closes it. 23-Dec: its cards show the amount of their link to that card; each
+//    band starts with its 5 biggest, "+5 more" (a dashed tile in 3D, a button in the panel: showMoreAcross) adds
+//    the next 5 up to 25, and the panel's search finds any connection by name or code (findAcross) - picked, it joins
+//    its band. More than 25 products: their categories first, a click opens one in place (openCategory), never a chain.
 // 0 AI tokens: it only reads the data.
-import { ChevronRight, CircleAlert, Info, MousePointerClick } from 'lucide-react'
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeftRight, ChevronRight, CircleAlert, Info, MousePointerClick, X } from 'lucide-react'
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
-import type { GraphLifecycleFact, GraphLifecycleReply, GraphNode } from '../types'
+import type { GraphLifecycleFact, GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
 import { usePageHelpContext, usePageHelpHost } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { cleanText } from '@/lib/cleanText'
 import { Loading } from './common'
+import GraphAcross from './GraphAcross'
+import {
+  ACROSS_COPY, ACROSS_MOST, ACROSS_STEP, type AcrossCard, type AcrossPicks, NO_PICKS, acrossCacheKey, acrossCardId, acrossKey,
+  acrossView, byCategory, canDrillAcross, canStartChain, categoryKey, isCategoryCard, keepAcross, keptAcross, shownAcross,
+  withFound, withFoundCategories,
+} from './graphAcrossData'
 import {
   FULL_CHAIN, FULL_CHAIN_TITLE, GUIDED_STAGES, NEIGHBOURS, TYPE_COLOURS, TYPE_NAMES, bandName, documentReply, guidedBandKey,
   guidedGraph, guidedPills, guidedReplies, guidedSourceTag, guidedStepId, guidedTotals, isDocumentStart, isEndCard, isFullChain,
-  planVsActual,
+  isSimulatedType, planVsActual,
 } from './graphData'
 
 const GraphChart = lazy(() => import('../charts/GraphChart'))
@@ -182,6 +195,17 @@ function cardKeyFacts(node: GraphNode): { label: string; value: string }[] {
   return tiles
 }
 
+/** 23-Dec: the key numbers of a card across: its link to the anchor (what this customer bought of this product), then
+ *  its own total under its own name - the two are never mixed. A card whose link has no sales: its own numbers. */
+function acrossFacts({ own, edge }: AcrossCard): { label: string; value: string }[] {
+  if (isSimulatedType(own.type) || own.amount === null || own.amount === undefined) return cardKeyFacts(own)
+  const total = { label: 'Total net sales', value: own.amount_text || own.amount.toLocaleString('en-IN') }
+  if (typeof edge?.amount !== 'number') return [total]
+  return [{ label: 'Net sales of this link', value: edge.amount_text || edge.amount.toLocaleString('en-IN') },
+    ...(edge.quantity ? [{ label: 'Quantity', value: edge.quantity_text || String(edge.quantity) }] : []),
+    ...(edge.invoices ? [{ label: 'Invoices', value: edge.invoices_text || String(edge.invoices) }] : []), total]
+}
+
 /** 18-Dec: what the guided chain shows, for the page assistant (pageHelp.tsx): the path (the steps' names), the card
  *  selected by one click (or the top card) with its facts, the top card's facts, the next band and its count, and why
  *  the chain stops when it does. */
@@ -259,15 +283,18 @@ function BandRow({ card, active, isDoc, onPick, onOpen }: { card: GraphNode; act
 /** The side panel: the selected card's details (the top card's facts with their source, a plan's planned vs
  *  actual, its BOM facts, the notes; a band card's own facts or its key numbers, as KPI tiles, with Go inside) and,
  *  always under them, the next band as a list (one click: its details, a double-click / Enter: inside). */
-function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop }: { node: GraphNode; top: boolean;
-  reply: GraphLifecycleReply; list: BandPaging; selectedId: string | null; onPick: (id: string) => void;
-  onOpen: (id: string, keyboard?: boolean) => void; onTop: () => void }) {
+function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop, across = null, extra = null }: { node: GraphNode;
+  top: boolean; reply: GraphLifecycleReply; list: BandPaging; selectedId: string | null; onPick: (id: string) => void;
+  onOpen: (id: string, keyboard?: boolean) => void; onTop: () => void;
+  across?: AcrossCard | null // 22-Dec: a card across another one (Drill across): a new chain may start from it, never 'Go inside'
+  extra?: ReactNode // 22-Dec: the cards across (GraphAcross), between the details and the next band
+}) {
   const { cards, total } = list
   // a band card picked: its own record (a visit, ticket, claim, shipment, plan ... carries its facts), else the key
   // numbers it has
   const facts: { label: string; value: string; source?: GraphLifecycleFact['source'] }[] = top
     ? (reply.top_facts?.length ? reply.top_facts : node.lifecycle_facts ?? [])
-    : (node.lifecycle_facts?.length ? node.lifecycle_facts : node.facts?.length ? node.facts : cardKeyFacts(node))
+    : (node.lifecycle_facts?.length ? node.lifecycle_facts : node.facts?.length ? node.facts : across ? acrossFacts(across) : cardKeyFacts(node))
   const plan = node.type === 'plan' ? planVsActual(node) : []
   const isDoc = reply.mode === 'document'
   const band = isDoc ? 'links' : guidedBandKey(reply.next_band)
@@ -294,7 +321,12 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
           <>
             {isEndCard(node) && <div className="mt-1 text-[12.5px] text-muted-foreground">The end of the chain · After-sale service</div>}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              {!end && (
+              {across ? (canStartChain(node) && (
+                <Button type="button" size="xs" onClick={() => onOpen(node.id, true)}
+                  title={`A new chain from ${node.label} (or double-click it)`}>
+                  Start a new chain here ›
+                </Button>
+              )) : !end && (
                 <Button type="button" size="xs" onClick={() => onOpen(node.id, true)}
                   title={isDoc ? `Start the chain from ${node.label}` : `Go inside ${node.label} (or double-click it)`}>
                   Go inside ›
@@ -370,6 +402,7 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
         )}
         {top && reply.notes?.map((note) => <div key={note} className="mt-2 text-xs leading-relaxed text-muted-foreground">{note}</div>)}
       </section>
+      {extra}
       {band && (cards.length > 0 || list.find !== '') && (
         <section aria-label={isDoc ? 'Its links' : bandName(band)} className="mt-4">
           <div className="mb-0.5 flex items-center gap-2">
@@ -433,6 +466,14 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   const [listBusy, setListBusy] = useState(false)
   const [listError, setListError] = useState('')
   const listTurn = useRef(0)
+  // 22-Dec: Drill across (3D only) - the card whose across is shown (per steps: another step closes it), the reply
+  // read for it (kept for the session: graphAcrossData.keptAcross), its failure, and Try again
+  // (23-Dec: and what was done with it - AcrossPicks: "+5 more", the cards found, the open category; all gone with it)
+  const [acrossAt, setAcrossAt] = useState<({ key: string; node: GraphNode } & AcrossPicks) | null>(null)
+  const [acrossPage, setAcrossPage] = useState<{ id: string; category: string; error: string } | null>(null) // the category being read
+  const [acrossShown, setAcrossShown] = useState<{ id: string; reply: GraphNodeReply } | null>(null)
+  const [acrossFailure, setAcrossFailure] = useState<{ id: string; text: string } | null>(null)
+  const [acrossTries, setAcrossTries] = useState(0)
 
   // the reply of these steps: the one read now, else one kept from before (going back asks nothing again)
   const fresh = steps.length ? (shown?.key === key ? shown.reply : guidedReplies.get(key) ?? null) : null
@@ -535,10 +576,112 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   const band = reply ? guidedBandKey(reply.next_band) : null
   const reason = reply?.reason ?? null
   const top = reply?.node ?? null
+  // 22-Dec: Drill across - only in 3D, on a chain (not a document page, not a chain that stops here)
+  const anchor = three && reply && !isDoc && !reason && acrossAt?.key === key ? acrossAt.node : null
+  const anchorKey = anchor ? acrossCacheKey(anchor) : ''
+  const acrossReply = anchor ? (acrossShown?.id === anchorKey ? acrossShown.reply : keptAcross(anchor) ?? null) : null
+  const acrossError = anchor && acrossFailure?.id === anchorKey ? acrossFailure.text : ''
+  const acrossBusy = Boolean(anchor) && !acrossReply && !acrossError
+  useEffect(() => {
+    if (!anchor || keptAcross(anchor)) return
+    let gone = false
+    const id = acrossCacheKey(anchor)
+    api.graphConnections(anchor.type, acrossKey(anchor), ACROSS_MOST)
+      .then((answer) => {
+        keepAcross(anchor, answer)
+        if (!gone) setAcrossShown({ id, reply: answer })
+      })
+      .catch((err) => {
+        if (!gone && !(err instanceof AuthError)) setAcrossFailure({ id, text: problemText(err, 'The connections of this card could not be read - please try again.') })
+      })
+    return () => { gone = true }
+  }, [anchor, acrossTries])
+  /** Every card there is of each band (a band of many products: its categories, or the products of the open one). */
+  const allAcross = useCallback((category: string) => {
+    if (!anchor || !acrossReply) return null
+    return byCategory(acrossView(acrossReply, anchor.id), acrossReply, anchor.id, category, category ? keptAcross(anchor, category) : undefined)
+  }, [anchor, acrossReply])
+  const acrossCategory = acrossAt?.category ?? ''
+  const acrossAll = useMemo(() => allAcross(acrossCategory), [allAcross, acrossCategory])
+  const acrossInfo = useMemo(() => (acrossAll && acrossAt ? shownAcross(acrossAll, acrossAt.more, acrossAt.found, acrossAt.out) : null), [acrossAll, acrossAt])
+  const acrossCards = useMemo(() => acrossInfo?.nodes ?? [], [acrossInfo])
+  const acrossTurn = useRef(0)
+  const opening = acrossPage && acrossPage.id === anchorKey && !acrossPage.error ? acrossPage.category : ''
+  /** 23-Dec: ACROSS_STEP more cards of one band ("+5 more" in 3D, "Show 5 more" in the panel), up to ACROSS_MOST. */
+  const showMoreAcross = (group: string) => {
+    if (!acrossInfo?.groups.some((one) => one.key === group && one.more > 0)) return
+    setAcrossAt((now) => now && { ...now, more: { ...now.more, [group]: (now.more[group] ?? 0) + ACROSS_STEP } })
+  }
+  /** 23-Dec: opens one category of the anchor's many products in place of the category cards (never the category's own
+   *  chain); its products are read once. found: a product the search found, shown in it. */
+  const openCategory = (category: string, found?: { base: string; card: AcrossCard }) => {
+    const at = acrossAt
+    if (!anchor || !at || !category || (opening === category && !found)) return
+    const productBand = allAcross('')?.groups.find((one) => one.within)?.within?.band ?? 'product'
+    const mine = ++acrossTurn.current
+    const show = () => {
+      const view = allAcross(category)
+      if (!view) return
+      setAcrossPage(null)
+      setAcrossAt((now) => {
+        if (!now || now.key !== at.key || now.node.id !== at.node.id) return now
+        const next = { ...now, category }
+        return found ? withFound(next, view, categoryKey(found.base, category), found.card, selectedId) : next
+      })
+    }
+    if (keptAcross(anchor, category)) {
+      show()
+      return
+    }
+    setAcrossPage({ id: anchorKey, category, error: '' })
+    api.graphConnections(anchor.type, acrossKey(anchor), ACROSS_MOST, { band: productBand, category })
+      .then((answer) => {
+        keepAcross(anchor, answer, category)
+        if (mine === acrossTurn.current) show() // (else closed, or another category asked for since)
+      })
+      .catch((err) => {
+        if (mine === acrossTurn.current && !(err instanceof AuthError)) {
+          setAcrossPage({ id: anchorKey, category, error: problemText(err, 'The products of this category could not be read - please try again.') })
+        }
+      })
+  }
+  /** 23-Dec: back from an open category to the category cards. */
+  const closeCategory = () => {
+    acrossTurn.current++
+    setAcrossPage(null)
+    setAcrossAt((now) => now && { ...now, category: '' })
+    if (pickedAcross && selected?.type === 'product') setPicked(null)
+  }
+  /** 23-Dec: the anchor's connections whose name or code holds q, of every band - also those not shown yet. */
+  const findAcross = useCallback((q: string) => {
+    const all = allAcross('')
+    if (!anchor || !all) return Promise.resolve([])
+    return api.graphConnections(anchor.type, acrossKey(anchor), ACROSS_MOST, { q })
+      .then((answer) => withFoundCategories(acrossView(answer, anchor.id).groups, all, anchor.id, q))
+  }, [anchor, allAcross])
+  // the 3D drawing with the cards across added beside the anchor (one the chain draws too: a copy, ACROSS_COPY)
+  const drawn3d = useMemo(() => {
+    if (!graph || !anchor || !acrossInfo || !graph.nodes.some((one) => one.id === anchor.id)) return { data: graph, across: null }
+    const before = new Set(graph.nodes.map((one) => one.id))
+    const drawnId = (id: string) => (id !== anchor.id && before.has(id) ? `${id}${ACROSS_COPY}` : id)
+    const added = acrossInfo.nodes.map((one) => ({ ...one, id: drawnId(one.id) }))
+    const links = acrossInfo.edges.map((edge) => ({ ...edge, source: drawnId(edge.source), target: drawnId(edge.target) }))
+    // 22-Dec: the bands too - the 3D view draws each one as its own column with a heading ("Customers · 5 of 14")
+    const groups = acrossInfo.groups.map((group) => ({ key: group.key, title: group.title, total: group.total, more: group.more,
+      left: group.left, back: Boolean(group.within?.open), ids: group.cards.map((card) => drawnId(card.node.id)) }))
+    return { data: { nodes: [...graph.nodes, ...added], edges: [...graph.edges, ...links] },
+      across: { anchor: anchor.id, ids: added.map((one) => one.id), groups } }
+  }, [graph, anchor, acrossInfo])
+  const inBand = (id: string) => cards.some((one) => one.id === id) || listCards.some((one) => one.id === id)
   const pickedCard = picked?.key === key
-    ? cards.find((card) => card.id === picked.id) ?? listCards.find((card) => card.id === picked.id) ?? null : null
+    ? cards.find((card) => card.id === picked.id) ?? listCards.find((card) => card.id === picked.id)
+      ?? acrossCards.find((card) => card.id === picked.id) ?? null : null
   const selectedId = pickedCard?.id ?? top?.id ?? null
   const selected = pickedCard ?? top
+  const pickedAcross = Boolean(pickedCard && pickedCard.id !== top?.id && !inBand(pickedCard.id))
+  const acrossCard = pickedAcross ? acrossInfo?.groups.flatMap((group) => group.cards).find((card) => card.node.id === selectedId) ?? null : null
+  // in the 3D drawing: the copy of a card that is across and in the (hidden) chain
+  const selected3d = selectedId && drawn3d.across?.ids.includes(`${selectedId}${ACROSS_COPY}`) ? `${selectedId}${ACROSS_COPY}` : selectedId
   // a new card selected: the panel scrolls back to its details (the graph itself never moves)
   const aside = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -566,6 +709,11 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
    *  warranty claim is the end of the chain: its details only. The card stays selected while the step is read. */
   const goOn = (id: string) => {
     const card = cards.find((one) => one.id === id) ?? listCards.find((one) => one.id === id)
+    const other = card ? null : acrossCards.find((one) => one.id === id)
+    if (reply && !loading && other) {
+      startFrom(other)
+      return
+    }
     if (!reply || loading || !card) return
     cancelOpen()
     if (isEndCard(card) || (isDoc && card.type === 'document')) {
@@ -577,11 +725,60 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     setPicked({ key: next.join('\n'), id })
     go(next)
   }
+  /** 22-Dec: a double-click on a card across (Enter, Start a new chain here): a new chain from it (a new history
+   *  entry: Back returns); a card a chain cannot start from (a document page): its details only. */
+  const startFrom = (card: GraphNode) => {
+    cancelOpen()
+    if (!canStartChain(card)) {
+      setPicked({ key, id: card.id })
+      return
+    }
+    recent.current = { id: card.id, at: Date.now() }
+    setPicked(null)
+    setAcrossAt(null)
+    go([guidedStepId(card.id)])
+  }
+  /** 22-Dec: Drill across a card of the drawing (the top card or one of its band): its across beside it in 3D and
+   *  listed in the panel (the hidden panel opens). */
+  const openAcross = (card: GraphNode) => {
+    if (!canDrillAcross(card)) return
+    setAcrossFailure(null)
+    acrossTurn.current++
+    setAcrossPage(null)
+    setAcrossAt({ key, node: card, ...NO_PICKS }) // (each band from its first 5 again)
+    if (panelHidden) {
+      cancelOpen()
+      setPanelHidden(false)
+    }
+  }
+  const closeAcross = () => {
+    acrossTurn.current++
+    setAcrossPage(null)
+    setAcrossAt(null)
+    if (pickedAcross) setPicked(null)
+  }
+  /** 23-Dec: a search result picked: its card joins its band (when not shown yet; a full band gives up its smallest
+   *  card) and its details are shown. A category: opened; a product of a band by category: its category opens. */
+  const pickFound = (group: string, card: AcrossCard) => {
+    const id = card.node.id
+    if (isCategoryCard(id)) {
+      openCategory(card.node.key)
+      return
+    }
+    const within = acrossAll?.groups.find((one) => one.within?.base === group)?.within
+    if (within && !acrossCards.some((one) => one.id === id)) openCategory(card.own.category ?? '', { base: group, card })
+    else if (acrossAll) setAcrossAt((now) => now && withFound(now, acrossAll, group, card, selectedId))
+    setPicked(id === top?.id ? null : { key, id })
+  }
   /** One click (a node, a list card, Space): select it and show its details - the path stays. */
   const clickCard = (id: string) => {
     if (!reply || quiet(id)) return
+    if (isCategoryCard(id)) {
+      openCategory(acrossCards.find((one) => one.id === id)?.key ?? '')
+      return
+    }
     if (id === reply.node.id) setPicked(null)
-    else if (cards.some((one) => one.id === id) || listCards.some((one) => one.id === id)) setPicked({ key, id })
+    else if (inBand(id) || acrossCards.some((one) => one.id === id)) setPicked({ key, id })
     else return
     if (panelHidden) {
       cancelOpen()
@@ -592,6 +789,10 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
    *  on a card under it inside. */
   const openCard = (id: string, keyboard = false) => {
     if (!reply || (!keyboard && quiet(id))) return
+    if (isCategoryCard(id)) { // Enter / a double-click on a category card: opens it as one click does
+      clickCard(id)
+      return
+    }
     if (id === reply.node.id) {
       cancelOpen()
       if (steps.length > 1) {
@@ -652,6 +853,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
       return
     }
     setNoWebGL(false)
+    setAcrossAt(null) // 22-Dec: Drill across is a 3D view only
     setThree(!three)
     view.keep(!three)
   }
@@ -659,6 +861,37 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     setThree(false)
     setNoWebGL(true)
     view.keep(false)
+  }
+
+  // 22-Dec: the Drill across button (3D only, on a chain): across the selected card of the drawing (the top card
+  // when none); pressed while that card's across - or a card across it - is shown: Close across
+  const acrossShowing = Boolean(anchor) && (selected?.id === anchor?.id || pickedAcross)
+  const acrossFor = selected && !pickedAcross ? selected : top
+  const acrossButton = three && reply && !isDoc && !reason && acrossFor ? (
+    acrossShowing ? (
+      <Button type="button" variant="default" size="sm" onClick={closeAcross} aria-pressed="true"
+        title="Back to chain: hide the connections, the chain's cards come back">
+        <X aria-hidden="true" />Back to chain
+      </Button>
+    ) : (
+      <Button type="button" variant="outline" size="sm" onClick={() => openAcross(acrossFor)} aria-pressed="false"
+        disabled={loading || !canDrillAcross(acrossFor)}
+        title={canDrillAcross(acrossFor) ? `Show connections of ${acrossFor.label}: everything linked to it, around it`
+          : `No connections can be shown for ${acrossFor.label}`}>
+        <ArrowLeftRight aria-hidden="true" />Show connections
+      </Button>
+    )
+  ) : null
+
+  // 23-Dec (Vishnu: "where is that back button"): Back is always there, in full screen too - the connections close
+  // first, then one step at a time; from the first card it goes to the Browse start page
+  const goBack = () => {
+    if (anchor) closeAcross()
+    else if (steps.length > 1) back(steps.length - 2)
+    else {
+      if (full) exitFull()
+      onBrowse()
+    }
   }
 
   const nextStage = (reply?.stages?.[stage.index + 1]?.title ?? '') || (band ? bandName(band) : '')
@@ -701,10 +934,8 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
           role={full ? 'dialog' : undefined} aria-label={full ? 'Knowledge graph, full screen' : undefined}>
           <div className="min-w-0">
             <nav className="graph-path mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5" aria-label="Path">
-              {steps.length > 1 && (
-                <Button type="button" variant="outline" size="sm" onClick={() => back(steps.length - 2)}
-                  title="Back one step (or double-click the top card)">↩ Back</Button>
-              )}
+              <Button type="button" variant="outline" size="sm" onClick={goBack}
+                title={anchor ? 'Back to the chain' : steps.length > 1 ? 'Back one step (or double-click the top card)' : 'Back to Browse'}>↩ Back</Button>
               <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[13px]">
                 <li className="flex items-center">
                   <button type="button" onClick={onBrowse} className={PATH_LINK}>Browse</button>
@@ -724,6 +955,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                 ))}
               </ol>
               <span className="ml-auto flex flex-wrap gap-2">
+                {acrossButton}
                 {!reason && (
                   <Button type="button" variant="outline" size="sm" onClick={toggleView} aria-pressed={three}
                     title={three ? 'Back to the flat tree' : 'The same stage in 3D, in the lifecycle\'s layers: drag to turn it'}>
@@ -737,10 +969,22 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                   {panelHidden ? '« Show details' : 'Hide details »'}
                 </Button>
               </span>
-              <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground">
-                <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
-                {loading ? 'Reading the next stage…' : hint}{steps.length > 1 && !reason && !loading ? ' · Double-click the top card to go back' : ''}
-              </span>
+              {/* 22-Dec (owner): while the connections are shown the chain's row is hidden - its hint goes too */}
+              {!drawn3d.across && (
+                <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground">
+                  <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
+                  {loading ? 'Reading the next stage…' : hint}{steps.length > 1 && !reason && !loading ? ' · Double-click the top card to go back' : ''}
+                </span>
+              )}
+              {anchor && (
+                <span className="flex basis-full items-center gap-1.5 text-xs text-primary" data-across-hint="">
+                  <ArrowLeftRight aria-hidden="true" className="size-3.5 flex-none" />
+                  {acrossBusy ? `Reading the connections of ${anchor.label}…`
+                    : acrossError ? `The connections of ${anchor.label} could not be read`
+                      : acrossCards.length ? `Connections of ${anchor.label}: ${acrossCards.length.toLocaleString('en-IN')} cards - click one for its details, double-click it to start a new chain there${acrossInfo?.groups.some((group) => group.within && !group.within.open) ? '; a category card opens its products' : ''}${opening ? ` · Opening ${opening}…` : ''}`
+                        : `No connections for ${anchor.label}`}
+                </span>
+              )}
               {noWebGL && (
                 <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">
                   <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{view.missing}
@@ -771,8 +1015,9 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
             ) : (
               <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
                 {three ? (
-                  <Graph3D data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
-                    onSelect={clickCard} onOpen={openCard} onNoWebGL={lost3d} guided={!isDoc}
+                  <Graph3D data={drawn3d.data ?? graph} center={top.id} selected={selected3d} title={title} subtitle=""
+                    onSelect={(id) => clickCard(acrossCardId(id))} onOpen={(id) => openCard(acrossCardId(id))} onNoWebGL={lost3d}
+                    guided={!isDoc} across={drawn3d.across} onMore={showMoreAcross} onBack={closeCategory}
                     height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
                 ) : (
                   <GraphChart data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
@@ -789,7 +1034,15 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
               <GuidedPanel node={selected} top={selected.id === top.id} reply={reply}
                 list={{ cards: isDoc ? cards : listCards, total: isDoc ? cards.length : listTotal, find: findText,
                   onFind: (text) => setFind({ key, text }), onMore: showMore, busy: listBusy, error: listError }}
-                selectedId={selectedId} onPick={clickCard} onOpen={openCard} onTop={() => setPicked(null)} />
+                selectedId={selectedId} onPick={clickCard} onOpen={openCard} onTop={() => setPicked(null)} across={acrossCard}
+                extra={anchor ? (
+                  <GraphAcross key={anchorKey} anchor={anchor} groups={acrossInfo?.groups ?? null} busy={acrossBusy} error={acrossError}
+                    onMore={showMoreAcross} opening={opening} onAllCategories={closeCategory}
+                    openError={acrossPage?.id === anchorKey ? acrossPage.error : ''}
+                    onFind={findAcross} onFound={pickFound} onOpenFound={startFrom}
+                    selectedId={selectedId} onPick={clickCard} onOpen={openCard} onClose={closeAcross}
+                    onRetry={() => { setAcrossFailure(null); setAcrossTries((n) => n + 1) }} />
+                ) : null} />
             </aside>
           )}
         </div>

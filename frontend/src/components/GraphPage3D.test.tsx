@@ -435,7 +435,7 @@ describe('GraphPage 3D view', () => {
         expect(graph.linkLength(link)).toBeCloseTo(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z))
       }
       lengths.push(links.reduce((sum: number, link: unknown) => sum + graph.linkLength(link), 0) / links.length)
-      pushes.push(-graph.forces.charge.strength.mock.lastCall[0])
+      pushes.push(-graph.forces.charge.strength.mock.lastCall[0]({ id: 'any card' })) // (none from a hidden card)
       expect(graph.forces.charge.distanceMax).toHaveBeenCalled()                // a short-range push
       expect(graph.forces.home).toBeTypeOf('function')                          // each ball pulled to its own place
       expect(graph.forces.center).toBeUndefined()                               // (the middle node is pinned instead)

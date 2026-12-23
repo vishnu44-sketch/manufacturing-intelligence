@@ -270,6 +270,11 @@ def test_kpi_extras():
 
 def test_tidy_and_clean():
     assert sa.tidy("Machined pump body type 10 (synthetic item)") == "Machined pump body type 10"
+    # 23-Dec (owner): a machined part never carries its raw material's name; other sentences stay
+    made = "Ground pump shaft from Shaft FC200 type 2 (synthetic item)"
+    assert sa.plain(made) == "Ground pump shaft"
+    assert sa.tidy(f"MC-1 ({made}) is late") == "MC-1 (Ground pump shaft) is late"
+    assert sa.tidy("Scrap went from 3 to 4") == "Scrap went from 3 to 4"
     assert sa.tidy("Synthetic Road Carrier 01") == "Road Carrier 01"
     assert sa.tidy("Simulated order cost") == "Cost of past production orders"
     reply = {"text": "Synthetic Supplier 01 - castings", "source": "demo", "kind": "simulated",

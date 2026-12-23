@@ -46,6 +46,8 @@ SIMULATED_NOTE = ("The bill of materials, suppliers and subcontractors are plann
 NOT_READY_NOTE = "The bill of materials is not loaded yet, so no Made of / Used in / Supplied by bands are shown."
 _NAME_TAG = re.compile(r"\s*\(synthetic item\)\s*$", re.I)     # the generator's item name tag
 _NAME_HEAD = re.compile(r"^\s*synthetic\s+", re.I)              # 'Synthetic Supplier 01 - ...
+# 23-Dec (owner): an item shows only its own name - 'Ground pump shaft from Shaft FC200 type 2' -> 'Ground pump shaft'
+_MADE_FROM = re.compile(r"^((?:Finished|Machined|Ground)\s[^()]*?)\s+from\s+.+$", re.I)
 SEARCH_MAX = 50
 _lock = threading.Lock()
 _index_cache = {}
@@ -195,9 +197,9 @@ def known(kind, key):
 
 
 def plain_name(text):
-    """A name as the page shows it (18-Dec): without the generator's ' (synthetic item)' tag or 'Synthetic ' head -
-    only in the reply, the data keeps them."""
-    return _NAME_HEAD.sub("", _NAME_TAG.sub("", str(text or ""))).strip()
+    """A name as the page shows it (18-Dec): without the generator's ' (synthetic item)' tag or 'Synthetic ' head,
+    and a machined part without the raw material it is made from (23-Dec) - only in the reply, the data keeps them."""
+    return _MADE_FROM.sub(r"\1", _NAME_HEAD.sub("", _NAME_TAG.sub("", str(text or ""))).strip())
 
 
 def item_label(code):

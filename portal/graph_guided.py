@@ -914,8 +914,8 @@ def band_raw_or_supplier(ch, member=None):
                 continue
             node = kg._item_node(child)
             item = ix["data"]["item"].get(child) or {}
-            node["sub"] = " · ".join(p for p in (child, RAW, f"{float(per):g} per {code}", item.get("supply_policy"))
-                                     if p)
+            # 23-Dec (owner): a raw material's card holds only its own code and name, never the part made from it
+            node["sub"] = " · ".join(p for p in (child, RAW, f"{float(per):g} per part", item.get("supply_policy")) if p)
             node["facts"] = item_facts(child)
             cards.append((node, {"qty_per": round(float(per), 4), "qty_text": f"{float(per):g} per part"}))
         return cards, len(cards)

@@ -245,15 +245,19 @@ def read(product=None):
 # ---------- small helpers ----------
 
 _TAG = re.compile(r"\s*\((?:synthetic|demo|simulated)[^)]*\)", re.I)
+# 23-Dec (owner): a machined part shows only its own name, never the raw material it is made from:
+# 'Ground pump shaft from Shaft FC200 type 2 (synthetic item)' -> 'Ground pump shaft'
+MADE_FROM = re.compile(r"\b((?:Finished|Machined|Ground) [a-z -]+?) from [^()]{1,60}\((?:synthetic|demo|simulated) item\)")
 _LEAD = re.compile(r"^\s*(?:synthetic|demo|simulated)\s+", re.I)
 
 
 def plain(text):
     """A name without the generators' tags: 'Synthetic Road Carrier 01' -> 'Road Carrier 01',
-    'Gear (synthetic item)' -> 'Gear'."""
+    'Gear (synthetic item)' -> 'Gear'; 23-Dec: the stored names' old page name Machine Health -> Machine Maintenance."""
     if text is None:
         return None
-    return _LEAD.sub("", _TAG.sub("", str(text))).strip() or str(text)
+    text = str(text).replace("Machine Health", "Machine Maintenance")
+    return _LEAD.sub("", _TAG.sub("", MADE_FROM.sub(r"\1", text))).strip() or text
 
 
 KIND_KEYS = ("source", "kind", "simulated", "synthetic", "data_basis")    # kind fields: kept as they are
@@ -266,7 +270,7 @@ def tidy(text):
     """A user-visible text without the generators' tags and name prefixes."""
     for phrase, words in PHRASES.items():
         text = text.replace(phrase, words)
-    return _WORD.sub("", _TAG.sub("", text))
+    return _WORD.sub("", _TAG.sub("", MADE_FROM.sub(r"\1", text)))
 
 
 def clean(value, key=None):

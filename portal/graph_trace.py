@@ -209,8 +209,9 @@ def _node(kind, key, label="", sub="", simulated=True, **data):
 
 
 def _name(text):
-    """A generated name as the page shows it (graph_bom.plain_name: no 'Synthetic' head or '(synthetic item)' tag)."""
-    return graph_bom.plain_name(text)
+    """A generated name as the page shows it (graph_bom.plain_name: no 'Synthetic' head or '(synthetic item)' tag);
+    23-Dec: a work centre's stored name still has the page's old name, Machine Health."""
+    return graph_bom.plain_name(text).replace("Machine Health", "Machine Maintenance")
 
 
 # ------------------------------------------------------------------ the nodes of each kind of row
@@ -707,7 +708,7 @@ def _backward_from_orders(p, prefix, params, frm, what, with_wc=True, with_check
           "sim_suppliers", "lots_suppliers", "suppliers of those lots", _suppliers_run(prefix, params))
     if with_wc:
         p.add("work_centres", p.after("orders"), "work_centre", "RAN_ON", "sim_operation_logs.order_no -> "
-              "work_centre_code (sim_work_centres.machine_id = the Machine Health machine, 2 of 39)",
+              "work_centre_code (sim_work_centres.machine_id = the Machine Maintenance machine, 2 of 39)",
               "orders_work_centres", "work centres that ran them", _work_centres_run(prefix, params))
     if with_checks:
         p.add("failed_checks", p.after("orders"), "inspection", "FAILED_CHECK", "sim_inspection_results.order_no, "
@@ -917,7 +918,7 @@ def _plan(kind, key, direction, row, node, period):
         if row.get("machine_id"):
             sql = "SELECT machine_id, machine_name, machine_type FROM sim_machines WHERE machine_id = %s"
             p.add("machine", start, "machine", "IS_MACHINE", "sim_work_centres.machine_id -> sim_machines",
-                  "work_centre_machine", "its Machine Health machine",
+                  "work_centre_machine", "its Machine Maintenance machine",
                   lambda o, n: _one(sql, [row["machine_id"]], ("machine_id", "machine_name", "machine_type"),
                                     machine_node))
         p.add("orders", start, "plan", "RAN", "sim_operation_logs.work_centre_code", "work_centre_orders",
