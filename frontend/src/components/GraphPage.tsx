@@ -98,8 +98,9 @@ import { CountText, ICON_POP, MotionCard, ShareBar } from './MotionCard'
 import type { GraphBrowseItem, GraphBrowseReply, GraphGroup, GraphNode, GraphNodeType, GraphTypesReply } from '../types'
 import {
   BOM_CHECKED, type BrowseOrigin, bomAnswers, TYPE_COLOURS, TYPE_NAMES, bandName, guidedAddress, guidedReplies, hasBom, isLinkBand,
-  keepGuidedSteps, lastGuidedSteps, splitId,
+  keepGuidedSteps, lastGuidedSteps, lookOf, nameOf, splitId, subOf,
 } from './graphData'
+import LookDot from './LookDot'
 import GraphGuided from './GraphGuided'
 import GraphTrace from './GraphTrace'
 import { type TraceAddress, NO_TRACE, traceAddressPath } from './traceData'
@@ -117,10 +118,9 @@ const SELECT = 'h-9 w-full cursor-pointer rounded-md! border! border-input! bg-c
 export const FY_CHOICES: [string, string][] = [['', 'All data'], ['2526', 'FY 2025-26'], ['2627', 'FY 2026-27']]
 const SEARCH_WAIT = 250 // ms after the last key before the search runs
 
-/** The coloured dot of a node type (the same colours as the graph). */
+/** The mark of what a card is (the same colours and icons as the graph). */
 function Dot({ node, className }: { node: GraphNode; className?: string }) {
-  return <span aria-hidden="true" className={cn('inline-block size-2.5 flex-none rounded-full', className)}
-    style={{ background: TYPE_COLOURS[node.type] }} />
+  return <LookDot look={lookOf(node)} className={className} />
 }
 
 /** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): the cards that can start a chain - a card
@@ -288,7 +288,7 @@ function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
                   )}
                   <span className="min-w-0 text-[13px] font-semibold text-foreground [overflow-wrap:anywhere]">{node.label}</span>
                   <span className="ml-auto text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">
-                    {node.type_name}{node.sub ? ` · ${node.sub}` : ''}{node.amount_text ? ` · ${node.amount_text}` : ''}
+                    {nameOf(node)}{subOf(node) ? ` · ${subOf(node)}` : ''}{node.amount_text ? ` · ${node.amount_text}` : ''}
                   </span>
                 </li>
               ))}

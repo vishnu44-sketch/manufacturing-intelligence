@@ -23,6 +23,7 @@ pytestmark = pytest.mark.django_db
 
 SCHEMA = """
 CREATE TABLE dim_customers (customer_id INTEGER PRIMARY KEY, customer_name TEXT, city TEXT, state TEXT, country TEXT);
+CREATE TABLE sim_items (item_code TEXT PRIMARY KEY, item_type TEXT);
 CREATE TABLE sim_suppliers (supplier_id TEXT PRIMARY KEY, supplier_name TEXT, synthetic TEXT);
 CREATE TABLE sim_subcontractors (vendor_id TEXT PRIMARY KEY, vendor_name TEXT);
 CREATE TABLE sim_material_lots (lot_no TEXT PRIMARY KEY, item_code TEXT, lot_kind TEXT, supplier_id TEXT,
@@ -62,6 +63,7 @@ DATA = {
     "dim_customers": [(1, "Aurora Hydraulics Private Limited", "Chennai", "Tamil Nadu", "India"),
                       (2, "Borealis Pumps", "Pune", "Maharashtra", "India"),
                       (3, "Cosmos Fluid GmbH", "Berlin", None, "Germany")],
+    "sim_items": [("PP-MOT-1", "Purchased part"), ("MC-SHAFT", "Machined component"), ("RM0002", "Raw stock")],
     "sim_suppliers": [("SUP01", "Synthetic Supplier 01 - castings and blanks", "Y"),
                       ("SUP03", "Synthetic Supplier 03 - motors and couplings", "Y"),
                       ("SUP04", "Synthetic Supplier 04 - bearings and seals", "Y")],
@@ -380,6 +382,19 @@ def test_every_sql_is_fixed_and_reads_only_the_trace_tables(wh):
             assert re.search(r"ir\.(serial_no|order_no) = (%s|ord\.order_no)", sql), sql
 
 
+def test_an_order_and_a_lot_say_what_they_are_of():
+    """23-Dec: orders of three levels and lots bought or made here were all one name."""
+    def order(level):
+        return graph_trace.plan_node({"order_no": "PO-1", "order_level": level, "item_code": "X"})
+
+    assert [order(level)["type_name"] for level in ("Finished product", "Subassembly", "Machined component", None)] == [
+        "Product order", "Assembly order", "Machined part order", "Production order"]
+    assert order("Subassembly")["sub"].startswith("Assembly · X")
+    names = {kind: graph_trace.lot_node({"lot_no": "L1", "item_code": "X", "lot_kind": kind})["type_name"]
+             for kind in ("Supplier delivery", "Production receipt", None)}
+    assert names == {"Supplier delivery": "Supplier lot", "Production receipt": "In-house lot", None: "Material lot"}
+
+
 # ------------------------------------------------------------------ ranking
 def test_rank_suppliers_work_centres_lots_defects_items(wh):
     sup = graph_trace.rank("supplier", "nc", "2026-09-01", "2026-09-30")
@@ -405,6 +420,8 @@ def test_rank_suppliers_work_centres_lots_defects_items(wh):
     assert [i["rank"] for i in page["items"]] == [3] and page["has_more"] is False
     items = graph_trace.rank("item", "claim", "2026-10")
     top = items["items"][0]
+    assert (top["node"]["item_kind"], top["node"]["type_name"]) == ("purchased_part", "Purchased part")     # 23-Dec
+    assert top["node"]["sub"].startswith("Purchased part · ")
     assert top["node"]["id"] == "item:PP-MOT-1" and top["count"] == 2 and top["node"]["data"]["suppliers"] == \
         ["supplier:SUP03"]
     assert graph_trace.rank("defect", "nc", "2027-01-01")["items"] == []

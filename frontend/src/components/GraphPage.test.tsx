@@ -22,7 +22,7 @@ import { sseStream } from '../test/sseStream'
 import type { GraphEdge, GraphLifecycleReply, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
 import GraphPage, { AT_MAX, MAX_HITS, SEARCH_HINT } from './GraphPage'
 import PageHelpWidget from './PageHelpWidget'
-import { EMPTY_GRAPH, TYPE_COLOURS, TYPE_ORDER, mergeGraph } from './graphData'
+import { EMPTY_GRAPH, LOOK_COLOURS, LOOK_ORDER, TYPE_COLOURS, mergeGraph } from './graphData'
 
 // 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too.
 // 17-Dec: the page is the guided chain (GET /api/graph/lifecycle): a chain the test does not give is its last
@@ -327,14 +327,14 @@ describe('the 2D tree (09-Dec: "top to bottom, cards, one colour per type")', ()
   })
 
   it('one colour per type, never reused; the legend shows only the types on the screen and cannot hide them', () => {
-    const colours = TYPE_ORDER.map((type) => TYPE_COLOURS[type])
-    expect(new Set(colours).size).toBe(TYPE_ORDER.length)
+    const colours = LOOK_ORDER.map((look) => LOOK_COLOURS[look])
+    expect(new Set(colours).size).toBe(LOOK_ORDER.length)
     expect(TYPE_COLOURS).toEqual({ customer: '#2563EB', product: '#16A34A', category: '#F97316', sales_person: '#7C3AED',
-      state: '#0D9488', sale_type: '#DB2777', document: '#64748B', item: '#A16207', supplier: '#0891B2',
+      state: '#0D9488', sale_type: '#DB2777', document: '#64748B', item: '#78716C', supplier: '#0891B2',
       rfq: '#818CF8', plan: '#D946EF', shipment: '#4D7C0F', serial: '#0369A1', ticket: '#86198F', claim: '#C2410C', // 17-Dec: the lifecycle
       visit: '#5F4B8B' }) // 18-Dec: the service visit
     const option = build(tree(MOTOR, [AURORA, HYDRAULIC, CATALOGUE]))
-    expect(option.legend[0].data).toEqual(['Customer', 'Product', 'Category', 'Document'])
+    expect(option.legend[0].data.map((one: any) => one.name)).toEqual(['Customer', 'Product', 'Category', 'Document'])
     expect(option.legend[0].selectedMode).toBe(false)
     expect(option.series[0].categories.map((c: any) => c.itemStyle.color)).toEqual(colours)
   })

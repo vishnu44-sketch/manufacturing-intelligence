@@ -28,14 +28,15 @@
 // them; their captions and a lifecycle top card carry the badge, never "See all"; a planned build's top card says
 // planned vs actual ('Planned 120 · made 118 · finish 10-Nov-2026 / 12-Nov-2026').
 import {
-  type GraphData, BAND_ORDER, BOM_BANDS, EDGE_NAMES, FULL_CHAIN, FULL_CHAIN_TITLE, LIFECYCLE_BANDS, TYPE_COLOURS, TYPE_NAMES,
-  TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin, isFullChain, isLinkBand, isSimulatedType, planVsActual,
+  type GraphData, BAND_ORDER, BOM_BANDS, EDGE_NAMES, FULL_CHAIN, FULL_CHAIN_TITLE, type GraphLook, LIFECYCLE_BANDS, LOOK_COLOURS,
+  LOOK_NAMES, LOOK_ORDER, TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin, isFullChain, isLinkBand, isSimulatedType, lookOf,
+  nameOf, planVsActual, subOf,
 } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, cutText, escapeHtml } from './chartOption'
 import type { EChartsCoreOption } from './echarts'
 import { type BandIn, type Rect, type Size, type Spot, SPACING, SPACING_NARROW, treeLayout } from './graphLayout'
-import { ICON_BOX, TYPE_ICONS, bomWords, cutName, factLine, linkFact, linkWords } from './graphLook'
+import { ICON_BOX, LOOK_ICONS, bomWords, cutName, factLine, linkFact, linkWords } from './graphLook'
 
 export const MIN_SIZE = 12
 export const MAX_SIZE = 48
@@ -85,17 +86,18 @@ export function edgeWidth(edge: GraphEdge, biggest: number): number {
 
 /** One sentence for screen readers. */
 export function describeGraph(data: GraphData, centerLabel: string): string {
-  const types = TYPE_ORDER.map((type) => [type, data.nodes.filter((n) => n.type === type).length] as const)
-    .filter(([, n]) => n > 0).map(([type, n]) => `${n} ${TYPE_NAMES[type].toLowerCase()}`)
+  const types = LOOK_ORDER.map((look) => [look, data.nodes.filter((n) => lookOf(n) === look).length] as const)
+    .filter(([, n]) => n > 0).map(([look, n]) => `${n} ${LOOK_NAMES[look].toLowerCase()}`)
   return `Knowledge graph around ${centerLabel}: ${data.nodes.length} nodes (${types.join(', ')}) and ${data.edges.length} links.`
 }
 
 export function nodeTip(node: GraphNode): string {
   const rows = [`<div class="chart-tip-label">${escapeHtml(node.label)}</div>`,
-    `<div class="chart-tip-row"><span class="chart-key" style="background:${TYPE_COLOURS[node.type]}"></span>` +
-    `<span class="chart-tip-name">${escapeHtml(node.type_name || TYPE_NAMES[node.type])}</span>` +
+    `<div class="chart-tip-row"><span class="chart-key" style="background:${LOOK_COLOURS[lookOf(node)]}"></span>` +
+    `<span class="chart-tip-name">${escapeHtml(nameOf(node))}</span>` +
     (node.amount_text ? `<b>${escapeHtml(node.amount_text)}</b>` : '') + '</div>']
-  if (node.sub) rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(node.sub)}</span></div>`)
+  const sub = subOf(node)
+  if (sub) rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(sub)}</span></div>`)
   if (isFullChain(node)) {
     rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${FULL_CHAIN} · ${FULL_CHAIN_TITLE}</span></div>`)
   }
@@ -104,6 +106,8 @@ export function nodeTip(node: GraphNode): string {
 
 export function edgeTip(edge: GraphEdge, byId: Map<string, GraphNode>): string {
   const name = (id: string) => escapeHtml(cutText(byId.get(id)?.label ?? id, 40))
+  // 23-Dec: a customer or state 'Bought' a product; a sales person or sale type 'Sold' it
+  const sold = edge.type === 'BOUGHT' && ['sales_person', 'sale_type'].includes(byId.get(edge.source)?.type ?? '')
   const facts: [string, string | undefined][] = [
     ['Net sales', edge.amount_text], ['Quantity', edge.quantity_text], ['Invoices', edge.invoices_text],
     ['Mentions', edge.mentions === undefined ? undefined : String(edge.mentions)], ['Model', edge.model],
@@ -112,7 +116,7 @@ export function edgeTip(edge: GraphEdge, byId: Map<string, GraphNode>): string {
     ['Quantity per', edge.qty_text], ['Shared parts', edge.shared_text], // 17-Dec: the BOM's
   ]
   return `<div class="chart-tip-label">${name(edge.source)} → ${name(edge.target)}</div>` +
-    `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(EDGE_NAMES[edge.type] ?? edge.type)}</span></div>` +
+    `<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(sold ? 'Sold' : EDGE_NAMES[edge.type] ?? edge.type)}</span></div>` +
     facts.filter(([, value]) => value).map(([label, value]) =>
       `<div class="chart-tip-row"><span class="chart-tip-name">${label}</span><b>${escapeHtml(String(value))}</b></div>`).join('')
 }
@@ -269,9 +273,9 @@ export type CardKind = 'top' | 'card' | 'more' | 'less' | 'all'
  *  'more' / 'less' / 'all': a dashed card with two lines of words. marked: the border and ring of a chosen card.
  *  badge (17-Dec): a small muted pill at the top card's top right corner (none drawn since 18-Dec: no simulated /
  *  demo words in the UI). */
-export function cardPicture(kind: CardKind, size: Size, type: GraphNodeType, lines: string[], colours: Colours,
+export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: string[], colours: Colours,
   marked = false, badge = ''): string {
-  const colour = TYPE_COLOURS[type]
+  const colour = LOOK_COLOURS[look]
   const [w, h] = [size.width, size.height]
   const full = [w + 2 * RING, h + 2 * RING]
   const radius = kind === 'top' ? 14 : 11
@@ -299,7 +303,7 @@ export function cardPicture(kind: CardKind, size: Size, type: GraphNodeType, lin
   const tileY = (h - tile) / 2
   const icon = tile * 0.62
   parts.push(`<rect x="${tileX}" y="${tileY}" width="${tile}" height="${tile}" rx="${kind === 'top' ? 12 : 9}" fill="${colour}"/>`)
-  parts.push(`<path transform="translate(${tileX + (tile - icon) / 2} ${tileY + (tile - icon) / 2}) scale(${icon / ICON_BOX})" fill="#fff" d="${TYPE_ICONS[type]}"/>`)
+  parts.push(`<path transform="translate(${tileX + (tile - icon) / 2} ${tileY + (tile - icon) / 2}) scale(${icon / ICON_BOX})" fill="#fff" d="${LOOK_ICONS[look]}"/>`)
   const textX = tileX + tile + (kind === 'top' ? 14 : 10)
   const room = w - textX - 10
   const text = (x: number, y: number, size: number, weight: number, fill: string, words: string) =>
@@ -391,8 +395,8 @@ export function topLines(node: GraphNode): [string, string] {
   if (isSimulatedType(node.type)) {
     const plan = node.type === 'plan' ? planLine(node) : ''
     // a planned build's second line already read into its planned vs actual: not written twice
-    const sub = plan && !node.plan_facts?.length ? '' : node.sub
-    const second = [node.type_name || TYPE_NAMES[node.type], sub].filter(Boolean).join(' · ')
+    const sub = plan && !node.plan_facts?.length ? '' : subOf(node)
+    const second = [nameOf(node), sub].filter(Boolean).join(' · ')
     const fact = plan || bomFactLine(node) || factLine(node)
     return [node.path_state === 'end' ? `End of this path · ${second}` : second, fact]
   }
@@ -402,7 +406,7 @@ export function topLines(node: GraphNode): [string, string] {
     const qty = node.quantity_text ? ` · qty ${node.quantity_text}` : ''
     return [`End of this path${last}`, `${factLine(node)}${qty}`]
   }
-  return [[node.type_name || TYPE_NAMES[node.type], node.sub].filter(Boolean).join(' · '), factLine(node)]
+  return [[nameOf(node), subOf(node)].filter(Boolean).join(' · '), factLine(node)]
 }
 
 /** The words of a band's caption: 'Customers · 24' (the count in all, with Indian commas). */
@@ -507,31 +511,33 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
   const { scale, ...frame } = frameOf(points, plan.rect, box, legendTop)
   const sized = (size: Size) => [Math.round((size.width + 2 * RING) * scale * 10) / 10, Math.round((size.height + 2 * RING) * scale * 10) / 10]
 
-  const present = TYPE_ORDER.filter((type) => plan.cards.some((card) => card.node?.type === type))
+  const present = LOOK_ORDER.filter((look) => plan.cards.some((card) => card.node && lookOf(card.node) === look))
   const nodes = [
     ...plan.cards.map((card) => {
       const node = card.node
-      const type = node?.type ?? card.band?.type ?? 'customer'
+      // (the '+5 more' card of a band: the look of its cards, a mixed one's neutral grey)
+      const looks = new Set(card.band?.nodes.map(lookOf))
+      const look = looks.size === 1 ? [...looks][0] : card.band?.type ?? 'customer'
       if (card.kind === 'top' && node) {
         const [second, fact] = topLines(node)
         return {
-          id: node.id, name: node.label, category: TYPE_ORDER.indexOf(node.type), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('top', plan.topCard, node.type, [node.label, second, fact], colours, true),
+          id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1],
+          symbol: cardPicture('top', plan.topCard, lookOf(node), [node.label, second, fact], colours, true),
           symbolSize: sized(plan.topCard),
         }
       }
       if (card.kind === 'card' && node) {
         const link = card.band?.links.get(node.id)
         return {
-          id: node.id, name: node.label, category: TYPE_ORDER.indexOf(node.type), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('card', plan.card, node.type, [node.label, linkFact(node, link)], colours, node.id === view.selected),
+          id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1],
+          symbol: cardPicture('card', plan.card, lookOf(node), [node.label, linkFact(node, link)], colours, node.id === view.selected),
           symbolSize: sized(plan.card),
         }
       }
       const band = card.band as ShownBand
       return {
         id: card.id, name: extraWords(card.kind as 'more', band)[0], x: card.at[0], y: card.at[1],
-        symbol: cardPicture(card.kind, plan.card, type, extraWords(card.kind as 'more', band), colours),
+        symbol: cardPicture(card.kind, plan.card, look, extraWords(card.kind as 'more', band), colours),
         symbolSize: sized(plan.card), itemStyle: { shadowBlur: 0 },
       }
     }),
@@ -596,7 +602,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
       },
     },
     legend: [{
-      data: present.map((type) => TYPE_NAMES[type]), top: 0, left: 'center', icon: 'roundRect', itemWidth: 12, itemHeight: 12,
+      data: present.map((look) => ({ name: LOOK_NAMES[look], icon: `path://${LOOK_ICONS[look]}` })), top: 0, left: 'center', itemWidth: 14, itemHeight: 14,
       itemGap: narrow ? 8 : 14, textStyle: { color: colours.muted, fontSize: narrow ? 10 : 11, fontFamily: FONT },
       selectedMode: false, // a key to the colours only (hiding a type would leave its lines hanging)
       // the zoom buttons sit at the top right of the box: the legend keeps off them
@@ -609,7 +615,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
       type: 'graph', layout: 'none', roam: true, roamTrigger: 'global', draggable: false, nodeScaleRatio: 1, ...frame,
       scaleLimit: { min: 0.2, max: 5 },
       ...(view.zoom ? { zoom: view.zoom } : {}), ...(view.at ? { center: view.at } : {}),
-      categories: TYPE_ORDER.map((type) => ({ name: TYPE_NAMES[type], itemStyle: { color: TYPE_COLOURS[type] } })),
+      categories: LOOK_ORDER.map((look) => ({ name: LOOK_NAMES[look], itemStyle: { color: LOOK_COLOURS[look] } })),
       symbolKeepAspect: false,
       label: { show: false },
       itemStyle: { shadowBlur: 8, shadowOffsetY: 2, shadowColor: shadow },

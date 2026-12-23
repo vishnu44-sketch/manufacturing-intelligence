@@ -253,18 +253,19 @@ def test_the_cards_carry_their_stage_facts(wh):
     parts = graph_guided.lifecycle(CHAIN[:5])
     shaft = next(n for n in parts["neighbours"] if n["id"] == "item:MC-SHAFT-RM0002")
     assert shaft["item_type"] == "Machined component" and shaft["simulated"] is True and shaft["stage"] == "bom"
-    assert shaft["sub"] == "MC-SHAFT-RM0002 · Machined component · 1 per pump · Make · in SA-TP-50"
+    assert shaft["sub"] == "MC-SHAFT-RM0002 · Machined part · 1 per pump · Make · in SA-TP-50"
     assert all(n["item_type"] for n in parts["neighbours"])
     assert "item:CO00132" not in ids(parts) and "item:SA-TP-50" not in ids(parts)   # no consumable, no subassembly
     pre = graph_guided.lifecycle(CHAIN[:7])
     plan = pre["neighbours"][0]
-    assert plan["sub"] == "Machined component · MC-SHAFT-RM0002 · planned 3 · 05-May-2025 to 06-May-2025"
+    assert plan["sub"] == "Machined part · MC-SHAFT-RM0002 · planned 3 · 05-May-2025 to 06-May-2025"
     rows = {f["label"]: (f["planned"], f["actual"]) for f in plan["plan_facts"]}
     assert rows["Quantity"] == ("3", "3") and rows["Scrap"] == ("-", "1")
     assert rows["Finish"] == ("06-May-2025", "07-May-2025") and rows["Finish vs plan"] == ("-", "1 day late")
     assert rows["Material RM0002"] == ("3.75", "4")
     actual = graph_guided.lifecycle(CHAIN[:8])
     assert actual["neighbours"][0]["same_as_top"] is True and actual["neighbours"][0]["view"] == "actual"
+    assert (plan["type_name"], actual["neighbours"][0]["type_name"]) == ("Planned build", "Actual build")       # 23-Dec
     assert facts(actual)["Planned material RM0002"] == "3.75"
     assert {f["source"] for f in actual["top_facts"] if f["label"].startswith("Planned")} == {"planned"}
     shipped = graph_guided.lifecycle(CHAIN[:9])
@@ -934,3 +935,12 @@ def test_no_demo_words_in_the_card_facts(wh):
         assert not any(word in text.lower() for word in ("demo", "simulated", "synthetic")), steps
         assert all(n["simulated"] for n in reply["neighbours"] if n["type"] not in
                    ("customer", "sales_person", "category", "product"))   # the API keeps the marking
+
+
+# ------------------------------------------------------------------ 23-Dec: a supplier in the raw material's place
+def test_a_chain_through_a_supplier_names_that_stage_supplier():
+    def titles(supplier):
+        return [s["title"] for s in graph_guided._stages(1, 7, supplier)]
+
+    assert titles(False)[6] == "Raw material" and titles(True)[6] == "Supplier"
+    assert [t for i, t in enumerate(titles(True)) if i != 6] == [t for i, t in enumerate(titles(False)) if i != 6]

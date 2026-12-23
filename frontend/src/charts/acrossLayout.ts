@@ -19,6 +19,7 @@ export interface Across3D {
 export interface AcrossGroup3D {
   title: string
   ids: string[]
+  look?: string // 23-Dec: what its cards are, all the same (graphData.lookOf); 'item' (a neutral grey): a mix
   key?: string
   total?: number
   more?: number

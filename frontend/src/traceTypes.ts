@@ -17,6 +17,7 @@ export interface TraceNode {
   stage?: string
   simulated?: boolean // kept by the API; the page never says so (18-Dec owner decision)
   kind?: string
+  item_kind?: string // 23-Dec: a ranked item: what it is ('machined_part': graphData.lookOf)
   data?: Record<string, unknown>
 }
 

@@ -53,8 +53,8 @@ const ITEM_TYPES: Record<string, BomLayerKey> = {
 /** No item_type: the words of an item's second line ('SA-TPH-123L · Subassembly'). */
 const SUB_WORDS: [RegExp, BomLayerKey][] = [
   [/finished product/, 'finished'],
-  [/sub[\s-]?assembl/, 'subassembly'],
-  [/machined component|purchased part/, 'parts'],
+  [/assembl/, 'subassembly'],
+  [/machined (component|part)|purchased part/, 'parts'],
   [/raw stock|raw material|consumable/, 'raw'],
 ]
 

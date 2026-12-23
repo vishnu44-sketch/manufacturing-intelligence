@@ -11,6 +11,7 @@
 // crate with a tick (PackageCheck - the lorry is the supplier's), a serial a barcode, a service ticket a headset, a
 // warranty claim a shield with "!" - lucide's shapes, redrawn as filled paths. 18-Dec: a service visit is a wrench.
 import type { GraphEdge, GraphNode } from '../types'
+import type { GraphKind, GraphLook } from '../components/graphData'
 import { shortIndian } from './pickChart'
 
 export const ICON_BOX = 24 // the icons are drawn on a 24 x 24 box
@@ -55,6 +56,28 @@ export const TYPE_ICONS: Record<GraphNode['type'], string> = {
   visit: 'M15.5 2a6 6 0 0 0-5.6 8.1L2.6 17.4a2 2 0 0 0 0 2.8l1.2 1.2a2 2 0 0 0 2.8 0l7.3-7.3A6 6 0 0 0 21.8 8.4' +
     'l-3.6 3.6-3.4-.6-.6-3.4 3.6-3.6A6 6 0 0 0 15.5 2Z',
 }
+
+/** 23-Dec: the icon of every look (graphData.lookOf): the types' own, and one for each kind of item. */
+const KIND_ICONS: Record<GraphKind, string> = {
+  // raw material: three round bars stacked, seen from their ends
+  raw_material: 'M12 2.5a4.6 4.6 0 0 1 0 9.2a4.6 4.6 0 0 1 0-9.2ZM6.8 12.3a4.6 4.6 0 0 1 0 9.2a4.6 4.6 0 0 1 0-9.2Z' +
+    'M17.2 12.3a4.6 4.6 0 0 1 0 9.2a4.6 4.6 0 0 1 0-9.2Z',
+  // a machined part: a gear with its bore
+  machined_part: 'M10 2h4l.6 2.8 1.8.8L18.8 4l2.8 2.8-1.6 2.4.8 1.8L23 11.6v3l-2.4.6-.8 1.8 1.4 2.2-2.6 2.6-2.4-1.6-1.8.8L14 23h-4' +
+    'l-.6-2.2-1.8-.8-2.4 1.6-2.6-2.6L4 16.8 3.2 15 1 14.6v-3L3.2 11 4 9.2 2.4 6.8 5.2 4l2.4 1.6 1.8-.8ZM12 8.5a4 4 0 0 0 0 8a4 4 0 0 0 0-8Z',
+  // a purchased part: a shopping bag with its handle
+  purchased_part: 'M4 8h3V7a5 5 0 0 1 10 0v1h3l1 14H3ZM9 8h6V7a3 3 0 0 0-6 0Z',
+  // an assembly: a puzzle piece
+  assembly: 'M3 7h5.2a3 3 0 1 1 5.6 0H19v5.2a3 3 0 1 1 0 5.6V22h-5.4a2.7 2.7 0 1 0-5.2 0H3Z',
+  // a consumable: a drop
+  consumable: 'M12 2c4 5 7 8.6 7 12.5a7 7 0 0 1-14 0C5 10.6 8 7 12 2Z',
+  // a subcontractor: a factory with its chimney
+  subcontractor: 'M2 21V11l6 3.5V11l6 3.5V3h4l1 9h3v9ZM6 17v2h2v-2ZM11 17v2h2v-2ZM16 17v2h2v-2Z',
+  // a build as made: a calendar with a tick on it
+  actual_build: 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM7 2h2v3H7ZM15 2h2v3h-2ZM5 9v10h14V9Z' +
+    'M8 13.5l1.4-1.4 2 2 4-4 1.4 1.4-5.4 5.4Z',
+}
+export const LOOK_ICONS: Record<GraphLook, string> = { ...TYPE_ICONS, ...KIND_ICONS }
 
 /** A link's type in plain words (the pill on the line). */
 export const LINK_WORDS: Record<string, string> = {

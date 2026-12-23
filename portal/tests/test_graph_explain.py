@@ -386,7 +386,7 @@ def test_a_category_has_no_ml_facts_but_its_numbers(signed_in, monkeypatch, mysq
 
     assert r.status_code == 200
     facts = fake.calls[0][1]["content"]
-    assert 'Node: Category "Hydraulic motors" (577 items)' in facts
+    assert 'Node: Category "Hydraulic motors" (577 products)' in facts
     assert "- Products in this category: 525 in all" in facts and "FY 2026-27 so far" in facts
     assert ml_sql(mysql) == []
 

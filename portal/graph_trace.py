@@ -172,7 +172,7 @@ TABLES = frozenset((
     "sim_outside_process_orders", "sim_material_issues", "sim_production_orders", "sim_operation_logs",
     "sim_work_centres", "sim_machines", "sim_inspection_results", "sim_inspection_plans", "sim_nonconformances",
     "sim_serials", "sim_as_built_lines", "sim_serial_allocations", "sim_shipments", "sim_service_tickets",
-    "sim_warranty_claims", "dim_customers"))
+    "sim_warranty_claims", "sim_items", "dim_customers"))
 
 
 # ------------------------------------------------------------------ small helpers
@@ -201,6 +201,13 @@ def _join(*parts):
     return " · ".join(str(p) for p in parts if p is not None and p is not False and p != "")
 
 
+# 23-Dec: a production order and a lot say what they are of: a product, an assembly or a machined part; a lot a supplier
+# delivered or one made here
+ORDER_NAMES = {graph_bom.FINISHED: "Product order", "Subassembly": "Assembly order",
+               graph_bom.MACHINED: "Machined part order"}
+LOT_NAMES = {"Supplier delivery": "Supplier lot", "Production receipt": "In-house lot"}
+
+
 def _node(kind, key, label="", sub="", simulated=True, **data):
     return {"id": f"{kind}:{key}", "type": kind, "type_name": TYPE_NAMES[kind], "key": str(key),
             "label": str(label or key), "sub": str(sub or ""), "stage": STAGES[kind], "simulated": simulated,
@@ -222,17 +229,21 @@ def serial_node(r):
 
 
 def plan_node(r):
-    return _node("plan", r["order_no"], r["order_no"],
-                 _join(r.get("order_level"), r.get("item_code"), _day(r.get("actual_finish")) and
+    node = _node("plan", r["order_no"], r["order_no"],
+                 _join(graph_bom.type_words(r.get("order_level")), r.get("item_code"), _day(r.get("actual_finish")) and
                        f"finished {_day(r.get('actual_finish'))}", r.get("status")), **r)
+    node["type_name"] = ORDER_NAMES.get(r.get("order_level"), node["type_name"])
+    return node
 
 
 def lot_node(r):
     source = (_name(r.get("supplier_name")) or r.get("supplier_id")) if r.get("supplier_id") else (
         f"made by {r['source_order_no']}" if r.get("source_order_no") else "")
     data = {**r, "supplier_name": _name(r.get("supplier_name"))}
-    return _node("lot", r["lot_no"], r["lot_no"], _join(r.get("role"), r.get("item_code"), r.get("lot_kind"), source),
+    node = _node("lot", r["lot_no"], r["lot_no"], _join(r.get("role"), r.get("item_code"), r.get("lot_kind"), source),
                  **data)
+    node["type_name"] = LOT_NAMES.get(r.get("lot_kind"), node["type_name"])
+    return node
 
 
 def supplier_node(r):
@@ -1155,6 +1166,15 @@ def _rank_node(kind, key, label, extra):
     return _node("item", key, key, "")
 
 
+def _item_types(codes):
+    """{item code: its stored type} of these items."""
+    if not codes:
+        return {}
+    return {str(code): str(stored or "") for code, stored in _rows(
+        f"SELECT i.item_code, i.item_type FROM sim_items i WHERE i.item_code IN ({', '.join(['%s'] * len(codes))})",
+        list(codes), len(codes))}
+
+
 def _item_suppliers(codes):
     """{item code: [supplier node]} - who delivers these items (their supplier lots)."""
     if not codes:
@@ -1194,12 +1214,14 @@ def _rank(kind, measure, first, last, offset, limit):
     linked = int(_rows(f"SELECT COUNT(DISTINCT {'w.claim_no' if measure == 'claim' else 'nc.nc_no'}) FROM "
                        f"{sql_from.format(when=when)}", params, 1)[0][0] or 0)
     suppliers = _item_suppliers([r[0] for r in rows]) if kind == "item" else {}
+    types = _item_types([r[0] for r in rows]) if kind == "item" else {}
     items = []
     for i, r in enumerate(rows):
         node = _rank_node(kind, r[0], r[1], r[2:width])
         if kind == "item":
             node["data"]["suppliers"] = [n["id"] for n in suppliers.get(r[0], [])]
-            node["sub"] = _join(*(n["label"] for n in suppliers.get(r[0], [])))
+            node.update(graph_bom.kind_fields(types.get(r[0], "")))
+            node["sub"] = _join(node["type_name"], *(n["label"] for n in suppliers.get(r[0], [])))
         n = int(r[width] or 0)
         items.append({"rank": offset + i + 1, "node": node, "count": n,
                       "share": round(100.0 * n / measured, 1) if measured else 0.0})

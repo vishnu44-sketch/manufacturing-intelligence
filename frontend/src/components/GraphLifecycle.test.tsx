@@ -73,7 +73,7 @@ describe('the lifecycle rules on the page (pure)', () => {
       .toEqual(['RFQs', 'Planned builds', 'Shipments', 'Serials', 'Service tickets', 'Warranty claims', 'Service visits'])
     expect(LIFECYCLE_TYPES.every((type) => TYPE_PLURALS[type] && TYPE_ICONS[type])).toBe(true)
     expect(['RFQS', 'PLANNED_BUILDS', 'SHIPPED', 'SERVICE', 'WARRANTY', 'BUILT', 'CARRIED', 'BUILT_BY', 'SHIPPED_IN'].map(bandName))
-      .toEqual(['RFQs', 'Planned builds', 'Shipped', 'Service tickets', 'Warranty claims', 'Built', 'Carried', 'Built by', 'Shipped in'])
+      .toEqual(['RFQs', 'Planned builds', 'Shipments', 'Service tickets', 'Warranty claims', 'Serials built', 'Serials shipped', 'Build order', 'Shipment'])
     expect(LIFECYCLE_BANDS.every((band) => isLifecycleBand(band) && LINK_WORDS[band])).toBe(true)
     expect(isLifecycleBand('MADE_OF')).toBe(false)
     expect(groupTitle('SERVICE', 'ticket', 2, 5, 'SERVICE')).toBe('Service tickets (top 2 of 5)')

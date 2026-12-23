@@ -204,8 +204,13 @@ LINKS = {
     "sale_type": [("BUYS_AS", "customer", False)],
 }
 # 22-Dec: the same for Show connections (node(connections=True)): a product also has its sales people and states
+# (23-Dec: a category its customers and sales people - what they bought / sold of this category; a sales person, state /
+# country and sale type its products, by category when they are many)
 CONNECTIONS = {**LINKS, "product": [("BOUGHT", "customer", False), ("HANDLED_BY", "sales_person", True),
-                                    ("IN_STATE", "state", True), ("IN_CATEGORY", "category", True)]}
+                                    ("IN_STATE", "state", True), ("IN_CATEGORY", "category", True)],
+               "category": [("IN_CATEGORY", "product", False), ("BOUGHT", "customer", False),
+                            ("HANDLED_BY", "sales_person", True)],
+               **{kind: [*LINKS[kind], ("BOUGHT", "product", True)] for kind in ("sales_person", "state", "sale_type")}}
 CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
 CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
 # what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
@@ -534,7 +539,7 @@ def _info(kind, key):
         rows = _rows(f"SELECT {CATEGORY}, COUNT(*) FROM dim_products p WHERE p.product_id <> -1 AND {CATEGORY} = %s "
                      f"GROUP BY {CATEGORY}", [key])
         if rows:
-            return rows[0][0], f"{indian(rows[0][1], 0)} items"
+            return rows[0][0], _count_text(rows[0][1], "product")
     elif kind == "sales_person":
         rows = _rows("SELECT sales_person_name, designation FROM dim_sales_people "
                      "WHERE sales_person_id = %s AND sales_person_id <> -1", [key])
@@ -787,7 +792,7 @@ def _names():
             "WHERE customer_id <> -1) UNION ALL "
             "(SELECT 'product', product_id, product_description, product_code, "
             "COALESCE(product_category, sap_segment, 'Not classified') FROM dim_products WHERE product_id <> -1) "
-            "UNION ALL (SELECT 'category', cat, cat, CONCAT(COUNT(*), ' items'), '' FROM (SELECT "
+            "UNION ALL (SELECT 'category', cat, cat, CONCAT(COUNT(*), ' products'), '' FROM (SELECT "
             "COALESCE(product_category, sap_segment, 'Not classified') AS cat FROM dim_products "
             "WHERE product_id <> -1) x GROUP BY cat) UNION ALL "
             "(SELECT 'sales_person', sales_person_id, sales_person_name, COALESCE(designation, ''), '' "
@@ -972,8 +977,8 @@ def _type_search(text, kind, words, offset=0, size=TOP_LIMIT):
 
 def _bom_search_node(kind, key, label, sub):
     node = _node(kind, key, label, sub)
-    node.update(simulated=True,
-                item_type=graph_bom.item_type(key) if kind == "item" else graph_bom.supplier_type(key))
+    node.update(simulated=True, **graph_bom.kind_fields(
+        graph_bom.item_type(key) if kind == "item" else graph_bom.supplier_type(key)))
     return node
 
 
@@ -991,7 +996,7 @@ def _bom_type_query(text):
             kind, item_types = graph_bom.ITEM_WORDS[head]
             rest = [word for word in words[first + size:] if word not in FILLER_WORDS]
             plural = head if head.endswith("s") else {
-                "subassembly": "subassemblies", "sub assembly": "sub assemblies", "raw stock": "raw stock items",
+                "assembly": "assemblies", "subassembly": "subassemblies", "sub assembly": "sub assemblies", "raw stock": "raw stock items",
                 "bom item": "BOM items"}.get(head, head + "s")
             return kind, item_types, rest[:MAX_TYPED_WORDS], plural
     return None, None, [], ""
@@ -1076,7 +1081,7 @@ NAME_SQL = {
         "(SELECT 'product' AS kind, COUNT(*) AS found FROM dim_products "
         "WHERE product_id <> -1 AND (product_description LIKE %s OR product_code LIKE %s))"),
     "category": (
-        "(SELECT 'category' AS kind, cat AS k, cat AS label, CONCAT(COUNT(*), ' items') AS sub, "
+        "(SELECT 'category' AS kind, cat AS k, cat AS label, CONCAT(COUNT(*), ' products') AS sub, "
         "cat LIKE %s AS starts FROM (SELECT COALESCE(product_category, sap_segment, 'Not classified') AS cat "
         "FROM dim_products WHERE product_id <> -1) x WHERE cat LIKE %s GROUP BY cat "
         "ORDER BY starts DESC, cat LIMIT %s)",
@@ -1224,6 +1229,17 @@ def parse_find(q):
     return text
 
 
+def _count_sub(kind, reply):
+    """23-Dec: the second line of a category / state / sale type counts what its groups count (those with sales in the
+    period), not every row of the product / customer list."""
+    counted = {"category": "product", "state": "customer"}.get(kind)
+    if counted:
+        node = reply["node"]
+        total = next(g["total"] for g in reply["groups"] if g["type"] == counted)
+        head = [part for part in node["sub"].split(" · ")[:-1] if part]
+        node["sub"] = " · ".join([*head, _count_text(total, counted)])
+
+
 def _by_category(kind):
     """May the products group of this node type be opened by category? (Not a category's own: they are all in it.)"""
     return kind != "category" and any(other == "product" for _, other, _ in CONNECTIONS.get(kind, []))
@@ -1259,6 +1275,7 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
         raise BadRequest("This card has no such group of connections.")
     if not band and not q:
         reply = _sales_node(kind, key, fy, limit, CONNECTIONS)
+        _count_sub(kind, reply)
         for group in reply["groups"]:
             if group["type"] == "product" and group["total"] > CATEGORY_FROM and _by_category(kind):
                 categories = _product_categories(kind, key, fy)
@@ -2012,13 +2029,13 @@ def parse_drill(values):
 
 def _item_node(code):
     node = _node("item", code, *graph_bom.item_label(code))
-    node.update(simulated=True, item_type=graph_bom.item_type(code))
+    node.update(simulated=True, **graph_bom.kind_fields(graph_bom.item_type(code)))
     return node
 
 
 def _supplier_node(sid):
     node = _node("supplier", sid, *graph_bom.supplier_label(sid))
-    node.update(simulated=True, item_type=graph_bom.supplier_type(sid))
+    node.update(simulated=True, **graph_bom.kind_fields(graph_bom.supplier_type(sid)))
     return node
 
 
@@ -2051,7 +2068,8 @@ def _drill_nodes(path):
 
 def _bom_bands(top_id, code, offered, limit):
     """(neighbours, edges, groups) of the offered BOM bands of the item `code` (a band with no card is left out).
-    Each group carries band = its edge and type = its cards' type ('item' when a band mixes items and products)."""
+    Each group carries band = its edge and type = its cards' type ('item' when a band mixes items and products);
+    23-Dec: kinds = {kind: how many} of all its cards and title = its heading (graph_bom.heading)."""
     neighbours, edges, groups, seen = [], [], [], set()
     mine = graph_bom.machined_count(code) if "SHARES_PARTS" in offered else 0
     for edge in offered:
@@ -2076,8 +2094,9 @@ def _bom_bands(top_id, code, offered, limit):
                 extra.update(shared=int(value), shared_of=mine,
                              shared_text=f"{int(value)} of {mine} machined part{'' if mine == 1 else 's'}")
             edges.append(_edge(top_id, card["id"], edge, **extra))
+        counts = graph_bom.kinds_of(edge, [other for other, _ in rows])
         groups.append({"edge": edge, "band": edge, "type": kinds.pop() if len(kinds) == 1 else "item",
-                       "shown": min(len(rows), limit), "total": len(rows), "simulated": True})
+                       "title": graph_bom.heading(edge, code, counts), "kinds": counts, "shown": min(len(rows), limit), "total": len(rows), "simulated": True})
     return neighbours, edges, groups
 
 

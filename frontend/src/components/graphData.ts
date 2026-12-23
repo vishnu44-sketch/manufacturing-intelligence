@@ -49,7 +49,7 @@ export const TYPE_COLOURS: Record<GraphNodeType, string> = {
   state: '#0D9488', // teal
   sale_type: '#DB2777', // pink
   document: '#64748B', // slate grey
-  item: '#A16207', // ochre brown (17-Dec: the BOM's parts and raw materials)
+  item: '#78716C', // warm grey (23-Dec: an item whose kind is not known; each kind has its own colour: LOOK_COLOURS)
   supplier: '#0891B2', // cyan (17-Dec: suppliers and subcontractors)
   rfq: '#818CF8', // soft indigo (17-Dec: the lifecycle - an enquiry / quote)
   plan: '#D946EF', // fuchsia (a planned build: planned vs actual)
@@ -72,6 +72,80 @@ export const TYPE_PLURALS: Record<GraphNodeType, string> = {
   state: 'states / countries', sale_type: 'sale types', document: 'document pages', item: 'items', supplier: 'suppliers',
   rfq: 'RFQs', plan: 'planned builds', shipment: 'shipments', serial: 'serials', ticket: 'service tickets',
   claim: 'warranty claims', visit: 'service visits',
+}
+
+// ---------- 23-Dec (owner: a machined part was taken for a raw material): what a card is ----------
+// Every BOM card is of the type 'item' (its id too), but it looks like and is named by its KIND - from its stored item
+// type (item_kind, item_type), never read from its code. A look = a kind, or the node type of any other card; its
+// colour, icon (graphLook.LOOK_ICONS), names and order are the same in every view. A subcontractor is not a supplier,
+// and a production order as made not the one as planned. The colours were picked by their OKLab distance from the others
+// and from each other, also as people with colour-blindness see them; the icon and the name always say it too.
+export type GraphKind = 'raw_material' | 'machined_part' | 'purchased_part' | 'assembly' | 'consumable' | 'subcontractor' | 'actual_build'
+export type GraphLook = GraphNodeType | GraphKind
+
+const KIND_OF: Record<string, GraphKind> = {
+  'raw stock': 'raw_material', 'machined component': 'machined_part', 'purchased part': 'purchased_part',
+  subassembly: 'assembly', consumable: 'consumable', subcontractor: 'subcontractor',
+}
+
+export const LOOK_COLOURS: Record<GraphLook, string> = {
+  ...TYPE_COLOURS,
+  raw_material: '#A16207', // ochre brown
+  machined_part: '#B30F50', // deep raspberry
+  purchased_part: '#6A5CC1', // slate violet
+  assembly: '#176D51', // dark green
+  consumable: '#697949', // sage
+  subcontractor: '#155E75', // dark cyan, the supplier's family
+  actual_build: '#A21CAF', // dark fuchsia, the planned build's family
+}
+
+export const LOOK_NAMES: Record<GraphLook, string> = {
+  ...TYPE_NAMES,
+  raw_material: 'Raw material', machined_part: 'Machined part', purchased_part: 'Purchased part', assembly: 'Assembly',
+  consumable: 'Consumable', subcontractor: 'Subcontractor', actual_build: 'Actual build',
+}
+
+/** The looks in the legend's order: the types, with the kinds in the place of 'item', 'supplier' and 'plan'. */
+export const LOOK_ORDER: GraphLook[] = TYPE_ORDER.flatMap((type): GraphLook[] => (
+  type === 'item' ? ['assembly', 'machined_part', 'purchased_part', 'raw_material', 'consumable', 'item']
+    : type === 'supplier' ? ['supplier', 'subcontractor'] : type === 'plan' ? ['plan', 'actual_build'] : [type]))
+
+/** What a card looks like: the kind of a BOM card, else its type. */
+export function lookOf(node: Pick<GraphNode, 'type' | 'item_type' | 'item_kind' | 'view'>): GraphLook {
+  if (node.type === 'plan') return node.view === 'actual' ? 'actual_build' : 'plan'
+  if (node.type !== 'item' && node.type !== 'supplier') return node.type
+  const kind = node.item_kind && node.item_kind in LOOK_NAMES ? node.item_kind as GraphLook : KIND_OF[(node.item_type ?? '').trim().toLowerCase()]
+  return kind ?? node.type
+}
+
+/** What a card is, in words: 'Machined part', 'Customer'. */
+export function nameOf(node: GraphNode): string {
+  const look = lookOf(node)
+  return look === node.type ? node.type_name || LOOK_NAMES[look] : LOOK_NAMES[look]
+}
+
+/** A card's second line where its name of the kind stands beside it: 'RM0006', not 'RM0006 · Raw material'. */
+export function subOf(node: GraphNode): string {
+  const name = nameOf(node)
+  return (node.sub ?? '').split(' · ').filter((part) => part !== name).join(' · ')
+}
+
+const KIND_LINES: Partial<Record<GraphLook, string>> = {
+  raw_material: 'Raw material - bought, then machined here into parts',
+  machined_part: 'Machined part - made here from raw material',
+  purchased_part: 'Purchased part - bought ready to fit',
+  assembly: 'Assembly - put together here from parts',
+  consumable: 'Consumable - bought, used up while building and packing',
+  supplier: 'Supplier - sells us materials and parts',
+  subcontractor: 'Subcontractor - does an outside process on our material',
+  product: 'Product - sold to customers',
+  plan: 'Planned build - a production order as it was planned',
+  actual_build: 'Actual build - the same order as it was made',
+}
+
+/** One short line on what a BOM card is ('' for the types that say it themselves). */
+export function kindLine(node: GraphNode): string {
+  return KIND_LINES[lookOf(node)] ?? ''
 }
 
 export const EDGE_NAMES: Record<string, string> = {
@@ -98,9 +172,10 @@ export const LIFECYCLE_BANDS = ['RFQ_FROM', 'QUOTED_BY', 'QUOTED', 'RFQS', 'PLAN
 
 /** 17-Dec: a lifecycle band's caption. */
 export const LIFECYCLE_BAND_NAMES: Record<string, string> = {
-  RFQS: 'RFQs', PLANNED_BUILDS: 'Planned builds', SHIPPED: 'Shipped', SERVICE: 'Service tickets', WARRANTY: 'Warranty claims',
-  BUILT: 'Built', CARRIED: 'Carried', BUILT_BY: 'Built by', SHIPPED_IN: 'Shipped in',
-  RFQ_FROM: 'Customer', QUOTED_BY: 'Quoted by', QUOTED: 'Products quoted', SHIPPED_TO: 'Shipped to',
+  RFQS: 'RFQs', PLANNED_BUILDS: 'Planned builds', SHIPPED: 'Shipments', SERVICE: 'Service tickets', WARRANTY: 'Warranty claims',
+  // (23-Dec: each says what its cards are)
+  BUILT: 'Serials built', CARRIED: 'Serials shipped', BUILT_BY: 'Build order', SHIPPED_IN: 'Shipment',
+  RFQ_FROM: 'Customer', QUOTED_BY: 'Sales person', QUOTED: 'Products quoted', SHIPPED_TO: 'Customer',
   FOR_SERIAL: 'Serial', SUSPECTED_ITEM: 'Suspected part',
   CATEGORIES: 'Categories', PRODUCTS: 'Products', BOM_PARTS: 'BOM parts', RAW_MATERIAL: 'Raw material', SUPPLIER: 'Supplier',
   PRE_PLAN: 'Pre-plan (planned)', ACTUAL: 'Actual', SHIPMENTS: 'Shipments', SERVICE_WARRANTY: 'After-sale service',

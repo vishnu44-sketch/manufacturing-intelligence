@@ -65,7 +65,8 @@ import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { ACROSS_EDGE, isCategoryCard } from '../components/graphAcrossData'
-import { type GraphData, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER } from '../components/graphData'
+import { type GraphData, type GraphLook, LOOK_COLOURS, LOOK_NAMES, LOOK_ORDER, TYPE_NAMES, lookOf } from '../components/graphData'
+import LookDot from '../components/LookDot'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours, wantsMotion } from './chartOption'
 import {
@@ -73,7 +74,7 @@ import {
   wrapName,
 } from './acrossLayout'
 import { type LayerCaption, type LayerPlan, guidedLayers, layerPlan, layersOf } from './graphLayers'
-import { ICON_BOX, TYPE_ICONS, cutName, factLine, linkPill } from './graphLook'
+import { ICON_BOX, LOOK_ICONS, cutName, factLine, linkPill } from './graphLook'
 import { LINK_OPACITY, LINK_OPACITY_DARK, MONEY_EDGES, describeGraph, edgeTip, edgeWidth, nodeTip } from './graphOption'
 import { shortIndian } from './pickChart'
 import useThemeName from './useThemeName'
@@ -379,7 +380,7 @@ function spriteOf(canvas: HTMLCanvasElement, order: number, fixed: boolean): Spr
 
 /** A node's disc: a circle in its colour with a thin rim in the card's colour (so two discs that overlap can be
  *  told apart) and its type's icon in white, as a sprite - it always faces the camera. */
-function iconSprite(type: GraphNodeType, colour: string, colours: Colours): Sprite | null {
+function iconSprite(type: GraphLook, colour: string, colours: Colours): Sprite | null {
   const size = 128
   const made = drawing(size, size)
   if (!made) return null
@@ -398,7 +399,7 @@ function iconSprite(type: GraphNodeType, colour: string, colours: Colours): Spri
     ctx.translate((size - ICON_BOX * scale) / 2, (size - ICON_BOX * scale) / 2)
     ctx.scale(scale, scale)
     ctx.fillStyle = ICON_WHITE
-    ctx.fill(new Path2D(TYPE_ICONS[type]))
+    ctx.fill(new Path2D(LOOK_ICONS[type]))
     ctx.restore()
   }
   const sprite = spriteOf(canvas, 2, false)
@@ -496,7 +497,7 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
   ctx.roundRect?.((line / 2) * scale, (line / 2) * scale, (size.w - line) * scale, (size.h - line) * scale, 9 * scale)
   ctx.fill()
   ctx.stroke()
-  ctx.fillStyle = TYPE_COLOURS[node.type]
+  ctx.fillStyle = LOOK_COLOURS[lookOf(node)]
   ctx.beginPath()
   ctx.arc((CHIP_PAD + CHIP_DISC / 2) * scale, (size.h / 2) * scale, (CHIP_DISC / 2) * scale, 0, Math.PI * 2)
   ctx.fill()
@@ -506,7 +507,7 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
     ctx.translate((CHIP_PAD + CHIP_DISC / 2) * scale - (ICON_BOX * icon) / 2, (size.h / 2) * scale - (ICON_BOX * icon) / 2)
     ctx.scale(icon, icon)
     ctx.fillStyle = ICON_WHITE
-    ctx.fill(new Path2D(TYPE_ICONS[node.type]))
+    ctx.fill(new Path2D(LOOK_ICONS[lookOf(node)]))
     ctx.restore()
   }
   ctx.textAlign = 'left'
@@ -532,7 +533,7 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
 
 /** What a chip's picture is made of: another key, another picture. */
 function chipKey(node: GraphNode, size: CardSize, chosen: boolean): string {
-  return [node.type, node.label, ...chipFacts(node), size.w, size.h, chosen].join('|')
+  return [lookOf(node), node.label, ...chipFacts(node), size.w, size.h, chosen].join('|')
 }
 
 /** A link's pill: its plain words on a small rounded box, a sprite that keeps its size on the screen. */
@@ -806,9 +807,9 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   })
 }
 
-/** The picture with the legend over it (the dots and names of the node types drawn), on the PNG's paper (white;
+/** The picture with the legend over it (the marks and names of what is drawn: graphData.lookOf), on the PNG's paper (white;
  *  the dark card on the dark theme). */
-async function withLegend(url: string, types: GraphNodeType[], paper: Paper): Promise<string> {
+async function withLegend(url: string, looks: GraphLook[], paper: Paper): Promise<string> {
   const image = await loadImage(url)
   const scale = 2
   const band = LEGEND * scale
@@ -821,16 +822,25 @@ async function withLegend(url: string, types: GraphNodeType[], paper: Paper): Pr
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.font = `${11 * scale}px ${FONT}`
   ctx.textBaseline = 'middle'
-  const items = types.map((type) => ({ type, width: 15 * scale + ctx.measureText(TYPE_NAMES[type]).width }))
+  const items = looks.map((look) => ({ look, width: 20 * scale + ctx.measureText(LOOK_NAMES[look]).width }))
   const gap = 14 * scale
   let x = (canvas.width - items.reduce((sum, item) => sum + item.width, 0) - gap * Math.max(0, items.length - 1)) / 2
   for (const item of items) {
-    ctx.fillStyle = TYPE_COLOURS[item.type]
+    ctx.fillStyle = LOOK_COLOURS[item.look]
     ctx.beginPath()
-    ctx.arc(x + 5 * scale, band / 2, 5 * scale, 0, Math.PI * 2)
+    ctx.arc(x + 8 * scale, band / 2, 8 * scale, 0, Math.PI * 2)
     ctx.fill()
+    if (typeof Path2D !== 'undefined') {
+      const icon = (10 * scale) / ICON_BOX
+      ctx.save()
+      ctx.translate(x + 3 * scale, band / 2 - 5 * scale)
+      ctx.scale(icon, icon)
+      ctx.fillStyle = ICON_WHITE
+      ctx.fill(new Path2D(LOOK_ICONS[item.look]))
+      ctx.restore()
+    }
     ctx.fillStyle = paper.muted
-    ctx.fillText(TYPE_NAMES[item.type], x + 15 * scale, band / 2)
+    ctx.fillText(LOOK_NAMES[item.look], x + 20 * scale, band / 2)
     x += item.width + gap
   }
   ctx.drawImage(image, 0, band)
@@ -957,13 +967,14 @@ export default function Graph3D({
     }
     const isAnchor = id === view.current.anchor
     // the disc: the type's colour and icon (09-Dec: the node in the middle too)
-    const colour = TYPE_COLOURS[item.node.type]
-    if (made.icon && (made.icon.userData.colour !== colour || made.icon.userData.type !== item.node.type)) {
+    const kind = lookOf(item.node)
+    const colour = LOOK_COLOURS[kind]
+    if (made.icon && (made.icon.userData.colour !== colour || made.icon.userData.type !== kind)) {
       drop(made.group, made.icon)
       made.icon = null
     }
     if (!made.icon) {
-      made.icon = iconSprite(item.node.type, colour, tint.current)
+      made.icon = iconSprite(kind, colour, tint.current)
       if (made.icon) made.group.add(made.icon)
     }
     made.icon?.scale.set(item.r * 2, item.r * 2, 1)
@@ -994,7 +1005,7 @@ export default function Graph3D({
     }
     if (id === middle && !made.middle) {
       // a wide, soft ring in the disc's own colour, light
-      made.middle = ringSprite(fade(TYPE_COLOURS[item.node.type], tint.current.dark ? 0.38 : 0.24), 16)
+      made.middle = ringSprite(fade(colour, tint.current.dark ? 0.38 : 0.24), 16)
       if (made.middle) made.group.add(made.middle)
     }
     if (made.middle) {
@@ -1291,7 +1302,7 @@ export default function Graph3D({
       .width(el.clientWidth || 800).height(view.current.height)
       .nodeId('id').nodeRelSize(1)
       .nodeVal((n) => (n as Node3D).r ** 3) // the size the library takes a node to have: a link's arrow stops at its edge
-      .nodeColor((n) => TYPE_COLOURS[(n as Node3D).node.type])
+      .nodeColor((n) => LOOK_COLOURS[lookOf((n as Node3D).node)])
       .nodeLabel((n) => {
         const { more } = n as Node3D
         if (more) return `<div class="chart-tip-label">${more.back ? 'Back to all categories' : `Show ${more.count} more`}</div>`
@@ -1705,7 +1716,7 @@ export default function Graph3D({
         const first = next.get(group.ids[0]) as Node3D
         const id = `${JUNCTION}${spot.band}`
         const caption = acrossCaption(group)
-        const colour = TYPE_COLOURS[first.node.type]
+        const colour = LOOK_COLOURS[(group.look as GraphLook | undefined) ?? lookOf(first.node)]
         // (one drawn before stays - of another colour now, a category opened: a new one)
         const kept3d = (one: string) => {
           const old = acrossChanged && !grows ? undefined : junctions.current.get(one)
@@ -2023,7 +2034,7 @@ export default function Graph3D({
   // (the text for screen readers too: the cards and links drawn now, never the "+5 more" tiles)
   const told = shownNow === data.nodes ? data : { nodes: shownNow, edges: data.edges.filter((edge) => edge.id.startsWith(ACROSS_EDGE)) }
   const toldLabel = (shownNow === data.nodes ? null : data.nodes.find((node) => node.id === across?.anchor)?.label)
-  const present = TYPE_ORDER.filter((type) => shownNow.some((node) => node.type === type))
+  const present = LOOK_ORDER.filter((look) => shownNow.some((node) => lookOf(node) === look))
   const centerLabel = data.nodes.find((node) => node.id === center)?.label ?? 'the search'
   const selectedLabel = data.nodes.find((node) => node.id === selected)?.label
   return (
@@ -2044,9 +2055,9 @@ export default function Graph3D({
         <div role="img" aria-label={`${describeGraph(told, toldLabel ?? centerLabel)} Drawn in 3D.`}>
           <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-3.5 gap-y-1 overflow-hidden px-2 text-[11px] text-muted-foreground max-[480px]:gap-x-2 max-[480px]:text-[10px]"
             aria-hidden="true">
-            {present.map((type) => (
-              <span key={type} className="inline-flex items-center gap-1.5">
-                <span className="inline-block size-2.5 rounded-full" style={{ background: TYPE_COLOURS[type] }} />{TYPE_NAMES[type]}
+            {present.map((look) => (
+              <span key={look} className="inline-flex items-center gap-1.5">
+                <LookDot look={look} />{LOOK_NAMES[look]}
               </span>
             ))}
           </div>

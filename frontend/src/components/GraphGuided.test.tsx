@@ -331,7 +331,7 @@ describe('the Knowledge graph page is the guided chain (17-Dec)', () => {
     expect(lifecycleCalls(fetch).at(-1)).toBe(url([SAKURA, RFQ]))
     expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id])
     expect(nodeIds()).toEqual([RFQ.id, REKHA.id])                                // only its sales person, not the customer
-    expect(captions()).toEqual(['Quoted by · 1'])
+    expect(captions()).toEqual(['Sales person · 1'])
 
     await into(REKHA.id)
     expect(lifecycleCalls(fetch).at(-1)).toBe(url([SAKURA, RFQ, REKHA]))

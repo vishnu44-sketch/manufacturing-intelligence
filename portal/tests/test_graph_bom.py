@@ -155,7 +155,8 @@ def test_a_product_as_the_first_step_keeps_its_sales_and_shows_its_bom(wh):
     assert "USED_IN" not in bands and "SUPPLIED_BY" not in bands                     # a made product, used nowhere
     assert reply["bom_left"] == ["MADE_OF", "SHARES_PARTS"] and reply["bom_moves"] == []
     assert group(reply, "MADE_OF") == {"edge": "MADE_OF", "band": "MADE_OF", "type": "item", "shown": 4, "total": 4,
-                                       "simulated": True}
+                                       "simulated": True, "title": "Parts it contains",
+                                       "kinds": {"purchased_part": 2, "assembly": 1, "consumable": 1}}
     assert group(reply, "SHARES_PARTS")["type"] == "product" and group(reply, "SHARES_PARTS")["total"] == 1
     across = next(e for e in reply["edges"] if e["type"] == "SHARES_PARTS")
     assert (across["shared"], across["shared_of"]) == (1, 2)
@@ -214,11 +215,11 @@ def test_a_product_with_no_bom_still_ends_the_path(wh):
 def test_an_item_as_the_first_step_shows_made_of_used_in_and_supplied_by(wh):
     reply = kg.drill(["item:MC-SHAFT-RM0002"])
     top = reply["node"]
-    assert top["type"] == "item" and top["type_name"] == "Item" and top["simulated"] is True
+    assert top["type"] == "item" and top["type_name"] == "Machined part" and top["simulated"] is True
     assert top["amount"] is None and top["amount_text"] == "" and top["lines"] == 0 and top["ask"] == ""
     assert top["item_type"] == "Machined component"
     facts = {f["label"]: f["value"] for f in top["bom_facts"]}
-    assert facts["Item type"] == "Machined component" and facts["Used in"] == "2" and facts["Material"] == "Shaft bar EN8"
+    assert facts["Item type"] == "Machined part" and facts["Used in"] == "2" and facts["Material"] == "Shaft bar EN8"
     assert bands_of(reply) == {"MADE_OF": [("item:RM0002", "1.25 per")],
                                "USED_IN": [("item:SA-TP-50", "1 per"), ("item:SA-TP-80", "2 per")]}
     assert reply["state"] == "open" and reply["left"] == [] and reply["bom_left"] == ["MADE_OF", "USED_IN"]
@@ -232,6 +233,45 @@ def test_a_purchased_part_used_in_finished_products_shows_product_cards(wh):
     assert group(reply, "USED_IN")["type"] == "product"
     product = card(reply, "product:10")
     assert product["label"] == "Trochoid pump TP-50" and product["sub"] == "FG00010 · Finished product"
+
+
+# ------------------------------------------------------------------ 23-Dec: what an item is, and what its groups hold
+@pytest.mark.parametrize("kind, key, name, item_kind, titles", [
+    ("item", "MC-SHAFT-RM0002", "Machined part", "machined_part", {"MADE_OF": "Made from raw material", "USED_IN": "Used in assemblies"}),
+    ("item", "RM0002", "Raw material", "raw_material", {"USED_IN": "Made into machined parts", "SUPPLIED_BY": "Supplier and subcontractor"}),
+    ("item", "PP-MOT-1", "Purchased part", "purchased_part", {"USED_IN": "Used in products"}),
+    ("item", "SA-TP-50", "Assembly", "assembly", {"MADE_OF": "Parts it contains", "USED_IN": "Used in products"}),
+    ("item", "CO00132", "Consumable", "consumable", {"USED_IN": "Used in products"}),
+    ("product", "10", "Product", "product", {"MADE_OF": "Parts it contains", "SHARES_PARTS": "Products sharing machined parts"}),
+    ("supplier", "SUP01", "Supplier", "supplier", {"SUPPLIES": "Supplies raw materials"}),
+    ("supplier", "SUB01", "Subcontractor", "subcontractor", {"SUPPLIES": "Processes raw materials"}),
+])
+def test_a_card_says_its_kind_and_each_group_what_it_holds(wh, kind, key, name, item_kind, titles):
+    reply = kg.drill([f"{kind}:{key}"])
+    node = reply["node"]
+    assert (node["type"], node["id"], node["type_name"]) == (kind, f"{kind}:{key}", name)        # the ids stay
+    assert node.get("item_kind", "product") == item_kind
+    found = {g["band"]: g for g in reply["groups"] if g.get("title")}
+    assert {band: g["title"] for band, g in found.items() if band in titles} == titles
+    for g in found.values():
+        assert sum(g["kinds"].values()) == g["total"]
+
+
+def test_the_kind_comes_from_the_stored_type_never_from_the_code():
+    assert graph_bom.kind_fields("Machined component") == {
+        "item_type": "Machined component", "item_kind": "machined_part", "type_name": "Machined part"}
+    assert graph_bom.kind_fields("Something new")["type_name"] == "Item"
+    assert graph_bom.heading("USED_IN", "RM0001", {"product": 5, "assembly": 2}) == "Used in products and assemblies"
+    assert graph_bom.heading("USED_IN", "X", {"assembly": 1}) == "Used in assemblies"
+
+
+def test_the_search_words_for_the_kinds(wh):
+    def found(text):
+        return {n["item_type"] for n in kg.search(text, "item")["results"]}
+
+    assert found("machined parts") == {"Machined component"} and found("assemblies") == {"Subassembly"}
+    assert found("purchased parts") == {"Purchased part"} and found("raw materials") == {"Raw stock"}
+    assert found("parts") == {"Machined component", "Purchased part"}                  # never only the bought ones
 
 
 # ------------------------------------------------------------------ drill up
@@ -374,7 +414,7 @@ def test_the_node_call_opens_an_item_or_a_supplier_as_a_one_step_path(signed_in,
 def test_search_finds_an_item_code_and_a_supplier(signed_in, wh):
     body = api_get(signed_in, "api_graph_search", data={"q": "SA-TP", "types": "item,supplier"}).json()
     assert [n["id"] for n in body["results"]] == ["item:SA-TP-50", "item:SA-TP-80"] and body["total"] == 2
-    assert all(n["simulated"] is True and n["type_name"] == "Item" for n in body["results"])
+    assert all(n["simulated"] is True and n["type_name"] == "Assembly" for n in body["results"])
     assert body["results"][0]["item_type"] == "Subassembly"
     body = api_get(signed_in, "api_graph_search", data={"q": "heat treater", "types": "item,supplier"}).json()
     assert [n["id"] for n in body["results"]] == ["supplier:SUB01"]

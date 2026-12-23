@@ -13,7 +13,7 @@ import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, canStartChain, by
 import { Group, type Sprite } from 'three'
 import { ACROSS_HEAD, ACROSS_MS, type AcrossCard, BACK, GATHER_TOTAL, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
 import { type AcrossGroup3D, FIT_PAD, ZOOM_ROOM, acrossPicture, chipSizes, wrapName } from '../charts/acrossLayout'
-import type { GraphNode } from '../types'
+import type { GraphNode, GraphNodeReply } from '../types'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
@@ -332,7 +332,7 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(within(customers).getByText('INR 4.2 L · 3 invoices')).toBeInTheDocument()       // what Sakura bought of it
     expect(within(box).getByRole('region', { name: 'Categories' })).toHaveTextContent(TROCHOID.label)
     expect(within(box).getByRole('region', { name: 'Document pages' })).toHaveTextContent(PAGE.label)
-    expect(screen.getByText(`Connections of ${PUMP.label}: 4 cards - click one for its details, double-click it to start a new chain there`)).toBeInTheDocument()
+    expect(screen.getByText(`Connections of ${PUMP.label}: 4 of 16 cards - click one for its details, double-click it to start a new chain there`)).toBeInTheDocument()
 
     // 3D: the connections added, one junction per band
     await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id, SAKURA.id, OTHER.id, TROCHOID.id, PAGE.id]))
@@ -400,7 +400,7 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     // the legend names only what is drawn (no Item: the chain's parts are hidden), the chain's hint line is gone
     const legend = () => document.querySelector('.graph3d [aria-hidden="true"]') as HTMLElement
     expect(legend()).toHaveTextContent(TYPE_NAMES.customer)
-    expect(legend()).not.toHaveTextContent(TYPE_NAMES.item)
+    expect(legend()).not.toHaveTextContent('Machined part')
     expect(screen.queryByText(/is the next stage/)).toBeNull()
 
     // Fit while shown: back to the picture of the pump and its connections; the hidden cards stay held, unseen
@@ -417,7 +417,7 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(drawnOf(graph, ROTOR.id).visible).toBe(true)
     expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)
     expect(graph.node(ROTOR.id).fx).toBeUndefined()
-    expect(legend()).toHaveTextContent(TYPE_NAMES.item)                              // the parts are back in the legend
+    expect(legend()).toHaveTextContent('Machined partPurchased part')                              // the parts are back in the legend
     expect(screen.getByText(/is the next stage/)).toBeInTheDocument()
     expect(words(graph).some((sprite: Sprite) => sprite.userData.head)).toBe(false)
     expect(words(graph).every((sprite: Sprite) => sprite.visible && sprite.material.opacity === 1)).toBe(true)
@@ -574,7 +574,7 @@ describe('the 5 biggest first, "+5 more" and the search (graphAcrossData)', () =
     const plain = acrossView(SAKURA_ACROSS, SAKURA.id)
     const closed = byCategory(plain, SAKURA_ACROSS, SAKURA.id)
     const band = closed.groups[0]
-    expect([band.title, band.type, band.cards.length, band.within?.products]).toEqual(['Products by category', 'category', 3, 280])
+    expect([band.title, band.type, band.cards.length, band.within?.products]).toEqual(['Product categories', 'category', 3, 280])
     expect(band.amount).toBe(CATEGORIES.reduce((sum, one) => sum + one.amount, 0))
     for (const { node: one } of band.cards) {
       expect(isCategoryCard(one.id)).toBe(true)
@@ -612,10 +612,12 @@ describe('no card, heading or tile covers another (acrossPicture)', () => {
   const ANCHORS: Record<string, (n: number) => AcrossGroup3D[]> = {
     customer: (n) => [band('Products in Trochoid pumps', n, 210, true), band('Sales people', 1, 1), band('States / countries', 1, 1), band('Sale types', 2, 2)],
     product: (n) => [band('Customers', n, 440), band('Sales people', 5, 29), band('States / countries', 5, 20), band('Categories', 1, 1), band('Document pages', 2, 2)],
-    category: (n) => [band('Products', n, 552), band('Document pages', 5, 9)],
-    'sales person, state, sale type': (n) => [band('Customers', n, 3198)],
-    supplier: (n) => [band('Supplies', n, 339)],
-    item: (n) => [band('Used in', n, 60), band('Supplied by', 2, 2), band('Made of', 5, 8)],
+    category: (n) => [band('Products', n, 552), band('Customers', n, 2544), band('Sales people', n, 30), band('Document pages', 4, 4)],
+    'sales person, state, sale type': (n) => [band('Customers', n, 3198), band('Product categories', 5, 5)],
+    'sales person, state, sale type, a category open': (n) => [band('Customers', n, 3198), band('Products in Hydraulic motors', n, 542, true)],
+    'sales person with few products': (n) => [band('Customers', n, 207), band('Products', n, 25)],
+    supplier: (n) => [band('Supplies purchased parts and consumables', n, 339)],
+    item: (n) => [band('Parts it contains', 5, 8), band('Used in products and assemblies', n, 60), band('Supplier and subcontractor', 2, 2)],
   }
   function band(title: string, n: number, total: number, back = false): AcrossGroup3D {
     const rest = total - n
@@ -697,7 +699,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(textOf(graph, BUYERS[0].id)).toContain('INR 59 L')                              // its link, not its own 5.9 Cr
     expect(textOf(graph, BUYERS[0].id)).not.toContain('Cr')
     expect(graph.props.nodeLabel(graph.node(BUYERS[0].id))).not.toContain('590,00,000')
-    expect(screen.getByText(/Connections of TP-120 trochoid pump: 16 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/Connections of TP-120 trochoid pump: 16 of 40 cards/)).toBeInTheDocument()
     expect(tiles(graph).map((id: string) => textOf(graph, id))).toEqual(['+5 more', '+2 more'])
     // the card's details: the link's amount, and its own total under its own name
     act(() => graph.click(BUYERS[0].id))
@@ -723,7 +725,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(within(panel()).queryByRole('region', { name: 'Card details' })).toBeNull()
     expect(headings(graph)[0]).toBe('Customers · 10 of 27')
     expect(band('Customers')).toHaveTextContent('10 of 27')
-    expect(screen.getByText(/: 21 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/: 21 of 40 cards/)).toBeInTheDocument()
 
     // from the panel: up to 25, nothing asked of the server; then the short line instead of the button and the tile
     const branches = () => graph.data.links.filter((link: Link) => link.edge.id.includes('|BOUGHT|'))
@@ -739,7 +741,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(within(band('Customers')).queryByRole('button', { name: /^Show/ })).toBeNull()
     expect(band('Customers')).toHaveTextContent('Search to find the other 2')
     expect(within(band('Sales people')).getByRole('button', { name: 'Show 2 more: Sales people' })).toBeInTheDocument()
-    expect(screen.getByText(/: 36 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/: 36 of 40 cards/)).toBeInTheDocument()
     // so many cards: a line only to the hovered and the selected one
     expect(branches().filter((link: Link) => shown(graph, link))).toHaveLength(0)
     act(() => graph.hover(BUYERS[3].id))
@@ -868,6 +870,53 @@ describe('"+5 more" and the search on the page', () => {
   })
 })
 
+describe('what a sales person, state and sale type sell: after the customers, by category first', () => {
+  const SELLING = [[SELLERS[0], 'HANDLED_BY'], [STATES[0], 'IN_STATE'], [node('sale_type', 'Domestic', 'Domestic'), 'BUYS_AS']] as const
+  for (const [seller, edgeType] of SELLING) {
+    const sells = (cards: GraphNode[], total: number): GraphNodeReply => ({ ...productsReply(cards, total), node: seller,
+      edges: productsReply(cards, total).edges.map((one) => ({ ...one, id: `${seller.id}|${one.target}`, source: seller.id })) })
+    const products = sells(PUMPS, 280)
+    const across: GraphNodeReply = { ...products, neighbours: [...BUYERS.slice(0, 25), ...PUMPS],
+      edges: [...BUYERS.slice(0, 25).map((one) => ({ id: `${one.id}|${seller.id}`, source: one.id, target: seller.id, type: edgeType, amount: 1000 })), ...products.edges],
+      groups: [{ edge: edgeType, type: 'customer', shown: 25, total: 207 }, { edge: 'BOUGHT', type: 'product', shown: 25, total: 280, categories: CATEGORIES }] }
+
+    it(`${seller.type}: category cards, one opened in place with "+5 more", and back`, async () => {
+      fakeFetch(acrossReplies({
+        [lifecycleUrl([seller])]: { body: { ...SAKURA_CHAIN, node: seller, path: [seller] } }, [nodeUrl(seller)]: { body: across },
+        [`${nodeUrl(seller)}&band=product&category=Trochoid+pumps`]: { body: sells(PUMPS, 210) },
+      }))
+      window.localStorage.setItem('mi.graphView', '3d')
+      renderAt(guidedAddress([seller.id]), <GraphPage />)
+      await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(seller.id))
+      fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
+      const card = 'within|BOUGHT|product|Trochoid pumps'
+      await waitFor(() => expect(cards(lastGraph())).toContain(card))
+      const graph = lastGraph()
+      const heads = () => words(graph).filter((sprite: Sprite) => sprite.userData.head).map((sprite: Sprite) => sprite.userData.text)
+      const box = acrossBox(seller.label)
+      expect(heads()).toEqual([expect.stringMatching(/^Customers.* · 5 of 207$/), 'Product categories · 3'])
+      expect(textOf(graph, card)).toBe('Trochoid pumps\n210 products · INR 8 Cr')
+      expect(box).toHaveTextContent('280 products in 3 categories')
+      const facts = screen.getByRole('region', { name: 'Top card details' })                 // the panel: the same counts
+      expect(facts).toHaveTextContent('Customers207')
+      expect(facts).toHaveTextContent('Products280')
+      act(() => graph.click(card))
+      await waitFor(() => expect(heads()[1]).toBe('Products in Trochoid pumps · 5 of 210'))
+      expect(stepsInAddress()).toEqual([seller.id])
+      act(() => graph.click(`${MORE}BOUGHT|product|in|Trochoid pumps`))
+      await waitFor(() => expect(heads()[1]).toBe('Products in Trochoid pumps · 10 of 210'))
+      act(() => graph.click(`${BACK}BOUGHT|product|in|Trochoid pumps`))
+      await waitFor(() => expect(heads()[1]).toBe('Product categories · 3'))
+    })
+
+    it(`${seller.type}: 25 products or fewer come directly, without 'Bought' beside the heading`, () => {
+      const few = { ...sells(PUMPS.slice(0, 8), 8) }
+      const view = byCategory(acrossView(few, seller.id), few, seller.id)
+      expect(view.groups.map((one) => [one.title, one.link, one.total])).toEqual([['Products', '', 8]])
+    })
+  }
+})
+
 describe('a customer with many products: by category first', () => {
   const inUrl = (category: string) => `${nodeUrl(SAKURA)}&band=product&category=${category.replace(/ /g, '+')}`
   const findUrl = (q: string) => `${nodeUrl(SAKURA)}&q=${q}`
@@ -892,7 +941,7 @@ describe('a customer with many products: by category first', () => {
 
   it('category cards, one opened in place by a click, "+5 more" within it, and back - never a chain', async () => {
     const { fetch, graph } = await open()
-    expect(headings(graph)[0]).toBe('Products by category · 3')
+    expect(headings(graph)[0]).toBe('Product categories · 3')
     expect(textOf(graph, card('Trochoid pumps'))).toBe('Trochoid pumps\n210 products · INR 8 Cr')
     expect(cards(graph).some((id: string) => id.startsWith('product:'))).toBe(false)
     expect(box()).toHaveTextContent('280 products in 3 categories')
@@ -920,7 +969,7 @@ describe('a customer with many products: by category first', () => {
     const back = `${BACK}BOUGHT|product|in|Trochoid pumps`
     expect(textOf(graph, back)).toBe('‹ All categories')
     act(() => graph.click(back))
-    await waitFor(() => expect(headings(graph)[0]).toBe('Products by category · 3'))
+    await waitFor(() => expect(headings(graph)[0]).toBe('Product categories · 3'))
     fireEvent.keyDown(within(box()).getByRole('button', { name: 'Hydraulic motors' }), { key: 'Enter' })
     await waitFor(() => expect(cards(graph)).toContain(MOTORS[0].id))
     expect(stepsInAddress()).toEqual([SAKURA.id])

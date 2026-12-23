@@ -380,7 +380,7 @@ function TraceRanking({ address, onAddress, onTrace }: { address: TraceAddress;
                       {item.count.toLocaleString('en-IN')}<span className="font-normal text-muted-foreground"> · {item.share}%</span>
                     </span>
                   </span>
-                  <ShareBar pct={top ? (item.count / top) * 100 : 0} colour={colourOf(item.node.type)}
+                  <ShareBar pct={top ? (item.count / top) * 100 : 0} colour={colourOf(item.node.item_kind || item.node.type)}
                     label={`${item.count.toLocaleString('en-IN')} ${what} - ${item.share}% of the period's ${what}`} />
                 </span>
                 {traceable && <ChevronRight aria-hidden="true" className="mt-0.5 size-4 flex-none text-faint" />}
@@ -512,7 +512,8 @@ function TracePanel({ reply, layout, selection, pages, open, moreBusy, moreError
       </section>
     )
   }
-  const typeName = items[0]?.type_name ?? hop.group.label.replace(/^[\d,]+\s+/, '')
+  // (a mix, e.g. assembly and machined part orders: the group's own words)
+  const typeName = (new Set(items.map((one) => one.type_name)).size === 1 ? items[0].type_name : '') || hop.group.label.replace(/^[\d,]+\s+/, '')
   const drawnOpen = isOpen(hop, open)
   const next = (pages[hop.hop]?.expand ?? hop.expand).offset
   const small = hop.count <= AUTO_OPEN

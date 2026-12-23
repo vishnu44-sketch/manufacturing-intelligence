@@ -1,9 +1,9 @@
 // The look the 2D and the 3D Knowledge graph share: an icon per node type (a path that an ECharts symbol and a
 // canvas Path2D both take), a link's plain words, a node's fact line and a name cut for its label card.
 import { describe, expect, it } from 'vitest'
-import { TYPE_ORDER } from '../components/graphData'
+import { LOOK_ORDER } from '../components/graphData'
 import type { GraphNode } from '../types'
-import { ICON_BOX, LINK_WORDS, TYPE_ICONS, cutName, factLine, invoiceWords, linkFact, linkWords } from './graphLook'
+import { ICON_BOX, LINK_WORDS, LOOK_ICONS, cutName, factLine, invoiceWords, linkFact, linkWords } from './graphLook'
 
 const node = (extra: Partial<GraphNode> = {}): GraphNode =>
   ({ id: 'customer:1', type: 'customer', type_name: 'Customer', key: '1', label: 'Aurora', sub: '', amount: null, amount_text: '', ...extra })
@@ -11,14 +11,14 @@ const node = (extra: Partial<GraphNode> = {}): GraphNode =>
 /** Every number of a path, in the order it is written. */
 const numbers = (d: string) => (d.match(/-?\d*\.?\d+/g) ?? []).map(Number)
 
-describe('TYPE_ICONS', () => {
-  it('has one icon for every node type', () => {
-    expect(Object.keys(TYPE_ICONS).sort()).toEqual([...TYPE_ORDER].sort())
-    expect(new Set(Object.values(TYPE_ICONS)).size).toBe(TYPE_ORDER.length)   // no two the same
+describe('LOOK_ICONS', () => {
+  it('has one icon for every node type and every kind of item', () => {
+    expect(Object.keys(LOOK_ICONS).sort()).toEqual([...LOOK_ORDER].sort())
+    expect(new Set(Object.values(LOOK_ICONS)).size).toBe(LOOK_ORDER.length)   // no two the same
   })
 
-  it.each(TYPE_ORDER)('%s: a closed path of plain path commands inside the 24 x 24 box', (type) => {
-    const d = TYPE_ICONS[type]
+  it.each(LOOK_ORDER)('%s: a closed path of plain path commands inside the 24 x 24 box', (type) => {
+    const d = LOOK_ICONS[type]
     expect(d).toMatch(/^M[\dMLHVCSAZmlhvcsaz .,-]+Z$/)                         // only path commands and numbers
     expect(d.length).toBeLessThan(500)                                         // a simple shape
     // every sub-path is closed (a filled shape): as many Z as M

@@ -16,7 +16,7 @@ import type { PageHelpContext } from '../pageHelpApi'
 import type {
   TraceDirection, TraceHop, TraceMeasure, TraceNode, TraceRankKind, TraceReply, TraceStartType,
 } from '../traceTypes'
-import { TYPE_COLOURS } from './graphData'
+import { type GraphLook, LOOK_COLOURS, TYPE_COLOURS } from './graphData'
 
 export const TRACE_START_TYPES: TraceStartType[] = ['serial', 'lot', 'supplier', 'work_centre', 'plan', 'claim', 'ticket', 'nc']
 const ALIASES: Record<string, TraceStartType> = {
@@ -56,9 +56,9 @@ export const TRACE_COLOURS: Record<string, string> = {
   ticket: TYPE_COLOURS.ticket, shipment: TYPE_COLOURS.shipment, customer: TYPE_COLOURS.customer, item: TYPE_COLOURS.item,
   lot: TYPE_COLOURS.product, work_centre: TYPE_COLOURS.category, nc: TYPE_COLOURS.sale_type,
   inspection: TYPE_COLOURS.state, receipt: TYPE_COLOURS.document, incoming: TYPE_COLOURS.rfq,
-  subcontractor: TYPE_COLOURS.visit, machine: TYPE_COLOURS.sales_person, defect: '#BE123C',
+  subcontractor: LOOK_COLOURS.subcontractor, machine: TYPE_COLOURS.sales_person, defect: '#BE123C',
 }
-export const colourOf = (type: string) => TRACE_COLOURS[type] ?? TYPE_COLOURS.document
+export const colourOf = (type: string) => TRACE_COLOURS[type] ?? LOOK_COLOURS[type as GraphLook] ?? TYPE_COLOURS.document
 
 /** A text as the page shows it: no demo / simulated / synthetic words (the same rule as lib/cleanText.ts). */
 export function plain(text: unknown): string {

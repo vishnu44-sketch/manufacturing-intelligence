@@ -37,6 +37,19 @@ FINISHED, MACHINED = bom.FINISHED, bom.MACHINED
 DOWN, UP, ACROSS, SUPPLIED, SUPPLIES = "down", "up", "across", "supplied", "supplies"
 MOVE_BAND = {DOWN: "MADE_OF", UP: "USED_IN", ACROSS: "SHARES_PARTS", SUPPLIED: "SUPPLIED_BY", SUPPLIES: "SUPPLIES"}
 CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,39}")
+# 23-Dec (owner: a machined part was taken for a raw material): what an item is, from its stored type only (never read
+# from its code) - {sim_items.item_type (a supplier card's supplier_type): (kind, its name, several of them)}. The page
+# gives each kind its own colour and icon (graphData.ts, graphLook.ts); a type not listed stays a plain "Item".
+KINDS = {"Raw stock": ("raw_material", "Raw material", "raw materials"),
+         MACHINED: ("machined_part", "Machined part", "machined parts"),
+         "Purchased part": ("purchased_part", "Purchased part", "purchased parts"),
+         "Subassembly": ("assembly", "Assembly", "assemblies"),
+         "Consumable": ("consumable", "Consumable", "consumables"),
+         FINISHED: ("product", "Product", "products"),
+         "Supplier": ("supplier", "Supplier", "suppliers"),
+         "Subcontractor": ("subcontractor", "Subcontractor", "subcontractors")}
+OTHER_KIND = ("item", "Item", "items")
+KIND_ORDER = [kind for kind, _, _ in KINDS.values()] + ["item"]
 PRODUCT_IDS_SQL = ("SELECT item_code, product_id FROM sim_items WHERE item_type = 'Finished product' "
                    "AND product_id IS NOT NULL ORDER BY item_code")
 # 18-Dec (owner): user-visible texts never say demo / simulated / synthetic; the replies keep simulated: true
@@ -205,7 +218,7 @@ def plain_name(text):
 def item_label(code):
     """(label, sub) of an item card."""
     item = index()["data"]["item"].get(code) or {}
-    return plain_name(item.get("description")) or code, " · ".join(p for p in (code, item.get("item_type")) if p)
+    return plain_name(item.get("description")) or code, " · ".join(p for p in (code, type_words(item.get("item_type"))) if p)
 
 
 def supplier_label(sid):
@@ -224,6 +237,49 @@ def supplier_type(sid):
     return "Subcontractor" if role.startswith("Outside process") else "Supplier"
 
 
+def type_words(stored):
+    """A stored item type in the page's words: 'Raw stock' -> 'Raw material', 'Subassembly' -> 'Assembly' ('Finished
+    product' and any type not in KINDS as it is)."""
+    return KINDS[stored][1] if stored in KINDS and stored != FINISHED else str(stored or "")
+
+
+def kind_fields(stored):
+    """{item_type, item_kind, type_name} of an item / supplier card, from its stored type."""
+    kind, name, _ = KINDS.get(stored, OTHER_KIND)
+    return {"item_type": stored, "item_kind": kind, "type_name": name}
+
+
+def kinds_of(edge, others):
+    """{kind: how many} of the cards of a band, in KIND_ORDER."""
+    counts = defaultdict(int)
+    for other in others:
+        stored = supplier_type(other) if edge == "SUPPLIED_BY" else item_type(other)
+        counts[KINDS.get(stored, OTHER_KIND)[0]] += 1
+    return {kind: counts[kind] for kind in KIND_ORDER if counts[kind]}
+
+
+def _kind_words(kinds, one_by_one=False):
+    """'assemblies', 'products and assemblies'; one_by_one: a single one as one ('supplier')."""
+    words = {kind: (one.lower(), many) for kind, one, many in [*KINDS.values(), OTHER_KIND]}
+    said = [words[kind][0 if one_by_one and count == 1 else 1] for kind, count in kinds.items()]
+    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+
+
+def heading(edge, code, kinds):
+    """What a band of the card `code` (an item or a supplier) holds, in plain words: 'Made from raw material', 'Used in
+    assemblies', 'Used in products and assemblies', 'Parts it contains'."""
+    said = _kind_words(kinds, edge == "SUPPLIED_BY")
+    if edge == "MADE_OF":
+        return "Made from raw material" if set(kinds) == {"raw_material"} else "Parts it contains"
+    if edge == "USED_IN":
+        return f"Made into {said}" if set(kinds) == {"machined_part"} else f"Used in {said}"
+    if edge == "SUPPLIED_BY":
+        return said[0].upper() + said[1:]
+    if edge == "SUPPLIES":
+        return f"{'Processes' if supplier_type(code) == 'Subcontractor' else 'Supplies'} {said}"
+    return "Products sharing machined parts"
+
+
 def facts(kind, key):
     """The top card's facts ([{label, value}]): an item (or a finished product, by its code) or a supplier."""
     ix = index()
@@ -234,7 +290,7 @@ def facts(kind, key):
     item = ix["data"]["item"].get(key) or {}
     header = ix["revision"].get(key)
     rows = [{"label": "Item code", "value": key},
-            {"label": "Item type", "value": item.get("item_type") or "-"},
+            {"label": "Item type", "value": type_words(item.get("item_type")) or "-"},
             {"label": "Make or buy", "value": item.get("make_or_buy") or "-"},
             {"label": "Supply path", "value": item.get("supply_policy") or "-"}]
     if header:
@@ -310,11 +366,15 @@ def band_rows(edge, code):
 
 # ------------------------------------------------------------------ the search box
 ITEM_WORDS = {           # a word (or two) that means a kind of BOM card: (card type, the item types it means)
+    # 23-Dec: "parts" are the machined AND the purchased ones (it listed only the purchased)
     **dict.fromkeys(("raw material", "raw materials", "raw stock"), ("item", ("Raw stock",))),
     **dict.fromkeys(("component", "components"), ("item", ("Subassembly", "Machined component", "Purchased part"))),
-    **dict.fromkeys(("subassembly", "subassemblies", "sub assembly", "sub assemblies"), ("item", ("Subassembly",))),
-    **dict.fromkeys(("machined component", "machined components"), ("item", ("Machined component",))),
-    **dict.fromkeys(("purchased part", "purchased parts", "part", "parts"), ("item", ("Purchased part",))),
+    **dict.fromkeys(("assembly", "assemblies", "subassembly", "subassemblies", "sub assembly", "sub assemblies"),
+                    ("item", ("Subassembly",))),
+    **dict.fromkeys(("machined part", "machined parts", "machined component", "machined components"),
+                    ("item", ("Machined component",))),
+    **dict.fromkeys(("purchased part", "purchased parts"), ("item", ("Purchased part",))),
+    **dict.fromkeys(("part", "parts"), ("item", ("Machined component", "Purchased part"))),
     **dict.fromkeys(("consumable", "consumables"), ("item", ("Consumable",))),
     **dict.fromkeys(("bom item", "bom items"), ("item", None)),
     **dict.fromkeys(("supplier", "suppliers", "subcontractor", "subcontractors", "vendor", "vendors"),
@@ -337,7 +397,8 @@ def find(text, kinds=BOM_TYPES, item_types=None):
         for code, item in ix["data"]["item"].items():
             if code in ix["finished"] or (item_types and item.get("item_type") not in item_types):
                 continue
-            hay = f"{code} {item.get('description') or ''} {item.get('item_type') or ''}".lower()
+            hay = (f"{code} {item.get('description') or ''} {item.get('item_type') or ''} "
+                   f"{type_words(item.get('item_type'))}").lower()
             if all(w in hay for w in words):
                 hits.append((not code.lower().startswith(whole), "item", code, *item_label(code)))
     if "supplier" in kinds:

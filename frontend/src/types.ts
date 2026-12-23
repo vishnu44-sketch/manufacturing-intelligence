@@ -442,6 +442,8 @@ export interface GraphNode {
   // 17-Dec: a BOM card's item type ('Finished product', 'Subassembly', 'Machined component', 'Purchased part',
   // 'Raw stock', 'Consumable'; 'Supplier' / 'Subcontractor' on a supplier card) - its layer in the 3D view
   item_type?: string
+  item_kind?: string // 23-Dec: what it is, from that type (graphData.lookOf): 'raw_material', 'machined_part' ... 'subcontractor'
+  view?: string // 23-Dec: a production order in the guided chain: 'pre_plan' (as planned) or 'actual' (as made)
   // 17-Dec: the customer lifecycle - the card's stage (sent on every card of a reply), the top card's Lifecycle
   // facts (a customer / product / sales person: RFQs, payments, shipments, service, warranty) and a planned build's
   // planned vs actual (else read from its second line 'planned 120 · made 118 · planned finish d · actual finish d')
@@ -519,6 +521,8 @@ export interface GraphGroup {
   // 17-Dec: a BOM band (its edge name: MADE_OF, USED_IN, SUPPLIED_BY, SUPPLIES, SHARES_PARTS) - its cards are
   // grouped by the band and the link's type, not by their node type (a USED_IN band can mix items and products)
   band?: string
+  title?: string // 23-Dec: a BOM band's heading: what its cards are ('Used in assemblies')
+  kinds?: Record<string, number> // 23-Dec: ... and how many of each kind it has in all (item_kind)
   simulated?: boolean
   categories?: GraphCategorySum[] // 23-Dec: more than 25 products (Show connections): all of them by category, the biggest first
   offset?: number // 17-Dec: the guided chain's band - where this page of it starts (shown cards from here, of total)

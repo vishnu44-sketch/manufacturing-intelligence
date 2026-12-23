@@ -122,6 +122,40 @@ def test_groups_without_amounts_are_in_order_of_the_name():
     assert [n["key"] for n in kg._cut(reply, 25)["neighbours"]] == ["2", "10", "1"]
 
 
+# ------------------------------------------------------------------ 23-Dec: a category's customers and sales people
+class CategoryMySQL(ConnectionsMySQL):
+    def rows(self, sql, params):
+        if sql.startswith("SELECT SUM(f.net_taxable_value), SUM(f.net_quantity)") and "f.product_id = %s" not in sql:
+            row = super().rows(sql, params)[0]
+            # (the distinct counts of _totals, in the order of the category's links: products, customers, sales people)
+            return [[*row[:6], 40, 39, 2, *[Decimal("0")] * 3]]
+        if "AS edge" in sql and "f.product_id = %s" not in sql:
+            links = re.findall(r"SELECT '(\w+)' AS edge, '(\w+)' AS other", sql)
+            return [[edge, other, k, name, sub, amount, qty, n] for edge, other in links
+                    for k, name, _, sub, amount, qty, n in SOLD["customer" if other == "product" else other][:params[-1]]]
+        return super().rows(sql, params)
+
+
+def test_a_category_has_its_customers_and_sales_people_with_the_amount_of_the_link(signed_in, mysql, monkeypatch):  # noqa: F811
+    fake = CategoryMySQL()
+    monkeypatch.setattr(warehouse, "run_select_params", fake)
+    kg.clear_cache()
+    body = connections(signed_in, kind="category", key="Hydraulic motors").json()
+    assert [(g["edge"], g["type"]) for g in body["groups"]] == [
+        ("IN_CATEGORY", "product"), ("BOUGHT", "customer"), ("HANDLED_BY", "sales_person"), ("COVERED_BY", "document")]
+    assert body["groups"][0]["total"] == 40 and body["groups"][1]["total"] == 39 and body["groups"][1]["shown"] == 25
+    assert body["node"]["sub"] == "40 products"                          # the heading's number, not the product list's 577
+    priya = link(body, "sales_person:4")
+    assert (priya["amount"], priya["invoices"]) == (900000.0, 60)
+    amounts = [e["amount"] for e in body["edges"] if e["type"] == "BOUGHT"]
+    assert amounts == sorted(amounts, reverse=True)
+    sql = next(sql for sql, _ in fake.calls if "AS edge" in sql)
+    for part in sql.split(" UNION ALL "):                                                  # the same sales rules
+        assert "f.invoice_date <= CURDATE()" in part and "<> -1" in part
+    plain = get(signed_in, "api_graph_node", type="category", id="Hydraulic motors").json()       # other users: unchanged
+    assert [g["type"] for g in plain["groups"]] == ["product", "document"] and plain["node"]["sub"] == "577 products"
+
+
 # ------------------------------------------------------------------ the next page of a group
 def test_the_pages_of_a_group_reach_every_card_once(signed_in, mysql):  # noqa: F811
     first = connections(signed_in).json()
@@ -266,6 +300,8 @@ def test_a_product_found_by_the_search_names_its_category(signed_in, customer): 
     ("customer", "16", {"category": "GCI", "band": "state"}, "goes with the band"),
     ("customer", "16", {"category": "x" * 101, "band": "product"}, "too long"),
     ("category", "GCI", {"category": "GCI", "band": "product"}, "more than one category"),
+    ("sales_person", "7", {"category": "GCI", "band": "customer"}, "goes with the band"),
+    ("state", "Maharashtra", {"category": "GCI"}, "goes with the band"),
     ("supplier", "SUP01", {"category": "GCI"}, "goes with the band"),
 ])
 def test_a_bad_category_is_a_400_before_any_sql(signed_in, mysql, kind, key, params, words):  # noqa: F811
@@ -340,4 +376,110 @@ def test_real_mysql_the_categories_add_up_to_the_products_of_a_customer(client, 
     first = group["categories"][0]
     page = connections(client, "customer", str(key), band="product", category=first["key"]).json()
     assert page["groups"][0]["total"] == first["products"]
+    kg.clear_cache()
+
+
+class SellerMySQL(FakeMySQL):
+    """A sales person, state or sale type: what it sold (`bought`, the Unknown product apart) and one customer."""
+    bought = BOUGHT
+
+    def __init__(self, condition, key):
+        super().__init__()
+        self.condition, self.key = condition, key
+
+    def rows(self, sql, params):
+        sales = "SUM(f.net_taxable_value)" in sql and self.condition in sql
+        if sales and "AS products" in sql:
+            assert params == [self.key] and "f.product_id <> -1" in sql and "f.invoice_date <= CURDATE()" in sql
+            groups = {}
+            for _, _, _, category, amount, qty, n in self.bought:
+                row = groups.setdefault(category, [category, 0, Decimal(0), Decimal(0), 0])
+                row[1:] = [row[1] + 1, row[2] + amount, row[3] + qty, row[4] + n]
+            return sorted(groups.values(), key=lambda row: -row[2])
+        if sales and "AS link" in sql and "'product' AS other" in sql:
+            part = next(part for part in sql.split(" UNION ALL ") if "'product' AS other" in part)
+            assert self.condition in part and "f.product_id <> -1" in part and "f.invoice_date <= CURDATE()" in part
+            wanted = next((row[3] for row in self.bought if row[3] in params), "")
+            found = [row for row in self.bought if wanted in ("", row[3])]
+            limit, offset = params[-2:] if wanted else (25, 0)
+            return [["BOUGHT", "product", k, name, code, amount, qty, n, len(found)][:9 if "OVER" in part else 8]
+                    for k, name, code, _, amount, qty, n in found[offset:offset + limit]]
+        return super().rows(sql, params)
+
+
+SELLERS = [("sales_person", "7", "f.sales_person_id = %s", "HANDLED_BY"),
+           ("state", "Maharashtra", "= %s AND f.customer_id <> -1", "IN_STATE"),
+           ("sale_type", "Domestic", "f.sale_type = %s", "BUYS_AS")]
+
+
+@pytest.mark.parametrize("kind, key, condition, edge", SELLERS)
+def test_what_a_sales_person_state_or_sale_type_sells_comes_after_its_customers(kind, key, condition, edge):
+    assert kg.LINKS[kind] == [(edge, "customer", False)]                                    # the plain reply: as it was
+    assert kg.CONNECTIONS[kind] == [(edge, "customer", False), ("BOUGHT", "product", True)]
+    assert kg._by_category(kind)
+
+
+@pytest.mark.parametrize("kind, key, condition, edge", SELLERS)
+def test_a_category_of_what_a_sales_person_state_or_sale_type_sells(signed_in, mysql, monkeypatch, kind, key, condition, edge):  # noqa: F811
+    fake = SellerMySQL(condition, 7 if kind == "sales_person" else key)
+    monkeypatch.setattr(warehouse, "run_select_params", fake)
+    monkeypatch.setattr(kg, "_info", lambda *_: ("The card", ""))
+    kg.clear_cache()
+    categories = kg._product_categories(kind, fake.key, "")
+    assert [(c["key"], c["products"]) for c in categories] == [("Trochoid pumps", 20), ("Hydraulic motors", 10), ("GCI", 10)]
+    assert sum(c["amount"] for c in categories) == float(sum(row[4] for row in BOUGHT))
+    body = connections(signed_in, kind=kind, key=key, band="product", category="Trochoid pumps", limit="15").json()
+    assert body["groups"] == [{"edge": "BOUGHT", "type": "product", "shown": 15, "total": 20}]
+    assert all(e["type"] == "BOUGHT" and e["source"] == f"{kind}:{key}" for e in body["edges"])
+
+
+@pytest.mark.parametrize("kind", [one[0] for one in SELLERS])
+def test_real_mysql_the_products_of_a_sales_person_state_and_sale_type_add_up(client, user, kind):
+    try:
+        warehouse.allowed_tables()
+    except Exception as exc:
+        pytest.skip(f"read-only MySQL not available: {exc}")
+    kg.clear_cache()
+    group_key, _, _, keep = kg.GROUP[kind]
+    key, products, amount, unknown = warehouse.run_select_params(
+        f"SELECT {group_key} AS k, COUNT(DISTINCT CASE WHEN f.product_id <> -1 THEN f.product_id END) AS products, "
+        "SUM(f.net_taxable_value) AS amount, SUM(CASE WHEN f.product_id = -1 THEN f.net_taxable_value ELSE 0 END) "
+        f"FROM {kg.FACTS} WHERE f.invoice_date <= CURDATE() AND {keep} GROUP BY k ORDER BY amount DESC LIMIT 1", [])["rows"][0]
+    client.force_login(user)
+    body = connections(client, kind, str(key)).json()
+    assert [g["type"] for g in body["groups"]] == ["customer", "product"]
+    group = body["groups"][1]
+    assert group["total"] == products == sum(c["products"] for c in group["categories"])
+    assert sum(c["amount"] for c in group["categories"]) == pytest.approx(float(amount) - float(unknown), abs=0.05)
+    assert body["node"]["amount"] == pytest.approx(float(amount), abs=0.05)
+    first = group["categories"][0]
+    page = connections(client, kind, str(key), band="product", category=first["key"]).json()
+    assert page["groups"][0]["total"] == first["products"]
+    plain = get(client, "api_graph_node", type=kind, id=str(key)).json()
+    assert [g["type"] for g in plain["groups"]] == ["customer"]
+    kg.clear_cache()
+
+
+def test_real_mysql_the_groups_of_a_category_add_up(client, user):
+    """23-Dec: products, customers and sales people of a category against its direct total: only the lines of the Unknown
+    customer / sales person are missing."""
+    try:
+        warehouse.allowed_tables()
+    except Exception as exc:
+        pytest.skip(f"read-only MySQL not available: {exc}")
+    kg.clear_cache()
+    row = warehouse.run_select_params(
+        f"SELECT SUM(f.net_taxable_value), SUM(CASE WHEN f.customer_id = -1 THEN f.net_taxable_value ELSE 0 END), "
+        f"SUM(CASE WHEN f.sales_person_id = -1 THEN f.net_taxable_value ELSE 0 END) FROM fact_invoice_lines f "
+        f"JOIN dim_products p ON p.product_id = f.product_id WHERE f.product_id <> -1 AND f.invoice_date <= CURDATE() "
+        f"AND {kg.CATEGORY} = %s", ["Trochoid pumps"])["rows"][0]
+    total, no_customer, no_person = (float(v or 0) for v in row)
+    for edge, missing in zip(kg.CONNECTIONS["category"], (0, no_customer, no_person)):
+        amounts = []
+        while True:
+            rows, _ = kg._links_page("category", "Trochoid pumps", "", [edge], 500, len(amounts))
+            amounts += [float(r[6]) for r in rows]
+            if len(rows) < 500:
+                break
+        assert sum(amounts) + missing == pytest.approx(total, abs=0.05), edge
     kg.clear_cache()

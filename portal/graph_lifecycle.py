@@ -725,6 +725,8 @@ def _bands(path, run_start, top_id, limit):
             edges.append(kg._edge(top_id, node["id"], band, simulated=True, **extra))
         groups.append({"edge": band, "band": band, "band_name": BANDS[band][1], "type": BANDS[band][0],
                        "shown": len(cards), "total": total, "simulated": True})
+        if band == "SUSPECTED_ITEM":  # 23-Dec: the heading says what kind of part it is
+            groups[-1]["title"] = f"Suspected {cards[0][0]['type_name'].lower()}"
     if missing:
         notes.append(not_generated(missing_tables) + ", ".join(missing) + ".")
     if "sale_type" in sc and any(g["band"] == "RFQS" for g in groups):

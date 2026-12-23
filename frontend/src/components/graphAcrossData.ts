@@ -13,7 +13,9 @@
 // ('within|...', never 'category:...'), so no chain, no details and no connections can be asked for it.
 // Pure (no React): the request, the bands and the drawn links.
 import type { GraphCategorySum, GraphEdge, GraphNode, GraphNodeReply, GraphNodeType } from '../types'
-import { EDGE_NAMES, GUIDED_AGAIN, TYPE_NAMES, bandName, graphReplies, isLinkBand, splitId } from './graphData'
+import {
+  EDGE_NAMES, GUIDED_AGAIN, type GraphLook, LOOK_NAMES, LOOK_ORDER, TYPE_NAMES, bandName, graphReplies, isLinkBand, lookOf, splitId,
+} from './graphData'
 
 /** The id start of a link drawn from the card to a card across it (Graph3D colours those links). */
 export const ACROSS_EDGE = 'across|'
@@ -96,6 +98,7 @@ export interface AcrossGroup {
   title: string
   link: string
   type: GraphNodeType
+  looks: GraphLook[] // 23-Dec: what its cards are (graphData.lookOf), each once: all of the band's, not only those shown
   cards: AcrossCard[]
   shown: number
   total: number
@@ -124,6 +127,12 @@ export interface AcrossFound {
 function linkCard(node: GraphNode, edge?: GraphEdge): GraphNode {
   return { ...node, amount: edge?.amount ?? null, amount_text: edge?.amount_text ?? '', invoices: edge?.invoices,
     invoices_text: edge?.invoices_text, quantity: edge?.quantity, quantity_text: edge?.quantity_text }
+}
+
+/** The looks of a band's cards: by the reply's count of all its kinds, else of the cards sent. */
+function looksOf(cards: AcrossCard[], kinds?: Record<string, number>): GraphLook[] {
+  const found = new Set<string>(kinds ? Object.keys(kinds) : cards.map((card) => lookOf(card.node)))
+  return LOOK_ORDER.filter((look) => found.has(look))
 }
 
 const sumOf = (cards: AcrossCard[]): number | null => cards.reduce<number | null>((sum, { edge }) =>
@@ -155,9 +164,11 @@ export function acrossView(reply: GraphNodeReply, anchor: string): AcrossView {
     if (!group) {
       const band = meta?.band
       group = {
-        key, type: neighbour.type, cards: [], shown: 0, total: meta?.total ?? 0, fetched: meta?.shown ?? 0, more: 0, left: 0, amount: null,
-        title: band && isLinkBand(band) ? bandName(band) : bandName(neighbour.type),
-        link: type === 'other' ? '' : EDGE_NAMES[type] ?? '',
+        key, type: neighbour.type, looks: [], cards: [], shown: 0, total: meta?.total ?? 0, fetched: meta?.shown ?? 0, more: 0, left: 0, amount: null,
+        // 23-Dec: a BOM band's own heading says what its cards are ('Used in assemblies'); no link words beside it
+        title: meta?.title || (band && isLinkBand(band) ? bandName(band) : bandName(neighbour.type)),
+        // (only a customer 'Bought' its products: a sales person, state or sale type has them without link words)
+        link: type === 'other' || band || (neighbour.type === 'product' && type === 'BOUGHT' && reply.node.type !== 'customer') ? '' : EDGE_NAMES[type] ?? '',
       }
       byKey.set(key, group)
     }
@@ -172,7 +183,8 @@ export function acrossView(reply: GraphNodeReply, anchor: string): AcrossView {
   return viewOf([...byKey.values()].map((group) => {
     const count = group.cards.length
     // a card sent for this band but shown in an earlier one is not counted twice
-    return { ...group, shown: count, total: Math.max(group.total - Math.max(0, group.fetched - count), count), amount: sumOf(group.cards) }
+    const kinds = metas.find((g) => g.kinds && group.key.startsWith(`${g.band ?? g.edge}|`))?.kinds
+    return { ...group, looks: looksOf(group.cards, kinds), shown: count, total: Math.max(group.total - Math.max(0, group.fetched - count), count), amount: sumOf(group.cards) }
   }).sort((a, b) => order(a) - order(b)))
 }
 
@@ -198,7 +210,7 @@ export function categoryKey(group: string, category: string): string {
   return `${group}|in|${category}`
 }
 
-const BY_CATEGORY = 'Products by category'
+const BY_CATEGORY = 'Product categories'
 
 /** The bands with those of many products by category: the category cards, or - open, with the server's reply for it -
  *  the products of the open one. Any other band as it is. */
@@ -208,16 +220,16 @@ export function byCategory(view: AcrossView, reply: GraphNodeReply, anchor: stri
     const categories = meta?.categories
     if (!categories) return group
     const band = meta.band ?? meta.type
-    const byTitle = meta.band ? `${group.title}: products by category` : BY_CATEGORY
+    const byTitle = meta.band ? `${group.title}, by category` : BY_CATEGORY
     const within = { base: group.key, band, open: '', products: meta.total, categories }
     const chosen = open && products ? categories.find((one) => one.key === open) : undefined
     if (chosen && products) {
       const cards = acrossView(products, anchor).groups.find((one) => one.key === group.key)?.cards ?? []
-      return { ...group, key: categoryKey(group.key, open), title: `Products in ${chosen.label}`, cards, shown: cards.length,
+      return { ...group, key: categoryKey(group.key, open), title: `Products in ${chosen.label}`, looks: ['product'], cards, shown: cards.length,
         total: Math.max(chosen.products, cards.length), fetched: cards.length, amount: sumOf(cards), within: { ...within, open } }
     }
     const cards = categories.map((one) => categoryCard(one, group, anchor))
-    return { ...group, title: byTitle, type: 'category', cards, shown: cards.length, total: cards.length,
+    return { ...group, title: byTitle, type: 'category', looks: ['category'], cards, shown: cards.length, total: cards.length,
       fetched: cards.length, amount: sumOf(cards), within }
   }))
 }
@@ -227,7 +239,7 @@ export function withFoundCategories(found: AcrossGroup[], all: AcrossView, ancho
   const text = q.trim().toLowerCase()
   const bands = all.groups.flatMap((group) => {
     if (!group.within) return []
-    const base = { ...group, key: group.within.base, title: BY_CATEGORY, type: 'category' as const, within: undefined }
+    const base = { ...group, key: group.within.base, title: BY_CATEGORY, type: 'category' as const, looks: ['category' as const], within: undefined }
     const cards = group.within.categories.filter((one) => one.label.toLowerCase().includes(text)).map((one) => categoryCard(one, base, anchor))
     return cards.length ? [{ ...base, key: `${base.key}|categories`, cards, shown: cards.length, total: cards.length, amount: sumOf(cards) }] : []
   })
@@ -295,7 +307,7 @@ export function searchWords(left: number): string {
 
 /** The words in the empty search box, by the cards there are: 'Find a customer, sales person…'. */
 export function findWords(groups: AcrossGroup[]): string {
-  const names = [...new Set(groups.map((group) => TYPE_NAMES[group.within ? 'product' : group.type]))].slice(0, 2)
+  const names = [...new Set(groups.flatMap((group) => (group.within ? ['product' as const] : group.looks)).map((look) => LOOK_NAMES[look]))].slice(0, 2)
     .map((name) => (/^[A-Z]{2}/.test(name) ? name : name.toLowerCase()))
-  return `Find ${/^([aeiou]|RFQ)/.test(names[0] ?? '') ? 'an' : 'a'} ${names.join(', ')}…`
+  return `Find ${/^([aeiou]|RFQ)/.test(names[0] ?? '') ? 'an' : 'a'} ${names.join(', ').length > 24 ? names[0] : names.join(', ')}…`
 }

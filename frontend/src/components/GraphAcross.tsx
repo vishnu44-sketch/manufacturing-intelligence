@@ -22,7 +22,8 @@ import { shortIndian } from '../charts/pickChart'
 import type { GraphNode } from '../types'
 import { AuthError, problemText } from '../api'
 import { ACROSS_STEP, type AcrossCard, type AcrossGroup, canStartChain, findWords, isCategoryCard, productWords, searchWords } from './graphAcrossData'
-import { TYPE_COLOURS } from './graphData'
+import { lookOf } from './graphData'
+import LookDot from './LookDot'
 
 const CAPTION = 'text-[10.5px] font-semibold tracking-[.07em] uppercase text-muted-foreground'
 const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-danger-soft px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
@@ -66,7 +67,7 @@ function AcrossRow({ card, link, active, index, moving, onPick, onOpen }: { card
       className={cn('flex items-baseline justify-between gap-2.5 px-3 py-1.5 text-[12.5px] transition-colors hover:bg-muted max-[700px]:flex-wrap',
         active && 'bg-primary-soft hover:bg-primary-soft')}>
       <span className="flex min-w-0 items-baseline gap-1.5">
-        <span aria-hidden="true" className="inline-block size-2 flex-none translate-y-[-1px] rounded-full" style={{ background: TYPE_COLOURS[card.type] }} />
+        <LookDot look={lookOf(card)} className="translate-y-[3px]" />
         <button type="button" aria-current={active ? 'true' : undefined}
           title={`${card.label}: ${words}`}
           onClick={(event) => {
@@ -134,7 +135,7 @@ function Band({ group, start, moving, selectedId, onPick, onOpen, before, childr
     <section aria-label={group.title} data-by-category={group.within ? '' : undefined} className="mt-2 first:mt-0">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className="inline-block size-2 rounded-full" style={{ background: TYPE_COLOURS[group.type] }} />
+          {group.looks.map((look) => <LookDot key={look} look={look} />)}
           <span className={CAPTION}>{group.title}{group.link && group.link !== group.title ? ` · ${group.link}` : ''}</span>
         </span>
         <span className="text-[11.5px] text-muted-foreground tabular-nums">

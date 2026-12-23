@@ -849,7 +849,7 @@ def band_bom_parts(ch, member=None):
         per, inside = parts[part]
         node = kg._item_node(part)
         item = ix["data"]["item"].get(part) or {}
-        node["sub"] = " · ".join(p for p in (part, node["item_type"], f"{per:g} per pump", item.get("supply_policy"),
+        node["sub"] = " · ".join(p for p in (part, node["type_name"], f"{per:g} per pump", item.get("supply_policy"),
                                              f"in {', '.join(inside)}" if inside else "") if p)
         node["qty_per_pump"] = round(per, 4)
         node["facts"] = item_facts(part, (per, inside))
@@ -915,7 +915,7 @@ def band_raw_or_supplier(ch, member=None):
             node = kg._item_node(child)
             item = ix["data"]["item"].get(child) or {}
             # 23-Dec (owner): a raw material's card holds only its own code and name, never the part made from it
-            node["sub"] = " · ".join(p for p in (child, RAW, f"{float(per):g} per part", item.get("supply_policy")) if p)
+            node["sub"] = " · ".join(p for p in (child, node["type_name"], f"{float(per):g} per part", item.get("supply_policy")) if p)
             node["facts"] = item_facts(child)
             cards.append((node, {"qty_per": round(float(per), 4), "qty_text": f"{float(per):g} per part"}))
         return cards, len(cards)
@@ -1072,8 +1072,9 @@ def plan_node(row, view, material=None):
     else:
         tail = (f"made {_qty(row.get('good_qty'))}", f"scrap {_qty(row.get('scrap_qty'))}",
                 f"finished {_day(row.get('actual_finish')) or '-'}", finish)
-    node = _sim(kg._node("plan", row["k"], row["k"], " · ".join(p for p in (level, item, *tail) if p)))
-    node.update(view=view, order_level=level, item_code=item, top_order_no=row.get("top_order_no") or "",
+    node = _sim(kg._node("plan", row["k"], row["k"], " · ".join(p for p in (graph_bom.type_words(level), item, *tail) if p)))
+    # 23-Dec: the same order twice in the chain - as planned, then what was made: each card says which one it is
+    node.update(view=view, type_name="Planned build" if view == "pre_plan" else "Actual build", order_level=level, item_code=item, top_order_no=row.get("top_order_no") or "",
                 parent_order_no=row.get("parent_order_no") or "")
     facts = [{"label": "Quantity", "planned": _qty(row.get("planned_qty")), "actual": _qty(row.get("good_qty"))},
              {"label": "Scrap", "planned": "-", "actual": _qty(row.get("scrap_qty"))},
@@ -1573,7 +1574,7 @@ def top_facts(stage, kind, key, node, ch):
 def plan_facts(row, stage, material):
     """[{label, value, source}] of a production order seen at stage 8 (pre-plan: its planned figures, source planned)
     or 9 (actual: what was made) - a PRE_PLAN / ACTUAL card and its top card (the same row, the same material)."""
-    rows = [("Order", row["k"]), ("Level", row.get("order_level")), ("Makes", row.get("item_code")),
+    rows = [("Order", row["k"]), ("Level", graph_bom.type_words(row.get("order_level"))), ("Makes", row.get("item_code")),
             ("Finished pump order", row.get("top_order_no"))]
     if stage == 8:
         rows += [("Planned quantity", _qty(row.get("planned_qty")), "planned"),
@@ -1721,10 +1722,11 @@ def lifecycle(steps, limit=None, offset=None, q=None):
     return copy.deepcopy(kg._cached(key, lambda: _reply(path, stages, limit, offset, q)))
 
 
-def _stages(first, top):
-    """The stage pills from the start onward ('Customers' first for a state / sale type start)."""
+def _stages(first, top, supplier=False):
+    """The stage pills from the start onward ('Customers' first for a state / sale type start). supplier (23-Dec): the
+    chain goes through a supplier in place of a raw material - the pill says so."""
     out = [{"key": CUSTOMERS_STAGE[0], "title": CUSTOMERS_STAGE[1], "index": 0}] if first == 0 else []
-    out += [{"key": s[0], "title": s[1], "index": n} for n, s in enumerate(STAGES, 1) if n >= max(first, 1)]
+    out += [{"key": s[0], "title": "Supplier" if supplier and s[0] == "raw_material" else s[1], "index": n} for n, s in enumerate(STAGES, 1) if n >= max(first, 1)]
     for pill in out:
         pill.update(done=pill["index"] < top, current=pill["index"] == top)
     return out
@@ -1798,5 +1800,5 @@ def _reply(path, stages, limit, offset=0, q=""):
     return {"mode": "lifecycle", "node": top, "path": nodes, "period": kg.period(""), "neighbours": neighbours,
             "edges": edges, "groups": groups, "notes": list(dict.fromkeys(notes)), "state": state, "left": [],
             "fixed": [], "bom_moves": [], "bom_left": [], "lifecycle_left": [g["band"] for g in groups],
-            "stage_index": stage, "start_stage": stages[0], "stages": _stages(stages[0], stage),
+            "stage_index": stage, "start_stage": stages[0], "stages": _stages(stages[0], stage, band == "SUPPLIER" or any(k == "supplier" for k, _ in path)),
             "next_band": band if groups else None, "reason": reason, "top_facts": facts}
