@@ -1,4 +1,4 @@
-// 09-Dec: the ECharts options of the Machine Health page (pure: no React, no ECharts import, so the tests can check
+// 09-Dec: the ECharts options of the Machine Maintenance page (pure: no React, no ECharts import, so the tests can check
 // them). One small line chart per group of readings of a run, over the reading times: the fault probability (%), the
 // temperatures (air and process, K), the rotational speed (rpm), the torque (Nm) and the tool wear (min). On every
 // chart: a shaded span where the model flags a fault (amber: tool wear, rose: heat dissipation, violet: power, teal:

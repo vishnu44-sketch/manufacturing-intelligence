@@ -11,6 +11,12 @@ GET  /api/maintenance/runs?machine=MC01   the runs (both filters optional; &prod
 GET  /api/maintenance/run?id=R0001        one run with its readings, events and alarms (404 unknown run)
 GET  /api/maintenance/alarms?status=open  (15-Dec) the alarms with their reviews: status open (default) / reviewed /
                                           all, &machine=MC01; the newest 300 at most, and the causes named so far
+GET  /api/maintenance/machines          (22-Dec) the machine types (Turning centre, Machining Centre), their
+                                          machines with their categories (Normal and the fault types with runs) and
+                                          the newer vs older failure forecast per type (maintenance_machines.py)
+GET  /api/maintenance/machine/runs?id=MC03&category=power&offset=0&limit=3  (22-Dec) one machine's runs of one
+                                          category, ranked, a page at a time, each as the part it made (404: no such
+                                          machine)
 POST /api/maintenance/review              (15-Dec, every signed-in user) {alarm_id, verdict: confirmed | false_alarm,
                                           cause (confirmed), note}: the only write - into the APP database (the
                                           ss_gold login is read-only); the next run_ml passes the reviews to the ML
@@ -21,7 +27,7 @@ read now - never a 500.
 """
 from django.http import JsonResponse
 
-from . import audit, maintenance
+from . import audit, maintenance, maintenance_machines
 from .api import _body, _error, api_view
 
 
@@ -95,3 +101,29 @@ def review(request):
     audit.record(request, "maintenance_reviewed", saved.alarm_id, verdict=saved.verdict, cause=saved.cause,
                  run=saved.run_id)
     return JsonResponse({"review": maintenance.review_reply(saved), "error": None})
+
+
+@api_view(["GET"])
+def machines(request):
+    """22-Dec: {"ready", "types", "error"} - the machine types, their machines and categories, the forecasts."""
+    try:
+        return JsonResponse(maintenance_machines.machines())
+    except maintenance.Unavailable:
+        return _down({"ready": False, "types": []})
+
+
+@api_view(["GET"])
+def machine_runs(request):
+    """22-Dec: {"machine", "category", "runs", "offset", "limit", "total", "error"} - one machine's runs of one
+    category; ?id=MC03&category=power&offset=0&limit=3."""
+    empty = {"machine": None, "category": None, "runs": [], "offset": 0, "limit": 0, "total": 0}
+    get = request.GET
+    try:
+        return JsonResponse(maintenance_machines.machine_runs(get.get("id", ""), get.get("category", ""),
+                                                              get.get("offset"), get.get("limit")))
+    except maintenance.BadRequest as exc:
+        return _error(400, str(exc), **empty, error=str(exc))
+    except maintenance.NotFound as exc:
+        return _error(404, str(exc), **empty, error=str(exc))
+    except maintenance.Unavailable:
+        return _down(empty)

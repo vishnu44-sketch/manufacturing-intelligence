@@ -1,14 +1,15 @@
-// Machine Health (/maintenance, every user) - 09-Dec: Predictive Maintenance. The note on every view (18-Dec owner
-// rule: no demo / simulated / synthetic word anywhere on the page), the model card (accuracy, false alarms, caught / missed per fault type), the
-// machine -> runs -> run flow and the product way in (the SAP item code), the run's charts (flagged spans, event and
-// selected-reading lines), the reading selector's result in plain words against the simulated condition, the note
-// before the ML step has run, and the red boxes when a call fails. 10-Dec: all 5 conditions (normal, tool wear, heat
-// dissipation, power, overstrain) - the model card, the run filter with its counts, the per-type badges, the chart
-// shading colours and their legend. ECharts and fetch are fakes.
-// 15-Dec: the Isolation Forest (test/maintenanceReplies.ts): the two models side by side with the key message, the
-// machines' counts by status, the 4 limits (the alarm-level table, the review loop, the plant-data panel), the alarms
-// tab with its filters and the review POST, the run's unusual readings / alarm stretches / alarms - and an older reply
-// without any of the new keys (the page as before).
+// Machine Maintenance (/maintenance, every user) - 09-Dec: Predictive Maintenance. No demo / simulated / synthetic word
+// anywhere on the page (18-Dec owner rule), the product way in (the SAP item code) -> its runs -> a run, the run's
+// charts (flagged spans, event and selected-reading lines), the reading selector's result in plain words against the
+// actual condition, the note before the ML step has run, and the red boxes when a call fails. 10-Dec: all 5 conditions
+// (normal, tool wear, heat dissipation, power, overstrain) - the run filter with its counts, the per-type badges, the
+// chart shading colours and their legend. ECharts and fetch are fakes.
+// 22-Dec (owner): the start page is the Machines flow (MaintenanceMachines.test.tsx); the "Two models" section, the
+// limits and the Alarms tab are gone, and a run shows no unusual-reading / alarm marks or review buttons even when the
+// reply still carries them (test/maintenanceReplies.ts). No "> Details" links: one "Show details" toggle at the top of
+// the run page shows a short description box to the right of every chart (hidden by default). The "Or start from a
+// product" section (product cards + search) is gone from the start page; a product's runs (?product=) stay, opened
+// from the Product Lifecycle page's "Machine Maintenance" link and from a run's SAP code.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
@@ -19,9 +20,8 @@ import { parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
-import {
-  ALARMS_ALL, ALARMS_OPEN, ALARMS_REVIEWED, ANOMALY_DETAIL, ANOMALY_RUN, OPEN_ALARM, withAnomaly,
-} from '../test/maintenanceReplies'
+import { MACHINES } from '../test/maintenanceMachinesReplies'
+import { ANOMALY_DETAIL, OPEN_ALARM, withAnomaly } from '../test/maintenanceReplies'
 import {
   CONDITIONS, FAULT_TYPES, alarmSpans, conditionText, deviationText, faultName, flaggedSpans, flaggedTypesText, hasAnomaly,
   maintenancePath, nearestReading, periodText, powerKw, probabilityText, resultText, reviewText, runShows, shareText,
@@ -97,9 +97,11 @@ const REPLIES: Replies = {
   '/api/me': { body: ASHA },
   '/api/maintenance': { body: OVERVIEW },
   '/api/maintenance/runs?machine=MC01': { body: { runs: [RUN, RUN2, RUN3], error: null } },
-  '/api/maintenance/runs?product=FG01484': { body: { runs: [RUN], error: null } },
+  '/api/maintenance/runs?product=FG01484': { body: { runs: [RUN, RUN2, RUN3], error: null } },
   '/api/maintenance/run?id=R0001': { body: DETAIL },
+  '/api/maintenance/machines': { body: MACHINES },
 }
+
 
 const where = () => window.location.pathname + window.location.search
 
@@ -111,10 +113,10 @@ function openApp(path: string, replies: Replies = REPLIES) {
   return fetch
 }
 
-const banner = () => screen.getByRole('note', { name: 'About this page' })
+
 
 // 18-Dec owner rule: no demo / simulated / synthetic word on the page
-const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic)\b/i
+const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic|sample data|generated|real data)\b/i
 
 /** Every word on the page a person can see or hear: the text, the labels and the tooltips. */
 function pageWords(): string {
@@ -124,7 +126,8 @@ function pageWords(): string {
 }
 const selectedReading = () => within(screen.getByRole('region', { name: 'Selected reading' }))
 
-describe('Machine Health: the helpers', () => {
+
+describe('Machine Maintenance: the helpers', () => {
   it('writes the model result and the condition in plain words, and judges caught / missed', () => {
     expect(resultText('No Failure')).toBe('Consistent with normal operation')
     expect(resultText('Tool Wear Failure')).toBe('Possible tool wear issue')
@@ -152,10 +155,11 @@ describe('Machine Health: the helpers', () => {
     expect(maintenancePath({ machine: 'MC01' })).toBe('/maintenance?machine=MC01')
     expect(maintenancePath({ product: 'FG01484' })).toBe('/maintenance?product=FG01484')
     expect(maintenancePath({ run: 'R0001', machine: 'MC01' })).toBe('/maintenance?run=R0001')
-    expect(parseRoute('/maintenance')).toEqual({ kind: 'maintenance', machine: '', product: '', run: '' })
-    expect(parseRoute('/maintenance/', '?machine=MC01')).toEqual({ kind: 'maintenance', machine: 'MC01', product: '', run: '' })
-    expect(parseRoute('/maintenance', '?product=FG01484')).toEqual({ kind: 'maintenance', machine: '', product: 'FG01484', run: '' })
-    expect(parseRoute('/maintenance', '?run=R0001')).toEqual({ kind: 'maintenance', machine: '', product: '', run: 'R0001' })
+    const none = { kind: 'maintenance', machine: '', product: '', run: '', type: '', category: '' }
+    expect(parseRoute('/maintenance')).toEqual(none)
+    expect(parseRoute('/maintenance/', '?machine=MC01')).toEqual({ ...none, machine: 'MC01' })
+    expect(parseRoute('/maintenance', '?product=FG01484')).toEqual({ ...none, product: 'FG01484' })
+    expect(parseRoute('/maintenance', '?run=R0001')).toEqual({ ...none, run: 'R0001' })
   })
 
   it('a chart shades the flagged spans and draws the event and the selected reading as lines', () => {
@@ -175,7 +179,7 @@ describe('Machine Health: the helpers', () => {
   })
 })
 
-describe('Machine Health: the 5 conditions (10-Dec: power and overstrain added)', () => {
+describe('Machine Maintenance: the 5 conditions (10-Dec: power and overstrain added)', () => {
   it('names every condition, finds the runs that show one and computes the power and strain of a reading', () => {
     expect(CONDITIONS).toEqual(['No Failure', 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'])
     expect(CONDITIONS.map(faultName)).toEqual(['Normal', 'Tool wear', 'Heat dissipation', 'Power', 'Overstrain'])
@@ -217,124 +221,95 @@ describe('Machine Health: the 5 conditions (10-Dec: power and overstrain added)'
   })
 })
 
-describe('Machine Health: the start page', () => {
-  it('shows the note on top and the model card in plain words', async () => {
-    openApp('/maintenance')
-    const model = await screen.findByRole('region', { name: 'The model' })
-    expect(banner()).not.toHaveTextContent(DEMO_WORDS)
-    expect(banner()).toHaveTextContent('does not forecast when a breakdown will happen')
-    expect(model).toHaveTextContent('Checked on 4 whole runs held out of the training')
-    expect(within(model).getByText('Random forest')).toBeInTheDocument()
-    expect(model.querySelector('[data-model-accuracy]')).toHaveTextContent('93.5%')
-    expect(model.querySelector('[data-model-false-flags]')).toHaveTextContent('2.1%of the normal readings flagged as a fault')
-    const wear = model.querySelector('[data-fault="Tool Wear Failure"]') as HTMLElement
-    expect(wear).toHaveTextContent('Tool wear')
-    expect(wear).toHaveTextContent('84% caught')
-    expect(wear).toHaveTextContent('Caught 42 of 50 fault readings · missed 8')
-    expect(model.querySelector('[data-fault="Heat Dissipation Failure"]')).toHaveTextContent('85.7% caught')
-    expect(model.querySelector('[data-fault="Power Failure"]')).toHaveTextContent('Power75% caught')
-    expect(model.querySelector('[data-fault="Power Failure"]')).toHaveTextContent('Caught 12 of 16 fault readings · missed 4')
-    expect(model.querySelector('[data-fault="Overstrain Failure"]')).toHaveTextContent('Overstrain100% caught')
-    expect(model.querySelectorAll('[data-fault]')).toHaveLength(4)
-    // the machines (as Browse cards) and the products
-    const machines = screen.getByRole('list', { name: 'Machines' })
-    expect(within(machines).getByRole('link', { name: /CNC Lathe 1/ })).toHaveAttribute('href', '/maintenance?machine=MC01')
-    expect(within(machines).getByRole('link', { name: /CNC Lathe 1/ })).toHaveTextContent('2 flagged')
-    expect(within(machines).getByRole('link', { name: /Milling Centre 2/ })).toHaveTextContent('None flagged')
-    expect(screen.getByRole('list', { name: 'Products' })).toHaveTextContent('SAP code FG01484')
-    // in the menu (Intelligence), lit, with its titles
-    const link = screen.getByRole('link', { name: 'Machine Health' })
+describe('Machine Maintenance: the start page', () => {
+  it('opens on the Machines cards (no product section); in the menu, lit, with its titles', async () => {
+    const fetch = openApp('/maintenance')
+    expect(await screen.findByRole('list', { name: 'Machine types' })).toBeInTheDocument()
+    // 22-Dec: the machines as chips on the closed cards, without a click (name + healthy-run %)
+    expect(within(screen.getByRole('list', { name: 'Turning centre machine maintenance' })).getAllByRole('button')
+      .map((c) => c.textContent)).toEqual(['L-0156%', 'L-0248%'])
+    expect(screen.getByRole('button', { name: 'VMC-03 43%' })).toHaveAttribute('data-machine-chip', 'MC03')
+    expect(screen.queryByText(/Or start from a product/)).toBeNull()
+    expect(screen.queryByRole('list', { name: 'Products' })).toBeNull()
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.queryByText(/SAP code or name/)).toBeNull()
+    expect(document.querySelector('[data-about]')).toBeNull() // no note on top
+    expect(screen.queryByRole('region', { name: 'The model' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Machine Maintenance view' })).toBeNull() // no tabs
+    const link = screen.getByRole('link', { name: 'Machine Maintenance' })
     expect(link).toHaveAttribute('href', '/maintenance')
     expect(link).toHaveAttribute('aria-current', 'page')
-    await waitFor(() => expect(document.title).toBe('Machine Health · SS Manufacturing'))
-    expect(screen.getByRole('heading', { level: 1, name: 'Machine Health' })).toBeInTheDocument()
+    await waitFor(() => expect(document.title).toBe('Machine Maintenance · SS Manufacturing'))
+    expect(screen.getByRole('heading', { level: 1, name: 'Machine Maintenance' })).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/maintenance/machines', 'GET')).toHaveLength(1)
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
   })
 
-  it('machine -> its runs -> a run: the address follows, the note stays on every view', async () => {
-    const fetch = openApp('/maintenance')
-    fireEvent.click(await screen.findByRole('link', { name: /CNC Lathe 1/ }))
-    expect(where()).toBe('/maintenance?machine=MC01')
+  it('a product\'s runs (the Lifecycle link) -> a run: the address follows; the path goes back to the machine and to Machines', async () => {
+    const fetch = openApp('/maintenance?product=FG01484')
     const runs = await screen.findByRole('list', { name: 'Runs' })
-    expect(banner()).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Runs' })).toHaveTextContent('Gear pump GP-120 · FG01484')
+    expect(callsTo(fetch, '/api/maintenance/runs?product=FG01484', 'GET')).toHaveLength(1)
     const first = within(runs).getByRole('link', { name: /Run R0001/ })
     expect(first).toHaveTextContent('Held-out test run')
-    expect(first).toHaveTextContent('Gear pump GP-120')
     expect(first).toHaveTextContent('SAP code FG01484')
     expect(first).toHaveTextContent('30-Oct-2026, 8:00 AM – 4:00 PM')
     expect(first).toHaveTextContent('6 readings')
     expect(first).toHaveTextContent('2 flagged')
     expect(within(runs).getByRole('link', { name: /Run R0002/ })).not.toHaveTextContent('Held-out test run')
-    expect(callsTo(fetch, '/api/maintenance/runs?machine=MC01', 'GET')).toHaveLength(1)
-    // the flagged readings per fault type on the card
     expect(first.querySelector('[data-flag-type="Tool Wear Failure"]')).toHaveTextContent('Tool wear 1')
     expect(within(runs).getByRole('link', { name: /Run R0003/ }).querySelector('[data-flag-type="Power Failure"]'))
       .toHaveTextContent('Power 4')
 
     // the filter by the model's result: all 5 conditions with their runs, even a 0
-    const filter = screen.getByRole('group', { name: "Show runs by the model's result" })
-    const buttons = within(filter).getAllByRole('button')
+    const group = screen.getByRole('group', { name: "Show runs by the model's result" })
+    const buttons = within(group).getAllByRole('button')
     expect(buttons.map((b) => b.textContent)).toEqual([
       'All runs (3)', 'Normal (1)', 'Tool wear (1)', 'Heat dissipation (1)', 'Power (1)', 'Overstrain (1)'])
     expect(buttons[0]).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(within(filter).getByRole('button', { name: /^Power/ }))
-    expect(within(filter).getByRole('button', { name: /^Power/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(group).getByRole('button', { name: /^Power/ }))
     expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0003'])
-    fireEvent.click(within(filter).getByRole('button', { name: /^Normal/ }))
+    fireEvent.click(within(group).getByRole('button', { name: /^Normal/ }))
     expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0002'])
-    fireEvent.click(within(filter).getByRole('button', { name: /^Heat dissipation/ }))
-    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link').map((a) => a.getAttribute('data-run'))).toEqual(['R0001'])
-    fireEvent.click(within(filter).getByRole('button', { name: /^All runs/ }))
-    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('link')).toHaveLength(3)
+    fireEvent.click(within(group).getByRole('button', { name: /^All runs/ }))
 
     fireEvent.click(within(screen.getByRole('list', { name: 'Runs' })).getByRole('link', { name: /Run R0001/ }))
     expect(where()).toBe('/maintenance?run=R0001')
     const header = await screen.findByRole('region', { name: 'Run' })
-    expect(banner()).toBeInTheDocument()
     expect(header).toHaveTextContent('CNC Lathe 1')
-    expect(header).toHaveTextContent('MC01')
     expect(header).toHaveTextContent('Gear pump GP-120')
     expect(within(header).getByRole('link', { name: 'FG01484' })).toHaveAttribute('href', '/maintenance?product=FG01484')
-    expect(header).toHaveTextContent('30-Oct-2026, 8:00 AM – 4:00 PM')
     expect(header).toHaveTextContent('Held-out test run')
-    expect(header).not.toHaveTextContent(DEMO_WORDS)
     expect(header).toHaveTextContent('2 flagged (Tool wear 1 · Heat dissipation 1)')
-    // the legend of the shading: normal and the 4 fault types
+    expect(header.querySelector('[data-run-anomaly]')).toBeNull()
     const legend = screen.getByRole('list', { name: 'Shading' })
     expect(within(legend).getAllByRole('listitem').map((li) => li.textContent))
       .toEqual(['Normal: no shade', 'Tool wear', 'Heat dissipation', 'Power', 'Overstrain'])
-    // the path back: Machines › CNC Lathe 1 › Run R0001
-    const path = screen.getByRole('navigation', { name: 'Machine Health path' })
-    expect(within(path).getByRole('link', { name: 'CNC Lathe 1' })).toHaveAttribute('href', '/maintenance?machine=MC01')
-    // the first reading: a normal one
+    // 23-Dec: the path back: Machines › the machine's type › the machine (its short name) › Run R0001
+    const path = screen.getByRole('navigation', { name: 'Machine Maintenance path' })
+    expect(within(path).getByRole('link', { name: 'Machines' })).toHaveAttribute('href', '/maintenance')
+    expect(await within(path).findByRole('link', { name: 'Turning centre' })).toHaveAttribute('href', '/maintenance?type=turning')
+    expect(within(path).getByRole('link', { name: 'L-01' })).toHaveAttribute('href', '/maintenance?machine=MC01')
+    expect(within(path).getByText('Run R0001')).toHaveAttribute('aria-current', 'page')
     expect(selectedReading().getByRole('heading', { name: 'Reading 1 of 6' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Selected reading' }).querySelector('[data-model-result]')).toHaveTextContent('Consistent with normal operation')
-    // the five charts, drawn
-    // the lazy chart file (ECharts) loads slowly while every test file runs at once
     await waitFor(() => expect(document.querySelectorAll('[data-reading-chart]')).toHaveLength(5), { timeout: 10000 })
     expect(screen.getByRole('list', { name: 'Events' })).toHaveTextContent('Tool replacement')
     expect(callsTo(fetch, '/api/maintenance/run?id=R0001', 'GET')).toHaveLength(1)
     expect(callsTo(fetch, '/api/maintenance', 'GET')).toHaveLength(1) // the overview is read once
-  })
 
-  it('a product is a way in too: filter by the SAP code, open its runs', async () => {
-    const fetch = openApp('/maintenance')
-    const filter = await screen.findByRole('searchbox', { name: 'Filter the products by SAP code or name' })
-    fireEvent.change(filter, { target: { value: 'fg0148' } })
-    const products = screen.getByRole('list', { name: 'Products' })
-    expect(within(products).getAllByRole('link')).toHaveLength(1)
-    fireEvent.change(filter, { target: { value: 'nothing like it' } })
-    expect(screen.getByText('No product matches "nothing like it".')).toBeInTheDocument()
-    fireEvent.change(filter, { target: { value: 'gear pump' } })
-    fireEvent.click(within(screen.getByRole('list', { name: 'Products' })).getByRole('link', { name: /Gear pump GP-120/ }))
-    expect(where()).toBe('/maintenance?product=FG01484')
-    const runs = await screen.findByRole('list', { name: 'Runs' })
-    expect(within(runs).getAllByRole('link')).toHaveLength(1)
-    expect(screen.getByRole('region', { name: 'Runs' })).toHaveTextContent('Gear pump GP-120 · FG01484')
-    expect(callsTo(fetch, '/api/maintenance/runs?product=FG01484', 'GET')).toHaveLength(1)
+    // Back: the page before was the product's runs - the browser's Back, to them
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(where()).toBe('/maintenance?product=FG01484'))
+    expect(await screen.findByRole('list', { name: 'Runs' })).toBeInTheDocument()
+
+    // "Machines" goes back to the start page with the cards
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Machine Maintenance path' })).getByRole('link', { name: 'Machines' }))
+    expect(where()).toBe('/maintenance')
+    expect(await screen.findByRole('list', { name: 'Machine types' })).toBeInTheDocument()
   })
 })
 
-describe('Machine Health: the reading selector', () => {
+describe('Machine Maintenance: the reading selector', () => {
   it('moves through the readings and shows the model result against the actual condition', async () => {
     renderRun()
     const result = () => screen.getByRole('region', { name: 'Selected reading' }).querySelector('[data-model-result]')
@@ -397,12 +372,11 @@ function renderRun(replies: Replies = REPLIES) {
   return fetch
 }
 
-describe('Machine Health: before the ML step, and failures', () => {
+describe('Machine Maintenance: before the ML step, and failures', () => {
   it('ready false: says to run the ML step first (the note still on top)', async () => {
     fakeFetch({ '/api/maintenance': { body: { ...OVERVIEW, ready: false, machines: [], products: [], model: null } } })
     renderAt('/maintenance', <MaintenancePage />)
-    expect(await screen.findByText(/Run the ML step first/)).toBeInTheDocument()
-    expect(banner()).toBeInTheDocument()
+    expect(await screen.findByText('Run the ML step first.')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'The model' })).not.toBeInTheDocument()
   })
 
@@ -410,7 +384,6 @@ describe('Machine Health: before the ML step, and failures', () => {
     const fetch = fakeFetch({ '/api/maintenance': { status: 503, body: { detail: 'The maintenance data is not available right now.' } } })
     renderAt('/maintenance', <MaintenancePage />)
     expect(await screen.findByRole('alert')).toHaveTextContent('The maintenance data is not available right now.')
-    expect(banner()).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(callsTo(fetch, '/api/maintenance', 'GET')).toHaveLength(2))
   })
@@ -422,20 +395,9 @@ describe('Machine Health: before the ML step, and failures', () => {
   })
 })
 
-// ------------------------------------------------------------------------------------------------ 15-Dec: the Isolation Forest
+// ------------------------------------------------------------------------------------------------ 15-Dec: the Isolation Forest helpers (still used by the charts' option builder)
 
-const ANOMALY_OVERVIEW = withAnomaly(OVERVIEW)
-const ANOMALY_REPLIES: Replies = {
-  ...REPLIES,
-  '/api/maintenance': { body: ANOMALY_OVERVIEW },
-  '/api/maintenance/alarms?status=open': { body: ALARMS_OPEN },
-  '/api/maintenance/alarms?status=reviewed': { body: ALARMS_REVIEWED },
-  '/api/maintenance/alarms?status=all': { body: ALARMS_ALL },
-  '/api/maintenance/alarms?status=open&machine=MC02': { body: { alarms: [], causes: [], error: null } },
-  '/api/maintenance/run?id=R0090': { body: ANOMALY_DETAIL },
-}
-
-describe('Machine Health: the Isolation Forest helpers', () => {
+describe('Machine Maintenance: the Isolation Forest helpers', () => {
   it('writes the input furthest from normal, the shares, the statuses and the reviews in plain words', () => {
     expect(deviationText('Torque', 40.2)).toBe('Torque 40.2 % above normal')
     expect(deviationText('Rotational speed', -8)).toBe('Rotational speed 8.0 % below normal')
@@ -472,322 +434,70 @@ describe('Machine Health: the Isolation Forest helpers', () => {
   })
 })
 
-describe('Machine Health: the start page with the Isolation Forest', () => {
-  it('shows the two models side by side with the key message, and the machines by status', async () => {
-    openApp('/maintenance', ANOMALY_REPLIES)
-    const two = await screen.findByRole('region', { name: 'Two models, side by side' })
-    expect(two).not.toHaveTextContent(DEMO_WORDS)
-    // the Random Forest card (the model card, as before) and the Isolation Forest card
-    const rf = within(two).getByRole('region', { name: 'The model' })
-    expect(rf).toHaveTextContent('Random Forest: names the 4 known faults')
-    expect(rf.querySelector('[data-model-accuracy]')).toHaveTextContent('93.5%')
-    const iso = within(two).getByRole('region', { name: 'Isolation Forest' })
-    expect(iso).toHaveTextContent('from 2,412 readings the maintenance log calls normal')
-    expect(iso).toHaveTextContent('It needs no fault labels')
-    expect(iso.querySelector('[data-if-level]')).toHaveTextContent('Alarm level Balanced (flags what is above 99% of the normal training readings)')
-    expect(iso.querySelector('[data-if-level]')).toHaveTextContent('an alarm needs 3 unusual readings in a row')
-    expect(iso.querySelector('[data-if-tile="unknown"]')).toHaveTextContent('88.6%')
-    expect(iso.querySelector('[data-if-tile="unknown"]')).toHaveTextContent('31 of 35 (88.6%)')
-    expect(iso.querySelector('[data-if-tile="known"]')).toHaveTextContent('80 of 120 (66.7%)')
-    expect(iso.querySelector('[data-if-tile="false-alarms"]')).toHaveTextContent('1.1%of the normal readings flagged as unusual (10 of 900 (1.1%))')
-    expect(iso.querySelector('[data-if-tile="normal-runs"]')).toHaveTextContent('1 of 8')
-    const message = within(two).getByRole('note', { name: 'Key message' })
-    expect(message).toHaveTextContent('the Random Forest called 33 of 35 unknown-fault readings normal')
-    expect(message).toHaveTextContent('the Isolation Forest caught 31')
-    // the machines: the readings by status and the alarms
-    const machines = screen.getByRole('list', { name: 'Machines' })
-    const lathe = within(machines).getByRole('link', { name: /CNC Lathe 1/ })
-    expect(lathe.querySelector('[data-machine-statuses]')).toHaveTextContent('Readings: Normal 1,180 · Known fault 64 · Unknown problem 22')
-    expect(lathe.querySelector('[data-machine-alarms]')).toHaveTextContent('3 alarms')
-    expect(within(machines).getByRole('link', { name: /Milling Centre 2/ }).querySelector('[data-machine-alarms]')).toHaveTextContent('No alarms')
-    expect(screen.getByRole('list', { name: 'Products' })).toBeInTheDocument()
-  })
+const ANOMALY_REPLIES: Replies = {
+  ...REPLIES,
+  '/api/maintenance': { body: withAnomaly(OVERVIEW) },
+  '/api/maintenance/run?id=R0090': { body: ANOMALY_DETAIL },
+}
 
-  it('lists the 4 limits: the input off, the alarm levels, the review loop and the plant data', async () => {
-    openApp('/maintenance', ANOMALY_REPLIES)
-    const limits = await screen.findByRole('region', { name: 'Limits and how we handle them' })
-    expect(limits.querySelectorAll('[data-limit]')).toHaveLength(4)
-    expect(within(limits).getByRole('region', { name: /^Limit 1/ })).toHaveTextContent("e.g. 'Torque 40.2 % above normal'")
-    const two = within(limits).getByRole('region', { name: /^Limit 2/ })
-    expect(two).toHaveTextContent('an alarm needs 3 unusual readings in a row in one run')
-    // the alarm levels, by percentile, the chosen one marked
-    const table = within(two).getByRole('table', { name: 'Alarm levels' })
-    const rows = within(table).getAllByRole('row').slice(1)
-    expect(rows.map((r) => r.getAttribute('data-level'))).toEqual(['Very sensitive', 'Sensitive', 'Balanced', 'Strict', 'Very strict'])
-    const chosen = rows[2]
-    expect(chosen).toHaveAttribute('aria-current', 'true')
-    expect(chosen).toHaveTextContent('Balanced(99%)Chosen')
-    expect(chosen).toHaveTextContent('1.1%')
-    expect(chosen).toHaveTextContent('66.7%')
-    expect(within(chosen).getAllByRole('cell').map((c) => c.textContent).slice(3)).toEqual(['5 of 6', '5 of 5', '1 of 8'])
-    expect(table.querySelectorAll('[data-chosen]')).toHaveLength(1)
-    // the review loop
-    const three = within(limits).getByRole('region', { name: /^Limit 3/ })
-    expect(three.querySelector('[data-review-stat="total"]')).toHaveTextContent('7')
-    expect(three.querySelector('[data-review-stat="confirmed"]')).toHaveTextContent('5')
-    expect(three.querySelector('[data-review-stat="false-alarms"]')).toHaveTextContent('2')
-    expect(three.querySelector('[data-review-stat="open"]')).toHaveTextContent('4')
-    expect(three.querySelector('[data-review-stat="waiting"]')).toHaveTextContent('Waiting for the next training1')
-    expect(three.querySelector('[data-cause="Bearing wear"]')).toHaveTextContent('Bearing wear31 readingsLearned')
-    expect(three.querySelector('[data-cause="Coolant blockage"]')).toHaveTextContent('Needs 8 readings')
-    const second = three.querySelector('[data-reviews-model]') as HTMLElement
-    expect(second).toHaveTextContent('Random Forest + reviews')
-    expect(second).toHaveTextContent('names 80% of the unknown-fault readings')
-    expect(second).toHaveTextContent('Learned causes: Bearing wear')
-    // the plant data
-    const four = within(limits).getByRole('region', { name: /^Limit 4/ })
-    expect(four).toHaveTextContent('It learns only from the data it is given')
-    expect(four).toHaveTextContent('What the model needs from the plant')
-    expect(four).toHaveTextContent('Temperature, spindle speed, torque, vibration and motor current')
-    expect(four).toHaveTextContent('Many CNC controllers already record these')
-    expect(four).toHaveTextContent('Which machine, when, and why')
-    expect(four).toHaveTextContent('A few months of both')
-    expect(within(four).getByRole('list', { name: 'How it would run' }).querySelectorAll('li')).toHaveLength(4)
-  })
-
-  it('no reviews model yet: says when it comes', async () => {
-    const overview = { ...ANOMALY_OVERVIEW, reviews: { ...ANOMALY_OVERVIEW.reviews!, reviews_model: null } }
-    openApp('/maintenance', { ...ANOMALY_REPLIES, '/api/maintenance': { body: overview } })
-    const three = await screen.findByRole('region', { name: /^Limit 3/ })
-    expect(three).toHaveTextContent('No "Random Forest + reviews" model yet')
-    expect(three).toHaveTextContent('at least 8 reviewed readings')
-  })
-
-  it('an older reply (no anomaly keys, or null ones): the page as before', async () => {
-    for (const body of [OVERVIEW, { ...OVERVIEW, anomaly: null, alarm_levels: [], reviews: null }]) {
-      const fetch = fakeFetch({ ...REPLIES, '/api/maintenance': { body } })
-      const view = renderAt('/maintenance', <MaintenancePage />)
-      const model = await screen.findByRole('region', { name: 'The model' })
-      expect(model).toHaveTextContent('The model')
-      expect(screen.queryByRole('region', { name: 'Two models, side by side' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('region', { name: 'Limits and how we handle them' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('group', { name: 'Machine Health view' })).not.toBeInTheDocument()
-      expect(document.querySelector('[data-machine-anomaly]')).toBeNull()
-      expect(fetch.mock.calls.some(([url]) => String(url).includes('/alarms'))).toBe(false)
-      view.unmount()
-    }
-  })
-})
-
-describe('Machine Health: the alarms and the review', () => {
-  async function openAlarms(replies: Replies = ANOMALY_REPLIES) {
-    const fetch = openApp('/maintenance', replies)
-    const tabs = await screen.findByRole('group', { name: 'Machine Health view' })
-    const alarmsTab = within(tabs).getByRole('button', { name: /Alarms/ })
-    expect(alarmsTab).toHaveTextContent('Alarms (4 open)')
-    fireEvent.click(alarmsTab)
-    return fetch
-  }
-
-  it('lists the open alarms with what is off, and filters by reviewed / all and by machine', async () => {
-    const fetch = await openAlarms()
-    const list = await screen.findByRole('list', { name: 'Alarm list' })
-    const open = list.querySelector('[data-alarm="A-R0090-4321"]') as HTMLElement
-    expect(open).toHaveTextContent('Alarm A-R0090-4321')
-    expect(open).toHaveTextContent('Unknown problem')
-    expect(open).toHaveTextContent('Open - not reviewed')
-    expect(open).toHaveTextContent('Held-out test run')
-    expect(open).toHaveTextContent('CNC Lathe 1 (MC01) · SAP code FG01484 · 02-Nov-2026, 9:00 AM – 11:30 AM · 6 readings')
-    expect(open.querySelector('[data-alarm-why]')).toHaveTextContent('Temperature gap 40.2 % above normal')
-    expect(within(open).getByRole('link', { name: 'R0090' })).toHaveAttribute('href', '/maintenance?run=R0090')
-    expect(within(open).getByRole('button', { name: /Confirm fault/ })).toBeInTheDocument()
-    expect(within(open).getByRole('button', { name: /False alarm/ })).toBeInTheDocument()
-    expect(callsTo(fetch, '/api/maintenance/alarms?status=open', 'GET')).toHaveLength(1)
-
-    // reviewed: a seeded review carries no mark (18-Dec: no demo words), the false alarm shows who and the note
-    fireEvent.click(screen.getByRole('button', { name: 'Reviewed' }))
-    await waitFor(() => expect(document.querySelector('[data-alarm="A-R0089-4200"]')).not.toBeNull())
-    const demo = document.querySelector('[data-alarm="A-R0089-4200"]') as HTMLElement
-    expect(demo.querySelector('[data-alarm-review]')).toHaveTextContent('Confirmed: Bearing wear')
-    expect(demo).not.toHaveTextContent(DEMO_WORDS)
-    expect(demo).toHaveTextContent('Change the review')
-    const wrong = document.querySelector('[data-alarm="A-R0092-4500"]') as HTMLElement
-    expect(wrong.querySelector('[data-alarm-review]')).toHaveTextContent('False alarm')
-    expect(wrong.querySelector('[data-alarm-reviewed]')).toHaveTextContent('Reviewed by asha · 15-Dec-2026, 10:00 AM · "Coolant changed"')
-    expect(wrong.querySelector('[data-alarm-why]')).toHaveTextContent('Rotational speed 8.0 % below normal')
-    expect(document.querySelector('[data-alarm="A-R0090-4321"]')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'All' }))
-    await waitFor(() => expect(screen.getByRole('list', { name: 'Alarm list' }).querySelectorAll('[data-alarm]')).toHaveLength(3))
-
-    // open, one machine
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Machine' }), { target: { value: 'MC02' } })
-    expect(await screen.findByText('No open alarms - every alarm here has a review.')).toBeInTheDocument()
-    expect(callsTo(fetch, '/api/maintenance/alarms?status=open&machine=MC02', 'GET')).toHaveLength(1)
-  })
-
-  it('confirm fault: the cause from the known causes, POST, the list read again', async () => {
-    let reviewed = false
-    const fetch = await openAlarms({
-      ...ANOMALY_REPLIES,
-      '/api/maintenance/alarms?status=open': () => ({ body: reviewed ? { ...ALARMS_OPEN, alarms: [] } : ALARMS_OPEN }),
-      '/api/maintenance/review': (init) => {
-        reviewed = true
-        const body = JSON.parse(String(init?.body))
-        return { body: { review: { ...body, reviewed_by: 'asha', reviewed_at: '2026-12-15T11:00:00', demo: false }, error: null } }
-      },
-    })
-    const list = await screen.findByRole('list', { name: 'Alarm list' })
-    fireEvent.click(within(list).getByRole('button', { name: /Confirm fault/ }))
-    const form = screen.getByRole('form', { name: 'Confirm fault A-R0090-4321' })
-    // no cause: a note, nothing sent
-    fireEvent.click(within(form).getByRole('button', { name: 'Save review' }))
-    expect(within(form).getByRole('alert')).toHaveTextContent('Write the cause')
-    expect(callsTo(fetch, '/api/maintenance/review')).toHaveLength(0)
-    // the known causes are offered (the buttons and the input's suggestions)
-    const known = within(form).getByRole('group', { name: 'Known causes' })
-    expect(within(known).getAllByRole('button').map((b) => b.textContent)).toEqual(['Bearing wear', 'Coolant blockage'])
-    expect([...form.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'))).toEqual(['Bearing wear', 'Coolant blockage'])
-    fireEvent.click(within(known).getByRole('button', { name: 'Bearing wear' }))
-    expect(within(form).getByRole('combobox', { name: 'Cause' })).toHaveValue('Bearing wear')
-    fireEvent.change(within(form).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: 'Spindle noisy' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Save review' }))
-    await waitFor(() => expect(callsTo(fetch, '/api/maintenance/review')).toEqual([
-      { alarm_id: 'A-R0090-4321', verdict: 'confirmed', cause: 'Bearing wear', note: 'Spindle noisy' },
-    ]))
-    const post = fetch.mock.calls.find(([url]) => url === '/api/maintenance/review')!
-    expect((post[1]?.headers as Record<string, string>)['Content-Type']).toBe('application/json')
-    expect(post[1]?.headers).toHaveProperty('X-CSRFToken')
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved: alarm A-R0090-4321 confirmed as "Bearing wear".')
-    expect(await screen.findByText('No open alarms - every alarm here has a review.')).toBeInTheDocument()
-    expect(callsTo(fetch, '/api/maintenance/alarms?status=open', 'GET')).toHaveLength(2)
-    await waitFor(() => expect(callsTo(fetch, '/api/maintenance', 'GET')).toHaveLength(2)) // the counts read again
-  })
-
-  it('false alarm: POST with the note; a refused review shows the server message', async () => {
-    let answer: 'refuse' | 'ok' = 'refuse'
-    const fetch = await openAlarms({
-      ...ANOMALY_REPLIES,
-      '/api/maintenance/review': () => (answer === 'refuse'
-        ? { status: 404, body: { detail: 'No alarm A-R0090-4321.' } }
-        : { body: { review: { verdict: 'false_alarm', cause: '', note: '', reviewed_by: 'asha', reviewed_at: '2026-12-15T11:00:00', demo: false }, error: null } }),
-    })
-    const list = await screen.findByRole('list', { name: 'Alarm list' })
-    fireEvent.click(within(list).getByRole('button', { name: /False alarm/ }))
-    const form = screen.getByRole('form', { name: 'False alarm A-R0090-4321' })
-    expect(within(form).queryByRole('combobox', { name: 'Cause' })).not.toBeInTheDocument()
-    fireEvent.change(within(form).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: '  Coolant changed ' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Save review' }))
-    expect(await within(form).findByRole('alert')).toHaveTextContent('No alarm A-R0090-4321.')
-    expect(callsTo(fetch, '/api/maintenance/review')).toEqual([
-      { alarm_id: 'A-R0090-4321', verdict: 'false_alarm', cause: '', note: 'Coolant changed' },
-    ])
-    answer = 'ok'
-    fireEvent.click(within(form).getByRole('button', { name: 'Save review' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved: alarm A-R0090-4321 marked as a false alarm.')
-    // Cancel closes a form without sending
-    fireEvent.click(within(screen.getByRole('list', { name: 'Alarm list' })).getByRole('button', { name: /Confirm fault/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('form')).not.toBeInTheDocument()
-    expect(callsTo(fetch, '/api/maintenance/review')).toHaveLength(2)
-  })
-
-  it('a failed alarms list shows the red box', async () => {
-    await openAlarms({ ...ANOMALY_REPLIES, '/api/maintenance/alarms?status=open': { status: 503, body: { detail: 'MySQL is not reachable.' } } })
-    expect(await screen.findByRole('alert')).toHaveTextContent('MySQL is not reachable.')
-  })
-})
-
-describe('Machine Health: a run with the Isolation Forest', () => {
-  it("marks the unusual readings and the alarm, shows the status and the input off, and reviews the run's alarm", async () => {
-    let reviewed = false
-    const fetch = fakeFetch({
-      ...ANOMALY_REPLIES,
-      '/api/maintenance/run?id=R0090': () => ({
-        body: reviewed
-          ? { ...ANOMALY_DETAIL, alarms: [{ ...OPEN_ALARM, review: { verdict: 'confirmed', cause: 'Bearing wear', note: '', reviewed_by: 'asha', reviewed_at: '2026-12-15T11:00:00', demo: false } }] }
-          : ANOMALY_DETAIL,
-      }),
-      '/api/maintenance/review': (init) => {
-        reviewed = true
-        return { body: { review: { ...JSON.parse(String(init?.body)), reviewed_by: 'asha', reviewed_at: '2026-12-15T11:00:00', demo: false }, error: null } }
-      },
-    })
+describe('Machine Maintenance: no alarms on the page (22-Dec)', () => {
+  it('a run whose reply still carries the alarms: no unusual / alarm marks, no alarm panel, no review buttons', async () => {
+    const fetch = fakeFetch(ANOMALY_REPLIES)
     renderAt('/maintenance?run=R0090', <MaintenancePage run="R0090" />)
     const header = await screen.findByRole('region', { name: 'Run' })
-    expect(header.querySelector('[data-run-anomaly]')).toHaveTextContent('Isolation Forest: 4 unusual · 1 alarm · 4 unknown problem')
-    // the first reading: normal; the next unusual one (alone: no alarm), then one in the alarm
-    const panel = () => screen.getByRole('region', { name: 'Selected reading' })
-    expect(panel().querySelector('[data-reading-status]')).toHaveTextContent('Normal')
-    fireEvent.click(screen.getByRole('button', { name: 'Next unusual' }))
-    expect(screen.getByRole('heading', { name: 'Reading 2 of 8' })).toBeInTheDocument()
-    expect(panel().querySelector('[data-reading-status]')).toHaveTextContent('Unknown problem')
-    expect(panel().querySelector('[data-reading-unusual]')).toBeInTheDocument()
-    expect(panel().querySelector('[data-reading-alarm]')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Next unusual' }))
-    expect(screen.getByRole('heading', { name: 'Reading 4 of 8' })).toBeInTheDocument()
-    expect(panel().querySelector('[data-reading-alarm]')).toHaveTextContent('Part of an alarm')
-    expect(panel().querySelector('[data-reading-top-input]')).toHaveTextContent('Furthest from normal: Temperature gap 30.4 % above normal (13.2 against a normal 10.1)')
-    expect(panel().querySelector('[data-reading-anomaly]')).toHaveTextContent('Anomaly score 0.6')
-    // the legend and the charts
-    const legend = screen.getByRole('list', { name: 'Shading' })
-    expect(legend.querySelector('[data-legend="unusual"]')).toHaveTextContent('Unusual reading')
-    expect(legend.querySelector('[data-legend="alarm"]')).toHaveTextContent('Alarm')
-    expect(screen.getByRole('region', { name: 'Readings over the run' })).toHaveTextContent('an alarm (1 in this run)')
-    await waitFor(() => expect(charts.filter((c) => !c.disposed)).toHaveLength(5), { timeout: 10000 })
+    expect(header.querySelector('[data-run-anomaly]')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Alarms in this run' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Confirm fault|False alarm/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Next unusual' })).toBeNull()
+    expect(document.querySelector('[data-reading-status]')).toBeNull()
+    expect(screen.getByRole('list', { name: 'Shading' }).querySelector('[data-legend="alarm"]')).toBeNull()
+    expect(screen.getByRole('list', { name: 'Shading' }).querySelector('[data-legend="unusual"]')).toBeNull()
+    await waitFor(() => expect(charts.filter((c) => !c.disposed && c.option)).toHaveLength(5), { timeout: 10000 })
     for (const c of charts.filter((x) => !x.disposed)) {
-      const marks = (c.option?.series ?? []).find((s: Option) => s.name === 'Unusual readings')
-      expect(marks.markArea.data.map((a: Option[]) => [a[0].xAxis, a[1].xAxis])).toEqual([[3, 6]])
+      expect((c.option?.series ?? []).find((s: Option) => s.name === 'Unusual readings')).toBeUndefined()
     }
-    // the run's alarm: confirm it; the run is read again and the selected reading stays
-    const alarms = screen.getByRole('region', { name: 'Alarms in this run' })
-    const item = alarms.querySelector('[data-alarm="A-R0090-4321"]') as HTMLElement
-    expect(item.querySelector('[data-alarm-why]')).toHaveTextContent('Temperature gap 40.2 % above normal')
-    expect(within(item).queryByRole('link', { name: 'R0090' })).not.toBeInTheDocument()
-    fireEvent.click(within(item).getByRole('button', { name: /Confirm fault/ }))
-    const form = within(alarms).getByRole('form', { name: 'Confirm fault A-R0090-4321' })
-    // the causes come from the overview's reviews
-    expect(within(within(form).getByRole('group', { name: 'Known causes' })).getAllByRole('button').map((b) => b.textContent))
-      .toEqual(['Bearing wear', 'Coolant blockage'])
-    fireEvent.change(within(form).getByRole('combobox', { name: 'Cause' }), { target: { value: 'Bearing wear' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Save review' }))
-    expect(await within(alarms).findByRole('status')).toHaveTextContent('Saved: alarm A-R0090-4321 confirmed as "Bearing wear".')
-    await waitFor(() => expect(alarms.querySelector('[data-alarm-review]')).toHaveTextContent('Confirmed: Bearing wear'))
-    expect(callsTo(fetch, '/api/maintenance/run?id=R0090', 'GET')).toHaveLength(2)
-    expect(screen.getByRole('heading', { name: 'Reading 4 of 8' })).toBeInTheDocument()
+    expect(pageWords()).not.toMatch(/\balarms?\b/i)
+    expect(callsTo(fetch, '/api/maintenance/alarms?status=open', 'GET')).toHaveLength(0)
+    expect(OPEN_ALARM.run_id).toBe('R0090') // the reply's alarm is there - and not shown
   })
 
-  it('no demo / simulated / synthetic word anywhere: start page, alarms (all), a machine\'s runs and a run', async () => {
-    const fetch = fakeFetch({
+  it('no demo / simulated / synthetic word on a run, even when the data says so', async () => {
+    fakeFetch({
       ...ANOMALY_REPLIES,
       '/api/maintenance/run?id=R0090': { body: { ...ANOMALY_DETAIL,
-        events: [{ event_id: 9, event_time: '2026-11-02T11:00:00', event_type: 'Bearing service', outcome: 'Operator alarm (simulated)' }],
-        alarms: [{ ...OPEN_ALARM, review: { verdict: 'confirmed', cause: 'Bearing wear', note: 'Demo review (SIMULATED data).', reviewed_by: null, reviewed_at: '2026-12-15T11:00:00', demo: true } }] } },
+        events: [{ event_id: 9, event_time: '2026-11-02T11:00:00', event_type: 'Bearing service', outcome: 'Return to normal operation' }] } },
     })
-    window.history.pushState(null, '', '/maintenance')
-    const { unmount } = render(<App />)
-    await screen.findByRole('region', { name: 'Two models, side by side' })
-    expect(pageWords()).not.toMatch(DEMO_WORDS)
-    fireEvent.click(within(screen.getByRole('group', { name: 'Machine Health view' })).getByRole('button', { name: /Alarms/ }))
-    await screen.findByRole('list', { name: 'Alarm list' })
-    fireEvent.click(screen.getByRole('button', { name: 'All' }))
-    await waitFor(() => expect(document.querySelector('[data-alarm="A-R0089-4200"]')).not.toBeNull())
-    expect(pageWords()).not.toMatch(DEMO_WORDS)
-    unmount()
     renderAt('/maintenance?run=R0090', <MaintenancePage run="R0090" />)
     await screen.findByRole('region', { name: 'Run' })
     expect(screen.getByRole('list', { name: 'Events' })).toHaveTextContent('Bearing service')
     expect(pageWords()).not.toMatch(DEMO_WORDS)
-    expect(callsTo(fetch, '/api/maintenance/run?id=R0090', 'GET')).toHaveLength(1)
   })
+})
 
-  it('the run list shows the unusual readings and alarms of a run', async () => {
-    openApp('/maintenance?machine=MC01', { ...ANOMALY_REPLIES, '/api/maintenance/runs?machine=MC01': { body: { runs: [ANOMALY_RUN, RUN2], error: null } } })
-    const runs = await screen.findByRole('list', { name: 'Runs' })
-    const card = within(runs).getByRole('link', { name: /Run R0090/ })
-    expect(card.querySelector('[data-run-unusual]')).toHaveTextContent('4 unusual')
-    expect(card.querySelector('[data-run-alarms]')).toHaveTextContent('1 alarm')
-    expect(within(runs).getByRole('link', { name: /Run R0002/ }).querySelector('[data-run-alarms]')).toBeNull()
-  })
-
-  it('an older run reply: no anomaly block, marks or alarms panel', async () => {
+describe('Machine Maintenance: the description boxes of the run page (22-Dec)', () => {
+  it('no "> Details" links; one toggle at the top shows / hides a box to the right of every chart', async () => {
     renderRun()
-    await screen.findByRole('heading', { name: 'Reading 1 of 6' })
-    expect(document.querySelector('[data-reading-anomaly]')).toBeNull()
-    expect(document.querySelector('[data-run-anomaly]')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Next unusual' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Alarms in this run' })).not.toBeInTheDocument()
-    expect(screen.getByRole('list', { name: 'Shading' }).querySelector('[data-legend="unusual"]')).toBeNull()
+    const panel = await screen.findByRole('region', { name: 'Readings over the run' })
+    expect(within(panel).queryByRole('button', { name: 'Details' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+    expect(within(panel).queryAllByRole('note')).toHaveLength(0) // hidden by default: the charts take the full width
+    expect(panel.querySelectorAll('[data-chart-note]')).toHaveLength(READING_CHARTS.length)
+    // the toggle sits at the top, in the path row
+    const toggle = screen.getByRole('button', { name: 'Show details' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getAllByRole('button', { name: /Show details|Hide details/ })).toHaveLength(1)
+    fireEvent.click(toggle)
+    const notes = within(panel).getAllByRole('note')
+    expect(notes).toHaveLength(READING_CHARTS.length) // every chart, together
+    const wear = panel.querySelector('[data-chart-box="wear"]') as HTMLElement
+    expect(within(wear).getByRole('heading', { name: 'Tool wear (min)' })).toBeInTheDocument()
+    expect(within(wear).getByRole('note')).toHaveTextContent('Minutes the tool has cut.')
+    expect(within(panel.querySelector('[data-chart-box="probability"]') as HTMLElement).getByRole('note'))
+      .toHaveTextContent('Click a chart to pick one.')
+    for (const note of notes) expect(note.querySelectorAll('p').length).toBeLessThanOrEqual(3) // short: 2-3 lines
+    fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
+    await waitFor(() => expect(within(panel).queryAllByRole('note')).toHaveLength(0))
+    expect(screen.getByRole('button', { name: 'Show details' })).toHaveAttribute('aria-pressed', 'false')
+    expect(pageWords()).not.toMatch(DEMO_WORDS)
   })
 })

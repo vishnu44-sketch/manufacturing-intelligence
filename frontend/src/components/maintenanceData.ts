@@ -1,4 +1,4 @@
-// 09-Dec: the pure helpers of the Machine Health page (no React, so the tests can check them): the page's
+// 09-Dec: the pure helpers of the Machine Maintenance page (no React, so the tests can check them): the page's
 // addresses, the times as the app writes them, the model's result and the simulated condition in plain words,
 // whether the model caught / missed a reading, and the spans of readings the model flags (shaded on the charts).
 // 10-Dec: 4 fault types (Power Failure and Overstrain Failure added) - the 5 conditions a run list can be filtered by.
@@ -10,11 +10,17 @@ import type {
 
 export const MAINTENANCE_PATH = '/maintenance'
 
-/** The page's address: the start page, a machine's or a product's runs, or one run. */
-export function maintenancePath(at: { machine?: string; product?: string; run?: string } = {}): string {
+/** The page's address: the start page, a machine type's page (22-Dec), a machine (and one of its categories),
+ *  a product's runs, or one run (23-Dec: with the category page it was opened from, for the run page's path). */
+export function maintenancePath(at: { machine?: string; product?: string; run?: string; type?: string; category?: string } = {}): string {
   const search = new URLSearchParams()
-  if (at.run) search.set('run', at.run)
-  else if (at.machine) search.set('machine', at.machine)
+  if (at.run) {
+    search.set('run', at.run)
+    if (at.category) search.set('category', at.category)
+  } else if (at.machine) {
+    search.set('machine', at.machine)
+    if (at.category) search.set('category', at.category)
+  } else if (at.type) search.set('type', at.type)
   else if (at.product) search.set('product', at.product)
   const text = search.toString()
   return text ? `${MAINTENANCE_PATH}?${text}` : MAINTENANCE_PATH

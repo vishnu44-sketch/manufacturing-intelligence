@@ -1,8 +1,9 @@
-// 15-Dec: the Machine Health replies with the Isolation Forest (the shared contract of 15-Dec): the overview's
-// 'anomaly', 'alarm_levels', 'reviews' and the machines' counts, the alarms list, a run with unusual readings and an
-// alarm, and a saved review. All SIMULATED, as the page's data.
+// 15-Dec: the Machine Maintenance replies with the Isolation Forest (the shared contract of 15-Dec): the overview's
+// 'anomaly', 'alarm_levels', 'reviews' and the machines' counts, and a run with unusual readings and an alarm.
+// 22-Dec: the page no longer shows any of it (no models section, no Alarms tab, no alarm marks on a run); the tests use
+// these replies to check that it stays hidden. The alarms list replies went with the Alarms tab.
 import type {
-  MaintenanceAlarm, MaintenanceAlarmLevel, MaintenanceAlarms, MaintenanceOverview, MaintenanceReading, MaintenanceReviews,
+  MaintenanceAlarm, MaintenanceAlarmLevel, MaintenanceOverview, MaintenanceReading, MaintenanceReviews,
   MaintenanceRun, MaintenanceRunDetail,
 } from '../maintenanceTypes'
 
@@ -61,22 +62,6 @@ export const OPEN_ALARM: MaintenanceAlarm = {
   readings: 6, top_input: 'temp_gap_k', top_input_label: 'Temperature gap', deviation_pct: 40.2, max_anomaly_score: 0.68,
   named_fault: 'No Failure', status: 'Unknown problem', in_test: true, review: null,
 }
-
-export const DEMO_ALARM: MaintenanceAlarm = {
-  ...OPEN_ALARM, alarm_id: 'A-R0089-4200', run_id: 'R0089', first_reading_id: 4200, last_reading_id: 4204, in_test: false,
-  top_input_label: 'Torque', deviation_pct: 12.5,
-  review: { verdict: 'confirmed', cause: 'Bearing wear', note: '', reviewed_by: null, reviewed_at: '2026-12-15T09:00:00', demo: true },
-}
-
-export const FALSE_ALARM: MaintenanceAlarm = {
-  ...OPEN_ALARM, alarm_id: 'A-R0092-4500', run_id: 'R0092', machine_id: 'MC02', machine_name: 'Milling Centre 2',
-  top_input_label: 'Rotational speed', deviation_pct: -8, in_test: false, status: 'Unknown problem',
-  review: { verdict: 'false_alarm', cause: '', note: 'Coolant changed', reviewed_by: 'asha', reviewed_at: '2026-12-15T10:00:00', demo: false },
-}
-
-export const ALARMS_OPEN: MaintenanceAlarms = { alarms: [OPEN_ALARM], causes: ['Bearing wear', 'Coolant blockage'], error: null }
-export const ALARMS_REVIEWED: MaintenanceAlarms = { alarms: [DEMO_ALARM, FALSE_ALARM], causes: ['Bearing wear'], error: null }
-export const ALARMS_ALL: MaintenanceAlarms = { alarms: [OPEN_ALARM, DEMO_ALARM, FALSE_ALARM], causes: ['Bearing wear'], error: null }
 
 const anomalyReading = (i: number, extra: Partial<MaintenanceReading>): MaintenanceReading => ({
   reading_id: 4318 + i, reading_time: `2026-11-02T${String(8 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}:00`,

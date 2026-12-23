@@ -1,13 +1,10 @@
-// 09-Dec: the Machine Health page's API calls (Predictive Maintenance; read-only, no AI call). The shared request
+// 09-Dec: the Machine Maintenance page's API calls (Predictive Maintenance; read-only, no AI call). The shared request
 // helper of api.ts does the cookies, the 401 (the Login page) and turns a 400 / 404 / 503 into an ApiError with the
 // server's message (problemText shows it).
-// 15-Dec: the Isolation Forest's alarms and the technician's review of one (a JSON POST with the CSRF token, as every
-// POST of the app; any signed-in user).
+// 22-Dec: the Alarms tab and the Turning centre section are gone from the page (the backend alarm / review endpoints
+// stay, nothing here calls them); the Machines flow reads the machine types and a category's runs a page at a time.
 import { query, request } from './api'
-import type {
-  AlarmFilter, MaintenanceAlarms, MaintenanceOverview, MaintenanceReviewBody, MaintenanceReviewReply, MaintenanceRunDetail,
-  MaintenanceRuns,
-} from './maintenanceTypes'
+import type { CategoryKey, MachineRunsReply, MachinesReply, MaintenanceOverview, MaintenanceRunDetail, MaintenanceRuns } from './maintenanceTypes'
 
 export const maintenanceApi = {
   // the machines, the products with runs and the model's results on the held-out runs
@@ -17,9 +14,9 @@ export const maintenanceApi = {
     request<MaintenanceRuns>('GET', `/api/maintenance/runs${query({ machine: by.machine, product: by.product })}`),
   // one run with its readings (and the model's result for each) and its events
   run: (id: string) => request<MaintenanceRunDetail>('GET', `/api/maintenance/run${query({ id })}`),
-  // the alarms (open = no review yet, reviewed, all), of every machine or of one
-  alarms: (by: { status: AlarmFilter; machine?: string }) =>
-    request<MaintenanceAlarms>('GET', `/api/maintenance/alarms${query({ status: by.status, machine: by.machine })}`),
-  // a technician's review of an alarm: a confirmed fault with its cause, or a false alarm (a new one replaces the old)
-  review: (body: MaintenanceReviewBody) => request<MaintenanceReviewReply>('POST', '/api/maintenance/review', body),
+  // 22-Dec: the machine types, their machines with their categories, and the newer vs older forecast per type
+  machines: () => request<MachinesReply>('GET', '/api/maintenance/machines'),
+  // 22-Dec: one machine's runs of one category, ranked: `limit` runs from `offset` (3 first, then 5 more a click)
+  machineRuns: (id: string, category: CategoryKey, offset: number, limit: number) =>
+    request<MachineRunsReply>('GET', `/api/maintenance/machine/runs${query({ id, category, offset: String(offset), limit: String(limit) })}`),
 }

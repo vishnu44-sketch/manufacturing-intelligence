@@ -271,7 +271,7 @@ def test_one_run_has_the_readings_judgement_and_its_alarms(client, user, mysql_c
     (alarm,) = body["alarms"]
     assert alarm["alarm_id"] == "A-R0088-8803" and alarm["first_reading_id"] == 8803
     assert alarm["last_reading_id"] == 8805 and alarm["readings"] == 3 and alarm["in_test"] is False
-    assert alarm["machine_name"] == "CNC Lathe L-01" and alarm["product_code"] == "FG01484"
+    assert alarm["machine_name"] == "Turning centre L-01" and alarm["product_code"] == "FG01484"
     assert alarm["start_time"] == "2026-10-03T06:30:00" and alarm["status"] == "Unknown problem"
     assert alarm["review"]["verdict"] == "confirmed" and alarm["review"]["note"] == "Spindle bearing noisy"
     assert alarm["review"]["reviewed_by"] is None and alarm["review"]["demo"] is False

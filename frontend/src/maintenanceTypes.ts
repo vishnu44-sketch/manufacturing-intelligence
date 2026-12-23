@@ -1,4 +1,4 @@
-// 09-Dec: what the Machine Health page (Predictive Maintenance, /maintenance) reads from the API - read-only, no AI
+// 09-Dec: what the Machine Maintenance page (Predictive Maintenance, /maintenance) reads from the API - read-only, no AI
 // call. The machines, runs, readings and events are SIMULATED for the demo; the products are real item-master
 // products (the same SAP item codes as the rest of the app). The model judges the condition of one reading (normal,
 // or a tool wear / heat dissipation / power / overstrain fault pattern - 10-Dec: the last two added) - it does not
@@ -16,6 +16,7 @@ export interface MaintenanceMachine extends MaintenanceMachineAnomaly {
   runs: number
   flagged_runs: number // runs with at least one reading the model flags
   last_run_end: string | null
+  turning_centre?: boolean // 22-Dec: a turning centre (grouped in the Turning centre box on the start page)
 }
 
 export interface MaintenanceProduct {
@@ -242,24 +243,87 @@ export interface MaintenanceAlarm {
   review: MaintenanceAlarmReview | null
 }
 
-export type AlarmFilter = 'open' | 'reviewed' | 'all'
+// ---------- 22-Dec: the Machines flow (GET /api/maintenance/machines, /api/maintenance/machine/runs) ----------
 
-/** GET /api/maintenance/alarms?status=open&machine=MC01 */
-export interface MaintenanceAlarms {
-  alarms: MaintenanceAlarm[]
-  causes: string[] // the causes known so far (the cause picker)
+export type MachineAge = 'newer' | 'older'
+export type MachineTypeKey = 'turning' | 'machining'
+export type CategoryKey = 'normal' | 'tool_wear' | 'heat_dissipation' | 'power' | 'overstrain'
+
+/** One category of a machine: Normal (runs with nothing flagged) or a fault type (runs with a reading flagged so). */
+export interface MachineCategory {
+  key: CategoryKey
+  failure_type: FailureType
+  name: string // 'Normal', 'Tool wear', 'Heat dissipation', 'Power', 'Overstrain'
+  runs: number
+  readings: number // a fault type: its flagged readings; Normal: every reading of its runs
+}
+
+export interface MachineInfo {
+  machine_id: string
+  machine_name: string // 'Turning centre L-01', 'Machining Centre VMC-03'
+  machine_type: string
+  type_key: MachineTypeKey
+  runs: number
+  flagged_runs: number
+  flagged_readings: number
+  first_run: string | null
+  last_run: string | null
+  age: MachineAge | null // within its type, from the first run: the later one is the newer machine
+  label: string // 'MC01 (newer)'
+  categories?: MachineCategory[] // Normal first, then the fault types by runs (only those with runs)
+  quarters?: MachineQuarter[] // 22-Dec: per quarter of the type (the same quarters for each machine of a type)
+}
+
+/** 22-Dec: a machine's scored runs and flagged runs in one quarter (the machine tile's sparkline). */
+export interface MachineQuarter { period: string; runs: number; flagged_runs: number }
+
+export interface ForecastPeriod { period: string; readings: number; flagged: number; rate_pct: number | null }
+
+export interface ForecastSeries {
+  machine_id: string
+  label: string
+  age: MachineAge | null
+  history: ForecastPeriod[] // per quarter: the share of readings the model flags (%)
+  forecast: { period: string; rate_pct: number | null }[] // the trend ahead
+}
+
+export interface MachineForecast { period: 'quarter'; method: string; horizon: number; series: ForecastSeries[] }
+
+export interface MachineTypeGroup {
+  key: MachineTypeKey
+  name: string // 'Turning centre' | 'Machining Centre'
+  runs: number
+  flagged_runs: number
+  machines: MachineInfo[]
+  forecast: MachineForecast | null // only the machines with readings; null: none
+}
+
+/** GET /api/maintenance/machines */
+export interface MachinesReply {
+  ready: boolean
+  types: MachineTypeGroup[]
   error: string | null
 }
 
-/** POST /api/maintenance/review */
-export interface MaintenanceReviewBody {
-  alarm_id: string
-  verdict: ReviewVerdict
-  cause: string
-  note: string
+export interface MachineRun {
+  run_id: string
+  run_start: string
+  run_end: string
+  readings: number
+  flagged: number // readings flagged as this category (0 for Normal)
+  max_probability: number | null // 0..1
+  in_test: boolean
+  part: { code: string; name: string } | null // the machined part the run made (from the product's BOM)
+  product_code: string
 }
 
-export interface MaintenanceReviewReply {
-  review: MaintenanceAlarmReview
+/** GET /api/maintenance/machine/runs?id=MC03&category=power&offset=0&limit=3 */
+export interface MachineRunsReply {
+  machine: MachineInfo | null
+  category: MachineCategory | null
+  runs: MachineRun[]
+  offset: number
+  limit: number
+  total: number
   error: string | null
 }

@@ -29,6 +29,11 @@ alarms; alarms() lists the alarms with their review. Every new key is null / [] 
 yet (an older ML run) - never an error. The technicians' reviews (MachineAlarmReview) are the only part in the APP
 database (the ss_gold login is read-only); save_review() writes one, after the alarm is found in ml_maintenance_alarms.
 
+22-Dec (owner): the CNC lathes are shown as "Turning centre" - every machine_name / machine_type of these replies
+says "Turning centre" for "CNC lathe" (turning_name; the data keeps its names) and an overview machine has
+turning_centre: true when its type is a lathe / turning centre (see maintenance_machines.py for the Machines
+flow's replies).
+
 Before the first ML run with maintenance (the tables are not there) overview gives ready false and runs []; MySQL
 down raises Unavailable (the views answer 503 with MYSQL_DOWN - never a 500). A value that cannot be a machine id,
 product code or run id raises BadRequest (400); an unknown run NotFound (404). Datetimes are 'YYYY-MM-DDTHH:MM:SS',
@@ -64,7 +69,7 @@ FAILURE_TYPES = tuple(failure for failure, _ in FAULTS)
 MYSQL_DOWN = "The machine data (MySQL) can't be read right now - please try again in a minute."
 NOT_READY = "No machine data yet - an admin must run the ML step (python manage.py run_ml)."
 BAD_MACHINE = "Choose a machine id like MC01."
-BAD_PRODUCT = "Type a product code, e.g. FG01484."
+BAD_PRODUCT = "Type a product code, e.g. FG01116."
 BAD_RUN = "Choose a run id like R0001."
 NO_RUN = "There is no run {run_id}."
 MACHINE_ID = re.compile(r"MC\d{2,3}")
@@ -82,6 +87,28 @@ CAUSE_CHARS, NOTE_CHARS = 80, 2000
 ALARM_STATUSES = ("open", "reviewed", "all")
 MAX_ALARMS = 300           # /api/maintenance/alarms: the newest 300 at most
 MAX_ALARM_ROWS = 5000      # the alarms read to count and filter them
+
+
+_LATHE = re.compile(r"cnc\s+lathe", re.I)
+_TURNING_TYPE = re.compile(r"lathe|turning", re.I)
+
+
+def turning_name(text):
+    """22-Dec owner rename: 'CNC Lathe L-01' -> 'Turning centre L-01', 'CNC lathe' -> 'Turning centre'."""
+    return _LATHE.sub("Turning centre", str(text)) if text else text
+
+
+def is_turning(machine_type):
+    """True for a turning centre (a machine type that says lathe or turning)."""
+    return bool(machine_type and _TURNING_TYPE.search(str(machine_type)))
+
+
+def _renamed(row):
+    """A reply row with its machine name / type as the page shows them (turning_name)."""
+    for key in ("machine_name", "machine_type"):
+        if row.get(key):
+            row[key] = turning_name(row[key])
+    return row
 
 
 class Unavailable(Exception):
@@ -291,8 +318,9 @@ def overview():
     if ALARMS in found:
         for row in _rows(MACHINE_ALARMS_SQL):
             counts.setdefault(row["machine_id"], {}).update(row)
-    reply["machines"] = [{**row, "runs": int(row["runs"] or 0), "flagged_runs": int(row["flagged_runs"] or 0),
-                          **{key: _int(counts.get(row["machine_id"], {}).get(key)) for key in MACHINE_COUNTS}}
+    reply["machines"] = [_renamed({**row, "runs": int(row["runs"] or 0), "flagged_runs": int(row["flagged_runs"] or 0),
+                                   **{key: _int(counts.get(row["machine_id"], {}).get(key)) for key in MACHINE_COUNTS},
+                                   "turning_centre": is_turning(row.get("machine_type"))})
                          for row in _rows(MACHINES_SQL)]
     reply["products"] = [{**row, "runs": int(row["runs"] or 0)} for row in _rows(PRODUCTS_SQL)]
     models = _rows(MODEL_SQL)
@@ -355,7 +383,7 @@ def _run_row(row):
 
 
 def _select_runs(found, machine="", product="", run_id=""):
-    rows = [_run_row(row) for row in _rows(RUNS_SQL, (machine, machine, product, product, run_id, run_id), MAX_RUNS)]
+    rows = [_renamed(_run_row(row)) for row in _rows(RUNS_SQL, (machine, machine, product, product, run_id, run_id), MAX_RUNS)]
     counts = {}
     if ANOMALY_SCORES in found:
         for row in _rows(RUN_ANOMALY_SQL, (run_id, run_id), MAX_RUNS * 4):
@@ -451,6 +479,7 @@ def _select_alarms(found, machine="", run_id=""):
                MachineAlarmReview.objects.filter(alarm_id__in=[row["alarm_id"] for row in rows])
                .select_related("reviewed_by")}
     for row in rows:
+        _renamed(row)
         for key in ("first_reading_id", "last_reading_id", "readings"):
             row[key] = _int(row[key])
         row["in_test"] = row.get("in_test") == "Y"

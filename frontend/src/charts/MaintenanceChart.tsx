@@ -1,4 +1,4 @@
-// 09-Dec: one small chart of a run on the Machine Health page (loaded lazily with ECharts, like the other charts):
+// 09-Dec: one small chart of a run on the Machine Maintenance page (loaded lazily with ECharts, like the other charts):
 // a group of readings over the reading times, with the flagged spans, the event lines and the selected reading
 // (maintenanceOption.ts). A click anywhere on the plot (or on a point) selects the reading under it. The colours
 // follow the theme (light / dark). Screen readers get a sentence instead of the picture; the reading selector under

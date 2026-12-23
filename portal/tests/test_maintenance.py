@@ -32,15 +32,15 @@ from portal.rag import warehouse
 from portal.tests.test_views_ask import api_get, api_post
 
 RUN_AT = datetime.datetime(2026, 12, 9, 12, 0)
-PRODUCT_IDS = {"FG01484": 1514, "FG00542": 572, "FG00006": 6}
+PRODUCT_IDS = {"FG01116": 1146, "FG01656": 1686, "FG00006": 6}   # 22-Dec: ml/maintenance.py PRODUCT_CODES
 
 
 def _inputs(days_per_product=29, missing=()):
     """dim_products with the 3 demo products (and others), and Production receipts on days_per_product days each."""
     products = pd.DataFrame({
-        "product_id": [1514, 572, 6, 99],
-        "product_code": ["FG01484", "FG00542", "FG00006", "FG09999"],
-        "product_description": ["GCI TX-675-3A 0.4kW (415V 50Hz)", "YTH-PARTS TX-325-3A 2.2kW (415V 50Hz)",
+        "product_id": [1146, 1686, 6, 99],
+        "product_code": ["FG01116", "FG01656", "FG00006", "FG09999"],
+        "product_description": ["Procon Pump PR-317-3A 7.5kW (415V 50Hz)", "Trochoid pump GX-280-1B 7.5kW (415V 50Hz)",
                                 "Coolant pump PR-543-2C 2.2kW (415V 50Hz)", "Other item"]})
     products = products[~products["product_code"].isin(missing)]
     rows = []
@@ -76,10 +76,10 @@ def test_the_same_data_and_scores_every_time(result):
 def test_only_real_product_codes_with_their_item_master_description(result):
     runs = _frames(result[0])["sim_production_runs"]
     assert set(runs["product_code"]) == set(maintenance.PRODUCT_CODES)
-    assert dict(zip(runs["product_code"], runs["product_description"]))["FG01484"] == "GCI TX-675-3A 0.4kW (415V 50Hz)"
-    products, days, _ = maintenance.production_days(_inputs(missing=("FG00542",)))   # not in dim_products: left out
-    assert products["product_code"].tolist() == ["FG01484", "FG00006"]
-    assert set(maintenance.simulate(days)["runs"]["product_code"]) == {"FG01484", "FG00006"}
+    assert dict(zip(runs["product_code"], runs["product_description"]))["FG01116"] == "Procon Pump PR-317-3A 7.5kW (415V 50Hz)"
+    products, days, _ = maintenance.production_days(_inputs(missing=("FG01656",)))   # not in dim_products: left out
+    assert products["product_code"].tolist() == ["FG01116", "FG00006"]
+    assert set(maintenance.simulate(days)["runs"]["product_code"]) == {"FG01116", "FG00006"}
     tables, metric, summary, _ = _run(_inputs(missing=maintenance.PRODUCT_CODES))
     assert all(rows == [] for rows in tables.values()) and metric[1] is None and "nothing simulated" in summary[0]
 
@@ -243,7 +243,7 @@ def test_verify_finds_a_broken_dataset():
     assert any("comes before the fault" in p for p in problems)
     assert "a reading breaks the 'Power Failure' rule without that label" in problems
     assert "a 'Overstrain Failure' reading does not break its rule" in problems
-    assert maintenance.verify(sim, {"FG01484"}) == ["a run has a product code that is not in dim_products"]
+    assert maintenance.verify(sim, {"FG01116"}) == ["a run has a product code that is not in dim_products"]
 
 
 # ---------- the model ----------
@@ -361,7 +361,7 @@ def test_the_model_row_and_the_run_log_metric(result):
 
 def test_trained_on_says_simulated_and_the_held_out_runs(result):
     text = maintenance.trained_on(_inputs(), None, result[0]["ml_maintenance_scores"])
-    assert text.startswith("SIMULATED: 101 runs (4,848 readings) of 4 machines making FG01484, FG00542, FG00006")
+    assert text.startswith("SIMULATED: 101 runs (4,848 readings) of 4 machines making FG01116, FG01656, FG00006")
     assert text.endswith("; 10 with a never-taught Bearing Fault")
     assert "production days" in text and "runs held out" in text and len(text) <= 255
     assert maintenance.trained_on(_inputs(), None, []) is None
@@ -480,19 +480,23 @@ def test_the_overview(client, user, mysql_copy, result):
     assert [m["machine_id"] for m in body["machines"]] == ["MC01", "MC02", "MC03", "MC04"]
     first = body["machines"][0]
     assert set(first) == {"machine_id", "machine_name", "machine_type", "runs", "flagged_runs", "last_run_end",
-                          "normal_readings", "known_fault_readings", "unknown_problem_readings", "alarms"}
+                          "normal_readings", "known_fault_readings", "unknown_problem_readings", "alarms",
+                          "turning_centre"}                                          # 22-Dec: + turning_centre
     status = f["ml_maintenance_anomaly_scores"]
     status = status[status["machine_id"] == "MC01"]["status"].value_counts()
     assert (first["normal_readings"], first["known_fault_readings"], first["unknown_problem_readings"]) == (
         status.get("Normal", 0), status.get("Known fault", 0), status.get("Unknown problem", 0))
     assert first["alarms"] == int((f["ml_maintenance_alarms"]["machine_id"] == "MC01").sum())
-    assert first["machine_name"] == "CNC Lathe L-01" and first["runs"] == int((runs["machine_id"] == "MC01").sum())
+    # 22-Dec (owner): a CNC lathe is shown as a Turning centre (the data keeps its name)
+    assert first["machine_name"] == "Turning centre L-01" and first["machine_type"] == "Turning centre"
+    assert first["turning_centre"] is True and body["machines"][2]["turning_centre"] is False
+    assert first["runs"] == int((runs["machine_id"] == "MC01").sum())
     flagged = scores[(scores["machine_id"] == "MC01") & (scores["flagged"] == "Y")]["run_id"].nunique()
     assert first["flagged_runs"] == flagged
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", first["last_run_end"])
     assert sum(m["runs"] for m in body["machines"]) == len(runs) == 101                  # 87 + the 15-Dec runs
-    assert body["products"][0] == {"product_code": "FG01484", "product_description": "GCI TX-675-3A 0.4kW (415V 50Hz)",
-                                   "runs": int((runs["product_code"] == "FG01484").sum())}
+    assert body["products"][0] == {"product_code": "FG01116", "product_description": "Procon Pump PR-317-3A 7.5kW (415V 50Hz)",
+                                   "runs": int((runs["product_code"] == "FG01116").sum())}
     model, row = body["model"], result[0]["ml_maintenance_models"][0]
     assert set(model) == {"model", "test_runs", "accuracy_pct", "false_flag_pct", "faults"}
     assert model["model"] == "Random Forest" and model["test_runs"] == row["test_runs"]

@@ -1,11 +1,13 @@
-// 15-Dec: the small parts the Machine Health page and its new sections share (MaintenancePage.tsx,
-// MaintenanceAnomaly.tsx, MaintenanceLimits.tsx, MaintenanceAlarms.tsx, MaintenanceRealData.tsx): the type styles, the
-// numbers as the page writes them, the titled card, the red box and the empty note. Moved out of MaintenancePage.tsx
-// unchanged.
-import { CircleAlert } from 'lucide-react'
-import type { ReactNode } from 'react'
+// 15-Dec: the small parts the Machine Maintenance page shares (MaintenancePage.tsx, MaintenanceMachines.tsx; the Data
+// Catalog reuses a few): the type styles, the numbers as the page writes them, the titled card, the red box and the
+// empty note. 22-Dec: the "> Details" links are gone - one "Show details" toggle at the top of the page shows a short
+// description box next to every chart (DetailsToggle, ChartWithNote).
+import { ArrowDown, ArrowRight, CircleAlert, Eye, EyeOff } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { wantsMotion } from '@/charts/chartOption'
 import { cn } from '@/lib/utils'
 
 // the small type styles the page repeats
@@ -33,6 +35,65 @@ export function ErrorBox({ children, onRetry }: { children: ReactNode; onRetry?:
 
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">{children}</div>
+}
+
+const NOTE_BOX = 'flex min-w-0 flex-col gap-1 rounded-lg border border-primary/25 bg-primary-soft px-3 py-2.5 text-[12.5px] leading-snug text-foreground'
+
+/** 22-Dec: whether the page shows the description box next to every chart (one toggle at the top of the page). */
+const DetailsShown = createContext(false)
+export const DetailsShownProvider = DetailsShown.Provider
+export const useDetailsShown = () => useContext(DetailsShown)
+
+/** 22-Dec: the one "Show details" / "Hide details" button at the top of the page (hidden by default). */
+export function DetailsToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
+  return (
+    <Button type="button" variant="outline" size="sm" aria-pressed={shown} onClick={onToggle} data-details-toggle="">
+      {shown ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+      {shown ? 'Hide details' : 'Show details'}
+    </Button>
+  )
+}
+
+/**
+ * 22-Dec (owner): a chart on the left and, when the page's details are shown, a short description box on its right
+ * (2-3 short lines: what the chart means) with an arrow from the chart to the box; on a narrow page the box goes under
+ * the chart (the arrow points down). Hidden: the chart takes the full width. `title` sits above the chart.
+ */
+export function ChartWithNote({ title, lines, name, children }:
+  { title?: ReactNode; lines: string[]; name: string; children: ReactNode }) {
+  const shown = useDetailsShown()
+  const moves = wantsMotion()
+  const box = (
+    <div role="note" aria-label={typeof title === 'string' ? `About ${title}` : 'About this chart'} className={NOTE_BOX}>
+      {lines.map((line) => <p key={line} className="m-0">{line}</p>)}
+    </div>
+  )
+  return (
+    <div data-chart-note={name} className={cn('grid min-w-0 items-center gap-x-2 gap-y-1.5',
+      shown && 'grid-cols-1 @min-[720px]:grid-cols-[minmax(0,1fr)_28px_minmax(180px,250px)]')}>
+      <div className="flex min-w-0 flex-col gap-1">
+        {title && <h3 className="m-0 min-w-0 text-[13px] font-semibold text-heading">{title}</h3>}
+        {children}
+      </div>
+      {moves ? (
+        <AnimatePresence initial={false}>
+          {shown && <motion.span key="arrow" aria-hidden="true" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="flex justify-center text-primary">
+            <ArrowRight className="hidden size-5 @min-[720px]:block" /><ArrowDown className="size-5 @min-[720px]:hidden" />
+          </motion.span>}
+          {shown && <motion.div key="box" className="min-w-0" initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>{box}</motion.div>}
+        </AnimatePresence>
+      ) : shown && (
+        <>
+          <span aria-hidden="true" className="flex justify-center text-primary">
+            <ArrowRight className="hidden size-5 @min-[720px]:block" /><ArrowDown className="size-5 @min-[720px]:hidden" />
+          </span>
+          <div className="min-w-0">{box}</div>
+        </>
+      )}
+    </div>
+  )
 }
 
 /** A titled card of the page. */
