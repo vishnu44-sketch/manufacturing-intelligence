@@ -8,8 +8,21 @@ GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock)
 GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
 POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved
 POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running;
-                          16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code
+                          16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code;
+                          22-Dec: + "drawing" (its 2D views, cost_drawing.py), "features" (the face counts) and
+                          "operations" (what it needs, cost_operations.py)
 GET  /api/cost/history    the user's own estimates, newest first (50)
+GET  /api/cost/drawing    22-Dec: ?part_id=N -> a stored part's 2D drawing (cost_drawing.part_drawing); 404 no part
+GET  /api/cost/operations 22-Dec: every part's operations and machines + the summary (cost_operations.for_parts)
+GET  /api/cost/mesh       22-Dec: ?part_id=N -> a stored part's 3D model for the design view (cost_mesh.part_mesh;
+                          200 with status 'unavailable' and the reason when it can't be built); 404 no part
+POST /api/cost/mesh       22-Dec: a STEP file (+ product_code) -> its 3D model (cost_mesh.upload_mesh); 400 a bad
+                          file; 503 + the reason when the reader is not running and nothing can be shown
+
+22-Dec: each part of /api/cost/parts also has "raw_material": {"name" (the grade's name and the stock form, e.g.
+"Grey cast iron · Round bar 35 mm x 256 mm"), "grade", "grade_name", "stock_form", "usable"}; usable = the part goes
+into a product's manufacturing BOM (or the BOM can't be read right now and it has a material grade) - the page offers
+only usable raw materials.
 """
 import math
 import os
@@ -18,7 +31,7 @@ import re
 from django.http import JsonResponse
 from django.utils import timezone
 
-from . import cost, cost_links
+from . import cost, cost_drawing, cost_links, cost_mesh, cost_operations
 from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
 from .page_help import no_demo_words
@@ -67,6 +80,18 @@ def _geometry(part):
     return {key: _num(getattr(part, key)) for key in cost.GEOMETRY_KEYS}
 
 
+def _raw_material(part, rates, link):
+    """22-Dec: the raw material's name (its grade's name and stock form) and whether it is used to make our parts."""
+    grade = (part.material_grade or "").strip()
+    rate = rates.get(grade.upper()) if grade else None
+    grade_name = _shown(rate.description) if rate and rate.description else ""
+    stock = (part.stock_form or "").strip()
+    status = ((link or {}).get("used_in") or {}).get("status")
+    usable = status == "linked" or (status == "unavailable" and bool(grade))
+    return {"grade": grade, "grade_name": grade_name, "stock_form": stock,
+            "name": " · ".join(x for x in (grade_name or grade, stock) if x), "usable": usable}
+
+
 def _part_missing(part, rates):
     missing = []
     if not part.step_file:
@@ -94,14 +119,19 @@ def parts(request):
             for key in ("description", "family", "category"):
                 if product.get(key):
                     product[key] = _shown(product[key]) or product[key]
-    return JsonResponse({"parts": [{
-        "part_id": part.pk, "product_code": part.product_code, "description": _shown(part.description) or part.description,
-        "drawing_no": part.drawing_no, "revision": part.revision, "material_grade": part.material_grade,
-        "has_step": bool(part.step_file), "geometry": _geometry(part), "route_id": part.route_id,
-        "engineering_confirmed": part.engineering_confirmed, "simulated": part.simulated,
-        "stock_form": part.stock_form, "missing": _part_missing(part, rates),
-        **cost_links.link_of(part.product_code, found),
-    } for part in rows]})
+    out = []
+    for part in rows:
+        link = cost_links.link_of(part.product_code, found)
+        out.append({
+            "part_id": part.pk, "product_code": part.product_code,
+            "description": _shown(part.description) or part.description,
+            "drawing_no": part.drawing_no, "revision": part.revision, "material_grade": part.material_grade,
+            "has_step": bool(part.step_file), "geometry": _geometry(part), "route_id": part.route_id,
+            "engineering_confirmed": part.engineering_confirmed, "simulated": part.simulated,
+            "stock_form": part.stock_form, "missing": _part_missing(part, rates),
+            "raw_material": _raw_material(part, rates, link), **link,
+        })
+    return JsonResponse({"parts": out})
 
 
 def _model_summary():
@@ -309,7 +339,7 @@ def step(request):
     except cost.StepRejected as exc:
         return _error(400, str(exc))
     try:
-        found = cost.read_step(upload.name, upload.read())
+        found = cost.read_step(upload.name, upload.read(), views=True)
     except cost.StepReaderDown as exc:
         return _error(503, str(exc))
     except cost.StepRejected as exc:
@@ -327,8 +357,10 @@ def step(request):
         if found_code and CadPart.objects.filter(product_code__iexact=found_code.group(1)).exists():
             product_code = matched = CadPart.objects.filter(product_code__iexact=found_code.group(1)) \
                 .values_list("product_code", flat=True).first()
+    part = None
     if product_code:
-        part = CadPart.objects.filter(product_code__iexact=product_code).order_by("-revision", "-pk").first()
+        part = CadPart.objects.filter(product_code__iexact=product_code).select_related("route") \
+            .order_by("-revision", "-pk").first()
         if part is None:
             warnings.append(f"No drawing revision is recorded for {product_code} - check the item code.")
         elif part.volume_mm3 and geometry["volume_mm3"]:
@@ -340,8 +372,67 @@ def step(request):
     if matched:
         warnings.insert(0, f"Matched to {matched} from the file name - its material and route are pre-selected; "
                            "change them if this drawing is different.")
+    # 22-Dec: its 2D drawing (an older reader sends no views), its face counts and the operations it needs
+    views = cost_drawing.clean_views(found.get("views"))
+    drawing = cost_drawing.reply(views, "step", "" if "views" in found else cost_drawing.OLD_READER)
+    features = cost_operations.clean_features(found.get("features"))
+    operations = cost_operations.for_upload(part, geometry, features)
     return JsonResponse({"geometry": geometry, "solids": found.get("solids"), "warnings": warnings,
-                         "matched_product_code": matched or None})
+                         "matched_product_code": matched or None, "drawing": drawing, "features": features,
+                         "operations": operations})
+
+
+@api_view(["GET"])
+def drawing(request):
+    """22-Dec: a stored part's 2D drawing (200 with status 'unavailable' and the reason when it can't be drawn)."""
+    part_id = (request.GET.get("part_id") or "").strip()
+    if not part_id.isdigit():
+        return _error(400, "part_id must be a whole number.")
+    part = CadPart.objects.filter(pk=int(part_id)).first()
+    if part is None:
+        return _error(404, "No such part.")
+    return JsonResponse(cost_drawing.part_drawing(part))
+
+
+@api_view(["GET", "POST"])
+def mesh(request):
+    """22-Dec: the design view's 3D model - GET ?part_id=N for a stored part, POST a STEP file for an upload."""
+    if request.method == "GET":
+        part_id = (request.GET.get("part_id") or "").strip()
+        if not part_id.isdigit():
+            return _error(400, "part_id must be a whole number.")
+        part = CadPart.objects.filter(pk=int(part_id)).first()
+        if part is None:
+            return _error(404, "No such part.")
+        return JsonResponse(cost_mesh.part_mesh(part))
+    upload = request.FILES.get("file")
+    if upload is None:
+        return _error(400, "Choose a STEP file (.step or .stp).")
+    head = upload.read(2048)
+    upload.seek(0)
+    try:
+        cost.check_step_upload(upload.name, upload.size, head)
+    except cost.StepRejected as exc:
+        return _error(400, str(exc))
+    code = (request.POST.get("product_code") or "").strip()
+    if not code:
+        found_code = FILE_CODE.match(os.path.basename(upload.name or ""))
+        code = found_code.group(1) if found_code else ""
+    part = CadPart.objects.filter(product_code__iexact=code).order_by("-revision", "-pk").first() if code else None
+    try:
+        found = cost_mesh.upload_mesh(upload.name, upload.read(), part)
+    except cost.StepRejected as exc:
+        return _error(400, str(exc) or cost_mesh.NOT_BUILT)
+    if found["status"] != "ok" and found["reason"] == cost_mesh.READER_DOWN:
+        return JsonResponse({"detail": found["reason"], **found}, status=503)
+    return JsonResponse(found)
+
+
+@api_view(["GET"])
+def operations(request):
+    """22-Dec: every costed part's operations and machines, and how many parts need each operation."""
+    return JsonResponse(cost_operations.for_parts(list(CadPart.objects.select_related("route")
+                                                       .prefetch_related("route__operations"))))
 
 
 @api_view(["GET"])

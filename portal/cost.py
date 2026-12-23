@@ -195,12 +195,16 @@ def check_step_upload(name, size, head):
         raise StepRejected("This file is not a STEP file (no ISO-10303-21 header).")
 
 
-def read_step(name, data):
+def read_step(name, data, views=False):
     """Send the STEP file's bytes to the mi-cad service; its geometry dict back (volume_mm3, surface_area_mm2,
-    length_mm, width_mm, height_mm, solids). StepReaderDown when it is not reachable, StepRejected for a 400."""
+    length_mm, width_mm, height_mm, solids; 22-Dec: + "features", and "views" - the 2D drawing - when views=True
+    and the service is new enough; an older service leaves them out). StepReaderDown when it is not reachable,
+    StepRejected for a 400."""
+    headers = {"Content-Type": "application/octet-stream", "X-File-Name": os.path.basename(name)}
+    if views:
+        headers["X-Views"] = "1"
     try:
-        reply = httpx.post(f"{service_url()}/geometry", content=data, timeout=STEP_TIMEOUT_SECS,
-                           headers={"Content-Type": "application/octet-stream", "X-File-Name": os.path.basename(name)})
+        reply = httpx.post(f"{service_url()}/geometry", content=data, timeout=STEP_TIMEOUT_SECS, headers=headers)
     except httpx.HTTPError as exc:
         _health.update(at=time.monotonic(), up=False)
         raise StepReaderDown(STEP_READER_DOWN) from exc

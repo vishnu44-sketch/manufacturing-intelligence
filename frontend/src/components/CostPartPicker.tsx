@@ -1,87 +1,51 @@
-// 09-Dec: step 1 of the Cost Estimator - the part and its drawing. Either pick a part (cards with the SAP code, the
-// description, the drawing number and revision, the material grade, "STEP file" / "no STEP", "Engineering confirmed"
-// and the costing inputs it still misses; 18-Dec: no "Simulated" mark - owner rule), or upload a STEP file (for a chosen SAP item, when wanted):
-// the server reads its geometry. When the STEP reader is not running (options.step_reader false, or the upload got a
-// 503) the page says so and offers the geometry as typed fields. The chosen part's geometry shows under it.
-// 10-Dec: a card also says which finished products use the part ("Used in 3 products · 2 families"); 22-Dec: the
-// chosen part's products are a section of their own with tiles and a chart (costProductLink.tsx ProductUsage) - the
-// item master line and the long product list are gone from here.
-import { Box, Check, FileUp, PencilLine, Search } from 'lucide-react'
-import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
-import { Badge } from '@/components/ui/badge'
+// 09-Dec: step 1 of the Cost Estimator - the part and its drawing: upload a STEP file (for a chosen SAP item, when
+// wanted) and the server reads its geometry. When the STEP reader is not running (options.step_reader false, or the
+// upload got a 503) the page says so and offers the geometry as typed fields. The file's geometry shows under it.
+// 22-Dec (owner): the STEP upload's "For SAP item" offers only the raw materials used to make our parts, each by its
+// name ("RM0002 · Shaft FC200 type 2 · Grey cast iron · Round bar 35 mm x 256 mm"); an upload keeps its 2D drawing
+// and operations (costInsights.tsx shows them).
+// 22-Dec (owner): the "Pick a part" cards (search, badges, "Missing: ...", "Show N more") are gone - step 1 is only
+// the STEP upload (and the typed geometry; its button opens and closes the form, 23-Dec). /cost?part=<code> pre-selects that SAP item.
+import { Check, FileUp, PencilLine } from 'lucide-react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { cn } from '@/lib/utils'
-import { MotionCard } from './MotionCard'
 import { ApiError, AuthError, problemText } from '../api'
 import { STEP_MAX_BYTES, costApi } from '../costApi'
-import type { CostGeometry, CostMaterial, CostPart } from '../costTypes'
+import type { CostDrawing, CostGeometry, CostMaterial, CostPart, CostStepReply } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines } from './costShared'
-import { UsedInLine, productLinkText } from './costProductLink'
 
-/** What the estimate is for: a saved part, a STEP file read by the server, or geometry typed in. */
+/** What the estimate is for: a STEP file read by the server, or geometry typed in (each for an SAP item or none). */
 export type Subject =
-  | { kind: 'part'; part: CostPart }
-  | { kind: 'step'; geometry: CostGeometry; fileName: string; productCode: string; warnings: string[] }
+  | { kind: 'step'; geometry: CostGeometry; fileName: string; productCode: string; warnings: string[]
+      drawing?: CostDrawing; operations?: CostStepReply['operations']; file?: File }
   | { kind: 'typed'; geometry: CostGeometry; productCode: string }
 
-/** The saved part a subject belongs to (its own, or the SAP item an upload was for). */
+/** The saved part of the SAP item an upload / typed geometry is for (null for a new design). */
 export function partOf(subject: Subject | null, parts: CostPart[]): CostPart | null {
-  if (!subject) return null
-  if (subject.kind === 'part') return subject.part
+  if (!subject?.productCode) return null
   return parts.find((p) => p.product_code === subject.productCode) ?? null
 }
 
-/** The subject's geometry (a part may have none yet). */
+/** The subject's geometry. */
 export function geometryOf(subject: Subject | null): CostGeometry | null {
-  if (!subject) return null
-  return subject.kind === 'part' ? subject.part.geometry : subject.geometry
+  return subject?.geometry ?? null
 }
 
-// a part card is a button (the Knowledge graph's Browse look): the brand strip on its left when it is chosen
-const PART_CARD = 'group flex h-full w-full min-w-0 cursor-pointer flex-col items-start gap-1.5 rounded-xl border border-border border-l-4 '
-  + 'bg-card p-3.5 text-left text-card-foreground shadow-[0_6px_18px_-14px_rgba(17,16,16,.35)] transition-[box-shadow,transform] '
-  + 'outline-none hover:-translate-y-px hover:shadow-[0_12px_26px_-16px_rgba(17,16,16,.45)] focus-visible:ring-3 '
-  + 'focus-visible:ring-ring/40 dark:shadow-none dark:hover:bg-accent'
-const PART_GRID = 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3 max-[520px]:grid-cols-1'
-
-function PartBadges({ part }: { part: CostPart }) {
-  return (
-    <span className="flex flex-wrap gap-1">
-      {part.has_step
-        ? <Badge variant="info" className="text-[11px]">STEP file</Badge>
-        : <Badge variant="secondary" className="text-[11px]">no STEP</Badge>}
-      {part.engineering_confirmed && <Badge variant="success" className="text-[11px]">Engineering confirmed</Badge>}
-    </span>
-  )
+/** 22-Dec: the raw materials used to make our parts (a part of an older server, without the field, counts as used);
+ * every part when none is marked used, so the list is never empty. */
+export function usableParts(parts: CostPart[]): CostPart[] {
+  const used = parts.filter((p) => p.raw_material?.usable ?? true)
+  return used.length ? used : parts
 }
 
-function PartCard({ part, chosen, onPick }: { part: CostPart; chosen: boolean; onPick: () => void }) {
-  return (
-    <button type="button" className={cn(PART_CARD, chosen ? 'border-l-primary bg-primary-soft/40' : 'border-l-border')}
-      aria-pressed={chosen} data-part={part.product_code} onClick={onPick}>
-      <span className="flex w-full items-start gap-2">
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13.5px] font-semibold text-heading tabular-nums">{part.product_code}</span>
-          <span className="line-clamp-2 text-[12.5px] leading-snug text-foreground [overflow-wrap:anywhere]">{part.description}</span>
-        </span>
-        {chosen && <Check aria-hidden="true" className="size-4 flex-none text-primary" />}
-      </span>
-      <span className="text-xs text-muted-foreground">
-        {part.item_master?.item_group ? `${part.item_master.item_group} · ` : ''}
-        Drawing {part.drawing_no || '-'}{part.revision ? ` rev ${part.revision}` : ''} · {part.material_grade || 'no material'}
-      </span>
-      <UsedInLine part={part} />
-      <PartBadges part={part} />
-      {part.missing.length > 0 && (
-        <span className="text-xs text-warning" data-part-missing="">Missing: {part.missing.join(', ')}</span>
-      )}
-    </button>
-  )
+/** 22-Dec: "RM0002 · Shaft FC200 type 2 · Grey cast iron · Round bar 35 mm x 256 mm" (the code with its name). */
+export function rawMaterialText(part: CostPart): string {
+  return [part.product_code, part.description, part.raw_material?.name ?? ''].filter(Boolean).join(' · ')
 }
 
-/** The geometry of the chosen part / file as small tiles. */
+/** The geometry of the uploaded file / typed geometry as small tiles. */
 export function GeometryTiles({ geometry }: { geometry: CostGeometry | null }) {
   const lines = geometryLines(geometry)
   if (!lines.length) {
@@ -113,8 +77,12 @@ function fieldNumber(text: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : NaN
 }
 
-function TypedGeometry({ onUse }: { onUse: (geometry: CostGeometry) => void }) {
-  const [values, setValues] = useState<Record<string, string>>({})
+type TypedValues = Record<string, string>
+
+/** The typed-geometry form; the picker keeps its values, so closing and reopening it loses nothing. */
+function TypedGeometry({ formId, values, setValues, onUse }: {
+  formId: string; values: TypedValues; setValues: (values: TypedValues) => void; onUse: (geometry: CostGeometry) => void
+}) {
   const [problem, setProblem] = useState('')
   const id = useId()
 
@@ -138,7 +106,7 @@ function TypedGeometry({ onUse }: { onUse: (geometry: CostGeometry) => void }) {
   }
 
   return (
-    <form onSubmit={use} noValidate className="flex flex-col gap-3" aria-label="Typed geometry" data-typed-geometry="">
+    <form id={formId} onSubmit={use} noValidate className="flex flex-col gap-3" aria-label="Typed geometry" data-typed-geometry="">
       <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[860px]:grid-cols-4">
         {TYPED_FIELDS.map(([key, label]) => (
           <label key={key} className={LABEL} htmlFor={`${id}-${key}`}>
@@ -157,32 +125,27 @@ function TypedGeometry({ onUse }: { onUse: (geometry: CostGeometry) => void }) {
 interface PickerProps {
   parts: CostPart[]
   stepReader: boolean
-  subject: Subject | null
   onSubject: (subject: Subject) => void
+  /** an SAP item to pre-select (/cost?part=<code>, any case); ignored when it is not offered */
+  initialFor?: string
 }
 
-export default function CostPartPicker({ parts, stepReader, subject, onSubject }: PickerProps) {
-  const [mode, setMode] = useState<'part' | 'step'>('part')
-  const [q, setQ] = useState('')
-  const [forCode, setForCode] = useState('') // the SAP item an upload / typed geometry is for ('' none)
+export default function CostPartPicker({ parts, stepReader, onSubject, initialFor = '' }: PickerProps) {
+  const offered = usableParts(parts)
+  // the SAP item an upload / typed geometry is for ('' none)
+  const [forCode, setForCode] = useState(() => {
+    const asked = initialFor.trim().toUpperCase()
+    return (asked && offered.find((p) => p.product_code.toUpperCase() === asked)?.product_code) || ''
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [readerDown, setReaderDown] = useState(false) // the upload got a 503
-  const [typing, setTyping] = useState(false)
+  const [typing, setTyping] = useState(!stepReader) // the typed-geometry form is open (at once when the reader is off)
+  const [typed, setTyped] = useState<TypedValues>({})
   const fileBox = useRef<HTMLInputElement>(null)
   const id = useId()
 
-  const shown = useMemo(() => {
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    if (!words.length) return parts
-    return parts.filter((p) => {
-      const text = `${p.product_code} ${p.description} ${p.drawing_no} ${p.revision} ${p.material_grade} ${productLinkText(p)}`.toLowerCase()
-      return words.every((w) => text.includes(w))
-    })
-  }, [parts, q])
-
   const readerOff = !stepReader || readerDown
-  const chosenId = subject?.kind === 'part' ? subject.part.part_id : null
 
   async function upload(file: File) {
     setError('')
@@ -199,7 +162,8 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
       const reply = await costApi.step(file, forCode || undefined)
       // 16-Dec: no SAP item chosen and the file is named after a catalog part (RM0002_revA.step): the server matched it
       const code = forCode || reply.matched_product_code || ''
-      onSubject({ kind: 'step', geometry: reply.geometry, fileName: file.name, productCode: code, warnings: reply.warnings ?? [] })
+      onSubject({ kind: 'step', geometry: reply.geometry, fileName: file.name, productCode: code, warnings: reply.warnings ?? [],
+        drawing: reply.drawing, operations: reply.operations, file })
     } catch (err) {
       if (err instanceof AuthError) return
       if (err instanceof ApiError && err.status === 503) {
@@ -215,71 +179,37 @@ export default function CostPartPicker({ parts, stepReader, subject, onSubject }
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <Segmented aria-label="Part or STEP file" className="self-start">
-        <SegmentedItem pressed={mode === 'part'} onClick={() => setMode('part')}><Box aria-hidden="true" />Pick a part</SegmentedItem>
-        <SegmentedItem pressed={mode === 'step'} onClick={() => setMode('step')}><FileUp aria-hidden="true" />Upload a STEP file</SegmentedItem>
-      </Segmented>
-
-      {mode === 'part' ? (
-        <div className="flex min-w-0 flex-col gap-3">
-          <div className="relative max-w-[460px]">
-            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input type="search" value={q} maxLength={100} className="h-9 pl-9!" aria-label="Find a part"
-              placeholder="SAP code, description, drawing, material or product" onChange={(event) => setQ(event.target.value)} />
-          </div>
-          {!parts.length ? (
-            <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground">
-              No parts are set up for costing yet - upload a STEP file instead.
-            </div>
-          ) : !shown.length ? (
-            <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
-              No part matches "{q.trim()}".
-            </div>
-          ) : (
-            <ul className={cn(PART_GRID, 'm-0 list-none p-0')} aria-label="Parts">
-              {shown.map((part, i) => (
-                <li key={part.part_id} className="min-w-0">
-                  <MotionCard colour="var(--color-primary)" index={i}>
-                    <PartCard part={part} chosen={part.part_id === chosenId} onPick={() => onSubject({ kind: 'part', part })} />
-                  </MotionCard>
-                </li>
-              ))}
-            </ul>
-          )}
+    <div className="flex min-w-0 flex-col gap-3" data-step-upload="">
+      <label className={cn(LABEL, 'max-w-[460px]')} htmlFor={`${id}-for`}>
+        For SAP item (optional)
+        <select id={`${id}-for`} className={SELECT} value={forCode} onChange={(event) => setForCode(event.target.value)}>
+          <option value="">No SAP item - a new design</option>
+          {offered.map((p) => <option key={p.part_id} value={p.product_code}>{rawMaterialText(p)}</option>)}
+        </select>
+      </label>
+      {/* 22-Dec (owner): the upload button is always there - when the STEP reader is off the note below says so */}
+      <div className="flex flex-wrap items-center gap-2">
+        <input ref={fileBox} id={`${id}-file`} type="file" accept=".step,.stp" className="sr-only" data-testid="step-file"
+          onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file) }} />
+        <Button type="button" size="sm" disabled={busy} onClick={() => fileBox.current?.click()} aria-busy={busy || undefined}>
+          <FileUp aria-hidden="true" />{busy ? 'Reading the STEP file…' : 'Choose a STEP file'}
+        </Button>
+        <span className={NOTE}>.step or .stp, up to 20 MB</span>
+        <Button type="button" variant="ghost" size="sm" aria-expanded={typing} aria-controls={`${id}-typed`}
+          onClick={() => setTyping(!typing)}>
+          <PencilLine aria-hidden="true" />{typing ? 'Hide the geometry form' : 'Type the geometry instead'}
+        </Button>
+      </div>
+      {readerOff && (
+        <div className={WARN_BOX} role="status" data-reader-off="">
+          <PencilLine aria-hidden="true" className="mt-px size-4 flex-none text-warning" />
+          <span>The STEP reader is not running right now, so a STEP file cannot be read. Type the part's geometry {typing ? 'below ' : ''}instead.</span>
         </div>
-      ) : (
-        <div className="flex min-w-0 flex-col gap-3">
-          <label className={cn(LABEL, 'max-w-[460px]')} htmlFor={`${id}-for`}>
-            For SAP item (optional)
-            <select id={`${id}-for`} className={SELECT} value={forCode} onChange={(event) => setForCode(event.target.value)}>
-              <option value="">No SAP item - a new design</option>
-              {parts.map((p) => <option key={p.part_id} value={p.product_code}>{p.product_code} · {p.description}</option>)}
-            </select>
-          </label>
-          {readerOff ? (
-            <div className={WARN_BOX} role="status" data-reader-off="">
-              <PencilLine aria-hidden="true" className="mt-px size-4 flex-none text-warning" />
-              <span>The STEP reader is not running right now, so a STEP file cannot be read. Type the part's geometry below instead.</span>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <input ref={fileBox} id={`${id}-file`} type="file" accept=".step,.stp" className="sr-only" data-testid="step-file"
-                onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file) }} />
-              <Button type="button" size="sm" disabled={busy} onClick={() => fileBox.current?.click()} aria-busy={busy || undefined}>
-                <FileUp aria-hidden="true" />{busy ? 'Reading the STEP file…' : 'Choose a STEP file'}
-              </Button>
-              <span className={NOTE}>.step or .stp, up to 20 MB</span>
-              {!typing && (
-                <Button type="button" variant="ghost" size="sm" onClick={() => setTyping(true)}>
-                  <PencilLine aria-hidden="true" />Type the geometry instead
-                </Button>
-              )}
-            </div>
-          )}
-          {error && <ErrorBox>{error}</ErrorBox>}
-          {(readerOff || typing) && <TypedGeometry onUse={(geometry) => onSubject({ kind: 'typed', geometry, productCode: forCode })} />}
-        </div>
+      )}
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {typing && (
+        <TypedGeometry formId={`${id}-typed`} values={typed} setValues={setTyped}
+          onUse={(geometry) => onSubject({ kind: 'typed', geometry, productCode: forCode })} />
       )}
     </div>
   )
@@ -296,25 +226,15 @@ export function weighedGeometry(geometry: CostGeometry | null, material: CostMat
   return { ...geometry, finished_weight_kg: finished, stock_weight_kg: stockKg ?? geometry.stock_weight_kg }
 }
 
-/** The chosen part or file, above its geometry tiles. */
+/** The uploaded file or the typed geometry (and the SAP item it is for), above its geometry tiles. */
 export function SubjectSummary({ subject, parts, material, stockKg }:
   { subject: Subject; parts: CostPart[]; material?: CostMaterial | null; stockKg?: number | null }) {
   const part = partOf(subject, parts)
-  const title = subject.kind === 'part' ? `${subject.part.product_code} · ${subject.part.description}`
-    : subject.kind === 'step' ? `STEP file ${subject.fileName}` : 'Typed geometry'
+  const title = subject.kind === 'step' ? `STEP file ${subject.fileName}` : 'Typed geometry'
   return (
     <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3" data-subject={subject.kind}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="min-w-0 text-[14px] font-semibold text-heading [overflow-wrap:anywhere]">{title}</span>
-        {part?.item_master?.item_group && <Badge variant="secondary" className="text-[11px]">{part.item_master.item_group}</Badge>}
-        {part && <PartBadges part={part} />}
-      </div>
-      {part && (
-        <div className="text-[12.5px] text-muted-foreground">
-          {subject.kind !== 'part' && <>For SAP item {part.product_code} · </>}
-          Drawing {part.drawing_no || '-'}{part.revision ? ` rev ${part.revision}` : ''} · material {part.material_grade || '-'}
-        </div>
-      )}
+      <span className="min-w-0 text-[14px] font-semibold text-heading [overflow-wrap:anywhere]">{title}</span>
+      {part && <div className="text-[12.5px] text-muted-foreground" data-subject-for="">For SAP item {rawMaterialText(part)}</div>}
       <GeometryTiles geometry={weighedGeometry(geometryOf(subject), material, stockKg)} />
       {material && (
         <span className={NOTE} data-weights-for={material.grade}>

@@ -1,10 +1,8 @@
 // 10-Dec: the Cost Estimator's product link of a part: "Used in" - the finished products whose bill of materials
 // contains it, with their family / category (18-Dec owner rule: no demo words).
 // 22-Dec redesign (owner: "no walls of text"): the old item-master line and the long dot-separated product list are
-// gone. Now:
-//   usedInSummary(part)  the card's short line: "Used in 3 products · 2 families"
-//   UsedInLine           that line (the part cards)
-//   ProductUsage         the chosen part's "Where this part is used": KPI tiles (products, families, quantity per
+// gone (and with the part cards, their "Used in" line). Now:
+//   ProductUsage         the chosen SAP item's "Where this part is used": KPI tiles (products, families, quantity per
 //                        unit), a bar chart of the products by family (a bar's click filters the table = drill down)
 //                        and, only behind "Show the N products", a compact paged table (no routing codes).
 // A part in no BOM says so; when the BOM can't be read: "Data unavailable - <reason>" (the rest of the page works).
@@ -12,7 +10,6 @@ import { Factory } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { cn } from '@/lib/utils'
 import type { CostPart, CostUsedInProduct } from '../costTypes'
 import { type CostChartSpec, ChartCard, FoldButton, KpiTile, NUM, Section, TILE_GRID, num } from './costShared'
 
@@ -31,40 +28,6 @@ function familiesOf(products: CostUsedInProduct[]): string[] {
 }
 
 const plural = (n: number, one: string, many: string) => `${num(n, 0)} ${n === 1 ? one : many}`
-
-/** The card's line about the products, or '' when there is nothing to say (no item code). */
-export function usedInSummary(part: CostPart): string {
-  const used = part.used_in
-  if (!used || used.status === 'none') return ''
-  if (used.status === 'not_in_bom' || (used.status === 'linked' && !used.products.length)) return 'Not in the BOM'
-  if (used.status === 'unavailable') return 'Product link not available right now'
-  const families = familiesOf(used.products)
-  const family = families.length === 1 ? families[0] : plural(families.length, 'family', 'families')
-  return `Used in ${plural(used.products.length, 'product', 'products')} · ${family}`
-}
-
-/** Words of the link for the part search (product codes, names, families, categories, item group). */
-export function productLinkText(part: CostPart): string {
-  const products = part.used_in?.status === 'linked' ? part.used_in.products : []
-  return [
-    part.item_master?.item_group ?? '',
-    ...products.map((p) => `${p.product_code} ${p.description} ${p.family ?? ''} ${p.category ?? ''}`),
-  ].join(' ')
-}
-
-/** "Used in 3 products · 2 families" in one line. */
-export function UsedInLine({ part, className }: { part: CostPart; className?: string }) {
-  const text = usedInSummary(part)
-  if (!text) return null
-  const linked = part.used_in?.status === 'linked' && part.used_in.products.length > 0
-  return (
-    <span className={cn('flex min-w-0 items-center gap-1.5 text-xs', linked ? 'text-foreground' : 'text-muted-foreground', className)}
-      data-used-in={part.used_in?.status}>
-      <Factory aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
-      <span className="truncate">{text}</span>
-    </span>
-  )
-}
 
 const TOP_FAMILIES = 8
 const OTHER = '__other__'

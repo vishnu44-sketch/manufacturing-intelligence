@@ -2,8 +2,9 @@
 // numbers of a geometry, a section card and the red / amber message boxes. Theme colour names only (light + dark).
 // 22-Dec: the KPI tile (value or "Data unavailable - <reason>"), a chart card (ECharts, loaded lazily) and the
 // "Show ..." / "Hide ..." toggle that folds the details away.
-import { ChevronDown, CircleAlert, type LucideIcon, TriangleAlert } from 'lucide-react'
-import { type ReactNode, Suspense, lazy } from 'react'
+// 22-Dec: a chart may carry a 1-2 line description behind a small "Details" toggle by its title (closed by default).
+import { ChevronDown, CircleAlert, Info, type LucideIcon, TriangleAlert } from 'lucide-react'
+import { type ReactNode, Suspense, lazy, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,7 +13,13 @@ import type { CostGeometry } from '../costTypes'
 import type { RfqCostChart } from '../rfqCostTypes'
 
 // the RFQ cost estimate popup's chart box draws the same two kinds (bars, the cost-heads donut)
-const ChartImage = lazy(() => import('../charts/RfqCostChart'))
+const loadChart = () => import('../charts/RfqCostChart')
+const ChartImage = lazy(loadChart)
+
+/** 22-Dec: starts loading the chart code when the page opens, so a chart shows at once when it is first needed. */
+export function preloadCharts(): void {
+  void loadChart().catch(() => undefined)
+}
 
 /** 22-Dec: one chart of the Cost Estimator: bars (grouped / stacked) or a donut, in the same shape as the RFQ popup's. */
 export type CostChartSpec = RfqCostChart
@@ -134,14 +141,40 @@ export function KpiTile({ label, value, sub, strong, missing, ...rest }:
 
 export const TILE_GRID = 'grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4'
 
-/** 22-Dec: a chart in a bordered card with its title; null chart = "Data unavailable - <reason>". */
-export function ChartCard({ title, chart, missing, height = 220, onPick, className }: {
+/** 22-Dec: "Details" / "Hide details" by a chart's title: opens a short description box under it (closed by default). */
+export function DetailsToggle({ text, what }: { text: ReactNode; what: string }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <Button type="button" variant="ghost" size="xs" className="ml-auto h-6 gap-1 px-1.5 text-[11.5px] text-muted-foreground"
+        aria-expanded={open} aria-controls={`${id}-details`} aria-label={`${open ? 'Hide details' : 'Details'} of ${what}`}
+        onClick={() => setOpen(!open)} data-details-toggle="">
+        <Info aria-hidden="true" className="size-3.5" />{open ? 'Hide details' : 'Details'}
+      </Button>
+      {open && (
+        <div id={`${id}-details`} role="note" data-details=""
+          className="basis-full rounded-md border border-info/25 bg-info-soft px-2.5 py-1.5 text-xs leading-relaxed font-normal text-foreground">
+          {text}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** 22-Dec: a chart in a bordered card with its title; null chart = "Data unavailable - <reason>". details = the short
+ *  description behind the title's "Details" toggle. */
+export function ChartCard({ title, chart, missing, height = 220, onPick, className, details }: {
   title: string; chart: CostChartSpec | null; missing?: string; height?: number; onPick?: (key: string) => void; className?: string
+  details?: ReactNode
 }) {
   return (
     <figure className={cn('m-0 flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3.5 py-3', className)}
       data-cost-chart={chart?.key ?? 'missing'}>
-      <figcaption className="text-[13px] font-semibold text-heading">{title}</figcaption>
+      <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] font-semibold text-heading">
+        <span className="min-w-0">{title}</span>
+        {details && <DetailsToggle text={details} what={title} />}
+      </figcaption>
       {chart ? (
         <Suspense fallback={<Skeleton className="w-full rounded-lg" style={{ height }} />}>
           <ChartImage chart={chart} height={height} onPick={onPick} />

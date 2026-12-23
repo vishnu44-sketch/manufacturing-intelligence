@@ -1,10 +1,11 @@
-// 09-Dec: the Cost Estimator (/cost, every user): the banner (18-Dec: no demo words anywhere), the parts as cards, a STEP upload (the
-// geometry read from it; a 503 = the STEP reader is off -> typed geometry), the estimate's breakdown (the plan's worked
+// 09-Dec: the Cost Estimator (/cost, every user): the banner (18-Dec: no demo words anywhere), a STEP upload (the
+// geometry read from it; a 503 = the STEP reader is off -> typed geometry; 22-Dec: step 1 is only the upload - no part
+// cards, search, badges or "Missing: ..." text), the estimate's breakdown (the plan's worked
 // example: 0.8 kg x INR 120 = 96; one operation, 60 min setup + 10 min run at INR 600/h, batch 20 -> 130; total 226,
 // batch 4,520), the missing-inputs message, the what-if at 20 vs 100 parts (226 vs 202), the recent estimates, the
 // menu item and the page's title. fetch is a fake (no server); the fake estimate applies the plan's costing rule.
-// 10-Dec: each part's product link - the item master row and "Used in" (finished products of the manufacturing BOM),
-// "Not in the BOM", and "not available" when the BOM can't be read.
+// 10-Dec: the SAP item's product link - "Used in" (finished products of the manufacturing BOM), "Not in the BOM", and
+// "not available" when the BOM can't be read.
 // 22-Dec redesign: KPI tiles and charts instead of text - the page's KPI row, the estimate's 5 tiles and 2 charts, the
 // calculation and the route's operations behind "Show ..." toggles, the what-if chart, and "Where this part is used"
 // (tiles, products by family, the product table only behind "Show the N products", paged, no routing codes).
@@ -16,7 +17,7 @@ import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import CostPage from './CostPage'
 import { money } from './costShared'
-import { shortProductName, usedInSummary } from './costProductLink'
+import { shortProductName } from './costProductLink'
 import { charts } from '../test/fakeEcharts'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -80,11 +81,15 @@ function ruleEstimate(body: CostEstimateRequest): CostEstimate {
   }
 }
 
+/** The STEP reader's reply to an upload: the shaft's geometry (no SAP item matched from the file name). */
+const SHAFT_STEP = { geometry: SHAFT.geometry!, warnings: [], matched_product_code: null }
+
 function replies(extra: Replies = {}): Replies {
   return {
     '/api/cost/options': { body: OPTIONS },
     '/api/cost/parts': { body: { parts: [SHAFT, BUSH] } },
     '/api/cost/history': { body: HISTORY },
+    '/api/cost/step': { body: SHAFT_STEP },
     '/api/cost/estimate': (init) => ({ body: ruleEstimate(JSON.parse(String(init?.body))) }),
     ...extra,
   }
@@ -97,8 +102,15 @@ const tile = (label: string) => document.querySelector(`[data-tile="${label}"]`)
 async function openPage(extra: Replies = {}) {
   const fetch = fakeFetch(replies(extra))
   renderAt('/cost', <CostPage />)
-  await screen.findByRole('list', { name: 'Parts' })
+  await screen.findByLabelText('For SAP item (optional)')
   return fetch
+}
+
+/** Uploads a STEP file in step 1 (for an SAP item, when given) and waits for its summary. */
+async function upload(name = 'shaft.step', forCode = '') {
+  if (forCode) fireEvent.change(screen.getByLabelText('For SAP item (optional)'), { target: { value: forCode } })
+  fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], name)] } })
+  await screen.findByText(`STEP file ${name}`)
 }
 
 /** Waits for the estimate's tiles. */
@@ -108,7 +120,7 @@ const estimated = () => waitFor(() => expect(tile('Total per part')).not.toBeNul
 const show = (name: RegExp | string) => fireEvent.click(screen.getByRole('button', { name }))
 
 async function estimateShaft() {
-  fireEvent.click(screen.getByRole('button', { name: /FG01484/ }))
+  await upload('shaft.step', 'FG01484')
   fireEvent.click(await screen.findByRole('button', { name: 'Estimate' }))
   await estimated()
 }
@@ -119,7 +131,7 @@ const chartText = async (key: string) => {
     const img = document.querySelector(`[data-cost-chart="${key}"] [role="img"]`)
     expect(img).not.toBeNull()
     return img as HTMLElement
-  })
+  }, { timeout: 5000 }) // the chart code loads lazily: slow when every file runs at once
   return box.getAttribute('aria-label') ?? ''
 }
 
@@ -139,7 +151,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(banner).not.toHaveTextContent(DEMO_WORDS)
   })
 
-  it('no demo / simulated / synthetic word anywhere, with a part chosen and estimated (18-Dec owner rule)', async () => {
+  it('no demo / simulated / synthetic word anywhere, with a STEP file uploaded and estimated (18-Dec owner rule)', async () => {
     await openPage()
     expect(pageWords()).not.toMatch(DEMO_WORDS)
     await estimateShaft()
@@ -155,40 +167,37 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(options.join(' ')).not.toMatch(DEMO_WORDS)
   })
 
-  it('lists the parts as cards with their drawing, material, badges and missing inputs, and filters them', async () => {
+  it('step 1 is only the STEP upload: no part cards, search, badges or "Missing" text; the KPI row', async () => {
     await openPage()
-    const list = screen.getByRole('list', { name: 'Parts' })
-    const shaft = within(list).getByRole('button', { name: /FG01484/ })
-    expect(shaft).toHaveTextContent('Pump shaft 25 mm')
-    expect(shaft).toHaveTextContent('Drawing DRG-1484 rev B · EN8')
-    expect(shaft).toHaveTextContent('STEP file')
-    expect(shaft).toHaveTextContent('Engineering confirmed')
-    expect(shaft).not.toHaveTextContent(DEMO_WORDS)
-    const bush = within(list).getByRole('button', { name: /FG01500/ })
-    expect(bush).toHaveTextContent('no STEP')
-    expect(bush).not.toHaveTextContent('Engineering confirmed')
-    expect(bush).toHaveTextContent('Missing: approved drawing, route')
+    const step1 = section(/Part and drawing/)
+    expect(step1).toHaveTextContent('Upload the STEP file of the drawing - the geometry is read from it')
+    expect(within(step1).getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+    expect(within(step1).getByRole('button', { name: 'Type the geometry instead' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Parts' })).toBeNull()
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Pick a part|Upload a STEP file|FG01484|Show \d+ more/ })).toBeNull()
+    expect(document.querySelector('[data-part], [data-part-missing], [data-parts-more]')).toBeNull()
+    expect(document.body).not.toHaveTextContent(/Missing:|Engineering confirmed|no STEP|DRG-1484|Drawing DRG/)
+    // the SAP items stay offered by name for the upload
+    const options = within(screen.getByLabelText('For SAP item (optional)')).getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['No SAP item - a new design', 'FG01484 · Pump shaft 25 mm', 'FG01500 · Bearing bush'])
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a part' }), { target: { value: 'bush' } })
-    expect(within(list).queryByRole('button', { name: /FG01484/ })).toBeNull()
-    expect(within(list).getByRole('button', { name: /FG01500/ })).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a part' }), { target: { value: 'gearbox' } })
-    expect(screen.getByText('No part matches "gearbox".')).toBeInTheDocument()
-
-    // the page's KPI row (22-Dec: instead of the long model line next to the section title)
+    // the page's KPI row (22-Dec: instead of the long model line next to the section title) - no parts tile
     const overview = screen.getByRole('group', { name: 'Cost Estimator at a glance' })
-    expect(tile('Parts set up for costing')).toHaveTextContent('2')
-    expect(tile('Parts set up for costing')).toHaveTextContent('1 with a STEP file')
+    expect(tile('Parts set up for costing')).toBeNull()
     expect(tile('Materials with a rate')).toHaveTextContent('INR 120.00 – INR 260.00 per kg')
     expect(tile('Manufacturing routes')).toHaveTextContent('1 operations in all')
     expect(within(overview).getByText('±INR 6.50')).toBeInTheDocument()
     expect(document.querySelector('[data-cost-model]')).toHaveTextContent('trained on 240 past jobs · held-out designs MAE INR 6.50 per part')
+    // nothing to estimate before an upload
+    expect(screen.queryByRole('button', { name: 'Estimate' })).toBeNull()
   })
 
-  it('shows the chosen part with its geometry, and its route and material already chosen', async () => {
+  it("shows an upload for an SAP item with its geometry, and that item's route and material already chosen", async () => {
     await openPage()
-    fireEvent.click(screen.getByRole('button', { name: /FG01484/ }))
-    expect(screen.getByRole('button', { name: /FG01484/ })).toHaveAttribute('aria-pressed', 'true')
+    await upload('shaft.step', 'FG01484')
+    expect(document.querySelector('[data-subject-for]')).toHaveTextContent('For SAP item FG01484 · Pump shaft 25 mm')
+    expect(document.querySelector('[data-subject]')).not.toHaveTextContent(/Drawing|DRG-1484|Engineering confirmed/)
     const geometry = geometryBox()
     expect(geometry).toHaveTextContent('1,01,910 mm³')
     expect(geometry).toHaveTextContent('24,500 mm²')
@@ -210,7 +219,7 @@ describe('Cost Estimator (09-Dec)', () => {
     const fetch = await openPage()
     await estimateShaft()
     expect(callsTo(fetch, '/api/cost/estimate')).toEqual([
-      { part_id: 1, route_id: 7, stock_weight_kg: 0.8, material_grade: 'EN8', batch_qty: 20 },
+      { geometry: SHAFT.geometry, product_code: 'FG01484', route_id: 7, stock_weight_kg: 0.8, material_grade: 'EN8', batch_qty: 20 },
     ])
     expect(tile('Material per part')).toHaveTextContent('INR 96')
     expect(tile('Machining per part')).toHaveTextContent('INR 130')
@@ -247,9 +256,9 @@ describe('Cost Estimator (09-Dec)', () => {
     const fetch = await openPage({
       '/api/cost/estimate': { body: { ...ruleEstimate({ material_grade: 'EN8', route_id: 7, batch_qty: 20 }), ok: false, missing: ['approved drawing', 'geometry'], material: null, operations: [], total_per_part: null, batch_total: null, machining_per_part: null, model: null } },
     })
-    fireEvent.click(screen.getByRole('button', { name: /FG01500/ }))
-    // the part's own missing inputs, before estimating
-    expect(screen.getByText('FG01500 still misses some costing inputs')).toBeInTheDocument()
+    await upload('bush.step', 'FG01500')
+    // 22-Dec: no "<item> still misses some costing inputs" box any more
+    expect(screen.queryByText(/still misses some costing inputs/)).toBeNull()
     expect(screen.getByLabelText('Route')).toHaveValue('')
     fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
     expect(screen.getByText('Before estimating, choose')).toBeInTheDocument()
@@ -262,7 +271,9 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(within(missing).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['approved drawing', 'geometry'])
     expect(document.querySelector('[data-breakdown]')).toBeNull()
     expect(screen.queryByRole('region', { name: /What-if/ })).toBeNull()
-    expect(callsTo(fetch, '/api/cost/estimate')).toEqual([{ part_id: 2, route_id: 7, material_grade: 'EN8', batch_qty: 20 }])
+    expect(callsTo(fetch, '/api/cost/estimate')).toEqual([
+      { geometry: SHAFT.geometry, product_code: 'FG01500', route_id: 7, stock_weight_kg: 0.8, material_grade: 'EN8', batch_qty: 20 },
+    ])
   })
 
   it('compares 20 and 100 parts side by side (INR 226 vs INR 202 per part), and a second material', async () => {
@@ -309,7 +320,6 @@ describe('Cost Estimator (09-Dec)', () => {
         body: { geometry: { volume_mm3: 88000, surface_area_mm2: 21000, length_mm: 160, width_mm: 28, height_mm: 28, finished_weight_kg: 0.69, stock_weight_kg: null }, warnings: ['Units read as mm.'] },
       },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     fireEvent.change(screen.getByLabelText('For SAP item (optional)'), { target: { value: 'FG01484' } })
     const file = new File(['ISO-10303-21;'], 'shaft-rev-c.step', { type: 'application/step' })
     fireEvent.change(screen.getByTestId('step-file'), { target: { files: [file] } })
@@ -337,7 +347,6 @@ describe('Cost Estimator (09-Dec)', () => {
 
   it('refuses a file that is not a STEP file before sending it', async () => {
     const fetch = await openPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['x'], 'drawing.pdf')] } })
     expect(screen.getByRole('alert')).toHaveTextContent('Choose a STEP file (.step or .stp).')
     expect(fetch.mock.calls.some(([url]) => url === '/api/cost/step')).toBe(false)
@@ -345,11 +354,16 @@ describe('Cost Estimator (09-Dec)', () => {
 
   it('offers typed geometry when the STEP reader answers 503, and estimates from it', async () => {
     const fetch = await openPage({ '/api/cost/step': { status: 503, body: { detail: 'The STEP reader is not running.' } } })
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'new.stp')] } })
     expect(await screen.findByText(/The STEP reader is not running right now/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Choose a STEP file' })).toBeNull()
+    // 22-Dec (owner): the upload button stays; the warning and the typed form show below it
+    expect(screen.getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hide the geometry form' })).toHaveAttribute('aria-expanded', 'true')
     const form = screen.getByRole('form', { name: 'Typed geometry' })
+    const button = screen.getByRole('button', { name: 'Choose a STEP file' })
+    const warning = document.querySelector('[data-reader-off]') as HTMLElement
+    expect(button.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(warning.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.change(within(form).getByLabelText('Volume (mm³)'), { target: { value: '101910' } })
     fireEvent.change(within(form).getByLabelText('Raw stock weight (kg)'), { target: { value: '0.8' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Use this geometry' }))
@@ -370,12 +384,49 @@ describe('Cost Estimator (09-Dec)', () => {
 
   it('says the STEP reader is off when the options say so (typed geometry at once)', async () => {
     const fetch = await openPage({ '/api/cost/options': { body: { ...OPTIONS, step_reader: false } } })
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     expect(document.querySelector('[data-reader-off]')).toHaveTextContent('The STEP reader is not running right now')
+    // 22-Dec (owner): the upload button is always there, the warning below it
+    expect(screen.getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hide the geometry form' })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('form', { name: 'Typed geometry' })).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('form', { name: 'Typed geometry' })).getByRole('button', { name: 'Use this geometry' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Type at least the volume or a weight.')
     expect(fetch.mock.calls.some(([url]) => url === '/api/cost/step')).toBe(false)
+  })
+
+  // 23-Dec (owner): the typed-geometry form can be closed again; what was typed is kept
+  const typedForm = () => screen.queryByRole('form', { name: 'Typed geometry' })
+  it.each([[true, false], [false, true]])('opens, closes and reopens the typed geometry with its values (STEP reader %s)', async (reader, openAtFirst) => {
+    await openPage({ '/api/cost/options': { body: { ...OPTIONS, step_reader: reader } } })
+    if (!openAtFirst) {
+      expect(typedForm()).toBeNull()
+      const button = screen.getByRole('button', { name: 'Type the geometry instead' })
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+      fireEvent.click(button)
+    }
+    const hide = screen.getByRole('button', { name: 'Hide the geometry form' })
+    expect(hide).toHaveAttribute('aria-expanded', 'true')
+    expect(hide).toHaveAttribute('aria-controls', typedForm()!.id)
+    fireEvent.change(within(typedForm()!).getByLabelText('Volume (mm³)'), { target: { value: '5000' } })
+    fireEvent.click(hide)
+    expect(typedForm()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+    const warning = document.querySelector('[data-reader-off]')
+    if (reader) expect(warning).toBeNull()
+    else expect(warning).toHaveTextContent("Type the part's geometry instead.")
+    fireEvent.click(screen.getByRole('button', { name: 'Type the geometry instead' }))
+    expect(within(typedForm()!).getByLabelText('Volume (mm³)')).toHaveValue(5000)
+    if (!reader) expect(warning).toHaveTextContent("Type the part's geometry below instead.")
+  })
+
+  it('a new 503 upload opens the closed form again', async () => {
+    await openPage({ '/api/cost/step': { status: 503, body: { detail: 'The STEP reader is not running.' } } })
+    const upload = () => fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'new.stp')] } })
+    upload()
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide the geometry form' }))
+    expect(typedForm()).toBeNull()
+    upload()
+    expect(await screen.findByRole('form', { name: 'Typed geometry' })).toBeInTheDocument()
   })
 
   it('lists the recent estimates', async () => {
@@ -407,7 +458,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(within(screen.getByRole('group', { name: 'Intelligence' })).getByRole('link', { name: 'Cost Estimator' })).toBe(link)
     expect(screen.getByRole('heading', { level: 1, name: 'Cost Estimator' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('Cost Estimator · SS Manufacturing'))
-    expect(await screen.findByRole('list', { name: 'Parts' })).toBeInTheDocument()
+    expect(await screen.findByLabelText('For SAP item (optional)')).toBeInTheDocument()
   })
 })
 
@@ -441,39 +492,18 @@ const UNREAD: CostPart = {
 async function openLinked() {
   fakeFetch(replies({ '/api/cost/parts': { body: { parts: [ROTOR, LONE, UNREAD] } } }))
   renderAt('/cost', <CostPage />)
-  return screen.findByRole('list', { name: 'Parts' })
+  await screen.findByLabelText('For SAP item (optional)')
 }
 
 describe('Cost Estimator - the product link (10-Dec, 22-Dec tiles and chart)', () => {
-  it('shortens a product name and sums up the products in one short line', () => {
+  it('shortens a product name', () => {
     expect(shortProductName('Coolant pump CP-166-3A 7.5kW (415V 50Hz)')).toBe('Coolant pump CP-166-3A')
     expect(shortProductName('Gearbox')).toBe('Gearbox')
-    expect(usedInSummary(ROTOR)).toBe('Used in 3 products · 2 families')
-    expect(usedInSummary({ ...ROTOR, used_in: { ...ROTOR.used_in!, products: ROTOR.used_in!.products.slice(0, 1) } }))
-      .toBe('Used in 1 product · Hydraulic motors')
-    expect(usedInSummary(LONE)).toBe('Not in the BOM')
-    expect(usedInSummary(UNREAD)).toBe('Product link not available right now')
-    expect(usedInSummary(SHAFT)).toBe('') // an older reply without a link
   })
 
-  it('says on each card how many products use the part - or why there are none', async () => {
-    const list = await openLinked()
-    const rotor = within(list).getByRole('button', { name: /RM0008/ })
-    expect(rotor).toHaveTextContent('Raw material · Drawing SIM-RM0008 rev A')
-    const line = rotor.querySelector('[data-used-in="linked"]') as HTMLElement
-    expect(line).toHaveTextContent('Used in 3 products · 2 families')
-    expect(rotor).not.toHaveTextContent('TX-123-2C')
-    expect(within(list).getByRole('button', { name: /RM0012/ }).querySelector('[data-used-in="not_in_bom"]')).toHaveTextContent('Not in the BOM')
-    expect(within(list).getByRole('button', { name: /RM0013/ }).querySelector('[data-used-in="unavailable"]')).toHaveTextContent('Product link not available right now')
-    // a product's name or category finds the part
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a part' }), { target: { value: 'trochoid' } })
-    expect(within(list).getByRole('button', { name: /RM0008/ })).toBeInTheDocument()
-    expect(within(list).queryByRole('button', { name: /RM0012/ })).toBeNull()
-  })
-
-  it('shows where the chosen part is used as tiles and a chart - the product list only behind a toggle, no text dump', async () => {
+  it('shows where the upload\'s SAP item is used as tiles and a chart - the product list only behind a toggle, no text dump', async () => {
     await openLinked()
-    fireEvent.click(screen.getByRole('button', { name: /RM0008/ }))
+    await upload('rotor.step', 'RM0008')
     // the old text dump is gone: no item master line, no dot-separated product lines, no routing codes
     expect(document.querySelector('[data-product-link], [data-item-master], [data-estimate-part]')).toBeNull()
     expect(document.body).not.toHaveTextContent('Item master')
@@ -526,6 +556,8 @@ describe('Cost Estimator - the product link (10-Dec, 22-Dec tiles and chart)', (
     }
     fakeFetch(replies({ '/api/cost/parts': { body: { parts: [many] } } }))
     renderAt('/cost?part=RM0008', <CostPage />)
+    await screen.findByLabelText('For SAP item (optional)')
+    await upload('rotor.step') // the SAP item named in the address is already chosen
     await waitFor(() => expect(tile('Used in')).toHaveTextContent('23 products'))
     expect(tile('Quantity per unit')).toHaveTextContent('1.04 EA')
     show('Show the 23 products')
@@ -542,12 +574,12 @@ describe('Cost Estimator - the product link (10-Dec, 22-Dec tiles and chart)', (
 
   it('says a part is in no BOM, and "Data unavailable" when the BOM can\'t be read - the page still works', async () => {
     await openLinked()
-    fireEvent.click(screen.getByRole('button', { name: /RM0012/ }))
+    await upload('rotor-12.step', 'RM0012')
     expect(tile('Used in')).toHaveTextContent('0 products')
     expect(tile('Used in')).toHaveTextContent('Not in the BOM of any finished product')
     expect(screen.queryByRole('button', { name: /Show the .* products/ })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /RM0013/ }))
+    await upload('casing-13.step', 'RM0013')
     expect(tile('Used in')).toHaveTextContent("Data unavailablethe bill of materials can't be read right now")
     expect(tile('Used in')).toHaveAttribute('data-missing')
     expect(screen.getByRole('button', { name: 'Estimate' })).toBeInTheDocument()
@@ -594,9 +626,9 @@ describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
     expect(document.querySelector('[data-cost-model="retrain"]')).toHaveTextContent('an admin must retrain it')
   })
 
-  it('takes a catalog part\'s material and route by its part type, and marks a change as overridden', async () => {
+  it('takes the SAP item\'s material and route by its part type, and marks a change as overridden', async () => {
     await open()
-    fireEvent.click(screen.getByRole('button', { name: /RM0011/ }))
+    await upload('casing.step', 'RM0011')
     // no route recorded on the part: the casing route, from the part type (not from the material)
     expect(await screen.findByLabelText(/^Route/)).toHaveValue('9')
     expect(screen.getByLabelText(/^Material/)).toHaveValue('FC200')
@@ -613,7 +645,6 @@ describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
     const fetch = await open({
       '/api/cost/step': { body: { geometry: { ...CASING.geometry!, finished_weight_kg: null, stock_weight_kg: null }, warnings: ['Matched to RM0011 from the file name.'], matched_product_code: 'RM0011' } },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     expect(screen.getByLabelText('For SAP item (optional)')).toHaveValue('')
     fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'RM0011_revA.step')] } })
     expect(await screen.findByText('STEP file RM0011_revA.step')).toBeInTheDocument()
@@ -629,7 +660,6 @@ describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
     await open({
       '/api/cost/step': { body: { geometry: { volume_mm3: 1000000, surface_area_mm2: 90000, length_mm: 200, width_mm: 100, height_mm: 50, finished_weight_kg: null, stock_weight_kg: null }, warnings: [], matched_product_code: null } },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Upload a STEP file' }))
     fireEvent.change(screen.getByTestId('step-file'), { target: { files: [new File(['ISO-10303-21;'], 'bracket_new.step')] } })
     expect(await screen.findByText('STEP file bracket_new.step')).toBeInTheDocument()
     expect(screen.queryByText(/For SAP item [A-Z]/)).toBeNull()
@@ -647,22 +677,34 @@ describe('Cost Estimator - STEP-based estimate (16-Dec)', () => {
   })
 })
 
-describe('Cost Estimator: a part named in the address (22-Dec, the Lifecycle RFQ cost estimate drills through)', () => {
-  it('/cost?part=<code> picks that part once the parts arrive', async () => {
+describe('Cost Estimator: a part named in the address (22-Dec, the Lifecycle RFQ cost estimate links here)', () => {
+  it('/cost?part=<code> lands on the upload with that SAP item pre-selected (any case)', async () => {
     fakeFetch(replies())
     renderAt('/cost?part=fg01500', <CostPage />)
-    await screen.findByRole('list', { name: 'Parts' })
-    await waitFor(() => expect(document.querySelector('[data-part="FG01500"]')).toHaveAttribute('aria-pressed', 'true'))
-    expect(document.querySelector('[data-part="FG01484"]')).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByLabelText('For SAP item (optional)')).toHaveValue('FG01500')
+    expect(screen.getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Parts' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Estimate' })).toBeNull()
+    await upload('bush.step')
+    expect(document.querySelector('[data-subject-for]')).toHaveTextContent('For SAP item FG01500 · Bearing bush')
   })
 
-  it('/cost?part=RM0008 opens that part with its cost inputs and where it is used', async () => {
+  it('/cost?part=<unknown code> lands on the upload without an SAP item', async () => {
+    fakeFetch(replies())
+    renderAt('/cost?part=XX9999', <CostPage />)
+    expect(await screen.findByLabelText('For SAP item (optional)')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
+  })
+
+  it('/cost?part=RM0008 then an upload shows its cost inputs and where it is used', async () => {
     fakeFetch(replies({ '/api/cost/parts': { body: { parts: [LONE, ROTOR] } } }))
     renderAt('/cost?part=RM0008', <CostPage />)
-    await waitFor(() => expect(document.querySelector('[data-part="RM0008"]')).toHaveAttribute('aria-pressed', 'true'))
+    expect(await screen.findByLabelText('For SAP item (optional)')).toHaveValue('RM0008')
+    await upload('rotor.step')
     expect(screen.getByRole('button', { name: 'Estimate' })).toBeInTheDocument()
     expect(section(/Where this part is used/)).toBeInTheDocument()
     expect(tile('Used in')).toHaveTextContent('3 products')
+    expect(document.body).not.toHaveTextContent('SIM-RM0008')
     expect(pageWords()).not.toMatch(DEMO_WORDS)
   })
 })

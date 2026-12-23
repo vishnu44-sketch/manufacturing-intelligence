@@ -29,6 +29,81 @@ export interface CostPart {
   item_master?: CostItemMaster | null // 10-Dec: its row in the item master (null: not there, or not readable)
   item_master_read?: boolean // false: the item master could not be read right now
   used_in?: CostUsedIn // 10-Dec: the finished products that use it - SIMULATED (the synthetic demo BOM)
+  raw_material?: CostRawMaterial // 22-Dec: its raw material's name and whether it is used to make our parts
+}
+
+/** 22-Dec: the part's raw material by name: "Grey cast iron · Round bar 35 mm x 256 mm". */
+export interface CostRawMaterial {
+  grade: string
+  grade_name: string // e.g. "Grey cast iron" ('' when the grade has no rate)
+  stock_form: string
+  name: string
+  usable: boolean // it goes into a product's manufacturing BOM: the page offers only these
+}
+
+/** 22-Dec: one view of the part's 2D drawing (an SVG, shown as an image). */
+export interface CostView { key: 'front' | 'top' | 'side' | 'iso'; label: string; svg: string }
+
+/** 22-Dec: the part's 2D drawing - from its STEP file, or from its recorded design sizes; else unavailable. */
+export interface CostDrawing {
+  status: 'ok' | 'unavailable'
+  from: 'step' | 'recorded_sizes' | null
+  reason: string
+  views: CostView[]
+}
+
+/** 22-Dec: the part's 3D model for the design view: triangles (3 numbers per vertex in mm, 3 indices per triangle). */
+export interface CostMesh {
+  vertices: number[]
+  indices: number[]
+  triangles: number
+  bbox: { min: [number, number, number]; max: [number, number, number]; size: [number, number, number] }
+}
+
+/** 22-Dec: the part's faces by kind (flat, cylindrical, other). */
+export interface CostFaces { total: number; planar: number; cylindrical: number; other: number }
+
+/** 22-Dec: /api/cost/mesh - the 3D model from the STEP file, or from the recorded design sizes; else unavailable. */
+export interface CostMeshReply {
+  status: 'ok' | 'unavailable'
+  from: 'step' | 'recorded_sizes' | null
+  reason: string
+  mesh: CostMesh | null
+  faces: CostFaces | null
+}
+
+/** 22-Dec: one operation a part needs, on its machine (minutes null when not known). */
+export interface CostPartOperation {
+  key: string // sawing, turning, facing, milling, boring, drilling, threading, grinding, deburring, inspection
+  name: string
+  machine: string // e.g. "Turning centre"
+  setup_min: number | null
+  run_min: number | null
+  work_centres: number
+  source: 'routing' | 'cost_route' | 'shape'
+}
+
+export interface CostPartOperations {
+  product_code: string
+  description: string
+  makes: string[] // the machined components made from it (never shown: a raw material shows only its own name)
+  machined_items: number
+  operations: CostPartOperation[]
+  sources: string[]
+}
+
+export interface CostOperationsSummary {
+  parts: number
+  with_operations: number
+  from_routing: number
+  turning_centre_parts: number
+  by_operation: { key: string; name: string; machine: string; parts: number; run_min_avg: number | null }[]
+}
+
+export interface CostOperationsReply {
+  status: 'ok' | 'partial'
+  parts: CostPartOperations[]
+  summary: CostOperationsSummary
 }
 
 /** The part's row in the item master (dim_products). */
@@ -69,6 +144,7 @@ export interface CostMaterial {
   rate_date: string | null
   source: string
   simulated: boolean
+  description?: string // 22-Dec: the grade's name, e.g. "Grey cast iron"
 }
 
 export interface CostRouteOperation {
@@ -153,6 +229,8 @@ export interface CostStepReply {
   geometry: CostGeometry
   warnings: string[]
   matched_product_code?: string | null // 16-Dec: the catalog part the file name names (RM0002_revA.step), else null
+  drawing?: CostDrawing // 22-Dec: its 2D views (an older server sends none)
+  operations?: { operations: CostPartOperation[]; sources: string[]; makes: string[] }
 }
 
 export interface CostHistoryItem {

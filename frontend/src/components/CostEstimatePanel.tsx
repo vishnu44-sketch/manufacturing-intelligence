@@ -11,6 +11,8 @@
 // heads donut, machining minutes per operation); the calculation (material line, operation table, model line,
 // assumptions) and the route's operations sit behind "Show ..." toggles. The what-if draws its cases as a stacked bar
 // chart (material + machining per part) above the table. Every number still comes from /api/cost/estimate.
+// 22-Dec (owner): a material is offered by its code AND name ("FC200 · Grey cast iron · INR 95.00/kg"), and only the
+// materials our parts' raw materials are made of (usableMaterials; the part's own grade always stays).
 import { ArrowRightLeft, Calculator, Cpu } from 'lucide-react'
 import { type FormEvent, useEffect, useId, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -24,16 +26,25 @@ import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, Cost
 import {
   CAPTION, type CostChartSpec, ChartCard, ErrorBox, FoldButton, KpiTile, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise,
 } from './costShared'
-import { type Subject, geometryOf, partOf } from './CostPartPicker'
+import { type Subject, geometryOf, partOf, usableParts } from './CostPartPicker'
 import { cleanText } from './lifecycleData'
 
-/** What the estimate is for, in the request's words (a saved part by its id, else the geometry and its SAP code). */
-function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'part_id' | 'product_code' | 'geometry'> {
-  if (subject.kind === 'part') return { part_id: subject.part.part_id }
+/** What the estimate is for, in the request's words (the geometry and its SAP code, when it has one). */
+function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'product_code' | 'geometry'> {
   return { geometry: subject.geometry, ...(subject.productCode ? { product_code: subject.productCode } : {}) }
 }
 
-const materialText = (m: CostMaterial) => `${m.grade} · ${paise(m.inr_per_kg)}/kg`
+const materialText = (m: CostMaterial) => [m.grade, cleanText(m.description ?? ''), `${paise(m.inr_per_kg)}/kg`].filter(Boolean).join(' · ')
+
+/** 22-Dec: the materials our parts' raw materials are made of (+ the part's own grade); all of them when no part
+ * says its raw material (an older server) or none matches, so the list is never empty. */
+export function usableMaterials(materials: CostMaterial[], parts: CostPart[], part: CostPart | null): CostMaterial[] {
+  if (!parts.some((p) => p.raw_material)) return materials
+  const grades = new Set(usableParts(parts).map((p) => (p.raw_material?.grade || p.material_grade || '').toUpperCase()))
+  if (part?.material_grade) grades.add(part.material_grade.toUpperCase())
+  const used = materials.filter((m) => grades.has(m.grade.toUpperCase()))
+  return used.length ? used : materials
+}
 
 /** A whole number of parts from a field (0 when not one). */
 const batchNumber = (text: string) => (/^\s*\d+\s*$/.test(text) ? Number(text) : 0)
@@ -448,6 +459,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
   const grades = options.materials.map((m) => m.grade)
   const partMaterial = defaultMaterial(part, grades)
   const partRoute = defaultRouteId(part, options.routes)
+  const offered = usableMaterials(options.materials, parts, part)
   const [material, setMaterial] = useState(partMaterial)
   const [routeId, setRouteId] = useState(partRoute)
   const [batch, setBatch] = useState('20')
@@ -495,16 +507,13 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
     <>
       <Section id="breakdown" step={2} icon={Calculator} title="Cost breakdown"
         note="Confirm the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
-        {part && part.missing.length > 0 && (
-          <MissingBox title={`${part.product_code} still misses some costing inputs`} missing={part.missing} />
-        )}
         <form onSubmit={estimate} noValidate className="flex flex-col gap-3" aria-label="Cost inputs">
           <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4">
             <label className={LABEL} htmlFor={`${id}-material`}>
               <span>Material{part && partMaterial && material && material !== partMaterial && <OverriddenBadge />}</span>
               <select id={`${id}-material`} className={SELECT} value={material} onChange={(event) => setMaterial(event.target.value)}>
                 <option value="">Choose a material</option>
-                {options.materials.map((m) => <option key={m.grade} value={m.grade}>{materialText(m)}</option>)}
+                {offered.map((m) => <option key={m.grade} value={m.grade}>{materialText(m)}</option>)}
               </select>
             </label>
             <label className={LABEL} htmlFor={`${id}-route`}>
@@ -549,7 +558,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
         <Section id="whatif" step={3} icon={ArrowRightLeft} title="What-if comparison"
           note="The same part and route at other batch sizes, or in a second material - see how the cost per part changes">
           <WhatIf key={`${done.material}-${done.batch}-${JSON.stringify(done.base)}`} base={done.base} material={done.material}
-            batch={done.batch} materials={options.materials} onDone={onEstimated} />
+            batch={done.batch} materials={offered} onDone={onEstimated} />
         </Section>
       )}
     </>
