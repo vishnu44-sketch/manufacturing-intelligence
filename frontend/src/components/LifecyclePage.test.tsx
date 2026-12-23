@@ -62,7 +62,7 @@ function Routed() {
   return <LifecyclePage {...pick} />
 }
 
-async function mainScreen(path = '/lifecycle', replies: Parameters<typeof fakeFetch>[0] = {}) {
+async function mainScreen(path = '/lifecycle?scope=all', replies: Parameters<typeof fakeFetch>[0] = {}) {
   const fetch = fakeFetch({ [OVERVIEW]: { body: OVERVIEW_ALL }, ...replies })
   renderAt(path, <Routed />)
   // (an open popup hides the page from the accessibility tree: wait for the drawn body)
@@ -166,7 +166,7 @@ describe('Product Lifecycle: the main screen', () => {
     const stages = OVERVIEW_ALL.stages.map((n, i) => ({
       ...n, status: statuses[i % 5], alert: { level: i % 2 ? 'act' as const : 'watch' as const, text: 'Look at this', rule: 'r', basis: 'real' as const },
     }))
-    await mainScreen('/lifecycle', { [OVERVIEW]: { body: { ...OVERVIEW_ALL, stages } } })
+    await mainScreen('/lifecycle?scope=all', { [OVERVIEW]: { body: { ...OVERVIEW_ALL, stages } } })
     for (const n of stages) {
       const card = node(n.key)
       expect(card).toHaveClass('lc-card')
@@ -264,7 +264,7 @@ describe('Product Lifecycle: the main screen', () => {
     expect(document.querySelector('[data-lifecycle-body]')!.className).toMatch(/@min-\[940px\]:grid-cols-\[minmax\(0,1fr\)_300px\]/)
     expect(screen.getByRole('list', { name: 'Lifecycle stages' }).className).toMatch(/@min-\[600px\]:grid-cols-4/)
     expect(within(screen.getByRole('group', { name: 'Data basis' })).getAllByText(/Real|Simulated|Estimated|Predicted|Missing/)).toHaveLength(5)
-    expect(document.querySelector('[data-lifecycle-scope] [data-as-of]')).toHaveTextContent('Data as of 2026-12-18')
+    expect(document.querySelector('[data-lifecycle-heading] [data-as-of]')).toHaveTextContent('Data as of 2026-12-18')
   })
 
   it('uses theme colours only (dark mode)', async () => {
@@ -277,7 +277,7 @@ describe('Product Lifecycle: the main screen', () => {
   })
 
   it('an action with a drill target opens its stage at that record', async () => {
-    await mainScreen('/lifecycle', {
+    await mainScreen('/lifecycle?scope=all', {
       [`${OVERVIEW}?product=FG00849`]: { body: OVERVIEW_PRODUCT },
       [STAGE('stage=procurement&product=FG00849')]: { body: { ...STAGE_PRODUCTION_PRODUCT, stage: { ...STAGE_PRODUCTION.stage, key: 'procurement', title: 'Procurement' } } },
     })
@@ -289,7 +289,7 @@ describe('Product Lifecycle: the main screen', () => {
   it('shows an error with Try again', async () => {
     let calls = 0
     fakeFetch({ [OVERVIEW]: () => (calls++ ? { body: OVERVIEW_ALL } : { status: 503, body: { detail: 'The database is not reachable.' } }) })
-    renderAt('/lifecycle', <LifecyclePage />)
+    renderAt('/lifecycle?scope=all', <Routed />)
     expect(await screen.findByRole('alert')).toHaveTextContent('The database is not reachable.')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByRole('list', { name: 'Lifecycle stages' })).toBeInTheDocument()
@@ -302,7 +302,7 @@ describe('Product Lifecycle: the scope row', () => {
       [OVERVIEW]: { body: OVERVIEW_ALL }, [`${OVERVIEW}?product=FG00849`]: { body: OVERVIEW_PRODUCT },
       '/api/lifecycle/search?q=FG008': { body: SEARCH_PUMP },
     })
-    renderAt('/lifecycle', <Routed />)
+    renderAt('/lifecycle?scope=all', <Routed />)
     await screen.findByRole('list', { name: 'Lifecycle stages' })
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search products and customer orders' }), { target: { value: 'FG008' } })
     fireEvent.click(await waitFor(() => {
@@ -322,9 +322,9 @@ describe('Product Lifecycle: the scope row', () => {
 
 describe('Product Lifecycle: the stage popup', () => {
   it('opens on a click with <= 3 KPIs and one chart; the statements, ML details and source behind "Show details"; Esc closes', async () => {
-    const fetch = await mainScreen('/lifecycle', { [STAGE('stage=production')]: { body: STAGE_PRODUCTION } })
+    const fetch = await mainScreen('/lifecycle?scope=all', { [STAGE('stage=production')]: { body: STAGE_PRODUCTION } })
     fireEvent.click(node('production'))
-    expect(where()).toBe('/lifecycle?stage=production')
+    expect(where()).toBe('/lifecycle?scope=all&stage=production')
     const dialog = await screen.findByRole('dialog', { name: 'Production' })
     await within(dialog).findByRole('group', { name: 'Key figures' })
     expect(fetch).toHaveBeenCalledWith(STAGE('stage=production'), expect.anything())
@@ -360,11 +360,11 @@ describe('Product Lifecycle: the stage popup', () => {
     // the focus is inside; Esc closes and the address drops the stage
     expect(dialog.contains(document.activeElement)).toBe(true)
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
-    expect(where()).toBe('/lifecycle')
+    expect(where()).toBe('/lifecycle?scope=all')
   })
 
   it('a missing KPI shows "Not connected" and its fields; a missing chart shows "No verified data"', async () => {
-    await mainScreen('/lifecycle?stage=delivery', { [STAGE('stage=delivery')]: { body: STAGE_DELIVERY }, [STAGE('stage=warranty')]: { body: STAGE_WARRANTY } })
+    await mainScreen('/lifecycle?scope=all&stage=delivery', { [STAGE('stage=delivery')]: { body: STAGE_DELIVERY }, [STAGE('stage=warranty')]: { body: STAGE_WARRANTY } })
     const dialog = await screen.findByRole('dialog', { name: 'Delivery' })
     const verified = await waitFor(() => dialog.querySelector('[data-kpi="verified_delivery"]') as HTMLElement)
     expect(verified.querySelector('[data-kpi-value]')).toHaveTextContent('Not connected')
@@ -381,7 +381,7 @@ describe('Product Lifecycle: the stage popup', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next stage: Invoice' })) // Delivery -> Invoice -> Support -> Warranty
     fireEvent.keyDown(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }), { key: 'ArrowRight' })
     fireEvent.keyDown(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }), { key: 'ArrowRight' })
-    expect(where()).toBe('/lifecycle?stage=warranty')
+    expect(where()).toBe('/lifecycle?scope=all&stage=warranty')
     const warranty = await screen.findByRole('dialog', { name: 'Warranty' })
     // Next / Previous keep the "Show details" choice
     expect(within(warranty).getByRole('button', { name: 'Hide details' })).toHaveAttribute('aria-expanded', 'true')
@@ -399,7 +399,7 @@ describe('Product Lifecycle: the stage popup', () => {
         total: 10550, price: 12000, margin_pct: 12.1, plan_total: 10000, vs_plan_pct: 5.5,
       },
     }
-    await mainScreen('/lifecycle?stage=costing', { [STAGE('stage=costing')]: { body: costing } })
+    await mainScreen('/lifecycle?scope=all&stage=costing', { [STAGE('stage=costing')]: { body: costing } })
     const dialog = await screen.findByRole('dialog', { name: 'To Be Costing' })
     const plan = await waitFor(() => dialog.querySelector('[data-chart-plan]') as HTMLElement)
     expect(plan).toHaveTextContent('Planned cost: INR 10,000 (+5.5 % vs plan)')
@@ -416,7 +416,7 @@ describe('Product Lifecycle: the stage popup', () => {
         total: 1550, price: null, margin_pct: null, plan_total: null, vs_plan_pct: null,
       },
     }
-    await mainScreen('/lifecycle?stage=costing', { [STAGE('stage=costing')]: { body: costing } })
+    await mainScreen('/lifecycle?scope=all&stage=costing', { [STAGE('stage=costing')]: { body: costing } })
     const dialog = await screen.findByRole('dialog', { name: 'To Be Costing' })
     const plan = await waitFor(() => dialog.querySelector('[data-chart-plan]') as HTMLElement)
     expect(plan).toHaveTextContent('Planned cost: No verified data')
@@ -440,7 +440,7 @@ describe('Product Lifecycle: one view in the popup (23-Dec), Zoom out keeps the 
     ['delivery', 'Delivery', STAGE_DELIVERY, 'one'],
     ['warranty', 'Warranty', STAGE_WARRANTY, 'one'],
   ] as const)('%s: no tabs, no "KPIs and charts" box; the rest shows and an empty side closes up', async (key, title, reply, columns) => {
-    await mainScreen(`/lifecycle?stage=${key}`, { [STAGE(`stage=${key}`)]: { body: reply } })
+    await mainScreen(`/lifecycle?scope=all&stage=${key}`, { [STAGE(`stage=${key}`)]: { body: reply } })
     const dialog = await screen.findByRole('dialog', { name: title })
     await within(dialog).findByRole('group', { name: 'Key figures' })
     expectNoOldViews(dialog)
@@ -462,7 +462,7 @@ describe('Product Lifecycle: one view in the popup (23-Dec), Zoom out keeps the 
     const block = (key: 'segments' | 'cross_sell', title: string) => ({ ...STAGE_PRODUCTION.ml[0], key, title, kind: 'pattern' as const })
     const order = { ...STAGE_PRODUCTION, stage: { ...STAGE_PRODUCTION.stage, key: 'order', title: 'Order' },
       ml: [block('segments', 'Customer segments'), block('cross_sell', 'Cross-sell suggestions')] } as typeof STAGE_PRODUCTION
-    await mainScreen('/lifecycle?stage=order', { [STAGE('stage=order')]: { body: order } })
+    await mainScreen('/lifecycle?scope=all&stage=order', { [STAGE('stage=order')]: { body: order } })
     const dialog = await screen.findByRole('dialog', { name: 'Order' })
     expect(await within(dialog).findByText('Explore the customers')).toBeInTheDocument()
     expect(within(dialog).getByText('Customer segments')).toBeInTheDocument()
@@ -473,7 +473,7 @@ describe('Product Lifecycle: one view in the popup (23-Dec), Zoom out keeps the 
 
   it('an old address with a tab or view opens the popup as usual', async () => {
     for (const old of ['tab=down', 'tab=across', 'view=through', 'tab=analysis&quality=production']) {
-      await mainScreen(`/lifecycle?stage=production&${old}#lc-tab-down`, { [STAGE('stage=production')]: { body: STAGE_PRODUCTION } })
+      await mainScreen(`/lifecycle?scope=all&stage=production&${old}#lc-tab-down`, { [STAGE('stage=production')]: { body: STAGE_PRODUCTION } })
       const dialog = await screen.findByRole('dialog', { name: 'Production' })
       await within(dialog).findByRole('group', { name: 'Key figures' })
       expect(within(dialog).queryByRole('alert')).toBeNull()
@@ -497,7 +497,7 @@ describe('Product Lifecycle: one view in the popup (23-Dec), Zoom out keeps the 
     expect(path).toHaveTextContent('FG00849')
     expect(within(path).getByRole('button', { name: 'All products' }).getAttribute('title')).toMatch(/^Zoom out: All products\. Return to the wider view/)
     fireEvent.click(up)
-    expect(where()).toBe('/lifecycle?from=2026-04-01&stage=production')
+    expect(where()).toBe('/lifecycle?scope=all&from=2026-04-01&stage=production')
   })
 
   it('below the customer order "Zoom out" comes from the drill endpoint, and only that is read', async () => {
@@ -531,7 +531,7 @@ describe('Product Lifecycle: one view in the popup (23-Dec), Zoom out keeps the 
 
 describe('Product Lifecycle: Ask AI', () => {
   it('opens from the header (also on a stage without a side column), Back returns; the focus follows; another stage closes it', async () => {
-    await mainScreen('/lifecycle?stage=delivery', { [STAGE('stage=delivery')]: { body: STAGE_DELIVERY }, [STAGE('stage=invoice')]: { body: STAGE_WARRANTY } })
+    await mainScreen('/lifecycle?scope=all&stage=delivery', { [STAGE('stage=delivery')]: { body: STAGE_DELIVERY }, [STAGE('stage=invoice')]: { body: STAGE_WARRANTY } })
     const dialog = await screen.findByRole('dialog', { name: 'Delivery' })
     await within(dialog).findByRole('group', { name: 'Key figures' })
     const ask = within(dialog.querySelector('header') as HTMLElement).getByRole('button', { name: 'Ask AI' })
@@ -548,7 +548,7 @@ describe('Product Lifecycle: Ask AI', () => {
     expect(dialog.querySelector('[data-popup-body]')).toHaveAttribute('data-popup-body', 'one')
     fireEvent.click(ask)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next stage: Invoice' }))
-    await waitFor(() => expect(where()).toBe('/lifecycle?stage=invoice'))
+    await waitFor(() => expect(where()).toBe('/lifecycle?scope=all&stage=invoice'))
     await waitFor(() => expect(document.querySelector('[data-popup-body]')).not.toBeNull())
     expect(document.querySelector('[data-ask-panel]')).toBeNull()
   })
@@ -561,7 +561,7 @@ describe('Product Lifecycle: Ask AI', () => {
       '/api/page-help/ask': { body: { answer: 'First-pass yield is 96.2 % (simulated records).', mode: 'page', suggestions: [], chat_id: null,
         question_id: null, link: null, rows_preview: null, tokens: 10, error: null } },
     })
-    renderAt('/lifecycle?stage=production', (
+    renderAt('/lifecycle?scope=all&stage=production', (
       <PageHelpProvider user="asha">
         <Routed />
         <PageHelpWidget me={ASHA} title="Product Lifecycle" />
@@ -603,7 +603,7 @@ describe('Product Lifecycle: Ask AI', () => {
 describe('Product Lifecycle: inside the app', () => {
   it('/lifecycle has its title and lit menu entry', async () => {
     fakeFetch({ '/api/me': { body: ASHA }, [OVERVIEW]: { body: OVERVIEW_ALL } })
-    window.history.pushState(null, '', '/lifecycle')
+    window.history.pushState(null, '', '/lifecycle?scope=all')
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: 'Product Lifecycle' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Product Lifecycle' })).toHaveAttribute('aria-current', 'page')
@@ -613,7 +613,7 @@ describe('Product Lifecycle: inside the app', () => {
     fireEvent.click(node('order'))
     expect(await screen.findByRole('dialog', { name: 'Order' })).toBeInTheDocument()
     act(() => { window.history.back() })
-    await waitFor(() => expect(where()).toBe('/lifecycle'))
+    await waitFor(() => expect(where()).toBe('/lifecycle?scope=all'))
     await waitFor(() => expect(popup()).toBeNull())
   })
 })

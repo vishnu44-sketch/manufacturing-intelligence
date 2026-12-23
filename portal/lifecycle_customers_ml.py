@@ -15,6 +15,10 @@ GET /api/lifecycle/v2/ml/basket?{scope}[&rule=<A>~<B>][&customer=<code>]
     bought A but never B (the customers to offer B)
 scope = the Lifecycle scope (lifecycle_v2.parse_scope: product= | line= | so=[&fy=]); a product scope narrows each
 model to that product's customers / rules; an order line opens on its customer when no customer= is given.
+23-Dec (the page follows ONE pump): with a product in scope the segments count the customers who were invoiced this
+product, and their sales, invoices, recency and tenure are those of this product (own_seg_* reads). The ML sales forecast per customer
+(all products together) is left out of the buyers overview, a customer's offers are the rules with this product, and a
+customer's own figures for everything it buys say "all products".
 
 Reply (every model): {"ready", "error", "model", "scope", "as_of", "basis_labels",
   "view": {"level": "overview" | "segment" | "item" | "rule" | "customer", "key", "title", "crumbs": [{label, params}]},
@@ -163,9 +167,21 @@ SQL = {
                   "x.product_invoices AS a_invoices, x.evidence AS evidence, x.rule_score AS score FROM ml_cross_sell x "
                   "WHERE x.product_id IN (SELECT f.product_id FROM fact_invoice_lines f WHERE f.customer_id = %s AND "
                   "f.document_type = 'INVOICE' AND f.invoice_date <= %s) AND x.suggested_product_id NOT IN (SELECT "
-                  "f2.product_id FROM fact_invoice_lines f2 WHERE f2.customer_id = %s) ORDER BY x.rule_score DESC "
+                  "f2.product_id FROM fact_invoice_lines f2 WHERE f2.customer_id = %s){scope} ORDER BY x.rule_score DESC "
                   "LIMIT 10",
 }
+# 23-Dec: the segments of one product's customers - the same reads over this product's invoices only (parameters: the data
+# end twice and the product, before the read's own)
+_OWN_SEGMENTS = (
+    "FROM (SELECT s.segment_no, s.segment_name, s.customer_id, s.customer_code, s.customer_name, b.sales AS sales_inr, "
+    "b.invoices, DATEDIFF(%s, b.last_day) AS recency_days, DATEDIFF(b.last_day, b.first_day) AS tenure_days, "
+    "b.first_day AS first_invoice_date, b.last_day AS last_invoice_date FROM ml_customer_segments s JOIN "
+    "(SELECT f.customer_id, SUM(f.net_taxable_value) AS sales, COUNT(DISTINCT CASE WHEN f.document_type = 'INVOICE' "
+    "THEN f.invoice_number END) AS invoices, MIN(f.invoice_date) AS first_day, MAX(f.invoice_date) AS last_day "
+    "FROM fact_invoice_lines f WHERE f.invoice_date <= %s AND f.product_id = %s GROUP BY f.customer_id) b "
+    "ON b.customer_id = s.customer_id) g ")
+SQL.update({f"own_{name}": SQL[name].replace("FROM ml_customer_segments g ", _OWN_SEGMENTS)
+            for name in ("seg_summary", "seg_customers", "seg_states")})
 TABLES = {"segments": ["ml_customer_segments", "dim_customers", "fact_invoice_lines", "ml_sales_forecast"],
           "buyers": ["ml_demand_forecast", "ml_sales_forecast", "fact_invoice_lines", "dim_customers", "dim_products"],
           "basket": ["ml_cross_sell", "fact_invoice_lines", "dim_customers"]}
@@ -298,6 +314,11 @@ class _Ctx:
         return (self.model, v2._key(self.sc), str(self.as_of)) + extra
 
 
+def _all_products(ctx):
+    """The words on a customer's figures over everything it buys, when the popup is about one product."""
+    return ", all products" if ctx.code else ""
+
+
 def _root_crumb(model, sc):
     return {"label": TITLES[model] + (f" - {sc['product']['code']}" if sc["product"] else ""), "params": {}}
 
@@ -334,13 +355,13 @@ def _customer(ctx, extra_crumbs):
     reply["customer"] = {"code": c["code"], "name": c["name"], "id": cid, "place": place,
                          "segment": (seg or {}).get("segment")}
     reply["kpis"] = [
-        kpi("lifetime", "Lifetime sales", lifetime, "inr", "real", "net taxable value, all invoices"),
-        kpi("invoices", "Invoices", n_inv, "count", "real",
+        kpi("lifetime", "Lifetime sales" + _all_products(ctx), lifetime, "inr", "real", "net taxable value, all invoices"),
+        kpi("invoices", "Invoices" + _all_products(ctx), n_inv, "count", "real",
             f"average {v2.inr_short(lifetime / n_inv)} per invoice" if lifetime and n_inv else None),
         kpi("recency", "Days since last invoice", recency, "count", "real", f"to the data end {_iso(ctx.as_of)}"),
         kpi("segment", "Segment", 1.0 if seg else None, "count", "predicted", (seg or {}).get("segment"),
             miss=v2.missing("No segment for this customer.", ["ml_customer_segments row"])),
-        kpi("forecast", "ML sales forecast, next 6 sales months", fc6, "inr", "predicted",
+        kpi("forecast", "ML sales forecast, next 6 sales months" + _all_products(ctx), fc6, "inr", "predicted",
             "ml_sales_forecast (CUSTOMER rows)",
             miss=v2.missing("No ML sales forecast for this customer (no purchase in the last 12 sales months).",
                             ["ml_sales_forecast CUSTOMER rows"])),
@@ -356,7 +377,7 @@ def _customer(ctx, extra_crumbs):
         series = [_series("Sales (real)", "real", hist)]
         if forecast:
             series.append(_series("ML sales forecast", "predicted", fc, dashed=True))
-        reply["charts"].append({"key": "history", "type": "trend", "title": "Sales per sales month and the ML forecast",
+        reply["charts"].append({"key": "history", "type": "trend", "title": "Sales per sales month and the ML forecast" + _all_products(ctx),
                                 "unit": "inr", "basis": "predicted" if forecast else "real", "categories": cats,
                                 "series": series, "band": None,
                                 "note": "" if forecast else "No ML sales forecast for this customer."})
@@ -383,15 +404,15 @@ def _customer(ctx, extra_crumbs):
 
 # ---------------------------------------------------------------------------------------------- 2. segments
 
-def _seg_scope(ctx):
+def _seg_read(ctx, name, params=()):
+    """A segment read: every customer, or this product's customers with this product's figures."""
     if ctx.pid is None:
-        return "1 = 1", ()
-    return "g.customer_id IN (SELECT s.customer_id FROM fact_sales_order_lines s WHERE s.product_id = %s)", (ctx.pid,)
+        return _read(name, params)
+    return _read(f"own_{name}", (ctx.as_of, ctx.as_of, ctx.pid) + tuple(params))
 
 
 def _seg_rows(ctx):
-    where, p = _seg_scope(ctx)
-    found = _cached(ctx.key("summary"), lambda: _read("seg_summary", p, where))
+    found = _cached(ctx.key("summary"), lambda: _seg_read(ctx, "seg_summary"))
     order = {s: i for i, s in enumerate(SEGMENTS)}
     return sorted(found, key=lambda r: order.get(r["segment"], 99))
 
@@ -440,7 +461,7 @@ def _seg_overview(ctx, rows, total_c, total_s):
     invoices = sum(_n(r["invoices"]) for r in rows)
     reply["kpis"] = [
         kpi("customers", "Customers segmented", total_c, "count", "predicted", f"{len(rows)} segments"),
-        kpi("sales", "Their lifetime sales", total_s, "inr", "real", "net taxable value"),
+        kpi("sales", f"Their {ctx.code} sales" if ctx.code else "Their lifetime sales", total_s, "inr", "real", "net taxable value"),
         kpi("top_share", f"'{top['segment']}' share of sales", v2._pct(_n(top["sales"]), total_s), "pct", "predicted",
             f"{int(_n(top['customers'])):,} customers ({v2._pct(_n(top['customers']), total_c)} %)"),
         kpi("avg_invoice", "Average invoice value", total_s / invoices if invoices else None, "inr", "real",
@@ -454,7 +475,7 @@ def _seg_overview(ctx, rows, total_c, total_s):
         _bars("share", "Share of customers vs share of sales per segment", "pct", "predicted", names,
               [_series("Customers %", "predicted", [v2._pct(_n(r["customers"]), total_c) for r in rows]),
                _series("Sales %", "real", [v2._pct(_n(r["sales"]), total_s) for r in rows])], targets),
-        _bars("value", "Lifetime sales per segment", "inr", "real", names,
+        _bars("value", f"{ctx.code} sales per segment" if ctx.code else "Lifetime sales per segment", "inr", "real", names,
               [_series("Sales", "real", [_num(r["sales"]) for r in rows])], targets),
         {"key": "profile", "type": "scatter", "title": "Segment profile: days since last invoice vs invoices per "
                                                        "customer (bubble = sales)", "unit": "count",
@@ -482,9 +503,8 @@ def _seg_overview(ctx, rows, total_c, total_s):
 
 
 def _segment(ctx, segment, rows, total_c, total_s):
-    where, p = _seg_scope(ctx)
-    found = _read("seg_customers", (segment,) + tuple(p) + (SCATTER_POINTS,), where)
-    states = _read("seg_states", (segment,) + tuple(p), where)
+    found = _seg_read(ctx, "seg_customers", (segment, SCATTER_POINTS))
+    states = _seg_read(ctx, "seg_states", (segment,))
     me = next((r for r in rows if r["segment"] == segment), None)
     crumbs = [_root_crumb("segments", ctx.sc), {"label": segment, "params": {"segment": segment}}]
     reply = ctx.base("segment", segment, f"Segment '{segment}'", crumbs)
@@ -602,13 +622,6 @@ def _forecast_chart(ctx, history, demand, one_product):
                                    "" if demand else "No ML demand forecast here - the history is shown.")}
 
 
-def _cust_fc_scope(ctx):
-    if ctx.pid is None:
-        return "", ()
-    return " AND x.customer_id IN (SELECT s.customer_id FROM fact_sales_order_lines s WHERE s.product_id = %s)", \
-        (ctx.pid,)
-
-
 def buyers(params):
     ctx = _Ctx("buyers", params)
     item = _code(params.get("item", ""), "product")
@@ -644,9 +657,10 @@ def _buyer_overview(ctx, pairs):
     reply = ctx.base("overview", None, TITLES["buyers"], [_root_crumb("buyers", ctx.sc)])
     demand = _demand(ctx)
     history = _history(ctx)
-    where, p = _cust_fc_scope(ctx)
-    fc_next = (_read("cust_fc_next", p, where) or [{}])[0] if ctx.has("ml_sales_forecast") else {}
-    fc_top = _read("cust_fc_top", p, where) if ctx.has("ml_sales_forecast") else []
+    # the ML sales forecast is per customer over every product: not in the view of one product
+    per_customer = ctx.code is None and ctx.has("ml_sales_forecast")
+    fc_next = (_read("cust_fc_next", (), "") or [{}])[0] if per_customer else {}
+    fc_top = _read("cust_fc_top", (), "") if per_customer else []
     customers = {r["customer_code"] for r in pairs}
     next_units = _num(demand[0]["units"]) if demand else None
     month = _month_label(_day(demand[0]["month_start"])) if demand else ""
@@ -664,7 +678,7 @@ def _buyer_overview(ctx, pairs):
             _num(fc_next.get("n")), "count", "predicted",
             v2.inr_short(fc_next.get("value")) + " forecast" if fc_next.get("value") else None,
             miss=v2.missing("No ML sales forecast per customer.", ["ml_sales_forecast CUSTOMER rows"])),
-    ]
+    ][:3 if ctx.code else 4]
     reply["charts"].append(_forecast_chart(ctx, history, demand, ctx.code is not None))
     months = _due_months(ctx)
     by_month = {m: [x for x in pairs if x["due_month"] == m] for m in months}
@@ -999,7 +1013,8 @@ def _rule_view(ctx, rule, buyers):
 
 
 def _basket_customer(ctx, reply, cid):
-    found = _read("cust_rules", (cid, ctx.as_of, cid))
+    mine, p = (" AND (x.product_code = %s OR x.suggested_code = %s)", (ctx.code, ctx.code)) if ctx.code else ("", ())
+    found = _read("cust_rules", (cid, ctx.as_of, cid) + p, mine)
     if found:
         reply["charts"].insert(1, _bars(
             "offers", "Offers for this customer: bought A, not yet B (confidence %)", "pct", "predicted",

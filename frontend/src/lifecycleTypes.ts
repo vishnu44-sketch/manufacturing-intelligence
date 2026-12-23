@@ -162,6 +162,10 @@ export interface LifecycleAction {
   drill: LifecycleTarget | null
 }
 
+/** 23-Dec: the "Select product" list (GET /api/lifecycle/v2/pumps). */
+export interface LifecyclePump { code: string; name: string }
+export interface LifecyclePumpsReply { ready: boolean; error: string | null; default: string | null; pumps: LifecyclePump[] }
+
 export interface LifecycleOverview {
   ready: boolean
   error: string | null
@@ -170,6 +174,8 @@ export interface LifecycleOverview {
   basis_labels?: Partial<Record<LifecycleBasis, string>>
   stages: LifecycleNode[]
   summary: { have: LifecycleEvidence[]; happening: LifecycleSignal | null; next: LifecycleAction[] }
+  /** 23-Dec: one product's reply without the material plan yet (full=1 waits for it) */
+  partial?: boolean
   source: LifecycleSource | null
   timing_ms?: number
 }

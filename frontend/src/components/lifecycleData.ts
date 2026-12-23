@@ -5,7 +5,9 @@
 //
 // THE ADDRESS: /lifecycle[?product=FG00849][&line=<sales order line id> | &so=<number>[&fy=2425]]
 //              [&order_no=<production order>][&serial=<serial no>][&lot=<lot no>][&from=YYYY-MM-DD][&to=YYYY-MM-DD]
-//              [&stage=<key>]  - stage opens that stage's analysis popup. Nothing: all records up to the data end.
+//              [&stage=<key>]  - stage opens that stage's analysis popup.
+// 23-Dec (owner: one pump at a time): with no product / order in the address the page shows its default pump
+// (portal/lifecycle_pumps.py); /lifecycle?scope=all is the company-wide view.
 import type {
   LifecycleBasis, LifecycleCoverage, LifecycleKpi, LifecycleLevel, LifecycleMainKey, LifecycleParams, LifecyclePostKey,
   LifecycleStageKey, LifecycleStatus,
@@ -31,6 +33,7 @@ export function stageOf(value: string | null | undefined): LifecycleStageKey | '
 
 /** The scope in the address ('' = not set). */
 export interface LifecycleScope {
+  scope: string // 23-Dec: 'all' = the company-wide view, asked for; '' with nothing else = the default pump
   product: string
   line: string
   so: string
@@ -42,18 +45,22 @@ export interface LifecycleScope {
   to: string
 }
 
-export const EMPTY_SCOPE: LifecycleScope = { product: '', line: '', so: '', fy: '', order_no: '', serial: '', lot: '', from: '', to: '' }
+export const EMPTY_SCOPE: LifecycleScope = { scope: '', product: '', line: '', so: '', fy: '', order_no: '', serial: '', lot: '', from: '', to: '' }
 export const SCOPE_KEYS = Object.keys(EMPTY_SCOPE) as (keyof LifecycleScope)[]
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const NUMBER = /^\d{1,10}$/
 const CODE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,39}$/
 
+/** Whether a scope names a product, an order or a record below it. */
+export const isScoped = (s: Partial<LifecycleScope>) => !!(s.product || s.line || s.so || s.order_no || s.serial || s.lot)
+
 /** The scope of an address (a value that cannot be one is dropped). */
 export function parseLifecycle(params: URLSearchParams): LifecycleScope & { stage: LifecycleStageKey | '' } {
   const pick = (name: string) => (params.get(name) ?? '').trim()
   const fits = (value: string, rule: RegExp) => (rule.test(value) ? value : '')
-  return {
+  const found = {
+    scope: '',
     product: fits(pick('product').toUpperCase(), CODE),
     line: fits(pick('line'), NUMBER),
     so: fits(pick('so'), NUMBER),
@@ -65,6 +72,7 @@ export function parseLifecycle(params: URLSearchParams): LifecycleScope & { stag
     to: fits(pick('to'), DATE),
     stage: stageOf(pick('stage')),
   }
+  return pick('scope').toLowerCase() === 'all' && !isScoped(found) ? { ...found, scope: 'all' } : found
 }
 
 /** /lifecycle?... in a fixed order (scope first, stage last). */
@@ -81,14 +89,14 @@ export function lifecyclePath(scope: Partial<LifecycleScope> & { stage?: string 
 }
 
 /** A drill target's params on top of the scope: the date range stays unless the target sets its own; the levels the
- *  target does not name are dropped (a target names its whole scope). */
+ *  target does not name are dropped (a target names its whole scope; one that names nothing is all products). */
 export function scopeWith(scope: LifecycleScope, params: LifecycleParams): LifecycleScope {
   const next: LifecycleScope = { ...EMPTY_SCOPE, from: scope.from, to: scope.to }
   for (const key of SCOPE_KEYS) {
-    const value = params[key]
+    const value = key === 'scope' ? '' : params[key]
     if (typeof value === 'string' && value.trim()) next[key] = value.trim()
   }
-  return next
+  return isScoped(next) ? next : { ...next, scope: 'all' }
 }
 
 /** The values sent to the overview (it reads the nearest of all / product / order). */
@@ -99,7 +107,7 @@ export function overviewQuery(scope: LifecycleScope): Record<string, string> {
 
 /** The values sent to the stage and drill endpoints (every level). */
 export function stageQuery(scope: LifecycleScope): Record<string, string> {
-  return Object.fromEntries(SCOPE_KEYS.map((k) => [k, scope[k]]))
+  return Object.fromEntries(SCOPE_KEYS.filter((k) => k !== 'scope').map((k) => [k, scope[k]]))
 }
 
 /** The level the address is at. */

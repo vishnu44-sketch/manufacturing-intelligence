@@ -683,6 +683,13 @@ def clear_cache():
         _cache.clear()
 
 
+def kept(scenario="expected"):
+    """Whether overview(scenario) can answer now from its cache (no reading, no working out)."""
+    with _lock:
+        hit = _cache.get((scenario, today()))
+    return bool(hit) and time.monotonic() - hit[0] < CACHE_SECONDS
+
+
 def _build(scenario):
     """(data, calc, products, items) of a scenario, kept CACHE_SECONDS per scenario and day (only a plan that was
     worked out: NotReady / Unavailable are raised every time). Raises NotReady / Unavailable."""

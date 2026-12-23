@@ -23,8 +23,13 @@ How a scope narrows each table (product = finished-product code, order = one rea
     sim_service_tickets, sim_warranty_claims, sim_returns_warranty: product_code | the allocated serials
     ml_demand_forecast       product_code (an order line: its product)
     sim_nonconformances      the production orders above (popup-only, LAZY)
-    sim_capacity_plan, ml_reorder_plan, ml_run_log, sim_outside_process_orders: plant-wide (the plan is not split per
-                             product; an outside-processing order holds a lot, not a product)
+    sim_capacity_plan, sim_outside_process_orders, ml_reorder_plan: plant-wide, read for all products only (ALL_ONLY)
+23-Dec (one pump at a time: nothing plant-wide may show for one product or order line) - read for these scopes only
+(SCOPED_ONLY): "parts" = the item codes of the product's bill of materials (they narrow the material plan and the
+reorder plan), "reorder_items" = the reorder plan per material, "machine_runs" / "machine_alarms" = the machine runs that
+made the product. SCOPED_SQL: a purchase order line counts with the product's share of its lot (the quantity issued to
+its orders / the quantity received - a lot serves several products); a customer segment's sales are the sales of this
+product.
 Date range (from / to, inclusive): enquiry_date, order_date, invoice_date, production order_date, PO order_date,
 allocation invoice_date, shipment invoice_date, ticket opened_at, claim claim_date, credit note note_date, serial
 assembled_at, capacity month.
@@ -114,6 +119,12 @@ def _filter(name, level):
         return f"{alias}.serial_no IN ({sub})", keys
     if name == "demand":
         return "d.product_code = %s", ("code",)
+    if name == "parts":
+        return "h.parent_item_code = %s", ("code",)
+    if name == "machine_runs":
+        return "m.product_code = %s", ("code",)
+    if name == "machine_alarms":
+        return "r.product_code = %s", ("code",)
     if name == "segments":
         if level == "product":
             return ("g.customer_id IN (SELECT s.customer_id FROM fact_sales_order_lines s WHERE s.product_id = %s)",
@@ -314,6 +325,59 @@ READS = {
                  "SELECT g.segment_name AS segment, COUNT(*) AS customers, SUM(g.sales_inr) AS sales, "
                  "AVG(g.recency_days) AS recency FROM ml_customer_segments g WHERE {scope} GROUP BY g.segment_name "
                  "ORDER BY customers DESC", ()),
+    # 23-Dec, SCOPED_ONLY (see the module text)
+    "parts": (("sim_mbom_lines", "sim_bom_headers"), "parts", None,
+              "WITH RECURSIVE t AS (SELECT l.component_item_code AS code, 1 AS depth FROM sim_mbom_lines l "
+              "JOIN sim_bom_headers h ON h.bom_id = l.bom_id WHERE {scope} UNION DISTINCT "
+              "SELECT l.component_item_code, t.depth + 1 FROM t JOIN sim_mbom_lines l ON l.parent_item_code = t.code "
+              "WHERE t.depth < 10) SELECT DISTINCT code FROM t", ()),
+    "reorder_items": (("ml_reorder_plan",), None, None,
+                      "SELECT material_code, risk_priority AS priority, order_by_date, reorder_qty "
+                      "FROM ml_reorder_plan ORDER BY priority_rank, material_code", ()),
+    "machine_runs": (("ml_maintenance_scores",), "machine_runs", "m.reading_time",
+                     "SELECT COUNT(DISTINCT m.machine_id) AS machines, COUNT(DISTINCT m.run_id) AS runs, "
+                     "COUNT(DISTINCT CASE WHEN m.predicted_failure_type <> 'No Failure' THEN m.run_id END) AS flagged "
+                     "FROM ml_maintenance_scores m WHERE {scope}{dates}", ()),
+    "machine_alarms": (("ml_maintenance_alarms", "sim_production_runs"), "machine_alarms", "a.start_time",
+                       "SELECT COUNT(*) AS alarms FROM ml_maintenance_alarms a JOIN sim_production_runs r "
+                       "ON r.run_id = a.run_id WHERE {scope}{dates}", ()),
+}
+SCOPED_ONLY = ("parts", "reorder_items", "machine_runs", "machine_alarms")
+# the purchase order lines of the lots issued to the scope's orders, each with the scope's share of its lot
+_SHARE = "LEAST(1, x.qty / NULLIF(p.received_qty, 0))"
+_PO_SHARE_FROM = (
+    "FROM (SELECT i.lot_no, SUM(i.qty) AS qty FROM sim_material_issues i WHERE {scope} GROUP BY i.lot_no) x "
+    "JOIN sim_purchase_order_lines p ON p.lot_no = x.lot_no ")
+_RECEIPTS = ("(SELECT po_no, po_line_no, MIN(received_at) AS first_at, SUM(delivered_qty) AS delivered, "
+             "SUM(accepted_qty) AS accepted, SUM(rejected_qty) AS rejected FROM sim_goods_receipts "
+             f"WHERE grn_kind <> '{RETURN_KIND}' GROUP BY po_no, po_line_no) g ON g.po_no = p.po_no "
+             "AND g.po_line_no = p.line_no ")
+_PO_M = ("issues", "SELECT " + _month("p.order_date") + " AS month, COUNT(*) AS n_lines, "
+         f"SUM(p.line_amount_inr * {_SHARE}) AS ordered_value, "
+         "SUM(CASE WHEN g.first_at IS NOT NULL THEN 1 ELSE 0 END) AS received_lines, "
+         "SUM(CASE WHEN g.first_at IS NOT NULL AND DATE(g.first_at) <= p.due_date THEN 1 ELSE 0 END) AS on_time, "
+         f"SUM(COALESCE(g.delivered, 0) * p.unit_price_inr * {_SHARE}) AS received_value, "
+         f"SUM(COALESCE(g.accepted, 0) * p.unit_price_inr * {_SHARE}) AS accepted_value, "
+         f"SUM(COALESCE(g.rejected, 0) * p.unit_price_inr * {_SHARE}) AS rejected_value, "
+         "SUM(CASE WHEN COALESCE(g.rejected, 0) > 0 THEN 1 ELSE 0 END) AS rejected_lines, "
+         "SUM(CASE WHEN g.first_at IS NOT NULL THEN DATEDIFF(g.first_at, p.order_date) ELSE 0 END) AS lead_days "
+         + _PO_SHARE_FROM + "LEFT JOIN " + _RECEIPTS
+         + f"WHERE p.po_kind = '{MATERIAL_PO}'{{dates}} GROUP BY " + _month("p.order_date"), ())
+_PO_ITEMS = ("issues", f"SELECT p.item_code AS item_code, MAX(it.description) AS name, SUM(g.rejected * p.unit_price_inr "
+             f"* {_SHARE}) AS rejected_value, SUM(g.rejected * {_SHARE}) AS rejected_qty, MAX(p.uom) AS uom "
+             + _PO_SHARE_FROM + "JOIN " + _RECEIPTS + "LEFT JOIN sim_items it ON it.item_code = p.item_code "
+             f"WHERE g.rejected > 0 AND p.po_kind = '{MATERIAL_PO}'{{dates}} GROUP BY p.item_code "
+             "ORDER BY rejected_value DESC, p.item_code LIMIT 5", ())
+# (name, level) -> (scope filter name, SQL, head parameters) used instead of READS' own at that level
+SCOPED_SQL = {
+    ("po_m", "product"): _PO_M, ("po_m", "order"): _PO_M,
+    ("po_items", "product"): _PO_ITEMS, ("po_items", "order"): _PO_ITEMS,
+    ("segments", "product"): (
+        "inv", "SELECT g.segment_name AS segment, COUNT(*) AS customers, SUM(b.sales) AS sales, "
+        "AVG(g.recency_days) AS recency FROM ml_customer_segments g JOIN (SELECT f.customer_id, "
+        "SUM(f.net_taxable_value) AS sales FROM fact_invoice_lines f WHERE f.invoice_date <= %s AND {scope} "
+        "GROUP BY f.customer_id) b ON b.customer_id = g.customer_id GROUP BY g.segment_name ORDER BY customers DESC",
+        (HEAD_TODAY,)),
 }
 # plant-wide reads (no scope filter)
 PLANT = {
@@ -343,6 +407,7 @@ PLANT = {
             "SUM(held_qty * COALESCE(material_unit_price_inr, 0)) AS value FROM sim_outside_process_orders "
             "WHERE held_qty > 0 GROUP BY SUBSTR(CAST(expected_return_at AS CHAR), 1, 10)"),
 }
+ALL_ONLY = ("capacity", "osp", "reorder", "reorder_top")   # 23-Dec: plant-wide numbers, never for one product / order
 CROSS_SELL_SQL = ("SELECT suggested_code, suggested_description, confidence_pct, lift, evidence FROM ml_cross_sell "
                   "WHERE product_code = %s ORDER BY suggestion_rank LIMIT 3")
 TABLES_SQL = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = %s AND "
@@ -352,7 +417,8 @@ AS_OF_SQL = "SELECT MAX(f.invoice_date) AS d FROM fact_invoice_lines f WHERE f.i
 HEAVY = ("ops", "issues", "serials", "alloc_m", "reqs", "unmatched", "recon_m", "rfq_m", "ncs")
 # read only when their stage's popup opens (read_extra): the overview does not need them and they are the slow ones
 LAZY = {"ops": ("production",), "issues": ("production",), "serials": ("production", "shipment"),
-        "reqs": ("procurement",), "ncs": ("production",)}
+        "reqs": ("procurement",), "ncs": ("production",), "reorder_items": ("procurement", "planning"),
+        "machine_runs": ("production",), "machine_alarms": ("production",)}
 ORDER_SKIP = ("unmatched",)          # an order line's invoices are matched to it by definition
 
 _cache = {}
@@ -422,6 +488,7 @@ def _date_sql(column, scope):
 def statement(name, scope, day, today):
     """(sql, params) of one scoped read."""
     _need, fname, column, sql, head = READS[name][:5]
+    fname, sql, head = SCOPED_SQL.get((name, scope["level"]), (fname, sql, head))
     dates, dparams = _date_sql(column, scope)
     head_values = [day if h == HEAD_AS_OF else today if h == HEAD_TODAY else h for h in head]
     if fname == "recon":                     # two scope filters: the order lines' and the invoice lines'
@@ -430,7 +497,7 @@ def statement(name, scope, day, today):
         return (sql.format(scope=so_where, dates=dates, inv=inv_where),
                 head_values + [scope["keys"][k] for k in so_keys] + dparams + [today]
                 + [scope["keys"][k] for k in inv_keys])
-    where, keys = _filter(fname, scope["level"])
+    where, keys = _filter(fname, scope["level"]) if fname else ("", ())
     return sql.format(scope=where, dates=dates), head_values + [scope["keys"][k] for k in keys] + dparams
 
 
@@ -442,7 +509,7 @@ def names_for(scope, found, only=None):
             continue
         if not all(t in found for t in spec[0]):
             continue
-        if level == "order" and name in ORDER_SKIP:
+        if (level == "order" and name in ORDER_SKIP) or (level == "all" and name in SCOPED_ONLY):
             continue
         if spec[1] == "segments" and level == "order" and not scope["keys"].get("customer"):
             continue
@@ -469,7 +536,8 @@ def _one(name, scope, day, today):
 
 def read_extra(scope, stage):
     """The LAZY reads of one stage's popup ({name: rows | None}), kept CACHE_SECONDS."""
-    names = tuple(n for n, stages in LAZY.items() if stage in stages)
+    names = tuple(n for n, stages in LAZY.items() if stage in stages
+                  and not (scope["level"] == "all" and n in SCOPED_ONLY))
     if not names:
         return {}
 
@@ -491,7 +559,8 @@ def _read(scope):
     found = tables()
     day, today = as_of(), agent.today()
     names = names_for(scope, found)
-    plant = [n for n, (need, _sql) in PLANT.items() if all(t in found for t in need)]
+    plant = [n for n, (need, _sql) in PLANT.items() if all(t in found for t in need)
+             and (scope["level"] == "all" or n not in ALL_ONLY)]
     makes = [lambda n=n: _one(n, scope, day, today) for n in names]
     makes += [lambda n=n: rows(PLANT[n][1]) for n in plant]
     cross = scope["level"] != "all" and "ml_cross_sell" in found

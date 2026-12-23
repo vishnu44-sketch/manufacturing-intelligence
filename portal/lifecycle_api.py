@@ -54,8 +54,16 @@ def _v2_empty():
 
 
 @api_view(["GET"])
+def v2_pumps(request):
+    """{"ready", "error", "default", "pumps": [{"code", "name"}]} - the "Select product" list (lifecycle_pumps.py)."""
+    from . import lifecycle_pumps
+    return _answer(lifecycle_pumps.pumps, {"ready": False, "default": None, "pumps": []})
+
+
+@api_view(["GET"])
 def v2_overview(request):
-    """{"ready", "error", "scope", "as_of", "basis_labels", "stages" (11), "summary", "source", "timing_ms"}."""
+    """{"ready", "error", "scope", "as_of", "basis_labels", "stages" (11), "summary", "partial", "source", "timing_ms"};
+    partial = one product's reply without the material plan yet (&full=1 waits for it)."""
     from . import lifecycle_v2
     return _answer(lambda: lifecycle_v2.overview(request.GET), {**_v2_empty(), "stages": [], "summary": None})
 

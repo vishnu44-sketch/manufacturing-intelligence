@@ -98,7 +98,7 @@ describe('Product Lifecycle: the product history of an open order line', () => {
         { ...SEARCH_PUMP.orders[0], line_id: 99, so_number: 7899, status: 'Open', progress: 'open' }],
     }
     fakeFetch({ [OVERVIEW]: { body: OVERVIEW_ALL }, '/api/lifecycle/search?q=FG008': { body: search } })
-    renderAt('/lifecycle', <Routed />)
+    renderAt('/lifecycle?scope=all', <Routed />)
     await screen.findByRole('list', { name: 'Lifecycle stages' })
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search products and customer orders' }), { target: { value: 'FG008' } })
     const open = await waitFor(() => {

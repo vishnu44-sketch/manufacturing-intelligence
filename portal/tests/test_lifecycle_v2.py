@@ -111,6 +111,12 @@ FACTS = {
     "demand": [{"month_start": D(2026, 11, 1), "units": 12, "low": 8, "high": 16},
                {"month_start": D(2026, 12, 1), "units": 11, "low": 7, "high": 15}],
     "segments": [{"segment": "Regular buyers", "customers": 3, "sales": 900000, "recency": 20}],
+    # 23-Dec: read for one product / order line only
+    "parts": [{"code": "PP-MOT-0075"}, {"code": "RM0011"}],
+    "reorder_items": [{"material_code": "RM0011", "priority": "High", "order_by_date": D(2026, 11, 1), "reorder_qty": 5},
+                      {"material_code": "RM0999", "priority": "Critical", "order_by_date": None, "reorder_qty": 9}],
+    "machine_runs": [{"machines": 2, "runs": 7, "flagged": 1}],
+    "machine_alarms": [{"alarms": 4}],
 }
 RUNS = [{"scenario": s, "run_at": DT(2026, 12, 10, 15, 16), "data_to": D(2026, 10, 31), "metric_name": m,
          "metric_value": v, "trained_on": "real invoices", "rows_written": 10}
@@ -233,6 +239,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(q, "tables", lambda: state["tables"])
     monkeypatch.setattr(q, "as_of", lambda: D(2026, 10, 31))
     monkeypatch.setattr(materials, "overview", plan)
+    monkeypatch.setattr(materials, "kept", lambda scenario="expected": state.get("kept", True))
     monkeypatch.setattr(maintenance, "overview", maint)
     monkeypatch.setattr(cost_api, "_model_summary", lambda: dict(COST))
     monkeypatch.setattr(lifecycle, "_product", lambda code: dict(PUMP) if code == "FG00849" else None)

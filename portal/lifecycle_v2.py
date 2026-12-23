@@ -33,6 +33,13 @@ NotFound (404), Unavailable (503, MYSQL_DOWN) - the views are in lifecycle_api.p
 (lifecycle_fallback.py): the overview node and the stage reply then carry "fallback": {"level": "product", "product",
 "reason", "note", "line_status", "ordered", "promised", "late", "product_alert"} (else null), and a stage the open
 line has not reached has status "open" (not reached yet) unless a real lateness rule raises its alert.
+23-Dec (the page follows ONE pump, lifecycle_pumps.py): with a product or order line in scope no plant-wide number is
+shown. Procurement: a purchase order line counts with the product's share of its lot, the shortages are those of the
+product's own parts, no outside-processing sentence. Planning: the product's orders against their planned date and its
+parts; the work-centre hours (every product's load) are left out. ML: the reorder plan of the product's parts, the
+machine runs that made the product (no block without one).
+The material plan (all products, ~5 s when not kept) is not waited for by the overview of one product: that reply has
+"partial": true, only the shortage signal is not in it, and ?full=1 waits. A stage popup waits only at PLAN_STAGES.
 """
 import datetime
 import logging
@@ -75,6 +82,7 @@ TREND_MONTHS = 12
 DOWN_ITEMS = 8
 MAX_LIMIT = 50
 MAX_KPIS = 3
+PLAN_STAGES = ("procurement", "planning")      # the stages that show the material plan
 CACHE_SECONDS = 300
 PRODUCT_FAULTS = ("Noise", "Leak", "Low flow", "Motor trip", "Overheating")
 ACROSS = {   # the stages a stage leads to with the same scope (the brief: shortage -> planning -> production -> delivery)
@@ -130,6 +138,7 @@ LIMIT = re.compile(r"\d{1,2}")
 
 _cache = {}
 _lock = threading.Lock()
+_plan_lock = threading.Lock()
 
 
 def clear_cache():
@@ -470,10 +479,14 @@ def _key(sc):
 
 # ---------------------------------------------------------------------------------------------- the reads
 
+PLAN_LATER = "The material plan is still being worked out."
+
+
 def _plan():
     """The material plan (plant-wide, ML demand forecast x BOM) or None with the reason."""
     try:
-        reply = materials.overview("expected")
+        with _plan_lock:        # one at a time: a second request waits and gets the kept plan
+            reply = materials.overview("expected")
     except materials.Unavailable:
         return None, "The material plan can't be read right now."
     except Exception:
@@ -484,8 +497,12 @@ def _plan():
     return reply, None
 
 
-def _gather(sc):
-    """(facts, plan, plan_reason) - the scoped records and the plant-wide material plan, read side by side."""
+def _gather(sc, wait=True):
+    """(facts, plan, plan_reason) - the scoped records and the material plan, read side by side. wait False: without
+    the plan when it is not kept (plan_reason PLAN_LATER)."""
+    if not wait and not materials.kept("expected"):
+        return q.read(sc), None, PLAN_LATER
+
     def plan_part():
         try:
             return _plan()
@@ -496,6 +513,20 @@ def _gather(sc):
         facts = q.read(sc)
         plan, plan_reason = plan_future.result()
     return facts, plan, plan_reason
+
+
+def _own(sc):
+    """One product or order line in scope: no plant-wide number may show."""
+    return sc["level"] != "all"
+
+
+def _plan_items(plan, f, sc):
+    """The plan's components - of the product's own bill of materials when a product or order line is in scope."""
+    items = (plan or {}).get("items", [])
+    if not _own(sc):
+        return items
+    codes = {r["code"] for r in _rows(f, "parts")}
+    return [i for i in items if i["item_code"] in codes]
 
 
 # ---------------------------------------------------------------------------------------------- the stages
@@ -717,9 +748,11 @@ def _procurement(f, sc, ctx):
                                  "ml_reorder_plan", "sim_outside_process_orders"])
     rows = _rows(f, "po_m")
     plan = ctx["plan"]
-    short = [i for i in (plan or {}).get("items", []) if i.get("status") == "Shortage"]
+    own = _own(sc)
+    items = _plan_items(plan, f, sc)
+    short = [i for i in items if i.get("status") == "Shortage"]
     overdue = [i for i in short if i.get("order_overdue")]
-    components = len((plan or {}).get("items", []))
+    components = len(items)
     if not rows:
         reason, connected = _reason(f, "sim_purchase_order_lines", "purchase order", sc)
         _no_data(part, "Accepted at receipt", "pct", reason, ["purchase orders", "goods receipts"], connected)
@@ -749,7 +782,8 @@ def _procurement(f, sc, ctx):
                                      "basis": "simulated"},
                                     {"after": "ordered", "label": "Not received yet",
                                      "value": round(max(ordered_v - received_v, 0), 2), "basis": "simulated"}],
-                         "note": "A lot can serve several products, so ordered can differ from required."}
+                         "note": ("Each lot counts with the share issued to this product's orders." if own else
+                                  "A lot can serve several products, so ordered can differ from required.")}
         groups = _by_month(rows)
         part["visual"] = _trend(ctx["months"], groups, lambda rs: (_pct(_sum(rs, "accepted_value"),
                                                                          _sum(rs, "received_value"))
@@ -777,8 +811,10 @@ def _procurement(f, sc, ctx):
                               [f"item:{top['item_code']}"] if top else [])}
         part["status_text"] = f"{fmt(accepted, 'pct')} accepted"
         part["ids"] = {"item": [r["item_code"] for r in _rows(f, "po_items")]}
-    # the plan's shortages (predicted, plant-wide): KPI 3, the alert and the shortage signal
-    if plan:
+    # the plan's shortages (predicted; plant-wide, or the product's own parts): KPI 3, the alert and the signal
+    if plan and own and components:
+        _own_shortages(part, short, overdue, components)
+    elif plan and not own:
         value = sum(_n(o.get("value_inr")) for i in overdue for o in i.get("orders") or [] if o.get("overdue"))
         part["kpis"].append(kpi("plan_shortages", "Components short in the plan", len(short), "count", "predicted",
                                 f"{len(overdue)} with the order-by date passed; plant-wide plan of "
@@ -809,8 +845,84 @@ def _procurement(f, sc, ctx):
                                           "procurement"))
     else:
         part["kpis"].append(kpi("plan_shortages", "Components short in the plan", None, "count", "missing",
-                                miss=missing(ctx["plan_reason"] or "No material plan.", ["material plan"])))
+                                miss=missing(ctx["plan_reason"] or ("No part of this product is in the material plan."
+                                                                    if own and plan else "No material plan."),
+                                             ["material plan"])))
     part["kpis"] = part["kpis"][:MAX_KPIS]
+    return part
+
+
+def _own_shortages(part, short, overdue, components):
+    """Procurement of one product: its own parts that are short in the material plan. No INR: a suggested order covers
+    every product that uses the part."""
+    part["kpis"].append(kpi("plan_shortages", "Parts short in the plan", len(short), "count", "predicted",
+                            f"{len(overdue)} with the order-by date passed; of this product's {components} parts "
+                            "(the plan counts every product's need of a shared part)"))
+    part["evidence"].append(_evidence("plan", "This product's parts in the material plan", components, "count",
+                                      "predicted", "procurement"))
+    if not overdue:
+        return
+    first = sorted(overdue, key=lambda i: (str(i.get("order_by_date") or ""), i["item_code"]))[0]
+    ids = [f"item:{i['item_code']}" for i in overdue[:10]]
+    head = f"{len(overdue)} of this product's parts short - order-by date passed"
+    text = (f"{len(short)} of this product's {components} parts are short in the material plan; for {len(overdue)} the "
+            f"order-by date has passed, {first['item_code']} first (order by {first.get('order_by_date')}).")
+    part["alert"] = _alert("act", head, "material plan, this product's parts: shortage and order-by date before today",
+                           "predicted", len(overdue), "count", "Parts short, order date passed")
+    action = f"Expedite {first['item_code']}" + (" and this product's other overdue parts" if len(overdue) > 1 else "")
+    part["signals"].append(_signal("shortage", "procurement", "act", head, text, "predicted", record_ids=ids,
+                                   action=action, why=text, evidence=[_evidence(
+                                       "short", "Parts short", len(short), "count", "predicted", "procurement")]))
+    if part["statements"] and part["statements"]["next"]["basis"] != "missing":
+        part["statements"]["next"] = statement(f"{action} (order by {first.get('order_by_date')}, need by "
+                                               f"{first.get('need_by_date')}).", "predicted", ids)
+    part["ids"]["short"] = [i["item_code"] for i in overdue[:10]]
+
+
+def _material_ready(plan, f, sc, ctx):
+    """The "Material ready" KPI of the plan's components (the product's own parts for one product)."""
+    items = _plan_items(plan, f, sc)
+    if not items:
+        return kpi("material_ready", "Material ready (plan)", None, "pct", "missing",
+                   miss=missing(ctx["plan_reason"] or ("No part of this product is in the material plan."
+                                                       if _own(sc) and plan else "No material plan."),
+                                ["material plan"]))
+    ok = sum(1 for i in items if i.get("status") not in ("Shortage", "Input missing"))
+    return kpi("material_ready", "Material ready (plan)", _pct(ok, len(items)), "pct", "predicted",
+               f"{_count(ok)} of {f'this product{chr(39)}s ' if _own(sc) else ''}{_count(len(items))} components "
+               "without a shortage")
+
+
+def _own_planning(part, fin, f, sc, ctx):
+    """Planning of one product: its own finished-product orders against their planned date and its parts. The
+    work-centre hours are every product's load, so they are not shown here."""
+    if fin:
+        judged, on_time = _sum(fin, "judged"), _sum(fin, "on_time")
+        late, on_plan = judged - on_time, _pct(on_time, judged)
+        part["kpis"].append(kpi("planned_orders", "Finished-product orders", _sum(fin, "orders"), "count", "simulated",
+                                f"{_count(late)} finished after the planned date"))
+        groups = _by_month(fin)
+        part["chart"] = _bars("Orders per month: finished by the planned date or later", "count", "simulated",
+                              ctx["months"],
+                              [{"name": "By the planned date", "basis": "simulated",
+                                "values": [_sum(groups.get(m, []), "on_time") for m in ctx["months"]]},
+                               {"name": "Later", "basis": "simulated",
+                                "values": [_sum(groups.get(m, []), "judged") - _sum(groups.get(m, []), "on_time")
+                                           for m in ctx["months"]]}], stacked=True)
+        alert = _target_alert(on_plan, TARGETS["on_time"], judged, True, "Finished by the planned date", "simulated",
+                              short=f"On plan, target {TARGETS['on_time']:g} %")
+        if alert:
+            alert["level"] = "watch"
+            part["alert"] = alert
+        worst = _rows(f, "late_orders")
+        ids = [f"order:{r['order_no']}" for r in worst]
+        part["ids"] = {"order": [r["order_no"] for r in worst]}
+        part["statements"]["see"] = statement(f"{_count(late)} orders finished after the planned date." if late else
+                                              "No order finished after its planned date.", "simulated", ids)
+        if worst:
+            part["statements"]["next"] = statement(f"Check the orders that finished latest, {worst[0]['order_no']} "
+                                                   "first.", "simulated", ids)
+    part["kpis"] = (part["kpis"] + [_material_ready(ctx["plan"], f, sc, ctx)])[:MAX_KPIS]
     return part
 
 
@@ -834,6 +946,8 @@ def _planning(f, sc, ctx):
             "see": statement(f"{fmt(on_plan, 'pct')} on plan.", "simulated"),
             "next": statement("Keep the plan; no constraint stands out.", "simulated")}
         part["status_text"] = f"{fmt(on_plan, 'pct')} on plan"
+    if _own(sc):
+        return _own_planning(part, fin, f, sc, ctx)
     last = sorted({str(c["month"]) for c in cap})[-3:] if cap else []
     newest = [c for c in cap if last and str(c["month"]) == last[-1]]
     over = [c for c in cap if str(c["month"]) in last and c.get("over_capacity") == "Y"]
@@ -857,17 +971,9 @@ def _planning(f, sc, ctx):
         if not part["chart"] or part["chart"]["type"] == "missing":
             part["chart"] = {"type": "missing", "title": "Capacity", "basis": "missing",
                              "missing": missing("No capacity plan.", ["capacity plan"])}
-    readiness = None
-    if plan:
-        items = plan.get("items", [])
-        ok = sum(1 for i in items if i.get("status") not in ("Shortage", "Input missing"))
-        readiness = _pct(ok, len(items))
-        part["kpis"].append(kpi("material_ready", "Material ready (plan)", readiness, "pct", "predicted",
-                                f"{_count(ok)} of {_count(len(items))} components without a shortage"))
-    else:
-        part["kpis"].append(kpi("material_ready", "Material ready (plan)", None, "pct", "missing",
-                                miss=missing(ctx["plan_reason"] or "No material plan.", ["material plan"])))
-    part["kpis"] = part["kpis"][:MAX_KPIS]
+    ready = _material_ready(plan, f, sc, ctx)
+    readiness = ready["value"]
+    part["kpis"] = (part["kpis"] + [ready])[:MAX_KPIS]
     rates = {c["wc"]: _n(c.get("rate")) for c in cap}
     if over_new:
         top = over_new[0]
@@ -1295,25 +1401,34 @@ BUILDERS = {"rfq": _rfq, "costing": _costing, "order": _order, "procurement": _p
             "support": _support, "warranty": _warranty}
 
 
-def _build(sc):
-    """{"facts", "parts": {stage: part}, "plan"} of a scope (kept CACHE_SECONDS)."""
-    def make():
-        f, plan, plan_reason = _gather(sc)
-        ctx = {"months": _months(sc, f), "plan": plan, "plan_reason": plan_reason}
-        parts = {}
-        for key in STAGE_KEYS:
-            try:
-                parts[key] = BUILDERS[key](f, sc, ctx)
-            except Unavailable:
-                raise
-            except Exception:       # a surprise in one stage: logged, the other stages still show
-                log.exception("Lifecycle v2: the stage %s failed", key)
-                parts[key] = _no_data(_part(key, []), TITLES[key], "count", "This stage can't be worked out right now.",
-                                      [], True)
-        from . import lifecycle_fallback     # 22-Dec: an order line's empty stages show its product's history
-        parts = lifecycle_fallback.apply(sc, parts, f)
-        return {"facts": f, "parts": parts, "plan": plan, "plan_reason": plan_reason, "ctx": ctx}
-    return _cached(("build",) + _key(sc), make)
+def _build(sc, wait=True):
+    """{"facts", "parts": {stage: part}, "plan", "partial"} of a scope (kept CACHE_SECONDS). wait False: without the
+    material plan when it is not kept now - "partial" True, and only its reads are kept."""
+    if not wait and not materials.kept("expected"):
+        with _lock:
+            hit = _cache.get(("build",) + _key(sc))
+        if not hit or time.monotonic() - hit[0] >= CACHE_SECONDS:
+            return _work_out(sc, False)
+    return _cached(("build",) + _key(sc), lambda: _work_out(sc))
+
+
+def _work_out(sc, wait=True):
+    f, plan, plan_reason = _gather(sc, wait)
+    ctx = {"months": _months(sc, f), "plan": plan, "plan_reason": plan_reason}
+    parts = {}
+    for key in STAGE_KEYS:
+        try:
+            parts[key] = BUILDERS[key](f, sc, ctx)
+        except Unavailable:
+            raise
+        except Exception:       # a surprise in one stage: logged, the other stages still show
+            log.exception("Lifecycle v2: the stage %s failed", key)
+            parts[key] = _no_data(_part(key, []), TITLES[key], "count", "This stage can't be worked out right now.",
+                                  [], True)
+    from . import lifecycle_fallback     # 22-Dec: an order line's empty stages show its product's history
+    parts = lifecycle_fallback.apply(sc, parts, f)
+    return {"facts": f, "parts": parts, "plan": plan, "plan_reason": plan_reason, "ctx": ctx,
+            "partial": plan_reason == PLAN_LATER}
 
 
 def _full_part(key, sc, built):
@@ -1412,11 +1527,11 @@ def overview(params):
     """The /api/lifecycle/v2/overview reply."""
     started = time.monotonic()
     sc = parse_scope(params)
-    built = _build(sc)
+    built = _build(sc, wait=sc["level"] != "product" or params.get("full", "") == "1")
     parts, f = built["parts"], built["facts"]
     return {"ready": True, "error": None, "scope": _scope_reply(sc), "as_of": _iso(f["as_of"]),
             "basis_labels": dict(BASIS_LABELS), "stages": [_node(parts[k]) for k in STAGE_KEYS],
-            "summary": _summary(parts, sc),
+            "summary": _summary(parts, sc), "partial": built["partial"],
             "source": {"tables": sorted({t for p in parts.values() for t in p["tables"]}), "as_of": _iso(f["as_of"]),
                        "refreshed": {"sales": _iso(f["as_of"]), "plant_records": _iso(f["as_of"]),
                                      "ml": _ml_run_at(f)}},
@@ -1434,7 +1549,7 @@ def stage(params):
     """The /api/lifecycle/v2/stage reply."""
     key = _stage_key(params)
     sc = parse_scope(params)
-    built = _build(sc)
+    built = _build(sc, wait=sc["level"] != "product" or key in PLAN_STAGES)
     from . import lifecycle_v2_ml as ml
     from . import lifecycle_v2_drill as dr
 
@@ -1446,7 +1561,8 @@ def stage(params):
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lifecycle-v2-drill") as pool:
         drill_future = pool.submit(drill_part)          # the drill reads run while the stage's own reads run
         part, f = _full_part(key, sc, built)
-        blocks = [ml.block(name, f, sc, built) for name in ML_AT.get(key, ())]   # app database: this thread
+        blocks = [b for b in (ml.block(name, f, sc, built) for name in ML_AT.get(key, ()))   # app database: this thread
+                  if b]                                  # None: nothing about this product (its machines made no run)
         drill_reply = drill_future.result()
     node = _node(part)
     reply = {"ready": True, "error": None, "scope": _scope_reply(sc), "as_of": _iso(f["as_of"]),

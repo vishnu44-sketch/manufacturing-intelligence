@@ -114,6 +114,9 @@ DATA = {"seg_summary": SEG_SUMMARY, "seg_customers": SEG_CUSTOMERS, "seg_states"
     "cust_rules": [RULES[0]]}
 
 
+DATA.update({f"own_{name}": DATA[name] for name in ("seg_summary", "seg_customers", "seg_states")})
+
+
 @pytest.fixture(autouse=True)
 def fresh():
     cm.clear_cache()
@@ -256,8 +259,9 @@ def test_segments_scope_errors_and_missing_table(fake):
 
 def test_a_product_scope_narrows_to_its_customers_and_an_order_offers_its_customer(fake):
     reply = cm.view("segments", {"product": "FG00849"})
-    name, params = next(r for r in fake["reads"] if r[0] == "seg_summary")
-    assert params == (1,)
+    name, params = next(r for r in fake["reads"] if r[0] == "own_seg_summary")
+    assert params == (D(2026, 10, 31), D(2026, 10, 31), 1)      # this product's invoices, not the customers' whole sales
+    assert not any(r[0] == "seg_summary" for r in fake["reads"])
     assert reply["view"]["crumbs"][0]["label"].endswith("FG00849") and reply["focus"] is None
     reply = cm.view("segments", {"line": "11"})
     assert reply["view"]["level"] == "overview"
@@ -393,6 +397,27 @@ def test_unknown_model_and_cache(fake):
     cm.clear_cache()
     cm.view("buyers", {})
     assert sum(1 for r in fake["reads"] if r[0] == "repeat") == n + 1
+
+
+def test_one_product_leaves_out_or_names_the_figures_of_all_products(fake):
+    """23-Dec: the page shows one pump - no figure over every product without saying so."""
+    seg = cm.view("segments", {"product": "FG00849"})
+    _check_shape(seg)
+    assert _kpi(seg, "sales")["label"] == "Their FG00849 sales"
+    assert _chart(seg, "value")["title"] == "FG00849 sales per segment"
+    cm.view("segments", {"product": "FG00849", "segment": "Big regular buyers"})
+    assert ("own_seg_customers", (D(2026, 10, 31), D(2026, 10, 31), 1, "Big regular buyers", cm.SCATTER_POINTS)) \
+        in fake["reads"]
+    buy = cm.view("buyers", {"product": "FG00849"})
+    _check_shape(buy)
+    assert [k["key"] for k in buy["kpis"]] == ["buyers", "exp_value", "next_units"]
+    assert "ml_customers" not in {c["key"] for c in buy["charts"]}
+    assert not any(r[0] in ("cust_fc_top", "cust_fc_next") for r in fake["reads"])
+    one = cm.view("basket", {"product": "FG00849", "customer": "C0014"})
+    _check_shape(one)
+    assert ("cust_rules", (14, D(2026, 10, 31), 14, "FG00849", "FG00849")) in fake["reads"]
+    assert _kpi(one, "lifetime")["label"] == "Lifetime sales, all products"
+    assert _kpi(cm.view("segments", {"customer": "C0014"}), "lifetime")["label"] == "Lifetime sales"
 
 
 def test_every_sql_is_read_only_and_parameterised():

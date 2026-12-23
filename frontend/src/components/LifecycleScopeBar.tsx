@@ -2,10 +2,12 @@
 // (the old /api/lifecycle/search), the scope chips (product, customer order, production order / serial / lot - the x
 // on a chip goes up a level), the date range (from / to), Reset, and on the right the basis legend and the data date.
 // Everything is in the address (the page navigates), so a reload and Back keep it.
+// 23-Dec (one pump at a time): the pump's name and the data date are the page's heading (LifecyclePage.tsx) and "Select
+// product" sits at the right end; a chip shows only what that list cannot (another product, an order, a record), and
+// taking the last one off goes back to the default pump.
 import { RotateCcw, Search, X } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { lifecycleApi } from '../lifecycleApi'
 import type { LifecycleBasis, LifecycleSearch } from '../lifecycleTypes'
@@ -45,10 +47,10 @@ function Finder({ onPick }: { onPick: (scope: Partial<LifecycleScope>) => void }
   const orders = reply?.orders ?? []
   const pick = (scope: Partial<LifecycleScope>) => { setOpen(false); setText(''); setQ(''); onPick(scope) }
   return (
-    <div ref={box} className="relative w-[260px] flex-none max-[640px]:w-full" onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}>
+    <div ref={box} className="relative w-[190px] flex-none max-[640px]:w-full" onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}>
       <form role="search" aria-label="Find a product or a customer order" onSubmit={(e) => { e.preventDefault(); setQ(text.trim()); setOpen(true) }}>
         <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input type="search" aria-label="Search products and customer orders" placeholder="Product code or name, or an SO number"
+        <Input type="search" aria-label="Search products and customer orders" placeholder="Product or SO no."
           className="pl-7!" value={text} maxLength={40} onChange={(e) => setText(e.target.value)} onFocus={() => reply && setOpen(true)} />
       </form>
       {error && <p className="absolute top-full left-0 z-30 m-0 mt-1 rounded-md bg-card px-2 py-1 text-[12px] text-destructive shadow" role="alert">{error}</p>}
@@ -104,13 +106,12 @@ function Chip({ label, name, onRemove }: { label: string; name: string; onRemove
   )
 }
 
-export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope, end }: {
+export default function LifecycleScopeBar({ scope, listed, labels, onScope, end }: {
   scope: LifecycleScope
-  title: string // the server's scope title
-  asOf: string
+  listed: boolean // the product is one of the "Select product" list (no chip)
   labels?: Partial<Record<LifecycleBasis, string>>
   onScope: (scope: LifecycleScope, replace?: boolean) => void
-  end?: ReactNode // 22-Dec: the main screen's "Show details" toggle at the row's end
+  end?: ReactNode // the main screen's "Show details" toggle and "Select product" at the row's end
 }) {
   const [dateError, setDateError] = useState('')
   const dates = { from: scope.from, to: scope.to }
@@ -122,15 +123,13 @@ export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope,
     setDateError('')
     onScope({ ...scope, ...next }, true)
   }
-  const any = Object.values(scope).some(Boolean)
+  const chip = !!scope.product && (!listed || !!scope.line || !!scope.so)
+  const any = chip || !!(dates.from || dates.to || scope.line || scope.so || scope.order_no || scope.serial || scope.lot)
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" data-lifecycle-scope="">
       <Finder onPick={(picked) => set({ ...picked, ...dates })} />
       <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Scope" role="group">
-        {!scope.product && !scope.line && !scope.so
-          ? <span className="text-[12.5px] font-medium text-heading" data-scope-chip="all">{title || 'All products'}</span>
-          : null}
-        {scope.product && <Chip name="product" label={`Product ${scope.product}`} onRemove={() => set(dates)} />}
+        {chip && <Chip name="product" label={`Product ${scope.product}`} onRemove={() => set(dates)} />}
         {(scope.line || scope.so) && (
           <Chip name="order" label={scope.line ? `Order line ${scope.line}` : `SO ${scope.so}${scope.fy ? ` · FY ${scope.fy}` : ''}`}
             onRemove={() => set({ product: scope.product, ...dates })} />
@@ -156,11 +155,10 @@ export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope,
           <RotateCcw aria-hidden="true" className="size-3.5" />Reset
         </button>
       )}
-      <span className={cn('ml-auto flex min-w-0 flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground')}>
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2" data-scope-end="">
         <BasisLegend labels={labels} />
-        {asOf && <span data-as-of={asOf}>Data as of <b className="font-semibold text-foreground">{asOf}</b></span>}
-      </span>
-      {end}
+        {end}
+      </div>
     </div>
   )
 }

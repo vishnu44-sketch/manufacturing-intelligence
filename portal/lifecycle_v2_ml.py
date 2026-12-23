@@ -101,8 +101,31 @@ def _demand(f, sc, built, runs):
                 "missed. Inputs: real invoiced units per product and month.")
 
 
+def _own_reorder(f, sc, run):
+    """The reorder plan of the raw materials in the product's own bill of materials (no INR: an order covers every
+    product that uses the material)."""
+    codes = {r["code"] for r in f.get("parts") or []}
+    mine = [r for r in f.get("reorder_items") or [] if r["material_code"] in codes]
+    if not mine:
+        return None
+    urgent = [r for r in mine if r["priority"] in ("Critical", "High")]
+    to_order = [r for r in mine if (_num(r.get("reorder_qty")) or 0) > 0]
+    head = f"{len(urgent)} of this product's {len(mine)} raw materials are Critical / High" + (
+        f"; reorder {to_order[0]['material_code']} first (order by {_iso(to_order[0].get('order_by_date'))})."
+        if to_order else ".")
+    return _block("material_reorder", "forecast", True, "real", run, horizon="3 months of raw-material use",
+                  validation=_validation(run), headline=head,
+                  values=[_kpi("urgent", "Critical / High materials", len(urgent), "count", "predicted",
+                               f"of this product's {len(mine)} raw materials"),
+                          _kpi("to_order", "Materials to reorder", len(to_order), "count", "predicted")],
+                  caution="This product's raw materials only; the need of a shared material counts every product.",
+                  record_ids=[f"item:{r['material_code']}" for r in to_order])
+
+
 def _reorder(f, sc, built, runs):
     run = runs.get("reorder_plan")
+    if sc["level"] != "all":
+        return _own_reorder(f, sc, run)
     rows = f.get("reorder") or []
     if not rows:
         return _block("material_reorder", "forecast", True, "real", run, basis="missing",
@@ -147,7 +170,8 @@ def _segments(f, sc, built, runs):
         who = "the product's customers" if sc["level"] == "product" else "all customers"
         head = f"{_num(top['customers']):,.0f} of {total:,.0f} of {who} are '{top['segment']}'."
     values = [_kpi(f"segment_{i}", r["segment"], _num(r["customers"]), "count", "predicted",
-                   f"{inr_short(r.get('sales'))} sales") for i, r in enumerate(rows[:3])]
+                   f"{inr_short(r.get('sales'))} sales" + (" of this product" if sc["level"] == "product" else ""))
+              for i, r in enumerate(rows[:3])]
     return _block("segments", "pattern", False, "real", run, headline=head, values=values,
                   validation={"label": "Groups found in the invoices", "value": None, "unit": "pct",
                               "text": "A pattern (clustering): no accuracy applies."},
@@ -207,7 +231,16 @@ def _maintenance():
     return _cached(("maintenance",), maintenance.overview)
 
 
+def _own_runs(f):
+    """The machine runs that made the product, or None (no run: the machine blocks are left out)."""
+    row = (f.get("machine_runs") or [None])[0]
+    return row if row and _num(row.get("runs")) else None
+
+
 def _health(f, sc, built, runs):
+    mine = _own_runs(f) if sc["level"] != "all" else None
+    if sc["level"] != "all" and not mine:
+        return None
     run = runs.get("maintenance")
     try:
         mo = _maintenance()
@@ -221,9 +254,13 @@ def _health(f, sc, built, runs):
     machines = mo.get("machines") or []
     flagged = sum(int(m.get("flagged_runs") or 0) for m in machines)
     runs_n = sum(int(m.get("runs") or 0) for m in machines)
+    count, whose = len(machines), ""
+    if mine:
+        flagged, runs_n, count = (int(_num(mine.get(k)) or 0) for k in ("flagged", "runs", "machines"))
+        whose = " of this product"
     return _block(
         "machine_health", "classification", True, "simulated", run, validation=_validation(run),
-        headline=f"The fault model flagged {flagged} of {runs_n} runs on {len(machines)} machines (simulated readings).",
+        headline=f"The fault model flagged {flagged} of {runs_n} runs{whose} on {count} machines (simulated readings).",
         values=[_kpi("flagged_runs", "Runs flagged", flagged, "count", "predicted", f"of {runs_n} runs"),
                 _kpi("accuracy", "Held-out accuracy", _num(model.get("accuracy_pct")), "pct", "predicted",
                      f"{model.get('test_runs')} held-out runs")],
@@ -231,6 +268,9 @@ def _health(f, sc, built, runs):
 
 
 def _anomaly(f, sc, built, runs):
+    own = sc["level"] != "all"
+    if own and not _own_runs(f):
+        return None
     run = runs.get("maintenance")
     try:
         mo = _maintenance()
@@ -243,6 +283,8 @@ def _anomaly(f, sc, built, runs):
                       miss=_missing("No anomaly model result.", ["ml_maintenance_alarm_levels"]))
     alarms = sum(int(m.get("alarms") or 0) for m in mo.get("machines") or [])
     open_n = int(((mo.get("reviews") or {}).get("open_alarms")) or 0)
+    if own:
+        alarms = int(_num((f.get("machine_alarms") or [{}])[0].get("alarms")) or 0)
     test = anomaly.get("test") or {}
     caught, false = _num(test.get("unusual_caught_pct")), _num(test.get("false_alarm_pct"))
     return _block(
@@ -250,8 +292,10 @@ def _anomaly(f, sc, built, runs):
         validation={"label": "Unusual readings caught / false alarms", "value": round(caught, 2) if caught else None,
                     "unit": "pct", "text": f"{caught or 0:.1f} % unusual readings caught, {false or 0:.1f} % false "
                                            "alarms (test)"},
-        headline=f"{alarms} alarms ({open_n} not reviewed yet): unusual machine readings to inspect.",
-        values=[_kpi("alarms", "Alarms", alarms, "count", "predicted", f"{open_n} waiting for a review")],
+        headline=(f"{alarms} alarms on the runs of this product: unusual machine readings to inspect." if own else
+                  f"{alarms} alarms ({open_n} not reviewed yet): unusual machine readings to inspect."),
+        values=[_kpi("alarms", "Alarms", alarms, "count", "predicted",
+                     "on this product's runs" if own else f"{open_n} waiting for a review")],
         caution="An anomaly is a pattern that prompts investigation - not a confirmed failure. Simulated readings.")
 
 

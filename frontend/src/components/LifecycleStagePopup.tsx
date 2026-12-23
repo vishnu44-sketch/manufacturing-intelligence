@@ -48,6 +48,7 @@ const ML_KIND: Record<LifecycleMl['kind'], string> = {
 export interface StagePopupProps {
   stageKey: LifecycleStageKey
   scope: LifecycleScope
+  product?: { code: string; name: string } | null // 23-Dec: the pump shown, named in the header
   node: LifecycleNode | null // the main screen's node (the header while the stage loads)
   reply: LifecycleStageReply | null
   error: string
@@ -249,7 +250,7 @@ function AskPanel({ actions, onAsk }: { actions: string[]; onAsk: (question: str
 // ------------------------------------------------------------------------------------------------ the popup
 
 export default function LifecycleStagePopup(props: StagePopupProps) {
-  const { stageKey, scope, node, reply, error, labels, onRetry, onClose, onGo, onAsk } = props
+  const { stageKey, scope, product, node, reply, error, labels, onRetry, onClose, onGo, onAsk } = props
   const host = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   usePageHelpHost(host, true) // the robot stays usable over the dialog
@@ -317,6 +318,11 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                   {(head?.bases ?? []).filter((b) => b !== badge).map((b) => <BasisBadge key={b} basis={b} labels={labels} className="opacity-80" />)}
                   {details && head?.status_text && <span className="min-w-0 truncate text-[12px] text-muted-foreground" data-status-text="">{plainText(head.status_text)}</span>}
                 </div>
+                {product && (
+                  <span className="min-w-0 truncate text-[13px] font-medium text-foreground" data-popup-product={product.code}>
+                    {product.name} <span className="text-[11.5px] font-normal text-muted-foreground">{product.code}</span>
+                  </span>
+                )}
                 <FallbackNote fallback={reply ? reply.fallback : node?.fallback} compact={!details} className="text-[12px]" />
                 <nav aria-label="Scope" className="min-w-0">
                   <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[11.5px] text-muted-foreground" data-scope-crumbs="">

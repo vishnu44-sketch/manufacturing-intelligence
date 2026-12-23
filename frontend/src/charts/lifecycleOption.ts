@@ -55,6 +55,7 @@ function tooltip(colours: Colours, unit: string, axis: boolean) {
 function axes(colours: Colours, unit: string, categories: string[], narrow: boolean) {
   const valueAxis = {
     type: 'value',
+    minInterval: unit === 'count' ? 1 : undefined, // whole orders, no 0.2 of one
     axisLabel: { ...axisText(colours), formatter: (v: number) => (unit === 'pct' ? `${shortValue(v)}%` : shortValue(v)) },
     splitLine: { lineStyle: { color: colours.line, type: 'dashed' } },
     axisLine: { show: false },
