@@ -2,46 +2,41 @@
 //   header  the stage name, its status, its basis badge, the scope as a breadcrumb (each crumb drills up to it),
 //           the previous / next stage (also the Left / Right arrow keys) and Close (also Esc; the focus stays inside);
 //   left    at most 3 KPI tiles and the ONE primary chart (its basis, its series' bases, a missing chart's fields);
-//   right   focused tabs instead of long text: Overview (We have / We see / Next action, each with its basis, and the ML
-//           insight of this stage: run date, horizon, input basis, validation, Forecast vs Pattern) | Details (drill down) |
-//           Next stages (drill across: the other stages with the same product / order) | Go to page (drill through,
-//           existing pages only) | Ask AI; under the tabs one muted line says what the open tab does;
+//   right   the ML insight of this stage (run date, horizon, input basis, validation, Forecast vs Pattern), the customer
+//           popups' buttons and, with "Show details", We have / We see / Next action, each with its basis. A stage with
+//           none of these has no right column: the figures and the chart take the whole width;
 //   footer  Zoom out (drill up), the source tables and the "data as of" date, "Ask AI about this".
-// 21-Dec owner decision ("Set B"): the business names and one-line descriptions are VIEW_NAME / VIEW_HINT
-// (lifecycleData.ts) - each tab / the footer button has the description as its tooltip (title) and aria-description.
-// The code keys stay the drill directions of the API (down | up | across | through).
-// Every drill changes the address (the page's onGo), so a reload and Back keep the context.
+// 23-Dec (owner: "remove this all, no need"): no tabs and no "KPIs and charts" box - the Details, Next stages and
+// Go to page views are gone. "Ask AI" in the header shows the quick questions in the right column, "Back" returns.
+// The drill up and the breadcrumb change the address (the page's onGo), so a reload and Back keep the context.
 // The page assistant (robot) is drawn inside the dialog while it is open (usePageHelpHost), so it can be used here.
+// 22-Dec (owner: numbers, not text): "Show details" in the header (one choice for every stage and the second dialogs,
+// lifecycleDetails.tsx) shows the statements, ML headlines / run details, KPI sub lines and the source; the
+// rule notes are never drawn (the page assistant still gets them); one badge per basis in the chart title row.
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
-import {
-  ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Bot, ChevronLeft, ChevronRight, Database, ExternalLink, Sparkles, X,
-} from 'lucide-react'
-import { type KeyboardEvent, type ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUpToLine, Bot, ChevronLeft, ChevronRight, Database, Sparkles, X } from 'lucide-react'
+import { type KeyboardEvent, type ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
-import { AuthError, problemText } from '../api'
 import { lifecycleApi } from '../lifecycleApi'
 import type {
-  LifecycleBasis, LifecycleChart, LifecycleDrill, LifecycleMl, LifecycleNode, LifecycleStageKey, LifecycleStageReply,
-  LifecycleStatement, LifecycleTarget,
+  LifecycleBasis, LifecycleChart, LifecycleDrillReply, LifecycleMl, LifecycleNode, LifecycleStageKey, LifecycleStageReply,
+  LifecycleStatement,
 } from '../lifecycleTypes'
 import { usePageHelpHost } from '../pageHelp'
-import { Link } from '../router'
 import { FallbackNote } from './LifecycleFallback'
-import { BasisBadge, CAPTION, KpiTile, MissingNote, NOTE, StatusChip } from './LifecycleParts'
+import { BasisBadge, CAPTION, KpiTile, MissingNote, NOTE, StatusChip, chartBases } from './LifecycleParts'
 import { CustomerMlLaunch } from './LifecycleCustomerMl'
-import { InsightLaunch } from './LifecycleInsightLaunch'
+import { Details, PopupDetailsToggle, useDetails } from './lifecycleDetails'
 import {
-  LEVEL_LABEL, type LifecycleScope, STAGE_KEYS, STAGE_TITLE, VIEW_HINT, VIEW_NAME, dayOf, kpiText, levelOf, safeThrough,
-  scopeKeep, scopeWith,
+  LEVEL_LABEL, type LifecycleScope, STAGE_KEYS, STAGE_TITLE, VIEW_HINT, VIEW_NAME, dayOf, kpiText, plainText, scopeWith,
 } from './lifecycleData'
 
 const LifecycleChartBox = lazy(() => import('../charts/LifecycleChart'))
 const RfqCostPopup = lazy(() => import('./RfqCostPopup')) // 22-Dec: the RFQ stage's cost estimate from STEP files
 
 type Labels = Partial<Record<LifecycleBasis, string>>
-export type PopupTab = 'analysis' | 'down' | 'across' | 'through' | 'ask'
 
 /** The quick questions of "Ask AI" when the server sends none. */
 export const DEFAULT_ACTIONS = ['Explain this KPI', 'Why did this value change?', 'What should we check next?']
@@ -65,13 +60,16 @@ export interface StagePopupProps {
 
 // ------------------------------------------------------------------------------------------------ the parts
 
-function Statement({ label, statement, labels }: { label: string; statement: LifecycleStatement | undefined; labels?: Labels }) {
+// 22-Dec (owner: numbers, not text): the KPI tiles, numbers and charts are shown; every sentence (the statements, the ML
+// headlines and run details, notes, sources) only with "Show details" (lifecycleDetails.tsx).
+
+export function Statement({ label, statement, labels }: { label: string; statement: LifecycleStatement | undefined; labels?: Labels }) {
   if (!statement) return null
   const ids = statement.record_ids ?? []
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border px-3 py-2" data-statement={label}>
       <span className="flex items-center gap-1.5"><span className={CAPTION}>{label}</span><BasisBadge basis={statement.basis} labels={labels} /></span>
-      <p className="m-0 line-clamp-3 text-[12.5px] leading-snug text-foreground" title={statement.text}>{statement.text}</p>
+      <p className="m-0 line-clamp-3 text-[12.5px] leading-snug text-foreground" title={plainText(statement.text)}>{plainText(statement.text)}</p>
       {!!ids.length && (
         <span className="truncate text-[10.5px] text-muted-foreground" title={ids.join(', ')} data-record-ids={ids.join('|')}>
           Records: {ids.slice(0, 4).join(', ')}{ids.length > 4 ? ` +${ids.length - 4}` : ''}
@@ -89,51 +87,62 @@ function Meta({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function MlBlock({ ml, labels }: { ml: LifecycleMl; labels?: Labels }) {
+/** An ML block: its title, kind, basis and numbers; 22-Dec: the headline, the run details and the caution only with
+ *  "Show details". */
+export function MlBlock({ ml, labels }: { ml: LifecycleMl; labels?: Labels }) {
+  const { shown } = useDetails()
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-info/30 bg-info-soft/40 px-3 py-2" data-ml={ml.key} data-ml-kind={ml.kind}>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <Sparkles aria-hidden="true" className="size-3.5 text-info" />
-        <span className="min-w-0 truncate text-[12.5px] font-semibold text-heading">{ml.title}</span>
+        <span className="min-w-0 truncate text-[12.5px] font-semibold text-heading">{plainText(ml.title)}</span>
         <span className="rounded-full border border-info/40 px-1.5 text-[10.5px] font-semibold text-info" data-ml-label="">{ML_KIND[ml.kind] ?? ml.kind}</span>
-        <span className="text-[10.5px] text-muted-foreground">{ml.supervised ? 'supervised' : 'unsupervised'}</span>
         <BasisBadge basis={ml.basis} labels={labels} className="ml-auto" />
-      </span>
-      {ml.headline && <p className="m-0 line-clamp-2 text-[12px] leading-snug text-foreground" title={ml.headline}>{ml.headline}</p>}
-      <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5" data-ml-meta="">
-        <Meta label="Model run">{dayOf(ml.run_at) || 'not run'}</Meta>
-        <Meta label="Horizon">{ml.horizon || 'none'}</Meta>
-        <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">Input: <BasisBadge basis={ml.input_basis} labels={labels} /></span>
-        <Meta label="Validation">{ml.validation ? `${ml.validation.label} ${ml.validation.text}` : 'none available'}</Meta>
       </span>
       {!!ml.values?.length && (
         <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5">
           {ml.values.slice(0, 3).map((v) => (
             <span key={v.key} className="inline-flex min-w-0 items-center gap-1 text-[11.5px]">
-              <span className="text-muted-foreground">{v.label}</span><b className="font-semibold text-heading">{kpiText(v)}</b>
+              <span className="text-muted-foreground">{plainText(v.label)}</span><b className="font-semibold text-heading">{kpiText(v)}</b>
               <BasisBadge basis={v.basis} labels={labels} />
             </span>
           ))}
         </span>
       )}
-      {ml.caution && <p className="m-0 line-clamp-2 text-[11px] leading-snug text-muted-foreground italic" data-ml-caution="">{ml.caution}</p>}
-      <MissingNote missing={ml.missing} />
+      {shown && (
+        <>
+          {ml.headline && <p className="m-0 line-clamp-2 text-[12px] leading-snug text-foreground" title={plainText(ml.headline)} data-ml-headline="">{plainText(ml.headline)}</p>}
+          <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5" data-ml-meta="">
+            <Meta label="Model">{ml.supervised ? 'supervised' : 'unsupervised'}</Meta>
+            <Meta label="Model run">{dayOf(ml.run_at) || 'not run'}</Meta>
+            <Meta label="Horizon">{ml.horizon || 'none'}</Meta>
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">Input: <BasisBadge basis={ml.input_basis} labels={labels} /></span>
+            <Meta label="Validation">{ml.validation ? `${ml.validation.label} ${ml.validation.text}` : 'none available'}</Meta>
+          </span>
+          {ml.caution && <p className="m-0 line-clamp-2 text-[11px] leading-snug text-muted-foreground italic" data-ml-caution="">{plainText(ml.caution)}</p>}
+          <MissingNote missing={ml.missing} />
+        </>
+      )}
     </div>
   )
 }
 
-function ChartCard({ chart, notes, labels }: { chart: LifecycleChart; notes: string[]; labels?: Labels }) {
+/** The chart with plain series names (no "(simulated)" in its legend - the badges say it). */
+export function plainChart(chart: LifecycleChart): LifecycleChart {
+  if (chart.type !== 'bars' && chart.type !== 'trend') return { ...chart, title: plainText(chart.title) }
+  const series = chart.series.map((s) => ({ ...s, name: plainText(s.name) || s.name }))
+  if (chart.type === 'trend') return { ...chart, title: plainText(chart.title), series, band: chart.band ? { ...chart.band, name: plainText(chart.band.name) || chart.band.name } : null }
+  return { ...chart, title: plainText(chart.title), series }
+}
+
+function ChartCard({ chart: raw, labels }: { chart: LifecycleChart; labels?: Labels }) {
+  const chart = useMemo(() => plainChart(raw), [raw])
   const series = chart.type === 'bars' || chart.type === 'trend' ? chart.series : []
   return (
     <section aria-label="Primary chart" className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 rounded-lg border border-border px-3 py-2" data-primary-chart={chart.type}>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <h3 className="m-0 min-w-0 truncate text-[13px] font-semibold text-heading">{chart.title}</h3>
-        <BasisBadge basis={chart.basis} labels={labels} />
-        {series.length > 1 && series.map((s) => (
-          <span key={s.name} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" data-series-basis={s.basis}>
-            {s.name}<BasisBadge basis={s.basis} labels={labels} />
-          </span>
-        ))}
+        <h3 className="m-0 min-w-0 truncate text-[13px] font-semibold text-heading">{plainText(chart.title)}</h3>
+        {chartBases(chart.basis, series).map((b) => <BasisBadge key={b} basis={b} labels={labels} />)}
       </span>
       {chart.type === 'missing' ? (
         <div className="flex min-h-[120px] flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border bg-muted/30 px-4 text-center" data-chart-missing="">
@@ -147,6 +156,16 @@ function ChartCard({ chart, notes, labels }: { chart: LifecycleChart; notes: str
           </Suspense>
         </div>
       )}
+      {/* 22-Dec: the stage's rule notes are not shown (the page assistant still gets them) */}
+      <ChartFacts chart={chart} labels={labels} />
+    </section>
+  )
+}
+
+/** The numbers written beside a chart: a funnel's losses, a composition's totals and what it still misses. */
+export function ChartFacts({ chart, labels }: { chart: LifecycleChart; labels?: Labels }) {
+  return (
+    <>
       {chart.type === 'funnel' && !!chart.losses.length && (
         <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground" data-chart-losses="">
           {chart.losses.map((l) => (
@@ -171,37 +190,15 @@ function ChartCard({ chart, notes, labels }: { chart: LifecycleChart; notes: str
         </span>
       )}
       {/* 22-Dec: what the composition still misses - a short note under the chart, never instead of it */}
-      {chart.type === 'composition' && chart.missing && <MissingNote missing={chart.missing} className="line-clamp-2" />}
-      {!!notes.length && (
-        <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-label="Rules" data-stage-notes="">
-          {notes.slice(0, 3).map((n) => <li key={n} className={cn(NOTE, 'line-clamp-1')} title={n}>{n}</li>)}
-        </ul>
-      )}
-    </section>
+      {chart.type === 'composition' && chart.missing && <Details><MissingNote missing={chart.missing} className="line-clamp-2" /></Details>}
+    </>
   )
 }
 
 const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring'
 
-function TargetButton({ target, onPick, labels }: { target: LifecycleTarget; onPick: () => void; labels?: Labels }) {
-  return (
-    <button type="button" className={ROW} onClick={onPick} data-drill-target={target.record_id ?? target.label}>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[12.5px] font-semibold text-heading">{target.label}</span>
-        {target.sub && <span className="truncate text-[11px] text-muted-foreground">{target.sub}</span>}
-      </span>
-      {target.kpi && (
-        <span className="flex flex-none items-center gap-1 text-[12px] font-semibold text-heading">
-          {kpiText(target.kpi)}<BasisBadge basis={target.kpi.basis} labels={labels} />
-        </span>
-      )}
-      <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
-    </button>
-  )
-}
-
 /** The breadcrumb of the scope (each crumb a "Zoom out" - drill up - to it). */
-function crumbs(scope: LifecycleScope): { label: string; scope: LifecycleScope }[] {
+export function crumbs(scope: LifecycleScope): { label: string; scope: LifecycleScope }[] {
   const keep = (params: Partial<LifecycleScope>) => scopeWith(scope, params)
   const out = [{ label: LEVEL_LABEL.all, scope: keep({}) }]
   const product = scope.product
@@ -214,6 +211,41 @@ function crumbs(scope: LifecycleScope): { label: string; scope: LifecycleScope }
   return out
 }
 
+type DrillUp = NonNullable<LifecycleDrillReply['drill']>['up']
+
+/** Where "Zoom out" goes: the stage reply's target, or below the customer order the drill endpoint's (the stage reply
+ *  stops at the order). */
+function useDrillUp(stageKey: LifecycleStageKey, scope: LifecycleScope, reply: LifecycleStageReply | null) {
+  const deep = !!(scope.order_no || scope.serial || scope.lot)
+  const key = `${stageKey}|${JSON.stringify(scope)}`
+  const [own, setOwn] = useState<{ key: string; up: DrillUp | null }>({ key: '', up: null })
+  useEffect(() => {
+    if (!deep) return
+    let gone = false
+    lifecycleApi.drill(stageKey, 'up', scope)
+      .then((r) => { if (!gone) setOwn({ key, up: r.drill?.up ?? null }) })
+      .catch(() => {}) // the stage reply's target stays; the breadcrumb always works
+    return () => { gone = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key holds the stage and the scope
+  }, [key, deep])
+  return own.key === key ? own.up : reply?.drill?.up ?? null
+}
+
+/** The quick questions for the page assistant (the header's "Ask AI"). */
+function AskPanel({ actions, onAsk }: { actions: string[]; onAsk: (question: string) => void }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5" data-ask-panel="">
+      <Details><p className={cn(NOTE, 'm-0')}>The assistant gets this stage's KPIs, chart values, basis labels and record ids, and says when the data cannot answer.</p></Details>
+      {actions.map((q) => (
+        <button key={q} type="button" className={ROW} onClick={() => onAsk(q)} data-ask-action="">
+          <Bot aria-hidden="true" className="size-3.5 flex-none text-primary" />
+          <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-heading">{q}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------------------------------------ the popup
 
 export default function LifecycleStagePopup(props: StagePopupProps) {
@@ -221,44 +253,17 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
   const host = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   usePageHelpHost(host, true) // the robot stays usable over the dialog
-  const [tab, setTab] = useState<PopupTab>('analysis')
-  useEffect(() => setTab('analysis'), [stageKey])
+  const askButton = useRef<HTMLButtonElement>(null)
+  const backButton = useRef<HTMLButtonElement>(null)
+  const [ask, setAsk] = useState(false) // 23-Dec: the quick questions instead of the stage's insights
+  useEffect(() => setAsk(false), [stageKey])
+  useEffect(() => { if (ask) backButton.current?.focus() }, [ask])
+  const closeAsk = () => { setAsk(false); askButton.current?.focus() }
   const [costOpen, setCostOpen] = useState(false) // 22-Dec: the RFQ cost estimate popup (RFQ stage only)
   useEffect(() => setCostOpen(false), [stageKey])
 
-  // below the customer order the drill endpoint has the levels (the stage reply stops at the order)
-  const deep = !!(scope.order_no || scope.serial || scope.lot)
-  const scopeKey = JSON.stringify(scope)
-  const [extra, setExtra] = useState<{ key: string; drill: Partial<LifecycleDrill> }>({ key: '', drill: {} })
-  const [moreBusy, setMoreBusy] = useState(false)
-  const [moreError, setMoreError] = useState('')
-  const extraKey = `${stageKey}|${scopeKey}`
-  useEffect(() => {
-    setMoreError('')
-    if (!deep) return
-    let gone = false
-    Promise.all([lifecycleApi.drill(stageKey, 'down', scope), lifecycleApi.drill(stageKey, 'up', scope)])
-      .then(([down, up]) => { if (!gone) setExtra({ key: extraKey, drill: { down: down.drill?.down ?? null, up: up.drill?.up ?? null } }) })
-      .catch((err) => { if (!gone && !(err instanceof AuthError)) setMoreError(problemText(err, 'The details cannot be read right now.')) })
-    return () => { gone = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- extraKey holds the stage and the scope
-  }, [extraKey, deep])
-  const own = extra.key === extraKey ? extra.drill : {}
-  const drill: LifecycleDrill = {
-    up: 'up' in own ? own.up ?? null : reply?.drill?.up ?? null,
-    down: 'down' in own ? own.down ?? null : reply?.drill?.down ?? null,
-    across: reply?.drill?.across ?? [],
-    through: (reply?.drill?.through ?? []).filter((l) => safeThrough(l.href)),
-  }
-
-  function showMore() {
-    setMoreBusy(true)
-    setMoreError('')
-    lifecycleApi.drill(stageKey, 'down', scope, 25)
-      .then((r) => setExtra((now) => ({ key: extraKey, drill: { ...(now.key === extraKey ? now.drill : {}), down: r.drill?.down ?? null } })))
-      .catch((err) => { if (!(err instanceof AuthError)) setMoreError(problemText(err, 'More records cannot be read right now.')) })
-      .finally(() => setMoreBusy(false))
-  }
+  const up = useDrillUp(stageKey, scope, reply)
+  const { shown: details } = useDetails() // 22-Dec: one choice for every stage (Next / Previous keep it)
 
   const index = STAGE_KEYS.indexOf(stageKey)
   const prev = index > 0 ? STAGE_KEYS[index - 1] : null
@@ -268,7 +273,7 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
   function onKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     const target = event.target as HTMLElement
-    if (target.closest('input, textarea, select, [role="tablist"], [data-page-help], [data-lifecycle-chart]')) return
+    if (target.closest('input, textarea, select, [data-page-help], [data-lifecycle-chart]')) return
     event.preventDefault()
     goStage(event.key === 'ArrowLeft' ? prev : next)
   }
@@ -281,98 +286,13 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
   const actions = reply?.ai_context?.actions?.length ? reply.ai_context.actions : DEFAULT_ACTIONS
   const source = reply?.source ?? null
   const asOf = dayOf(source?.as_of ?? reply?.as_of)
-  const level = levelOf(scope)
 
-  const TABS: { key: PopupTab; icon: ReactNode }[] = [
-    { key: 'analysis', icon: <Sparkles aria-hidden="true" className="size-3.5" /> },
-    { key: 'down', icon: <ArrowDownToLine aria-hidden="true" className="size-3.5" /> },
-    { key: 'across', icon: <ArrowLeftRight aria-hidden="true" className="size-3.5" /> },
-    { key: 'through', icon: <ExternalLink aria-hidden="true" className="size-3.5" /> },
-    { key: 'ask', icon: <Bot aria-hidden="true" className="size-3.5" /> },
-  ]
-  const upName = drill.up ? `${VIEW_NAME.up}: ${drill.up.label}` : VIEW_NAME.up
+  const upName = up ? `${VIEW_NAME.up}: ${up.label}` : VIEW_NAME.up
 
-  let panel: ReactNode = null
-  if (ready && reply) {
-    if (tab === 'analysis') {
-      panel = (
-        <div className="flex min-w-0 flex-col gap-2">
-          <Statement label="We have" statement={reply.statements?.have} labels={labels} />
-          <Statement label="We see" statement={reply.statements?.see} labels={labels} />
-          <Statement label="Next action" statement={reply.statements?.next} labels={labels} />
-          {(reply.ml ?? []).slice(0, 2).map((m) => <MlBlock key={m.key} ml={m} labels={labels} />)}
-          {/* 22-Dec: the customer ML popups (segments, future buyers, buy-together offers) - LifecycleCustomerMl.tsx */}
-          <CustomerMlLaunch ml={(reply.ml ?? []).slice(0, 2)} scope={scope} labels={labels} />
-          {/* 22-Dec: quality at every stage + machine health and failures (Production) - LifecycleInsightLaunch.tsx */}
-          <InsightLaunch stageKey={stageKey} ml={reply.ml ?? []} scope={scope} labels={labels} onStage={onGo} />
-        </div>
-      )
-    } else if (tab === 'down') {
-      const down = drill.down
-      panel = (
-        <div className="flex min-w-0 flex-col gap-1.5" data-drill-panel="down">
-          <p className={cn(NOTE, 'm-0')}>
-            {down ? <>{down.title} · {down.items.length} of {down.total.toLocaleString('en-IN')}</> : 'No smaller parts below this one.'}
-          </p>
-          {down?.missing && <p className={cn(NOTE, 'm-0')} data-drill-missing="">{down.missing}</p>}
-          {down?.items.map((t) => (
-            <TargetButton key={`${t.level}-${t.record_id ?? t.label}`} target={t} labels={labels}
-              onPick={() => onGo(scopeWith(scope, t.params), (t.params.stage as LifecycleStageKey) || stageKey)} />
-          ))}
-          {down && down.total > down.items.length && (
-            <Button type="button" variant="outline" size="xs" className="self-start" disabled={moreBusy} onClick={showMore}>Show more</Button>
-          )}
-          {moreError && <p className="m-0 text-[12px] text-destructive" role="alert">{moreError}</p>}
-        </div>
-      )
-    } else if (tab === 'across') {
-      panel = (
-        <div className="flex min-w-0 flex-col gap-1.5" data-drill-panel="across">
-          <p className={cn(NOTE, 'm-0')}>The same {LEVEL_LABEL[level].toLowerCase()} in the other stages.</p>
-          {drill.across.map((a) => (
-            <button key={a.stage} type="button" className={ROW} data-drill-across={a.stage}
-              onClick={() => onGo(scopeKeep(scope, a.params), a.stage)}>
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[12.5px] font-semibold text-heading">{a.title}</span>
-                <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{a.text}</span>
-              </span>
-              <BasisBadge basis={a.basis} labels={labels} />
-              <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
-            </button>
-          ))}
-          {!drill.across.length && <p className={cn(NOTE, 'm-0')}>No other stage has records for this scope.</p>}
-        </div>
-      )
-    } else if (tab === 'through') {
-      panel = (
-        <div className="flex min-w-0 flex-col gap-1.5" data-drill-panel="through">
-          <p className={cn(NOTE, 'm-0')}>Open the record on another page.</p>
-          {drill.through.map((l) => (
-            <Link key={`${l.page}-${l.href}`} to={safeThrough(l.href)} className={cn(ROW, 'text-foreground! no-underline')} data-drill-through={l.page}>
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[12.5px] font-semibold text-heading">{l.label}</span>
-                {l.record_id && <span className="truncate text-[11px] text-muted-foreground">{l.record_id}</span>}
-              </span>
-              <ExternalLink aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
-            </Link>
-          ))}
-          {!drill.through.length && <p className={cn(NOTE, 'm-0')}>No other page has this record.</p>}
-        </div>
-      )
-    } else {
-      panel = (
-        <div className="flex min-w-0 flex-col gap-1.5" data-drill-panel="ask">
-          <p className={cn(NOTE, 'm-0')}>The assistant gets this stage's KPIs, chart values, basis labels and record ids, and says when the data cannot answer.</p>
-          {actions.map((q) => (
-            <button key={q} type="button" className={ROW} onClick={() => onAsk(q)} data-ask-action="">
-              <Bot aria-hidden="true" className="size-3.5 flex-none text-primary" />
-              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-heading">{q}</span>
-            </button>
-          ))}
-        </div>
-      )
-    }
-  }
+  // the right column: only what this stage has (nothing -> no column)
+  const ml = (reply?.ml ?? []).slice(0, 2)
+  const statements = details ? reply?.statements : null
+  const hasSide = ask || !!ml.length || !!(statements?.have || statements?.see || statements?.next)
 
   return (
     <AlertDialogPrimitive.Root open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -395,9 +315,9 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                   <StatusChip status={status} />
                   <BasisBadge basis={badge} labels={labels} />
                   {(head?.bases ?? []).filter((b) => b !== badge).map((b) => <BasisBadge key={b} basis={b} labels={labels} className="opacity-80" />)}
-                  {head?.status_text && <span className="min-w-0 truncate text-[12px] text-muted-foreground">{head.status_text}</span>}
+                  {details && head?.status_text && <span className="min-w-0 truncate text-[12px] text-muted-foreground" data-status-text="">{plainText(head.status_text)}</span>}
                 </div>
-                <FallbackNote fallback={reply ? reply.fallback : node?.fallback} className="text-[12px]" />
+                <FallbackNote fallback={reply ? reply.fallback : node?.fallback} compact={!details} className="text-[12px]" />
                 <nav aria-label="Scope" className="min-w-0">
                   <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[11.5px] text-muted-foreground" data-scope-crumbs="">
                     {crumbs(scope).map((c, i, all) => (
@@ -415,6 +335,11 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                 </nav>
               </div>
               <div className="flex flex-none items-center gap-1">
+                <PopupDetailsToggle />
+                <Button ref={askButton} type="button" variant="outline" size="xs" className="mr-1" disabled={!ready || !!error} aria-expanded={ask}
+                  title={VIEW_HINT.ask} aria-description={VIEW_HINT.ask} onClick={() => (ask ? closeAsk() : setAsk(true))} data-ask-open="">
+                  <Bot aria-hidden="true" />{VIEW_NAME.ask}
+                </Button>
                 <Button type="button" variant="ghost" size="xs" disabled={!prev} onClick={() => goStage(prev)} aria-label={prev ? `Previous stage: ${STAGE_TITLE[prev]}` : 'Previous stage'}>
                   <ChevronLeft aria-hidden="true" />{prev ? STAGE_TITLE[prev] : ''}
                 </Button>
@@ -442,7 +367,8 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                 <div className="flex flex-col gap-2" aria-hidden="true"><Skeleton className="h-16 w-full rounded-lg" /><Skeleton className="h-16 w-full rounded-lg" /><Skeleton className="h-16 w-full rounded-lg" /></div>
               </div>
             ) : (
-              <div className="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:overflow-hidden" data-popup-body="">
+              <div className={cn('grid min-h-0 grid-cols-1 gap-4 overflow-y-auto p-4 lg:overflow-hidden', hasSide && 'lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]')}
+                data-popup-body={hasSide ? 'two' : 'one'}>
                 <div className="flex min-h-0 min-w-0 flex-col gap-3">
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="Key figures">
                     {reply!.kpis.slice(0, 3).map((k) => <KpiTile key={k.key} kpi={k} labels={labels} />)}
@@ -451,50 +377,51 @@ export default function LifecycleStagePopup(props: StagePopupProps) {
                     <button type="button" onClick={() => setCostOpen(true)} data-rfq-cost-open=""
                       className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-left transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-ring">
                       <Sparkles aria-hidden="true" className="size-4 flex-none text-primary" />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate text-[13px] font-semibold text-heading">Cost estimate of these RFQs from STEP files</span>
-                        <span className="truncate text-[11px] text-muted-foreground">Material and machining of each RFQ's parts by the Cost Estimator - KPIs, charts, drill to an RFQ and its parts</span>
-                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-heading">Cost estimate of these RFQs from STEP files</span>
                       <BasisBadge basis="estimated" labels={labels} />
                       <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
                     </button>
                   )}
-                  <ChartCard chart={reply!.chart} notes={reply!.notes ?? []} labels={labels} />
+                  <ChartCard chart={reply!.chart} labels={labels} />
                 </div>
-                <div className="flex min-h-0 min-w-0 flex-col gap-2">
-                  <div role="tablist" aria-label="Stage views" className="flex min-w-0 flex-wrap gap-1 border-b border-border pb-1.5">
-                    {TABS.map((t) => (
-                      <button key={t.key} type="button" role="tab" id={`lc-tab-${t.key}`} aria-selected={tab === t.key} aria-controls="lc-tab-panel"
-                        aria-label={VIEW_NAME[t.key]} aria-description={VIEW_HINT[t.key]} title={VIEW_HINT[t.key]}
-                        onClick={() => setTab(t.key)}
-                        className={cn('inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                          tab === t.key ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}>
-                        {t.icon}{VIEW_NAME[t.key]}
-                      </button>
-                    ))}
+                {hasSide && (
+                  <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto pr-0.5" data-popup-side={ask ? 'ask' : 'insights'}>
+                    {ask ? (
+                      <>
+                        <Button ref={backButton} type="button" variant="ghost" size="xs" className="self-start" onClick={closeAsk} data-ask-back="">
+                          <ArrowLeft aria-hidden="true" />Back
+                        </Button>
+                        <AskPanel actions={actions} onAsk={onAsk} />
+                      </>
+                    ) : (
+                      <>
+                        <Statement label="We have" statement={statements?.have} labels={labels} />
+                        <Statement label="We see" statement={statements?.see} labels={labels} />
+                        <Statement label="Next action" statement={statements?.next} labels={labels} />
+                        {ml.map((m) => <MlBlock key={m.key} ml={m} labels={labels} />)}
+                        {/* 22-Dec: the customer ML popups (segments, future buyers, buy-together offers) - LifecycleCustomerMl.tsx */}
+                        <CustomerMlLaunch ml={ml} scope={scope} labels={labels} />
+                      </>
+                    )}
                   </div>
-                  <p id="lc-tab-hint" className="m-0 truncate text-[11px] leading-snug text-muted-foreground" title={VIEW_HINT[tab]} data-view-hint={tab}>
-                    {VIEW_HINT[tab]}
-                  </p>
-                  <div id="lc-tab-panel" role="tabpanel" aria-labelledby={`lc-tab-${tab}`} aria-describedby="lc-tab-hint" className="min-h-0 flex-1 overflow-y-auto pr-0.5" data-tab={tab}>
-                    {panel}
-                  </div>
-                </div>
+                )}
               </div>
             )}
 
             <footer className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border px-4 py-2">
-              <Button type="button" variant="outline" size="xs" disabled={!drill.up} data-drill-up=""
+              <Button type="button" variant="outline" size="xs" disabled={!up} data-drill-up=""
                 aria-label={upName} aria-description={VIEW_HINT.up} title={VIEW_HINT.up}
-                onClick={() => drill.up && onGo(scopeWith(scope, drill.up.params), (drill.up.params.stage as LifecycleStageKey) || stageKey)}>
+                onClick={() => up && onGo(scopeWith(scope, up.params), (up.params.stage as LifecycleStageKey) || stageKey)}>
                 <ArrowUpToLine aria-hidden="true" />{upName}
               </Button>
               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-muted-foreground" data-source="">
                 <Database aria-hidden="true" className="size-3.5 flex-none" />
-                <span className="min-w-0 truncate" title={(source?.tables ?? []).join(', ')}>
-                  Source: {source?.tables?.length ? source.tables.join(', ') : 'not given'}
-                </span>
-                <span className="flex-none" data-as-of={asOf}>· Data as of {asOf || 'unknown'}</span>
+                {details && (
+                  <span className="min-w-0 truncate" title={(source?.tables ?? []).join(', ')} data-source-tables="">
+                    Source: {source?.tables?.length ? source.tables.join(', ') : 'not given'} ·
+                  </span>
+                )}
+                <span className="flex-none" data-as-of={asOf}>Data as of {asOf || 'unknown'}</span>
               </span>
               <Button type="button" size="xs" onClick={() => onAsk(null)} data-ask-ai="">
                 <Bot aria-hidden="true" />Ask AI about this

@@ -79,7 +79,8 @@ def _late(sc, key, as_of):
         return None
     return v2._alert(LATE_LEVEL[key], f"Promised {_day_text(promised)} has passed - not {LATE_WHAT[key]} yet",
                      f"open order line, promised date before the data date ({_day_text(end)}), no "
-                     f"{WHAT[key]} record", "real")
+                     f"{WHAT[key]} record", "real",
+                     (end - promised).days, "days", f"Past promised date, not {LATE_WHAT[key]}")
 
 
 def _own_reason(key, sc, own):

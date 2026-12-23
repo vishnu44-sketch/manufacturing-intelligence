@@ -204,13 +204,10 @@ code { background: var(--tint); border-radius: 6px; padding: 2px 6px; font-size:
    21-Dec: the sign-in screen has its own styles now (components/login.css); its old .login-* / .lc-* / .login-bg rules
    were removed from here. */
 
-/* the mark: a factory on the blue tile with a green "live" dot (top bar and sign-in) */
+/* the mark: a factory on the blue tile (top bar and sign-in) */
 .brand-tile { position: relative; display: inline-grid; place-items: center; flex: none; border-radius: 28%;
   color: var(--on-brand); background: linear-gradient(135deg, var(--brand), var(--brand2));
   box-shadow: 0 6px 14px -6px color-mix(in srgb, var(--brand) 80%, transparent); }
-.brand-tile-dot { position: absolute; top: 14%; right: 14%; width: 22%; height: 22%; border-radius: 50%;
-  background: var(--live); box-shadow: 0 0 0 2px var(--brand); animation: brandPulse 2.4s ease-in-out infinite; }
-@keyframes brandPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 
 /* ------------------------------------------------------------ Manufacturing Intelligence + History */
 .btn.small { padding: 6px 12px; font-size: 12px; border-radius: 8px; }

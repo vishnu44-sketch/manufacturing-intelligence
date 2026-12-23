@@ -471,9 +471,9 @@ describe('ML Dashboard in the app', () => {
     expect(link).toHaveAttribute('aria-current', 'page')
     const group = screen.getByRole('group', { name: 'Intelligence' })
     // 09-Dec: no "ML Insights" any more - its chat is the Assistant's
-    // 09-Dec: Machine Health (Predictive Maintenance) after it
+    // 09-Dec: Machine Maintenance (Predictive Maintenance) after it
     // 14-Dec: Production after it
-    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Product Lifecycle', 'Knowledge graph', 'ML Dashboard', 'Machine Health', 'Cost Estimator', 'Data Catalog'])   // 18-Dec: the client-facing menu (19-Dec: no Analytics)
+    expect(within(group).getAllByRole('link').map((a) => a.textContent)).toEqual(['Product Lifecycle', 'Knowledge graph', 'ML Dashboard', 'Machine Maintenance', 'Cost Estimator', 'Data Catalog'])   // 18-Dec: the client-facing menu (19-Dec: no Analytics)
     expect(screen.queryByRole('link', { name: 'ML Insights' })).not.toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('ML Dashboard · SS Manufacturing'))
     expect(screen.getByRole('heading', { level: 1, name: 'ML Dashboard' })).toBeInTheDocument()

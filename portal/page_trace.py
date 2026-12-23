@@ -432,7 +432,7 @@ SHORT = {"serial": "pump", "lot": "lot", "supplier": "supplier", "work_centre": 
          "customer": "customer", "receipt": "goods receipt", "incoming": "incoming inspection",
          "subcontractor": "subcontractor", "machine": "machine", "defect": "defect code", "item": "item"}
 TOTAL_NAMES = {"pumps_shipped": "pumps shipped", "supplier_lots": "supplier lots (all of them)",
-               "failed": "failed", "not_accepted": "not accepted", "with_machine": "with a Machine Health machine",
+               "failed": "failed", "not_accepted": "not accepted", "with_machine": "with a Machine Maintenance machine",
                "top_defects": "commonest defect codes"}
 RANK_LINKS = {("supplier", "nc"): "its lot (a supplier delivery) › supplier",
               ("supplier", "claim"): "suspected lot (a supplier delivery) › supplier",

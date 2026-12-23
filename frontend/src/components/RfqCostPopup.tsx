@@ -21,8 +21,9 @@ import type { LifecycleBasis, LifecycleStageKey } from '../lifecycleTypes'
 import { Link, useRouter } from '../router'
 import { rfqCostApi, type RfqCostView } from '../rfqCostApi'
 import type { RfqCostChart, RfqCostLine, RfqCostPart, RfqCostReply } from '../rfqCostTypes'
-import { BasisBadge, CAPTION, KpiTile, NOTE } from './LifecycleParts'
-import { type LifecycleScope, VIEW_HINT, VIEW_NAME, dayOf, numText, safeThrough, scopeWith, unitText } from './lifecycleData'
+import { BasisBadge, CAPTION, KpiTile, NOTE, chartBases } from './LifecycleParts'
+import { type LifecycleScope, VIEW_HINT, VIEW_NAME, dayOf, numText, plainText, safeThrough, scopeWith, unitText } from './lifecycleData'
+import { DetailsProvider, PopupDetailsToggle, useDetails } from './lifecycleDetails'
 
 const RfqCostChartBox = lazy(() => import('../charts/RfqCostChart'))
 
@@ -59,13 +60,8 @@ function ChartBox({ chart, labels, onPick }: { chart: RfqCostChart; labels?: Lab
   return (
     <section className="flex min-w-0 flex-col gap-1 rounded-lg border border-border px-3 py-2" aria-label={chart.title} data-rfq-chart={chart.key}>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <h3 className="m-0 min-w-0 truncate text-[12.5px] font-semibold text-heading" title={chart.title}>{chart.title}</h3>
-        <BasisBadge basis={chart.basis} labels={labels} />
-        {series.length > 1 && series.map((s) => (
-          <span key={s.name} className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground" data-series-basis={s.basis}>
-            {s.name}<BasisBadge basis={s.basis} labels={labels} />
-          </span>
-        ))}
+        <h3 className="m-0 min-w-0 truncate text-[12.5px] font-semibold text-heading" title={plainText(chart.title)}>{plainText(chart.title)}</h3>
+        {chartBases(chart.basis, series).map((b) => <BasisBadge key={b} basis={b} labels={labels} />)}
       </span>
       <Suspense fallback={<Skeleton className="h-[200px] w-full rounded-lg" />}>
         <RfqCostChartBox chart={chart} height={200} onPick={(key) => onPick(chart, key)} />
@@ -135,6 +131,8 @@ function crumbs(start: LifecycleScope, view: View): { label: string; view: View 
 
 export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCostPopupProps) {
   const { navigate } = useRouter()
+  const detailsState = useDetails() // 22-Dec: the sentences only with "Show details" (shared with the page's popups)
+  const details = detailsState.shown
   const [view, setView] = useState<View>({ scope, status: '', rfq: '', line: null })
   const [reply, setReply] = useState<{ key: string; data: RfqCostReply } | null>(null)
   const [error, setError] = useState('')
@@ -184,7 +182,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
             </button>
           ))}
         </div>
-        <p className={cn(NOTE, 'm-0')}>Newest RFQs - click one for its lines and STEP parts.</p>
+        {details && <p className={cn(NOTE, 'm-0')}>Newest RFQs - click one for its lines and STEP parts.</p>}
         {data.rfqs.map((r) => (
           <button key={r.rfq_no} type="button" className={ROW} onClick={() => go({ rfq: r.rfq_no, line: null })} data-rfq={r.rfq_no}>
             <span className="flex min-w-0 flex-1 flex-col">
@@ -220,7 +218,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
     const ln = data.line
     list = (
       <div className="flex min-w-0 flex-col gap-1.5" data-rfq-parts="">
-        <p className={cn(NOTE, 'm-0')}>Line {ln.line_no}: {ln.product_code} {ln.description} · {numText(ln.qty)} units - the STEP parts (click one to open it in the Cost Estimator).</p>
+        <p className={cn(NOTE, 'm-0')}>Line {ln.line_no}: {ln.product_code} {ln.description} · {numText(ln.qty)} units</p>
         {ln.estimate.parts.map((p) => <PartRow key={p.code} part={p} labels={labels} />)}
         {!ln.estimate.ok && ln.estimate.unavailable && <Unavailable reason={ln.estimate.unavailable} />}
       </div>
@@ -228,6 +226,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
   }
 
   return (
+    <DetailsProvider value={detailsState}>
     <AlertDialogPrimitive.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className="ui-scope fixed inset-0 z-[90] bg-overlay" />
@@ -258,6 +257,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
                   </ol>
                 </nav>
               </div>
+              <PopupDetailsToggle />
               <AlertDialogPrimitive.Cancel asChild>
                 <button type="button" aria-label="Close the cost estimate" title="Close (Esc)"
                   className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
@@ -294,7 +294,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
                 </div>
                 <div className="flex min-w-0 flex-col gap-3">
                   {list}
-                  {!!data.unavailable.length && (
+                  {details && !!data.unavailable.length && (
                     <section className="flex flex-col gap-1 rounded-lg border border-dashed border-border px-3 py-2" aria-label="Not estimated" data-rfq-unavailable="">
                       <span className="flex items-center gap-1.5"><span className={CAPTION}>Not estimated</span><BasisBadge basis="missing" labels={labels} /></span>
                       {data.unavailable.map((u) => (
@@ -313,7 +313,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
                         <ArrowLeftRight aria-hidden="true" className="size-3.5 flex-none text-primary" />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-[12.5px] font-semibold text-heading">{a.label}</span>
-                          <span className="truncate text-[11px] text-muted-foreground">{a.sub}</span>
+                          {details && <span className="truncate text-[11px] text-muted-foreground">{plainText(a.sub)}</span>}
                         </span>
                         <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-muted-foreground" />
                       </button>
@@ -336,7 +336,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
               <Button type="button" variant="outline" size="xs" disabled={!canUp} onClick={up} data-rfq-up="" title={VIEW_HINT.up}>
                 <ArrowUpToLine aria-hidden="true" />{VIEW_NAME.up}
               </Button>
-              {data?.model && (
+              {details && data?.model && (
                 <span className="inline-flex min-w-0 items-center gap-1 text-[11.5px] text-muted-foreground" data-rfq-model="">
                   <Sparkles aria-hidden="true" className="size-3.5 flex-none text-info" />
                   <span className="truncate">{data.model.label}: trained {dayOf(data.model.trained_at) || 'unknown'}
@@ -345,7 +345,7 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
               )}
               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-muted-foreground" data-rfq-notes="">
                 <Database aria-hidden="true" className="size-3.5 flex-none" />
-                <span className="min-w-0 truncate" title={(data?.notes ?? []).join(' ')}>{data?.notes?.[0] ?? ''}</span>
+                {details && <span className="min-w-0 truncate" title={plainText((data?.notes ?? []).join(' '))}>{plainText(data?.notes?.[0])}</span>}
                 {data?.as_of && <span className="flex-none">· Data as of {dayOf(data.as_of)}</span>}
               </span>
             </footer>
@@ -353,5 +353,6 @@ export default function RfqCostPopup({ scope, labels, onClose, onStage }: RfqCos
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>
     </AlertDialogPrimitive.Root>
+    </DetailsProvider>
   )
 }

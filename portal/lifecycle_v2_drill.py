@@ -312,7 +312,7 @@ def _through(key, sc, built):
     if key in ("costing", "rfq"):
         links.append(_link("Cost Estimator (STEP-based estimate)", "cost"))
     if key == "production":
-        links.append(_link("Machine Health", "maintenance", product=code))
+        links.append(_link("Machine Maintenance", "maintenance", product=code))
     # 19-Dec: the Analytics & ML Insights link is gone (page removed); its sales forecast lives on the ML Dashboard
     if key in ("rfq", "order", "procurement", "planning", "invoice"):
         links.append(_link("ML Dashboard", "ml_dashboard"))

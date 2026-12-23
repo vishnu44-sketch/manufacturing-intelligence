@@ -265,6 +265,7 @@ def test_the_audit_api_pages_newest_first_with_the_action_list(client, staff):
     assert first["lines"][0]["target"] == "user 119" and first["has_next"] and not first["has_previous"]
     assert len(last["lines"]) == 20 and last["lines"][-1]["target"] == "user 0" and not last["has_next"]
     assert {"code": "chat_deleted", "text": "Chat deleted"} in first["actions"]
+    assert {"code": "maintenance_reviewed", "text": "Machine Maintenance: alarm reviewed"} in first["actions"]
     line = first["lines"][0]
     assert line["action_text"] == "Signed in" and line["username"] == "asha" and line["created_text"]
 

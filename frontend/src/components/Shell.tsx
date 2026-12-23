@@ -2,7 +2,7 @@
 // in the middle; on the right "New chat" (a new Assistant chat) and the user's round badge, which opens a small menu with
 // the name, the role, the dark-mode switch, History, the Administration pages for staff and "Sign out"), and under it
 // the light menu on the left, in groups: Home (Home, Assistant),
-// Intelligence (Product Lifecycle, Knowledge graph, ML Dashboard, Machine Health, Cost Estimator, Data Catalog), Tools (History) and - for staff only - Administration (Users,
+// Intelligence (Product Lifecycle, Knowledge graph, ML Dashboard, Machine Maintenance, Cost Estimator, Data Catalog), Tools (History) and - for staff only - Administration (Users,
 // Documents, Data, SQL, Audit, System). The page it is on is a filled pill. The browser tab shows "<page> · SS Manufacturing".
 // Above the page is a row with its title (a page can go without it: header={false}, as Home and the Assistant do).
 // The « button under the menu makes it small (icons only, the name on hover) on every page; » opens it again. The
@@ -74,8 +74,8 @@ const MENU: Group[] = [
     { to: '/lifecycle', item: 'lifecycle', name: 'Product Lifecycle', icon: Workflow },
     { to: '/graph', item: 'graph', name: 'Knowledge graph', icon: Network },
     { to: ML_DASHBOARD_PATH, item: 'mldashboard', name: 'ML Dashboard', icon: LayoutDashboard },
-    // 09-Dec: Machine Health (Predictive Maintenance), every user
-    { to: '/maintenance', item: 'maintenance', name: 'Machine Health', icon: HeartPulse },
+    // 09-Dec: Machine Maintenance (Predictive Maintenance), every user
+    { to: '/maintenance', item: 'maintenance', name: 'Machine Maintenance', icon: HeartPulse },
     // 09-Dec: the Cost Estimator (CAD cost estimation from a STEP file), every user; under Intelligence since 15-Dec
     { to: '/cost', item: 'cost', name: 'Cost Estimator', icon: Calculator },
     // 21-Dec: the Data Catalog (the office data catalog's tables, quality rules and lineage), every user

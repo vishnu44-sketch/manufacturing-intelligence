@@ -120,9 +120,10 @@
   .ui-scope :where(h2, p) { margin: 0; }
   .ui-scope :where(table) { border-collapse: collapse; }
 }
-/* 18-Dec: the other restyled pages - the Knowledge graph's guided chain, Cost Estimator, Machine Health (their
+/* 18-Dec: the other restyled pages - the Knowledge graph's guided chain, Cost Estimator, Machine Maintenance (their
    Tailwind classes were only built when a listed file happened to use the same class) */
 @source "./components/GraphGuided.tsx";
+@source "./components/GraphAcross.tsx";
 @source "./components/GraphTrace.tsx";
 @source "./charts/TraceChart.tsx";
 @source "./components/CostPage.tsx";
@@ -130,13 +131,16 @@
 @source "./components/CostPartPicker.tsx";
 @source "./components/costShared.tsx";
 @source "./components/costProductLink.tsx";
+@source "./components/costInsights.tsx";
+@source "./components/CostDesignView.tsx";
+@source "./charts/MeshViewer.tsx";
 @source "./components/MaintenancePage.tsx";
 @source "./components/maintenanceParts.tsx";
-@source "./components/MaintenanceAlarms.tsx";
-@source "./components/MaintenanceAnomaly.tsx";
-@source "./components/MaintenanceLimits.tsx";
-@source "./components/MaintenanceRealData.tsx";
 @source "./charts/MaintenanceChart.tsx";
+/* 22-Dec: the Machines flow of Machine Maintenance (type cards, machines, categories, runs) and its forecast chart */
+@source "./components/MaintenanceMachines.tsx";
+@source "./components/maintenanceVisuals.tsx";
+@source "./charts/MaintenanceForecastChart.tsx";
 /* 18-Dec: the page assistant (the robot button and its chat panel on every signed-in page) */
 @source "./components/PageHelpWidget.tsx";
 /* 21-Dec: the top bar's global search and the Home FY target card */
@@ -148,12 +152,9 @@
 @source "./charts/RfqCostChart.tsx";
 @source "./components/LifecycleCustomerMl.tsx";
 @source "./charts/CustomerMlChart.tsx";
-@source "./components/LifecycleMachinesPopup.tsx";
-@source "./components/LifecycleQualityPopup.tsx";
-@source "./components/LifecycleInsightParts.tsx";
-@source "./components/LifecycleInsightLaunch.tsx";
-@source "./charts/LifecycleInsightChart.tsx";
 @source "./components/LifecycleFallback.tsx";
+/* 22-Dec: the Product Lifecycle "Show details" toggle (main page and every popup) */
+@source "./components/lifecycleDetails.tsx";
 /* 22-Dec: the Data Catalog page, its chats and the lineage diagram */
 @source "./components/CatalogPage.tsx";
 @source "./components/CatalogChats.tsx";

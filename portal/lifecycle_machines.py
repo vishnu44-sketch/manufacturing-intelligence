@@ -371,7 +371,7 @@ def _level_all(base, start, end):
          "series": [{"name": c["machine_id"], "basis": "predicted", "dashed": False,
                      "values": [alarm_m[c["machine_id"]].get(m, 0) for m in months]} for c in cards]}]
     return _reply("all", "All machines", start, end, base, kpis=kpis, charts=charts, machines=cards,
-                  failures=failures, through=[_link("Open Machine Health", "maintenance")])
+                  failures=failures, through=[_link("Open Machine Maintenance", "maintenance")])
 
 
 def _orders(base, machine_id, card, start, end):
@@ -443,7 +443,7 @@ def _level_machine(base, machine_id, start, end):
                    "series": [{"name": "Run hours", "basis": "simulated",
                                "values": [round(hours_m.get(m, 0), 1) for m in months]}],
                    "horizontal": False, "stacked": False})
-    through = [_link(f"Open {machine_id} in Machine Health", "maintenance", machine_id, machine=machine_id)]
+    through = [_link(f"Open {machine_id} in Machine Maintenance", "maintenance", machine_id, machine=machine_id)]
     if card.get("work_centre"):
         through.append(_link(f"Trace work centre {card['work_centre']['code']} in the Knowledge graph", "graph",
                              card["work_centre"]["code"], trace=f"work_centre:{card['work_centre']['code']}"))
@@ -576,8 +576,8 @@ def _level_run(base, run_id, start, end, alarm_id=None):
         level = "run"
     charts = _reading_charts(readings, focus)
     charts.append(_donut("failures", "Fault types in this run (readings)", failures))
-    through = [_link(f"Open run {run_id} in Machine Health", "maintenance", run_id, run=run_id),
-               _link(f"Open {mid} in Machine Health", "maintenance", mid, machine=mid)]
+    through = [_link(f"Open run {run_id} in Machine Maintenance", "maintenance", run_id, run=run_id),
+               _link(f"Open {mid} in Machine Maintenance", "maintenance", mid, machine=mid)]
     return _reply(level, title, start, end, base, kpis=kpis, charts=charts, machines=cards, runs=[run],
                   alarms=detail["alarms"], readings=readings, events=detail["events"], failures=failures,
                   focus=focus, up=up, through=through)

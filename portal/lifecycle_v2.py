@@ -288,11 +288,14 @@ def _ratio(num_field, den_field, keep=None, scale=100.0, base=MIN_BASE):
     return value
 
 
-def _alert(level, text, rule, basis):
-    return {"level": level, "text": text, "rule": rule, "basis": basis}
+def _alert(level, text, rule, basis, value=None, unit=None, short=None):
+    """An alert of a stage. 22-Dec (additive, the Simple view's card): value / unit = the number that sets the status (the
+    reason, e.g. 12 open lines past their date - not the stage's head KPI), short = that number's words (<= 6 words)."""
+    return {"level": level, "text": text, "rule": rule, "basis": basis,
+            "value": round(value, 2) if isinstance(value, (int, float)) else None, "unit": unit, "short": short}
 
 
-def _target_alert(value, target, base_n, higher_better, label, basis, unit="%"):
+def _target_alert(value, target, base_n, higher_better, label, basis, unit="%", short=None):
     """watch / act when a value misses its target on at least MIN_BASE records."""
     if value is None or base_n < MIN_BASE:
         return None
@@ -302,7 +305,8 @@ def _target_alert(value, target, base_n, higher_better, label, basis, unit="%"):
     level = "act" if gap >= (10.0 if higher_better else target) else "watch"
     sign = "below" if higher_better else "above"
     return _alert(level, f"{label} {value:.1f}{unit} - {sign} the {target:g}{unit} target",
-                  f"{label} {'<' if higher_better else '>'} {target:g}{unit} on at least {MIN_BASE} records", basis)
+                  f"{label} {'<' if higher_better else '>'} {target:g}{unit} on at least {MIN_BASE} records", basis,
+                  value, "pct", short or f"{label}, target {target:g} %")
 
 
 def _part(key, tables):
@@ -590,7 +594,7 @@ def _costing(f, sc, ctx):
     if margin is not None and margin_n >= MIN_BASE and margin < TARGETS["margin"]:
         part["alert"] = _alert("watch", f"Quoted margin {margin:.1f} % - below {TARGETS['margin']:g} %",
                                f"average quoted margin < {TARGETS['margin']:g} % on at least {MIN_BASE} quotes",
-                               "estimated")
+                               "estimated", margin, "pct", f"Quoted margin, target {TARGETS['margin']:g} %")
     orders = [r for r in _rows(f, "orders_m") if r.get("level") == q.FINISHED]
     good = _sum(orders, "good")
     gap_fields = ["machining vs labour split", "outside processing cost", "quality cost", "freight cost"]
@@ -651,7 +655,8 @@ def _order(f, sc, ctx):
     if past_due >= MIN_BASE:
         part["alert"] = _alert("act" if past_due >= 10 else "watch",
                                f"{_count(past_due)} open order lines are past their promised date",
-                               f"open lines with a promised date before {_iso(f['as_of'])} >= {MIN_BASE}", "real")
+                               f"open lines with a promised date before {_iso(f['as_of'])} >= {MIN_BASE}", "real",
+                               past_due, "count", "Open lines past promised date")
     months = ctx["months"]
     groups = _by_month(live)
     demand = _rows(f, "demand")
@@ -753,7 +758,8 @@ def _procurement(f, sc, ctx):
         rejection = _pct(rejected_v, received_v)
         if rejection is not None and received_l >= MIN_BASE and rejection > TARGETS["rejection"]:
             part["alert"] = _alert("watch", f"{rejection:.1f} % of the received value was rejected",
-                                   f"rejected value > {TARGETS['rejection']:g} % of received", "simulated")
+                                   f"rejected value > {TARGETS['rejection']:g} % of received", "simulated",
+                                   rejection, "pct", "Of the received value rejected")
         top = (_rows(f, "po_items") or [None])[0]
         # 19-Dec (from the removed Analytics procurement card): the recorded lead time (PO date -> first receipt) and
         # the outside-processing orders past their expected return date (plant-wide) - descriptive, no prediction
@@ -781,7 +787,8 @@ def _procurement(f, sc, ctx):
             first = sorted(overdue, key=lambda i: (str(i.get("order_by_date") or ""), i["item_code"]))[0]
             ids = [f"item:{i['item_code']}" for i in overdue[:10]]
             part["alert"] = _alert("act", f"{len(overdue)} components short with the order-by date passed",
-                                   "material plan: shortage and order-by date before today", "predicted")
+                                   "material plan: shortage and order-by date before today", "predicted",
+                                   len(overdue), "count", "Components short, order date passed")
             text = (f"{len(overdue)} components are short in the plant-wide material plan and their order-by date has "
                     f"passed; {first['item_code']} first (order by {first.get('order_by_date')}).")
             part["signals"].append(_signal(
@@ -867,7 +874,8 @@ def _planning(f, sc, ctx):
         hours = _n(top.get("planned")) - _n(top.get("available"))
         util = _pct(_n(top.get("planned")), _n(top.get("available")), 0)
         part["alert"] = _alert("act", f"{len(over_new)} work centres over capacity in {last[-1]}",
-                               "planned load hours > available hours in the newest month", "simulated")
+                               "planned load hours > available hours in the newest month", "simulated",
+                               len(over_new), "count", "Work centres over capacity")
         name = plain(top.get("name") or top["wc"])
         text = f"{top['wc']} ({name}) is planned at {util:.0f} % of its hours in {last[-1]} ({hours:.0f} h over)."
         shortage_share = 100 - readiness if readiness is not None else None
@@ -1026,7 +1034,8 @@ def _shipment(f, sc, ctx):
                       "total": round(allocated, 2), "label": "allocated -> dispatched"}
     if conflict:
         part["alert"] = _alert("act", f"{fmt(conflict, 'qty')} units dated as shipped before their real invoice",
-                               "shipment date before the real invoice date (not counted as dispatched)", "simulated")
+                               "shipment date before the real invoice date (not counted as dispatched)", "simulated",
+                               conflict, "qty", "Units shipped before their invoice")
         part["signals"].append(_signal("delivery", "shipment", "watch", "Shipments dated before their real invoice",
                                        part["alert"]["text"], "simulated", None,
                                        action="Correct the shipment dates that precede their invoice",
@@ -1087,7 +1096,8 @@ def _delivery(f, sc, ctx):
     months = ctx["months"]
     g_ship, g_recon = _by_month(ships), _by_month(recon)
     part["visual"] = _trend(months, g_ship, _ratio("on_time", "delivered"), "simulated", "pct")
-    a = _target_alert(rate, TARGETS["on_time"], delivered, True, "On time (simulated)", "simulated")
+    a = _target_alert(rate, TARGETS["on_time"], delivered, True, "On time (simulated)", "simulated",
+                      short=f"On time, target {TARGETS['on_time']:g} %")
     if a:
         a["level"] = "watch"
         part["alert"] = a
@@ -1148,7 +1158,8 @@ def _invoice(f, sc, ctx):
     part["visual"] = _trend(months, groups, lambda rs: _sum(rs, "value") if rs else None, "real", "inr")
     if over + un_n >= MIN_BASE:
         part["alert"] = _alert("watch", f"{_count(over + un_n)} lines to reconcile",
-                               f"over-invoiced order lines + invoice lines without a sales order >= {MIN_BASE}", "real")
+                               f"over-invoiced order lines + invoice lines without a sales order >= {MIN_BASE}", "real",
+                               over + un_n, "count", "Lines to reconcile")
     part["chart"] = _bars("Invoices and credit notes per month (net taxable value)", "inr", "real", months, [
         {"name": "Invoices", "basis": "real",
          "values": [round(_sum(groups.get(m, []), "value", lambda r: r.get("kind") != "CREDIT_NOTE"), 2)
@@ -1195,7 +1206,8 @@ def _support(f, sc, ctx):
     part["visual"] = _trend(months, groups, lambda rs: _sum(rs, "n") if rs else None, "simulated", "count")
     if high_open >= MIN_BASE:
         part["alert"] = _alert("watch", f"{_count(high_open)} High-severity tickets open",
-                               f"open High-severity tickets >= {MIN_BASE}", "simulated")
+                               f"open High-severity tickets >= {MIN_BASE}", "simulated",
+                               high_open, "count", "High-severity tickets open")
     cats = sorted({r.get("category") for r in rows if r.get("category")},
                   key=lambda c: -_sum(rows, "n", lambda r, c=c: r.get("category") == c))
     part["chart"] = _bars("Tickets by category", "count", "simulated", cats, [
@@ -1248,7 +1260,8 @@ def _warranty(f, sc, ctx):
     part["visual"] = _trend(months, groups, lambda rs: _sum(rs, "n") if rs else None, "simulated", "count")
     if rev >= MIN_BASE:
         part["alert"] = _alert("watch", f"{_count(rev)} claims under review",
-                               f"claims under review >= {MIN_BASE}", "simulated")
+                               f"claims under review >= {MIN_BASE}", "simulated",
+                               rev, "count", "Claims under review")
     modes = {}
     for r in rows:
         if r.get("mode"):

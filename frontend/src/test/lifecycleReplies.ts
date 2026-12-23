@@ -25,14 +25,17 @@ function node(key: LifecycleStageKey, title: string, status: LifecycleNode['stat
 
 export const NODES: LifecycleNode[] = [
   node('rfq', 'RFQ', 'act', kpi('win_rate', 'Win rate', 32.5, 'pct', 'simulated', '32.5 %', { target: 40 }),
-    { visual: trend('simulated', [35, 34, 33, 31, 32.5]), alert: { level: 'act', text: 'Win rate under 40 %', rule: 'win rate < 40 % on >= 3 decided lines', basis: 'simulated' }, status_text: '11 RFQ lines open' }),
+    { visual: trend('simulated', [35, 34, 33, 31, 32.5]), alert: { level: 'act', text: 'Win rate under 40 %', rule: 'win rate < 40 % on >= 3 decided lines', basis: 'simulated',
+      value: 32.5, unit: 'pct', short: 'Win rate, target 40 %' }, status_text: '11 RFQ lines open' }),
   node('costing', 'To Be Costing', 'ok', kpi('quoted_margin', 'Quoted margin', 18.2, 'pct', 'estimated', '18.2 %'), { visual: trend('estimated', [17, 18, 18.2]) }),
   node('order', 'Order', 'watch', kpi('invoiced_share', 'Invoiced share', 91.4, 'pct', 'real', '91.4 %'),
     { visual: { kind: 'progress', basis: 'real', unit: 'qty', done: 914, total: 1000, label: '914 of 1,000 units invoiced' },
-      alert: { level: 'watch', text: '4 open lines past their promised date', rule: 'open lines past promised date >= 3', basis: 'real' } }),
+      alert: { level: 'watch', text: '4 open lines past their promised date', rule: 'open lines past promised date >= 3', basis: 'real',
+        value: 4, unit: 'count', short: 'Open lines past promised date' } }),
   node('procurement', 'Procurement', 'act', kpi('accepted_share', 'Accepted share', 97.1, 'pct', 'simulated', '97.1 %'),
     { visual: { kind: 'progress', basis: 'simulated', unit: 'inr', done: 971, total: 1000, label: 'Accepted of received' },
-      alert: { level: 'act', text: '2 items overdue to order', rule: 'order-by date passed in the material plan', basis: 'predicted' } }),
+      alert: { level: 'act', text: '2 items overdue to order', rule: 'order-by date passed in the material plan', basis: 'predicted',
+        value: 2, unit: 'count', short: 'Components short, order date passed' } }),
   node('planning', 'Planning', 'watch', kpi('on_plan', 'Finished by plan date', 81, 'pct', 'simulated', '81 %'),
     { visual: { kind: 'variance', basis: 'simulated', unit: 'hours', actual: 520, plan: 480, label: 'Load vs capacity' } }),
   node('production', 'Production', 'watch', kpi('fpy', 'First-pass yield', 96.2, 'pct', 'simulated', '96.2 %', { target: 97 }),
@@ -152,7 +155,7 @@ export const STAGE_PRODUCTION: LifecycleStageReply = {
     ],
     through: [
       { label: 'Production order in the Knowledge graph', href: '/graph?step=plan:PO-2526-0042', page: 'graph', record_id: 'plan:PO-2526-0042' },
-      { label: 'Machine Health', href: '/maintenance?machine=MC03', page: 'maintenance', record_id: 'machine:MC03' },
+      { label: 'Machine Maintenance', href: '/maintenance?machine=MC03', page: 'maintenance', record_id: 'machine:MC03' },
       // a removed page must never be shown, even when a reply names it
       { label: 'Old production page', href: '/production?product=FG00849', page: 'graph', record_id: null },
     ],

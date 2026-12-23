@@ -96,7 +96,7 @@ log = logging.getLogger(__name__)
 
 PAGES = ("home", "lifecycle", "graph", "ml-dashboard", "maintenance", "cost", "history", "catalog", "other")
 PAGE_NAMES = {"home": "the Home page", "lifecycle": "the Product Lifecycle", "graph": "the Knowledge graph",
-              "ml-dashboard": "the ML Dashboard", "maintenance": "Machine Health", "cost": "the Cost Estimator",
+              "ml-dashboard": "the ML Dashboard", "maintenance": "Machine Maintenance", "cost": "the Cost Estimator",
               "history": "your question History", "catalog": "the Data Catalog", "other": "this page"}
 
 MAX_TOKENS = 800            # a short thinking + at most ~120 words + the FOLLOW_UPS line (19-Dec: was 700)
@@ -525,7 +525,7 @@ BASIS_LEFT_OUT_KEYS = ("synthetic",)   # the kind fields a basis page still leav
 def _basis_tidy(text):
     """stage_analysis.tidy for a page with basis labels: the generators' demo / synthetic tags and name prefixes go,
     a "(Simulated)" label stays."""
-    return _BASIS_NAME.sub("", _BASIS_TAG.sub("", text))
+    return _BASIS_NAME.sub("", _BASIS_TAG.sub("", stage_analysis.MADE_FROM.sub(r"\1", text)))
 
 
 def no_demo_words(text, page=None):

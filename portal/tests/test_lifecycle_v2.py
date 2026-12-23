@@ -795,3 +795,32 @@ def test_the_api_answers_and_maps_the_errors(client, user, fake, monkeypatch):
     assert r.status_code == 503 and r.json()["error"] == lifecycle.MYSQL_DOWN
     # the old page's route still answers (kept until the frontend switches)
     assert api_get(client, "api_lifecycle", data={}).status_code == 400
+
+
+# ---------- 22-Dec: the alert's reason number (the Simple view's stage card) ----------
+
+def test_every_alert_carries_its_reason_number_unit_and_short_words(fake):
+    body = lifecycle_v2.overview({})
+    fired = [s for s in body["stages"] if s["alert"]]
+    assert {s["key"] for s in fired} >= {"planning", "procurement"}
+    for s in fired:
+        a = s["alert"]
+        assert isinstance(a["value"], (int, float)), s["key"]
+        assert a["unit"] in ("count", "qty", "pct", "inr", "days"), s["key"]
+        assert a["short"] and len(a["short"].split()) <= 6, (s["key"], a["short"])
+        # the reason's number is the number the alert text names (never the head KPI)
+        number = re.search(r"\d[\d,]*(?:\.\d+)?", a["text"]).group(0).replace(",", "")
+        assert abs(float(number) - a["value"]) < 0.06, (s["key"], a["text"], a["value"])
+    planning = next(s for s in fired if s["key"] == "planning")
+    assert planning["alert"]["unit"] == "count" and planning["alert"]["short"] == "Work centres over capacity"
+    assert planning["kpi"]["key"] == "on_plan"                  # the head KPI stays as it was
+
+
+def test_a_target_alert_sends_the_value_against_its_target():
+    a = lifecycle_v2._target_alert(33.333, 40.0, 10, True, "Win rate", "simulated")
+    assert a["level"] == "watch" and a["value"] == 33.33 and a["unit"] == "pct" and a["short"] == "Win rate, target 40 %"
+    assert lifecycle_v2._target_alert(41.0, 40.0, 10, True, "Win rate", "simulated") is None
+    b = lifecycle_v2._target_alert(5.0, 2.0, 10, False, "Scrap", "simulated", short="Scrap, target 2 %")
+    assert b["level"] == "act" and b["value"] == 5.0 and b["short"] == "Scrap, target 2 %"
+    plain = lifecycle_v2._alert("watch", "text", "rule", "real")
+    assert plain["value"] is None and plain["unit"] is None and plain["short"] is None

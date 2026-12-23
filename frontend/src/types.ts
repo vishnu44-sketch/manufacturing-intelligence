@@ -428,6 +428,7 @@ export interface GraphNode {
   score?: number
   score_text?: string
   shared_amount_text?: string
+  category?: string // 23-Dec: a product found by Show connections' search: the category it is in
   // a search hit
   fuzzy?: boolean // a close spelling of what was typed ("Did you mean ...?")
   // 10-Dec: the top card of a path (GET /api/graph/path): its numbers are those of the whole combination
@@ -497,6 +498,19 @@ export interface GraphPeriod {
   text: string // 'FY 2026-27 so far (01-Apr-2026 to 04-Nov-2026)'
 }
 
+/** 23-Dec: Show connections - one category of a card's many products: how many of them, and what the card has with them. */
+export interface GraphCategorySum {
+  key: string
+  label: string
+  products: number
+  amount: number | null // null: the link has no sales (a part used in many products)
+  amount_text: string
+  quantity?: number
+  quantity_text?: string
+  invoices?: number
+  invoices_text?: string
+}
+
 export interface GraphGroup {
   edge: string
   type: GraphNodeType
@@ -506,6 +520,7 @@ export interface GraphGroup {
   // grouped by the band and the link's type, not by their node type (a USED_IN band can mix items and products)
   band?: string
   simulated?: boolean
+  categories?: GraphCategorySum[] // 23-Dec: more than 25 products (Show connections): all of them by category, the biggest first
   offset?: number // 17-Dec: the guided chain's band - where this page of it starts (shown cards from here, of total)
   // 17-Dec: a lifecycle band is keyed the same way (RFQS, PLANNED_BUILDS, SHIPPED, SERVICE, WARRANTY, BUILT, CARRIED,
   // BUILT_BY, SHIPPED_IN)

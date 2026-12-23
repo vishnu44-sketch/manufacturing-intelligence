@@ -20,7 +20,7 @@
 // from before the AI-only chips (no version, old fixed chips) is dropped on load; a current one is restored.
 // 19-Dec owner decision: on the Product Lifecycle only the answers, streamed words, chips and follow-ups keep the basis
 // words (Real / Simulated / Estimated / Predicted / Missing; demo / synthetic still go); every other page (the no-demo-
-// word tests run on Machine Health), the greeting and a data answer are cleaned as before.
+// word tests run on Machine Maintenance), the greeting and a data answer are cleaned as before.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -88,7 +88,7 @@ const LIFECYCLE_CONTEXT: PageHelpContext = {
   title: 'Product Lifecycle', selection: { product: 'FG00849', stage: 'delivery' }, summary: ['Delivery: In progress - 3 shipments in transit'],
 }
 // a page without basis labels: every demo / simulated / synthetic word goes there
-const MAINTENANCE = { page: 'maintenance' as PageHelpPage, context: { title: 'Machine Health' } }
+const MAINTENANCE = { page: 'maintenance' as PageHelpPage, context: { title: 'Machine Maintenance' } }
 
 function widget(replies: Replies, { me = ASHA, context = LIFECYCLE_CONTEXT, page = 'lifecycle' }:
   { me?: Me; context?: PageHelpContext; page?: PageHelpPage } = {}) {
@@ -1147,7 +1147,7 @@ describe('Page assistant: the Lifecycle keeps its basis labels', () => {
     expect(await screen.findByText('Sales of orders: 14')).toBeInTheDocument()
   })
 
-  it('the same answer and chips on another page (Knowledge graph, Machine Health) lose "simulated"', async () => {
+  it('the same answer and chips on another page (Knowledge graph, Machine Maintenance) lose "simulated"', async () => {
     for (const other of [{ page: 'graph' as PageHelpPage, context: { title: 'Knowledge graph' } }, MAINTENANCE]) {
       const stream = sseStream()
       widget({ [START]: GREETING, [SUGGEST]: { body: { suggestions: [BASIS_CHIP] } }, [STREAM]: stream.reply }, other)

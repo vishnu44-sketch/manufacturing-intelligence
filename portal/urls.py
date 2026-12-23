@@ -64,12 +64,18 @@ urlpatterns = [
     # review is saved in the app database - the ss_gold login stays read-only)
     path("api/maintenance/alarms", maintenance_api.alarms, name="api_maintenance_alarms"),
     path("api/maintenance/review", maintenance_api.review, name="api_maintenance_review"),
+    # 22-Dec: the Machines flow - machine types, machines, categories and a category's runs (maintenance_machines.py)
+    path("api/maintenance/machines", maintenance_api.machines, name="api_maintenance_machines"),
+    path("api/maintenance/machine/runs", maintenance_api.machine_runs, name="api_maintenance_machine_runs"),
     # 09-Dec: the Cost Estimator page (CAD cost estimation, every signed-in user) - see cost_api.py
     path("api/cost/parts", cost_api.parts, name="api_cost_parts"),
     path("api/cost/options", cost_api.options, name="api_cost_options"),
     path("api/cost/estimate", cost_api.estimate, name="api_cost_estimate"),
     path("api/cost/step", cost_api.step, name="api_cost_step"),  # a STEP file -> geometry (the mi-cad service)
     path("api/cost/history", cost_api.history, name="api_cost_history"),
+    path("api/cost/drawing", cost_api.drawing, name="api_cost_drawing"),  # 22-Dec: a part's 2D drawing
+    path("api/cost/operations", cost_api.operations, name="api_cost_operations"),  # 22-Dec: operations per part
+    path("api/cost/mesh", cost_api.mesh, name="api_cost_mesh"),  # 22-Dec: a part's 3D model (the design view)
     # 18-Dec: the Product Lifecycle page (8 stages RFQ -> Delivery and the raw material flow of a product or sales
     # order line, each fact with its source; every user, read-only) - lifecycle_api.py
     path("api/lifecycle", lifecycle_api.view, name="api_lifecycle"),

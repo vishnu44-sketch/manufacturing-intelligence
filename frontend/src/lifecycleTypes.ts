@@ -42,6 +42,11 @@ export interface LifecycleAlert {
   text: string
   rule: string
   basis: LifecycleBasis
+  // 22-Dec (additive): the number that sets the status - the reason, not the head KPI - and its words (<= 6 words);
+  // the Simple view's stage card shows them (null / absent from an older server)
+  value?: number | null
+  unit?: string | null
+  short?: string | null
 }
 
 /** The URL values of a scope (also a drill target's params). */

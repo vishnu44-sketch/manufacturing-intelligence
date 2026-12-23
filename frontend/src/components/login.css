@@ -76,7 +76,6 @@
 /* the mark on the blue panel: a glassy white tile (the app's brand tile would melt into the blue) */
 .sl-brand .brand-tile { color: #fff; background: rgba(255, 255, 255, .16);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35), 0 8px 18px -10px rgba(2, 14, 36, .6); }
-.sl-brand .brand-tile-dot { box-shadow: 0 0 0 2px var(--sl-panel-b); }
 
 .sl-brand-body { margin: auto 0; max-width: 34ch; }
 .sl-welcome { margin: 0 0 12px; color: #fff; font-size: clamp(30px, 3.4vw, 40px); font-weight: 800;

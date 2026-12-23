@@ -21,7 +21,7 @@ import HistoryPage from './components/HistoryPage'
 import HomePage from './components/HomePage'
 import LifecyclePage from './components/LifecyclePage' // 18-Dec: Product Lifecycle (/lifecycle, every user)
 import Login from './components/Login'
-import MaintenancePage from './components/MaintenancePage' // 09-Dec: Machine Health (/maintenance, every user)
+import MaintenancePage from './components/MaintenancePage' // 09-Dec: Machine Maintenance (/maintenance, every user)
 import MlDashboard from './components/MlDashboard'
 import Shell, { type MenuItem } from './components/Shell'
 import PageHelpWidget from './components/PageHelpWidget' // 18-Dec: the page assistant (robot button, chat panel)
@@ -45,7 +45,7 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'history': return ['History', 'history']
     case 'graph': return ['Knowledge graph', 'graph']
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
-    case 'maintenance': return ['Machine Health', 'maintenance']
+    case 'maintenance': return ['Machine Maintenance', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
     case 'catalog': return ['Data Catalog', 'catalog'] // 21-Dec
     case 'catalogLineage': return ['Data Catalog', 'catalog'] // 22-Dec
@@ -70,7 +70,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'insights': return null // on its way to the Assistant
     case 'mldashboard': return <MlDashboard />
     case 'oldAnalytics': return null // on its way to the Product Lifecycle
-    case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} />
+    case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} type={route.type} category={route.category} />
     case 'cost': return <CostPage />
     case 'catalog': return <CatalogPage view={route.view} />
     case 'catalogLineage': return <CatalogLineagePage fqn={route.fqn} type={route.type} />

@@ -3,7 +3,7 @@
 // on a chip goes up a level), the date range (from / to), Reset, and on the right the basis legend and the data date.
 // Everything is in the address (the page navigates), so a reload and Back keep it.
 import { RotateCcw, Search, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
@@ -104,12 +104,13 @@ function Chip({ label, name, onRemove }: { label: string; name: string; onRemove
   )
 }
 
-export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope }: {
+export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope, end }: {
   scope: LifecycleScope
   title: string // the server's scope title
   asOf: string
   labels?: Partial<Record<LifecycleBasis, string>>
   onScope: (scope: LifecycleScope, replace?: boolean) => void
+  end?: ReactNode // 22-Dec: the main screen's "Show details" toggle at the row's end
 }) {
   const [dateError, setDateError] = useState('')
   const dates = { from: scope.from, to: scope.to }
@@ -159,6 +160,7 @@ export default function LifecycleScopeBar({ scope, title, asOf, labels, onScope 
         <BasisLegend labels={labels} />
         {asOf && <span data-as-of={asOf}>Data as of <b className="font-semibold text-foreground">{asOf}</b></span>}
       </span>
+      {end}
     </div>
   )
 }

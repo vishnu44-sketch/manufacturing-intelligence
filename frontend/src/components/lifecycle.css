@@ -7,3 +7,174 @@
   [data-lifecycle-fit] { height: calc(100dvh - var(--mi-shell-top, 56px) - 70px); min-height: 500px; }
   [data-lifecycle-fit] [data-lifecycle-body] { min-height: 0; flex: 1 1 0; }
 }
+
+/* 22-Dec (owner: "make the cards impress, simply"): the main screen's stage cards (LifecycleFlow.tsx). A large radius,
+   a white surface with a very light wash and a thin top accent in the status colour (green on track, amber watch,
+   red act now, blue not reached yet, a dashed grey line for no data), the stage icon in a tinted circle, the number
+   as the hero (it scales with the card's width), a smooth area sparkline to the bottom edge,
+   a rounded bar for actual against plan. Theme variables only (light + dark, styles/app.css). A card lifts a little
+   on hover / focus. 23-Dec (owner): an "Act now" card shows its status in the top accent only - its edge,
+   wash and shadow are neutral and nothing red moves. The line that joins the cards 1 -> 11 has small moving dots. With reduced motion nothing moves. */
+.lc-card {
+  --lc-tone: var(--faint);
+  --lc-soft: var(--lc-tone); /* the edge and the wash */
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+  padding: 14px 16px 12px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--lc-soft) 14%, var(--line));
+  background:
+    radial-gradient(130% 90% at 100% 0%, color-mix(in srgb, var(--lc-soft) 8%, transparent) 0%, transparent 62%),
+    linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface-2) 70%, var(--surface)) 100%);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--shadow-c) 6%, transparent),
+    0 12px 26px -18px color-mix(in srgb, var(--shadow-c) 34%, transparent);
+  cursor: pointer;
+  transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
+}
+.lc-card[data-stage-status="ok"] { --lc-tone: var(--green); }
+.lc-card[data-stage-status="watch"] { --lc-tone: var(--amber); }
+.lc-card[data-stage-status="act"] { --lc-tone: var(--danger); --lc-soft: var(--faint); }
+.lc-card[data-stage-status="open"] { --lc-tone: var(--brand); }
+/* the top accent */
+.lc-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--lc-tone) 0%, color-mix(in srgb, var(--lc-tone) 12%, transparent) 88%);
+}
+.lc-card[data-stage-status="no_data"]::before {
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--faint) 70%, transparent) 0 6px, transparent 6px 11px);
+}
+.lc-card:hover,
+.lc-card:focus-visible {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--brand) 32%, var(--line));
+  box-shadow:
+    0 2px 4px color-mix(in srgb, var(--shadow-c) 6%, transparent),
+    0 20px 34px -20px color-mix(in srgb, var(--shadow-c) 48%, transparent);
+}
+/* the stage icon in a tinted circle (the brand blue: identity, not a status) */
+.lc-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--brand);
+  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--brand) 17%, var(--surface)) 0%, color-mix(in srgb, var(--brand) 8%, var(--surface)) 100%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 16%, transparent);
+}
+
+/* the hero number */
+.lc-num {
+  font-size: clamp(19px, 10.5cqi, 28px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--head);
+}
+.lc-num-missing {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
+/* the trend: a smooth line with its soft fill, bleeding to the card's bottom and side edges */
+.lc-card-foot {
+  flex: 1 1 40px;
+  min-height: 30px;
+  max-height: 64px;
+  margin: 2px -16px -12px;
+}
+.lc-spark { color: var(--brand); }
+.lc-spark-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--brand);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 5px color-mix(in srgb, var(--brand) 18%, transparent);
+}
+
+/* actual against plan: a rounded bar with the plan mark */
+.lc-bar { background: color-mix(in srgb, var(--brand) 10%, var(--tint)); }
+.lc-bar-fill { background: linear-gradient(90deg, color-mix(in srgb, var(--brand) 50%, var(--surface)), var(--brand)); }
+.lc-bar-over { background: linear-gradient(90deg, color-mix(in srgb, var(--amber) 50%, var(--surface)), var(--amber)); }
+.lc-bar-plan { background: var(--head); box-shadow: 0 0 0 2px var(--surface); }
+
+/* no value: a quiet dashed rule where the visual would be */
+.lc-empty {
+  display: block;
+  margin-top: auto;
+  margin-bottom: 8px;
+  border-top: 1.5px dashed color-mix(in srgb, var(--faint) 45%, transparent);
+}
+
+/* the line 1 -> 11: a soft track, small moving dots on it, a round node where it leaves a card, a small chevron */
+.lc-flow-base {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.2;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lc-flow-run {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.7;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0 11;
+  animation: lc-flow 1.1s linear infinite;
+}
+@keyframes lc-flow {
+  to { stroke-dashoffset: -11; }
+}
+.lc-flow-node {
+  fill: var(--surface);
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+/* the post-sale row: a soft lane, its label a small pill that the loop's return runs into */
+.lc-post-lane::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  z-index: -1;
+  border-radius: 22px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--brand) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand) 12%, transparent);
+}
+.lc-loop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--brand);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
+  box-shadow: 0 6px 14px -10px color-mix(in srgb, var(--brand) 55%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-card { transition: none; }
+  .lc-card:hover, .lc-card:focus-visible { transform: none; }
+  .lc-flow-run { animation: none; }
+}

@@ -165,3 +165,11 @@ def test_the_drill_down_to_order_lines_marks_an_open_line(fake, monkeypatch):
     down = lifecycle_v2.drill({"product": "FG00849", "stage": "production", "dir": "down"})["drill"]["down"]
     assert down["items"][0]["sub"].endswith(dr.OPEN_LINE) and dr.OPEN_LINE == "Open - in progress"
     assert down["items"][1]["sub"].endswith("Closed")
+
+
+def test_the_lateness_alert_sends_the_days_past_the_promised_date(open_line):
+    open_line["line"]["promised_date"] = D(2026, 10, 15)          # 16 days before the data date (31 Oct 2026)
+    body = lifecycle_v2.overview({"line": "99"})
+    a = _stage(body, "delivery")["alert"]
+    assert a["value"] == 16 and a["unit"] == "days" and a["short"] == "Past promised date, not delivered"
+    assert _stage(body, "invoice")["alert"]["short"] == "Past promised date, not invoiced"

@@ -291,8 +291,11 @@ export const api = {
   // page: the next hits of the same search ("Show more": offset = the hits shown already, limit 1..10, at most 50)
   graphSearch: (q: string, types = '', page: { offset?: number; limit?: number } = {}) =>
     request<GraphSearchReply>('GET', `/api/graph/search${query({ q, types, offset: page.offset, limit: page.limit })}`),
-  graphNode: (type: string, id: string, fy: string, limit?: number) =>
-    request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, fy, limit })}`),
+  // 22-Dec, the 3D view's Show connections: everything linked to one card, each group in order of its link's amount
+  // page: the next cards of one group (band, offset), or the connections whose name or code holds q (every group);
+  // 23-Dec category (with the band of the products): only the products of that category
+  graphConnections: (type: string, id: string, limit: number, page: { band?: string; offset?: number; q?: string; category?: string } = {}) =>
+    request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, limit, connections: 1, band: page.band, offset: page.offset, q: page.q, category: page.category })}`),
   // 10-Dec: the path as a filter - every step (a node id) narrows the next level (?step=customer:16&step=...)
   graphPath: (steps: string[], fy: string, limit?: number) =>
     request<GraphNodeReply>('GET', `/api/graph/path${withSteps(query({ fy, limit }), steps)}`),

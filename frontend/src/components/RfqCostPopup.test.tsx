@@ -107,6 +107,10 @@ describe('RFQ cost estimate popup', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0].textContent).toContain('INR 8,736.86')
     expect(rows[1].textContent).toContain('Data unavailable - no manufacturing bill of materials for this product')
+    // 22-Dec: the "Not estimated" box and the model line only with "Show details"
+    expect(dialog.querySelector('[data-rfq-unavailable]')).toBeNull()
+    expect(dialog.querySelector('[data-rfq-model]')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show details' }))
     expect(dialog.querySelector('[data-rfq-unavailable]')!.textContent).toContain('Data unavailable')
     expect(dialog.querySelector('[data-rfq-model]')!.textContent).toContain('STEP-Based ML Estimate')
   })
@@ -125,7 +129,9 @@ describe('RFQ cost estimate popup', () => {
     const part = dialog.querySelector('[data-rfq-part="RM0001"]') as HTMLAnchorElement
     expect(part.getAttribute('href')).toBe('/cost?part=RM0001')
     expect(part.textContent).toContain('RM0001_revA.step')
-    expect(dialog.querySelector('[data-rfq-chart="rule_vs_ml"]')!.querySelectorAll('[data-series-basis]')).toHaveLength(2)
+    // one badge per basis (no series names); a "mixed" chart shows its series' bases
+    expect([...dialog.querySelector('[data-rfq-chart="rule_vs_ml"] > span')!.querySelectorAll('[data-basis]')].map((b) => b.getAttribute('data-basis')))
+      .toEqual(['estimated', 'predicted'])
     expect([...dialog.querySelectorAll('[data-rfq-crumbs] li')].map((li) => li.textContent)).toEqual(['All products', RFQ, 'Line 1'])
     fireEvent.click(dialog.querySelector('[data-rfq-up]')!)
     await waitFor(() => expect(dialog.querySelector('[data-rfq-lines]')).not.toBeNull())
@@ -191,6 +197,8 @@ describe('RFQ cost estimate popup', () => {
     renderAt('/lifecycle?stage=costing', <Routed />)
     const card = await waitFor(() => { const c = document.querySelector('[data-primary-chart="composition"]'); expect(c).not.toBeNull(); return c as HTMLElement })
     expect(card.querySelector('[data-chart-missing]')).toBeNull()
+    expect(card.querySelector('[data-missing-fields]')).toBeNull() // 22-Dec: the missing note with "Show details"
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'To Be Costing' })).getByRole('button', { name: 'Show details' }))
     expect(card.querySelector('[data-missing-fields]')).toHaveAttribute('data-missing-fields', 'production-order cost per unit|freight cost')
     expect(document.querySelector('[data-rfq-cost-open]')).toBeNull() // the cost estimate button is the RFQ stage's
   })

@@ -1,15 +1,19 @@
 // 19-Dec: the small pieces of the Product Lifecycle page: the data-basis badge (Real / Simulated / Estimated / Predicted /
-// Missing - owner decision 19-Dec, on every KPI and chart of this page), the stage status chip, the alert dot, a KPI's
+// Missing - owner decision 19-Dec, on every KPI and chart of this page), the stage status chip, the status words of a card, the count-up number, a KPI's
 // value (a missing value reads "No verified data" / "Not connected", never 0), the missing fields, and the tiny visual
-// of a stage node (an SVG sparkline, a progress bar or a variance bar - no chart library). Theme colour names only
+// of a stage node (22-Dec: a smooth area sparkline or a rounded variance bar - plain SVG, no chart
+// library; their look is lifecycle.css). Theme colour names only
 // (light + dark); a colour always has its word or an icon beside it.
 import {
   BadgeCheck, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Eye, FlaskConical, Hourglass, type LucideIcon, Sparkles,
   Target,
 } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
 import { cn } from '@/lib/utils'
+import { wantsMotion } from '../charts/chartOption'
 import type { LifecycleAlert, LifecycleBasis, LifecycleKpi, LifecycleMissing, LifecycleStatus, LifecycleVisual } from '../lifecycleTypes'
-import { BASIS_HINT, BASIS_LABEL, NO_DATA, kpiText, statusLabel, unitText } from './lifecycleData'
+import { useDetails } from './lifecycleDetails'
+import { BASIS_HINT, BASIS_LABEL, NO_DATA, countText, kpiText, plainText, statusLabel, unitText } from './lifecycleData'
 
 export const CAPTION = 'text-[10.5px] font-semibold tracking-[.08em] uppercase text-muted-foreground'
 export const NOTE = 'text-[11.5px] leading-snug text-muted-foreground'
@@ -35,6 +39,14 @@ export function BasisBadge({ basis, labels, className }:
       <Icon aria-hidden="true" className="size-3" />{label}
     </span>
   )
+}
+
+/** 22-Dec: the badges of a chart's title row - its own basis and each other basis of its series once, without the series
+ *  names (a "mixed" chart: its series' bases only). */
+export function chartBases(basis: string, series: { basis: string }[]): string[] {
+  const own = [...new Set(series.map((s) => s.basis))]
+  if (basis === 'mixed' && own.length) return own
+  return [basis, ...own.filter((b) => b !== basis)]
 }
 
 /** The legend of the badges (one row). */
@@ -65,15 +77,43 @@ export function StatusChip({ status, className }: { status: LifecycleStatus | st
   )
 }
 
-/** The alert of a stage: a dot (the words for screen readers and the tooltip) - only when the API sends one. */
-export function AlertDot({ alert }: { alert: LifecycleAlert | null | undefined }) {
-  if (!alert) return null
-  const text = `${alert.level === 'act' ? 'Alert' : 'Watch'}: ${alert.text} (rule: ${alert.rule}; ${BASIS_LABEL[alert.basis] ?? alert.basis})`
+/** The status of a stage card in words, for its tooltip and screen readers: the status, its text and the alert.
+ *  23-Dec (owner): the card has no status dot; its colour is the strip on top. */
+export function statusWords(status: LifecycleStatus | string, text?: string | null, alert?: LifecycleAlert | null): string {
+  return [
+    `Status: ${statusLabel(status)}`, plainText(text),
+    alert ? `${alert.level === 'act' ? 'Alert' : 'Watch'}: ${plainText(alert.text)}` : '',
+  ].filter(Boolean).join('. ')
+}
+
+/** 0 -> 1 over ms when it appears (1 at once with reduced motion or no animation frames). */
+function useGrow(active: boolean, ms: number): number {
+  const [share, setShare] = useState(() => (active && wantsMotion() ? 0 : 1))
+  useEffect(() => {
+    if (!active || !wantsMotion() || typeof window.requestAnimationFrame !== 'function') { setShare(1); return }
+    let frame = 0
+    let start: number | null = null
+    const step = (now: number) => {
+      if (start == null) start = now
+      const t = Math.min(1, Math.max(0, (now - start) / ms))
+      setShare(1 - (1 - t) ** 3)
+      if (t < 1) frame = window.requestAnimationFrame(step)
+    }
+    frame = window.requestAnimationFrame(step)
+    return () => window.cancelAnimationFrame(frame)
+  }, [active, ms])
+  return share
+}
+
+/** 22-Dec: a number that counts up to its text when it appears (the text as it is with reduced motion); screen readers
+ *  get the final text only. */
+export function CountUp({ text, className, ms = 700 }: { text: string; className?: string; ms?: number }) {
+  const counts = countText(text, 0) != null
+  const share = useGrow(counts, ms)
+  if (!counts || share >= 1) return <span className={className} data-kpi-value="">{text}</span>
   return (
-    <span className="relative inline-flex size-2.5 flex-none" title={text} data-alert={alert.level}>
-      <span aria-hidden="true" className={cn('absolute inset-0 rounded-full', alert.level === 'act' ? 'bg-destructive' : 'bg-warning')} />
-      <span aria-hidden="true" className={cn('absolute -inset-0.5 rounded-full opacity-40 motion-safe:animate-ping', alert.level === 'act' ? 'bg-destructive' : 'bg-warning')} />
-      <span className="sr-only">{text}</span>
+    <span className={className} data-kpi-value="" data-counting="">
+      <span aria-hidden="true">{countText(text, share)}</span><span className="sr-only">{text}</span>
     </span>
   )
 }
@@ -84,24 +124,27 @@ export function MissingNote({ missing, className }: { missing: LifecycleMissing 
   const fields = (missing.fields ?? []).filter(Boolean)
   return (
     <p className={cn(NOTE, 'm-0', className)} data-missing-fields={fields.join('|')}>
-      {missing.reason}{fields.length ? <> Missing: <span className="font-medium text-foreground">{fields.join(', ')}</span>.</> : null}
+      {plainText(missing.reason)}{fields.length ? <> Missing: <span className="font-medium text-foreground">{fields.join(', ')}</span>.</> : null}
     </p>
   )
 }
 
-/** A KPI tile of the popup: its label, value, basis badge, one sub line and the missing fields. */
+/** A KPI tile of a popup: its label, value and basis badge; 22-Dec: the sub line and the missing fields only with
+ *  "Show details" (lifecycleDetails). */
 export function KpiTile({ kpi, labels }: { kpi: LifecycleKpi; labels?: Partial<Record<LifecycleBasis, string>> }) {
   const missing = kpi.value == null || kpi.basis === 'missing'
+  const { shown } = useDetails()
+  const label = plainText(kpi.label)
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/40 px-3 py-2" data-kpi={kpi.key}>
-      <span className="truncate text-[11.5px] font-medium text-muted-foreground" title={kpi.label}>{kpi.label}</span>
+      <span className="truncate text-[11.5px] font-medium text-muted-foreground" title={label}>{label}</span>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className={cn('min-w-0 truncate font-semibold text-heading', missing ? 'text-[14px] text-muted-foreground' : 'text-[19px] leading-tight')}
           data-kpi-value="">{kpiText(kpi)}</span>
         <BasisBadge basis={kpi.basis} labels={labels} />
       </span>
-      {kpi.sub && <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{kpi.sub}</span>}
-      {missing && <MissingNote missing={kpi.missing} className="line-clamp-3" />}
+      {shown && kpi.sub && <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground" data-kpi-sub="">{plainText(kpi.sub)}</span>}
+      {shown && missing && <MissingNote missing={kpi.missing} className="line-clamp-3" />}
     </div>
   )
 }
@@ -148,48 +191,104 @@ export function sparkPieces(points: { value: number | null }[]): string[] {
 }
 
 const SHARE = (done: number, total: number) => (total > 0 ? Math.max(0, Math.min(100, (done / total) * 100)) : 0)
+const r1 = (v: number) => String(Math.round(v * 10) / 10)
 
-/** The tiny visual of a stage node. */
-export function TinyVisual({ visual, className }: { visual: LifecycleVisual | null; className?: string }) {
-  if (!visual) return null
-  const label = visualLabel(visual)
-  if (visual.kind === 'trend') {
-    const pieces = sparkPieces(visual.points)
-    if (!pieces.length) return null
-    const last = pieces[pieces.length - 1].split(' ').pop()!.split(',')
-    return (
-      <svg viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label={label} data-visual="trend"
-        className={cn('h-6 w-full overflow-visible text-primary', className)}>
-        {pieces.map((p) => (
-          <polyline key={p} points={p} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"
-            strokeLinecap="round" vectorEffect="non-scaling-stroke" strokeDasharray={visual.basis === 'predicted' ? '3 2' : undefined} />
-        ))}
-        <circle cx={last[0]} cy={last[1]} r="2" fill="currentColor" vectorEffect="non-scaling-stroke" />
+/** 22-Dec: a smooth line through the points (monotone cubic: it never swings above or below the values it joins). */
+export function smoothPath(points: [number, number][]): string {
+  const n = points.length
+  if (n < 2) return ''
+  const slope: number[] = []
+  for (let i = 0; i < n - 1; i++) slope.push((points[i + 1][1] - points[i][1]) / ((points[i + 1][0] - points[i][0]) || 1))
+  const tan = points.map((_, i) => {
+    if (i === 0) return slope[0]
+    if (i === n - 1) return slope[n - 2]
+    return slope[i - 1] * slope[i] <= 0 ? 0 : (slope[i - 1] + slope[i]) / 2
+  })
+  for (let i = 0; i < n - 1; i++) {
+    if (slope[i] === 0) { tan[i] = 0; tan[i + 1] = 0; continue }
+    const a = tan[i] / slope[i]
+    const b = tan[i + 1] / slope[i]
+    const s = a * a + b * b
+    if (s > 9) { const k = 3 / Math.sqrt(s); tan[i] = k * a * slope[i]; tan[i + 1] = k * b * slope[i] }
+  }
+  let d = `M${r1(points[0][0])},${r1(points[0][1])}`
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = points[i]
+    const [x1, y1] = points[i + 1]
+    const third = (x1 - x0) / 3
+    d += ` C${r1(x0 + third)},${r1(y0 + tan[i] * third)} ${r1(x1 - third)},${r1(y1 - tan[i + 1] * third)} ${r1(x1)},${r1(y1)}`
+  }
+  return d
+}
+
+/** An id for an SVG gradient (useId's characters are not all allowed inside url(#...)). */
+function useSvgId(prefix: string): string {
+  return `${prefix}${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+}
+
+// the sparkline's box: 100 x 28, the line between y 5 and 19 so the soft fill under it has body; it ends a little
+// before the right edge so its end dot is never cut by the card
+const SPARK_W = 95
+const sparkPoint = (p: string): [number, number] => {
+  const [x, y] = p.split(',').map(Number)
+  return [(x / 100) * SPARK_W, 5 + ((y - 3) / 22) * 14]
+}
+
+/** 22-Dec: the trend of a stage card: a smooth line with a soft fill fading down to the card's bottom edge and a dot
+ *  at the latest value (an ML forecast's line is dashed). One hue: the brand blue. */
+function SparkArea({ visual, label, className }:
+  { visual: Extract<LifecycleVisual, { kind: 'trend' }>; label: string; className?: string }) {
+  const fill = useSvgId('lc-spark-')
+  const pieces = sparkPieces(visual.points).map((p) => p.split(' ').map(sparkPoint))
+  if (!pieces.length) return null
+  const last = pieces[pieces.length - 1][pieces[pieces.length - 1].length - 1]
+  return (
+    <span className={cn('lc-spark relative block', className)} role="img" aria-label={label} data-visual="trend">
+      <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true" className="absolute inset-0 block h-full w-full overflow-visible">
+        <defs>
+          <linearGradient id={fill} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {pieces.map((pts, i) => {
+          const line = smoothPath(pts)
+          const end = pts[pts.length - 1]
+          // the last piece's fill runs on flat to the card's edge (the line stops at its dot)
+          const edge = i === pieces.length - 1 ? ` L100,${r1(end[1])} L100,28` : ` L${r1(end[0])},28`
+          return (
+            <g key={line}>
+              <path d={`${line}${edge} L${r1(pts[0][0])},28 Z`} fill={`url(#${fill})`} stroke="none" data-spark-area="" />
+              <path d={line} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke" strokeDasharray={visual.basis === 'predicted' ? '4 3' : undefined} data-spark-line="" />
+            </g>
+          )
+        })}
       </svg>
-    )
-  }
-  if (visual.kind === 'progress') {
-    const share = SHARE(visual.done, visual.total)
-    return (
-      <div className={cn('flex min-w-0 flex-col gap-0.5', className)} role="img" aria-label={label} data-visual="progress">
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <div className="h-full rounded-full bg-primary" style={{ width: `${share}%` }} />
-        </div>
-        <span className="truncate text-[10.5px] text-muted-foreground" aria-hidden="true">{visual.label}</span>
-      </div>
-    )
-  }
+      {/* the end dot in page pixels (a circle in the stretched box would be an oval) */}
+      <span aria-hidden="true" className="lc-spark-dot" style={{ left: `${last[0]}%`, top: `${(last[1] / 28) * 100}%` }} />
+    </span>
+  )
+}
+
+/** The tiny visual of a stage card: a trend as a soft area sparkline, actual against plan as a rounded bar with the
+ *  plan mark (amber when over plan); a share has no graphic. bare: no words under a bar (22-Dec, the cards show numbers
+ *  only). */
+export function TinyVisual({ visual, className, bare = false }: { visual: LifecycleVisual | null; className?: string; bare?: boolean }) {
+  if (!visual || visual.kind === 'progress') return null
+  const label = plainText(visualLabel(visual))
+  if (visual.kind === 'trend') return <SparkArea visual={visual} label={label} className={className} />
   const most = Math.max(visual.actual, visual.plan, 0)
   const actual = SHARE(visual.actual, most)
   const plan = SHARE(visual.plan, most)
   const over = visual.actual > visual.plan
   return (
-    <div className={cn('flex min-w-0 flex-col gap-0.5', className)} role="img" aria-label={label} data-visual="variance">
-      <div className="relative h-1.5 w-full rounded-full bg-muted">
-        <div className={cn('h-full rounded-full', over ? 'bg-warning' : 'bg-primary')} style={{ width: `${actual}%` }} />
-        <span aria-hidden="true" className="absolute -top-0.5 h-2.5 w-0.5 rounded bg-heading" style={{ left: `calc(${plan}% - 1px)` }} />
-      </div>
-      <span className="truncate text-[10.5px] text-muted-foreground" aria-hidden="true">{visual.label}</span>
-    </div>
+    <span className={cn('flex min-w-0 flex-col gap-1', className)} role="img" aria-label={label} data-visual="variance">
+      <span className="lc-bar relative block h-2 w-full rounded-full">
+        <span className={cn('lc-bar-fill block h-full rounded-full', over && 'lc-bar-over')} style={{ width: `${actual}%` }} data-over={over || undefined} />
+        <span aria-hidden="true" className="lc-bar-plan absolute -top-1 h-4 w-[3px] rounded-full" style={{ left: `calc(${plan}% - 1.5px)` }} />
+      </span>
+      {!bare && <span className="truncate text-[10.5px] text-muted-foreground" aria-hidden="true">{plainText(visual.label)}</span>}
+    </span>
   )
 }

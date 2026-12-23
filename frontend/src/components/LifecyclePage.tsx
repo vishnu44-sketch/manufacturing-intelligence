@@ -5,11 +5,15 @@
 //     and the post-sale loop Invoice -> Support -> Warranty (LifecycleFlow.tsx) - each node one KPI with its basis;
 //   the decision summary: What we have / What is happening / What to do next (LifecycleSummary.tsx).
 // A click on a stage opens its analysis popup (LifecycleStagePopup.tsx): <= 3 KPIs, one chart, We have / We see / Next
-// action, the ML of that stage, the drill controls and "Ask AI about this". Owner decisions 19-Dec: every KPI and chart
+// action, the ML of that stage, Zoom out and "Ask AI". Owner decisions 19-Dec: every KPI and chart
 // shows its basis badge Real / Simulated / Estimated / Predicted / Missing (this page only); a missing value reads
 // "No verified data" / "Not connected", never 0; drill through goes only to the existing pages.
 // The scope, the drill level and the open stage are all in the address (lifecycleData.ts), so a reload and Back keep
 // the context. The page assistant gets what is on screen (lifecycleHelpContext) and can be asked from the popup.
+// 22-Dec (the owner's "numbers, not text" brief, for a manager demo): the Simple | Detailed switch is gone - the page
+// is this one view. The cards show numbers (LifecycleFlow.tsx); the decision summary and every sentence inside the
+// popups sit behind "Show details" (hidden at first; lifecycleDetails.tsx). The main screen has its own toggle; the
+// popups share one (DetailsProvider), so Next / Previous stage and the second dialogs keep the choice.
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -29,6 +33,7 @@ import {
   BASIS_LABEL, EMPTY_SCOPE, type LifecycleScope, SCOPE_KEYS, STAGE_TITLE, dayOf, kpiText, levelOf, lifecyclePath,
   overviewQuery, scopeWith, stageOf, stageQuery, statusLabel, VIEWS_LINE,
 } from './lifecycleData'
+import { DetailsProvider, DetailsToggle } from './lifecycleDetails'
 import './lifecycle.css'
 
 export type LifecyclePageProps = Partial<LifecycleScope> & { stage?: string }
@@ -67,7 +72,7 @@ export function lifecycleHelpContext(overview: LifecycleOverview | null, stageRe
       ...(pointText.length > 10 ? [`Chart (more) - ${pointText.slice(10, 20).join('; ')}`] : []),
       ...(stageReply.ml ?? []).slice(0, 2).map((m) => `ML - ${m.title} (${m.supervised ? 'forecast' : 'pattern'}, input ${basisWord(m.input_basis)}, run ${dayOf(m.run_at) || 'none'}, horizon ${m.horizon || 'none'}): ${m.headline}`),
       `Sources: ${(ai?.sources ?? stageReply.source?.tables ?? []).join(', ')}; data as of ${dayOf(stageReply.source?.as_of ?? stageReply.as_of) || 'unknown'}`,
-      VIEWS_LINE, // 21-Dec: the popup's view names, so the assistant's suggestions use them (never "drill")
+      VIEWS_LINE, // 21-Dec: the popup's own words, so the assistant's suggestions use them (never "drill")
     ]
     // at most 12 lines are sent (trimContext): the rules fill what is left, up to 3
     const rules = (ai?.rules ?? stageReply.notes ?? []).slice(0, Math.max(0, Math.min(3, 12 - head.length))).map((r) => `Rule: ${r}`)
@@ -112,6 +117,8 @@ export default function LifecyclePage(props: LifecyclePageProps) {
   const scope: LifecycleScope = { ...EMPTY_SCOPE }
   for (const key of SCOPE_KEYS) scope[key] = (props[key] ?? '').trim()
   const stage = stageOf(props.stage)
+  const [details, setDetails] = useState(false) // the main screen's decision summary (hidden at first)
+  const [popupDetails, setPopupDetails] = useState(false) // the sentences inside the popups (one choice for all)
 
   const overviewKey = JSON.stringify(overviewQuery(scope))
   const [view, setView] = useState<{ key: string; reply: LifecycleOverview | null; error: string }>({ key: '', reply: null, error: '' })
@@ -165,12 +172,23 @@ export default function LifecyclePage(props: LifecyclePageProps) {
   }
 
   const labels = overview?.basis_labels
+  const retry = () => { setView({ key: '', reply: null, error: '' }); setTries((n) => n + 1) }
+  const popupProps = stage ? {
+    stageKey: stage, scope, reply: stageReply, error: stageError, labels,
+    node: overview?.stages?.find((n) => n.key === stage) ?? null,
+    onRetry: () => { setPopup({ key: '', reply: null, error: '' }); setStageTries((n) => n + 1) },
+    onClose: () => go(scope), onGo: (next: LifecycleScope, nextStage: LifecycleStageKey | '') => go(next, nextStage), onAsk,
+  } : null
+
+  const grid = details
+    ? 'grid min-h-0 grid-cols-1 gap-3 @min-[940px]:grid-cols-[minmax(0,1fr)_300px] @min-[1300px]:grid-cols-[minmax(0,1fr)_340px] @min-[940px]:grid-rows-1'
+    : 'grid min-h-0 grid-cols-1 gap-3 @min-[940px]:grid-rows-1'
   let body
   if (overviewError) {
     body = (
       <Card className="flex flex-wrap items-center gap-2 px-5 py-4 text-[13px] text-destructive" role="alert" data-lifecycle-error="">
         {overviewError}
-        <Button type="button" variant="outline" size="xs" onClick={() => { setView({ key: '', reply: null, error: '' }); setTries((n) => n + 1) }}>Try again</Button>
+        <Button type="button" variant="outline" size="xs" onClick={retry}>Try again</Button>
       </Card>
     )
   } else if (!overview) {
@@ -185,24 +203,22 @@ export default function LifecyclePage(props: LifecyclePageProps) {
     )
   } else {
     body = (
-      <div className="grid min-h-0 grid-cols-1 gap-3 @min-[940px]:grid-cols-[minmax(0,1fr)_300px] @min-[1300px]:grid-cols-[minmax(0,1fr)_340px] @min-[940px]:grid-rows-1" data-lifecycle-body="">
+      <div className={grid} data-lifecycle-body="" data-details={details ? 'shown' : 'hidden'}>
         <LifecycleFlow stages={overview.stages ?? []} labels={labels} onOpen={open} />
-        <LifecycleSummary overview={overview} onOpen={open} onAction={onAction} />
+        {details && <LifecycleSummary overview={overview} onOpen={open} onAction={onAction} />}
       </div>
     )
   }
 
   return (
-    <div className="@container flex min-w-0 flex-col gap-3" data-lifecycle-page="" data-lifecycle-fit="">
-      <LifecycleScopeBar scope={scope} title={overview?.scope?.title ?? ''} asOf={dayOf(overview?.as_of)} labels={labels}
-        onScope={(next, replace) => go(next, '', replace)} />
-      {body}
-      {stage && (
-        <LifecycleStagePopup stageKey={stage} scope={scope} reply={stageReply} error={stageError} labels={labels}
-          node={overview?.stages?.find((n) => n.key === stage) ?? null}
-          onRetry={() => { setPopup({ key: '', reply: null, error: '' }); setStageTries((n) => n + 1) }}
-          onClose={() => go(scope)} onGo={(next, nextStage) => go(next, nextStage)} onAsk={onAsk} />
-      )}
-    </div>
+    <DetailsProvider value={{ shown: popupDetails, setShown: setPopupDetails }}>
+      <div className="@container flex min-w-0 flex-col gap-3" data-lifecycle-page="" data-lifecycle-fit="">
+        <LifecycleScopeBar scope={scope} title={overview?.scope?.title ?? ''} asOf={dayOf(overview?.as_of)} labels={labels}
+          onScope={(next, replace) => go(next, '', replace)}
+          end={<DetailsToggle shown={details} onToggle={() => setDetails(!details)} controls="lifecycle-summary" />} />
+        {body}
+        {popupProps && <LifecycleStagePopup {...popupProps} />}
+      </div>
+    </DetailsProvider>
   )
 }

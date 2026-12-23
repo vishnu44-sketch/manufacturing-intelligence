@@ -134,7 +134,7 @@ PAGE_FIXTURES = {
     "ml-dashboard": {"title": "ML Dashboard",
                      "summary": ["Sales forecast (SARIMA): Jan-27 INR 3.2 Cr (2.9 to 3.5 Cr)",
                                  "Forecast error on the last 6 months (MAPE): 8.1%", "Customers at risk: high 4"]},
-    "maintenance": {"title": "Machine Health", "selection": {"machine": "CNC-07", "product": "", "run": ""},
+    "maintenance": {"title": "Machine Maintenance", "selection": {"machine": "CNC-07", "product": "", "run": ""},
                     "summary": ["Alarm reviews: 12 reviewed, 8 confirmed, 2 false alarms, 2 open",
                                 "Machines: 8, runs 120, flagged runs 9", "CNC-07 Lathe: 20 runs, 4 flagged, 2 alarms"]},
     "cost": {"title": "Cost Estimator", "selection": {"part": "FG00849", "material": "EN8"},
@@ -167,7 +167,7 @@ def test_greetings_name_the_selection(signed_in):
     assert greet("graph", {"selection": {"path": ["Customer 34", "Pumps", "FG00849"],
                                          "selected_card": {"name": "FG00849"}}}) \
         .startswith("You're looking at the Knowledge graph: Customer 34 > Pumps > FG00849, with FG00849 selected.")
-    assert greet("maintenance", {"selection": {"machine": "CNC-07"}}).startswith("You're looking at Machine Health - CNC-07.")
+    assert greet("maintenance", {"selection": {"machine": "CNC-07"}}).startswith("You're looking at Machine Maintenance - CNC-07.")
     assert greet("other", {"title": "Users"}).startswith("You're looking at Users.")
     assert greet("lifecycle", {}).startswith("You're looking at the Product Lifecycle.")
 

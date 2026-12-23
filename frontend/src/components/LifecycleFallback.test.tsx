@@ -76,6 +76,10 @@ describe('Product Lifecycle: the product history of an open order line', () => {
     renderAt('/lifecycle?line=99&stage=production', <Routed />)
     const dialog = await screen.findByRole('dialog', { name: /Production/ })
     await waitFor(() => expect(within(dialog).getByRole('group', { name: 'Key figures' })).toBeInTheDocument())
+    // 22-Dec: one short line first; the line's reason with "Show details"
+    expect(dialog.querySelector('header [data-fallback-note="FG00849"]')).toHaveTextContent(NOTE)
+    expect(dialog.querySelector('header [data-fallback-note="FG00849"]')).not.toHaveTextContent(FALLBACK.reason)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show details' }))
     const note = dialog.querySelector('header [data-fallback-note="FG00849"]') as HTMLElement
     expect(note).toHaveTextContent(NOTE)
     expect(note).toHaveTextContent(FALLBACK.reason)

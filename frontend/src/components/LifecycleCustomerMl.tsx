@@ -20,8 +20,9 @@ import { customerMlApi } from '../customerMlApi'
 import type { CustomerMlChart, CustomerMlModel, CustomerMlParams, CustomerMlReply } from '../customerMlTypes'
 import type { LifecycleBasis, LifecycleMl } from '../lifecycleTypes'
 import { Link } from '../router'
-import { BasisBadge, CAPTION, KpiTile, NOTE } from './LifecycleParts'
-import { type LifecycleScope, dayOf, kpiText, safeThrough } from './lifecycleData'
+import { BasisBadge, CAPTION, KpiTile, NOTE, chartBases } from './LifecycleParts'
+import { type LifecycleScope, dayOf, kpiText, plainText, safeThrough } from './lifecycleData'
+import { DetailsProvider, PopupDetailsToggle, useDetails } from './lifecycleDetails'
 
 const CustomerMlChartBox = lazy(() => import('../charts/CustomerMlChart'))
 
@@ -81,22 +82,18 @@ export function CustomerMlLaunch({ ml, scope, labels }: { ml: LifecycleMl[]; sco
 
 function ChartCard({ chart, labels, onPick }: { chart: CustomerMlChart; labels?: Labels; onPick: (p: CustomerMlParams) => void }) {
   const series = chart.type === 'bars' || chart.type === 'trend' ? chart.series : []
+  const { shown } = useDetails()
   const tall = chart.type === 'heatmap' || chart.type === 'network'
   return (
     <section className="flex min-w-0 flex-col gap-1 rounded-lg border border-border px-3 py-2" aria-label={chart.title} data-chart-card={chart.key}>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <h3 className="m-0 min-w-0 text-[12.5px] leading-snug font-semibold text-heading">{chart.title}</h3>
-        <BasisBadge basis={chart.basis} labels={labels} />
-        {series.length > 1 && series.map((s) => (
-          <span key={s.name} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" data-series-basis={s.basis}>
-            {s.name}<BasisBadge basis={s.basis} labels={labels} />
-          </span>
-        ))}
+        <h3 className="m-0 min-w-0 text-[12.5px] leading-snug font-semibold text-heading">{plainText(chart.title)}</h3>
+        {chartBases(chart.basis, series).map((b) => <BasisBadge key={b} basis={b} labels={labels} />)}
       </span>
       <Suspense fallback={<Skeleton className="h-[220px] w-full rounded-lg" />}>
         <CustomerMlChartBox chart={chart} height={tall ? 280 : 220} onPick={onPick} />
       </Suspense>
-      {chart.note && <p className={cn(NOTE, 'm-0')} data-chart-note="">{chart.note}</p>}
+      {shown && chart.note && <p className={cn(NOTE, 'm-0')} data-chart-note="">{plainText(chart.note)}</p>}
     </section>
   )
 }
@@ -120,6 +117,8 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const detailsState = useDetails() // 22-Dec: the sentences only with "Show details" (shared with the page's popups)
+  const details = detailsState.shown
   const key = JSON.stringify([at, scope, tries])
 
   useEffect(() => {
@@ -156,6 +155,7 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
   const through = (reply?.through ?? []).map((l) => ({ ...l, href: safeThrough(l.href) })).filter((l) => l.href)
 
   return (
+    <DetailsProvider value={detailsState}>
     <AlertDialogPrimitive.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className="ui-scope fixed inset-0 z-[90] bg-overlay" />
@@ -187,6 +187,7 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
                     )
                   })}
                 </div>
+                <PopupDetailsToggle />
                 <AlertDialogPrimitive.Cancel asChild>
                   <button ref={closeButton} type="button" aria-label="Close" title="Close (Esc)"
                     className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
@@ -229,23 +230,23 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5" role="group" aria-label="Key figures">
                     {reply!.kpis.slice(0, 5).map((k) => <KpiTile key={k.key} kpi={k} labels={shownLabels} />)}
                   </div>
-                  {reply!.run && (
+                  {details && reply!.run && (
                     <p className={cn(NOTE, 'm-0 flex flex-wrap items-center gap-1.5')} data-customer-ml-method="">
                       <BasisBadge basis="predicted" labels={shownLabels} />
-                      <span className="min-w-0">How: {reply!.run.method}</span>
+                      <span className="min-w-0">How: {plainText(reply!.run.method)}</span>
                       {reply!.run.run_at && <span>· Model run {dayOf(reply!.run.run_at)}</span>}
-                      {reply!.run.validation && <span>· {reply!.run.validation}</span>}
+                      {reply!.run.validation && <span>· {plainText(reply!.run.validation)}</span>}
                     </p>
                   )}
-                  {[...(reply!.missing ?? []), ...(reply!.notes ?? [])].map((m) => (
-                    <p key={m} className={cn(NOTE, 'm-0')} data-customer-ml-note="">{m}</p>
+                  {details && [...(reply!.missing ?? []), ...(reply!.notes ?? [])].map((m) => (
+                    <p key={m} className={cn(NOTE, 'm-0')} data-customer-ml-note="">{plainText(m)}</p>
                   ))}
                   <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                     {reply!.charts.map((c) => <ChartCard key={c.key} chart={c} labels={shownLabels} onPick={drill} />)}
                   </div>
                   {!reply!.charts.length && (
                     <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[13px] text-muted-foreground" data-customer-ml-empty="">
-                      Data unavailable - {(reply!.missing ?? [])[0] ?? 'no records for this scope.'}
+                      Data unavailable - {plainText((reply!.missing ?? [])[0]) || 'no records for this scope.'}
                     </div>
                   )}
                 </div>
@@ -262,8 +263,8 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
                         const body = (
                           <>
                             <span className="flex min-w-0 flex-1 flex-col">
-                              <span className="truncate text-[12.5px] font-semibold text-heading">{r.label}</span>
-                              <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{r.sub}</span>
+                              <span className="truncate text-[12.5px] font-semibold text-heading">{plainText(r.label)}</span>
+                              {details && r.sub && <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{plainText(r.sub)}</span>}
                             </span>
                             {r.badges.map((b) => <span key={b} className="flex-none rounded border border-warning/40 px-1 text-[10.5px] text-warning">{b}</span>)}
                             {r.kpi && (
@@ -305,7 +306,7 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
                       ))}
                     </section>
                   )}
-                  {reply!.source?.tables?.length ? (
+                  {details && reply!.source?.tables?.length ? (
                     <p className={cn(NOTE, 'm-0 truncate')} title={reply!.source.tables.join(', ')} data-customer-ml-source="">Source: {reply!.source.tables.join(', ')}</p>
                   ) : null}
                 </div>
@@ -315,5 +316,6 @@ export function CustomerMlPopup({ model: first, scope, start, labels, onClose }:
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>
     </AlertDialogPrimitive.Root>
+    </DetailsProvider>
   )
 }

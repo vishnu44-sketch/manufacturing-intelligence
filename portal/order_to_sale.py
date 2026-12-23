@@ -99,7 +99,7 @@ EPS = 1e-6
 MYSQL_DOWN = "The order-to-sale records (MySQL) can't be read right now - please try again in a minute."
 NOT_READY = ("The simulated order-to-sale records have not been generated yet, so there is nothing to show. An admin "
              "makes them with: python ml/order_to_sale_demo.py (it needs the BOM demo, the production demo and the "
-             "Machine Health step first).")
+             "Machine Maintenance step first).")
 SIMULATED_NOTE = ("Simulated order-to-sale records (demo): configurations, capacity plan, allocation of pumps "
                   "(serials) to invoices, packing, shipments and deliveries, returns handling, maintenance work orders "
                   "and costs were generated for the trochoid pumps that have simulated serials. They are not real "
@@ -133,7 +133,7 @@ DEFINITIONS = {
     "capacity": "Available hours = hours per day x Monday - Saturday days of the month (no holidays). Planned load = "
                 "planned setup + run minutes of the operations whose setup starts in the month. Over capacity = "
                 "planned load above the available hours.",
-    "maintenance": "One work order per machine fault (Machine Health demo): started at the fault, finished at the "
+    "maintenance": "One work order per machine fault (Machine Maintenance demo): started at the fault, finished at the "
                    "corrective action; spare parts and prices are fictional. Affected operations = production "
                    "operations on the machine's work centre that start within 7 days of the fault.",
     "allocation": "First released, first allocated: an invoice line takes the earliest released pumps of its product "

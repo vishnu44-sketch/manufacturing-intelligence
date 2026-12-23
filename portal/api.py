@@ -1203,7 +1203,7 @@ def audit_log(request):
         "lines": [_audit_line(line) for line in page.object_list],
         "page": page.number, "pages": page.paginator.num_pages, "count": page.paginator.count,
         "has_previous": page.has_previous(), "has_next": page.has_next(),
-        "actions": [{"code": code, "text": text} for code, text in AuditLog.ACTIONS],
+        "actions": [{"code": code, "text": text} for code, text in audit.ACTION_WORDS.items()],
         "filters": {"user": user, "action": action, "from": day_from.isoformat() if day_from else "",
                     "to": day_to.isoformat() if day_to else "", "q": find},
     })
@@ -1273,9 +1273,16 @@ def graph_search(request):
 def graph_node(request):
     """?type=customer&id=16&fy=2627&limit=25 -> the node, its totals in the period, its top neighbours and edges.
     17-Dec: ?type=item&id=RM0002 / ?type=supplier&id=SUP01 -> the simulated BOM card as a one-step path; also
-    ?type=rfq|plan|shipment|serial|ticket|claim&id=<number> (the simulated customer lifecycle, graph_lifecycle.py)."""
-    return _graph_reply(lambda: knowledge_graph.node(request.GET.get("type", ""), request.GET.get("id", ""),
-                                                     request.GET.get("fy", ""), request.GET.get("limit")))
+    ?type=rfq|plan|shipment|serial|ticket|claim&id=<number> (the simulated customer lifecycle, graph_lifecycle.py).
+    22-Dec: &connections=1 (the 3D view's Show connections): a product also has its sales people and states, every
+    group is in order of its link's amount (else by name); &band=customer&offset=25: the next page of one group;
+    &q=sak: the connections whose name or code holds the text (at most 100 characters), of every group. 23-Dec: a
+    products group of more than 25 has its categories; &band=product&category=Trochoid pumps: the products of one."""
+    get = request.GET
+    return _graph_reply(lambda: knowledge_graph.node(get.get("type", ""), get.get("id", ""), get.get("fy", ""),
+                                                     get.get("limit"), get.get("connections") == "1",
+                                                     get.get("band", ""), get.get("offset"), get.get("q", ""),
+                                                     get.get("category", "")))
 
 
 @api_view(["GET"])

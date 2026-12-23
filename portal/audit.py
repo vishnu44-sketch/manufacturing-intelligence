@@ -25,7 +25,8 @@ TEXT_CHARS = 2000   # one text in the details (e.g. an MCP SQL) is cut to this
 LIST_ITEMS = 50     # a list in the details (e.g. the question ids of a deleted chat) keeps at most this many
 # a detail whose name has one of these is never written (a password, its hash, a key ...)
 SECRET_WORDS = ("password", "hash", "secret", "token", "key", "authorization", "cookie", "session")
-ACTION_WORDS = dict(AuditLog.ACTIONS)
+# 23-Dec: the page is called Machine Maintenance now (the model's choices keep the old words: no migration for a name)
+ACTION_WORDS = {**dict(AuditLog.ACTIONS), "maintenance_reviewed": "Machine Maintenance: alarm reviewed"}
 
 # the address of the MCP caller: the MCP tools get no Django request, so mcp_server.RememberClientAddress
 # sets it for each MCP request

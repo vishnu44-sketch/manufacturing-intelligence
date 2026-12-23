@@ -25,8 +25,10 @@
 //   /ml-dashboard          the ML Dashboard: the 5 ML result cards (every user)
 //   /analytics[?product=FG00849]  19-Dec: the Analytics & ML Insights page is removed (its cards live on in the Product
 //                          Lifecycle's stage popups): an old address goes on to /lifecycle[?product=..] (oldAnalyticsPath)
-//   /maintenance[?machine=MC01|?product=FG01484|?run=R0001]  09-Dec: Machine Health (Predictive Maintenance, every user):
-//                          the machines and products, a machine's / product's runs, or one run
+//   /maintenance[?type=turning|?machine=MC01[&category=power]|?product=FG01484|?run=R0001]  09-Dec: Machine Maintenance
+//                          (Predictive Maintenance, every user); 23-Dec: the Machines flow, one page per step - a machine
+//                          type (its machines), a machine (its categories), a category (its runs) - a product's runs, or
+//                          one run (&category= from a category page: the run page's path shows it)
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
 //   /catalog               21-Dec: the Data Catalog - what the office data catalog (OpenMetadata) holds (every user);
 //                          ?view=chat = its Chat tab (the page assistant drawn full size in the page)
@@ -62,7 +64,8 @@ export type Route =
   | { kind: 'mldashboard' }
   // 19-Dec: an old Analytics & ML Insights address - only goes on to the Product Lifecycle (oldAnalyticsPath)
   | { kind: 'oldAnalytics'; product: string }
-  | { kind: 'maintenance'; machine: string; product: string; run: string } // 09-Dec: Machine Health
+  // 09-Dec: Machine Maintenance; 22-Dec: type (a machine type's page) and category (a machine's category page)
+  | { kind: 'maintenance'; machine: string; product: string; run: string; type: string; category: string }
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
   | { kind: 'catalog'; view?: 'chat' } // 21-Dec: the Data Catalog (?view=chat: its Chat tab)
   | { kind: 'catalogLineage'; fqn: string; type: string } // 22-Dec: a lineage full size (/catalog/lineage?fqn=&type=)
@@ -111,7 +114,10 @@ export function parseRoute(pathname: string, search = ''): Route {
   if (rest === '/analytics') return { kind: 'oldAnalytics', product: (params.get('product') ?? '').trim().toUpperCase() }
   if (rest === '/maintenance') {
     const pick = (name: string) => (params.get(name) ?? '').trim()
-    return { kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run') }
+    return {
+      kind: 'maintenance', machine: pick('machine'), product: pick('product'), run: pick('run'),
+      type: pick('type').toLowerCase(), category: pick('category').toLowerCase(),
+    }
   }
   if (rest === '/cost') return { kind: 'cost' }
   if (rest === '/catalog') return params.get('view') === 'chat' ? { kind: 'catalog', view: 'chat' } : { kind: 'catalog' }
@@ -147,7 +153,7 @@ export const oldAnalyticsPath = (route: { product: string }) =>
 
 interface Router {
   route: Route
-  state: unknown // what navigate() passed along (e.g. History's "Ask again")
+  state: unknown // what navigate() passed along (e.g. History's "Ask again", Machine Maintenance's page it came from)
   navigate: (path: string, options?: { replace?: boolean; state?: unknown }) => void
 }
 
@@ -183,15 +189,15 @@ export function useRouter(): Router {
 }
 
 /** A link inside the app: a plain click changes the screen without a page load; Ctrl / middle click
- *  opens a new tab as usual. */
-export function Link({ to, onClick, children, ...rest }:
-  { to: string; children: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
+ *  opens a new tab as usual. `state` (23-Dec) goes along with the new address (navigate's state). */
+export function Link({ to, state, onClick, children, ...rest }:
+  { to: string; state?: unknown; children: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
   const { navigate } = useRouter()
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     onClick?.(event)
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return
     event.preventDefault()
-    navigate(to)
+    navigate(to, state === undefined ? undefined : { state })
   }
   return <a href={to} onClick={follow} {...rest}>{children}</a>
 }

@@ -77,7 +77,12 @@ VISUAL (the tiny visual of a stage node) =
      | {"kind": "variance", "basis", "unit", "actual": number, "plan": number, "label": str}
      | null (no data: the node shows its missing text)
 ALERT = {"level": "watch"|"act", "text": str, "rule": str (the rule in words, e.g. "scrap > 2 % target"),
-         "basis": BASIS} | null - only when the rule fires on at least 3 records.
+         "basis": BASIS,
+         "value": number|null, "unit": UNIT|null, "short": str|null} | null - only when the rule fires on at least 3
+         records. 22-Dec (additive, the Simple view's stage card): value / unit = the number that sets the status (the
+         reason: e.g. 12 open lines past their date, 5 components short - not the head KPI), short = its words in at
+         most 6 words ("Open lines past promised date"). The order-line lateness alert (lifecycle_fallback) sends the
+         days past the promised date (unit "days").
 SCOPE (request parameters, all optional; the frontend keeps them in the URL):
   product=FG00849                       one finished product
   line=<sales_order_line_id> | so=<n>[&fy=2425]   one customer order line (sets the product)
