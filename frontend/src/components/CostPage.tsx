@@ -79,7 +79,15 @@ function OverviewTiles({ options }: { options: CostOptions }) {
   )
 }
 
-function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] | null; error: string; onRetry: () => void }) {
+/** 23-Dec (owner): the SAP item and the material show their name next to the code. */
+function RecentEstimates({ items, data, error, onRetry }: {
+  items: CostHistoryItem[] | null
+  data: { options: CostOptions; parts: CostPart[] } | null
+  error: string
+  onRetry: () => void
+}) {
+  const itemName = (code: string) => data?.parts.find((p) => p.product_code === code)?.description ?? ''
+  const gradeName = (grade: string) => data?.options.materials.find((m) => m.grade === grade)?.description ?? ''
   return (
     <Section id="history" icon={History} title="Recent estimates" note="The latest estimates made on this page">
       {error ? (
@@ -105,8 +113,11 @@ function RecentEstimates({ items, error, onRetry }: { items: CostHistoryItem[] |
               {items.map((e) => (
                 <TableRow key={e.id} data-history={e.id}>
                   <TableCell className="whitespace-nowrap">{runText(e.created_at)}</TableCell>
-                  <TableCell className="font-medium text-heading">{e.product_code || 'New design'}</TableCell>
-                  <TableCell>{e.material_grade}</TableCell>
+                  <TableCell>
+                    <span className="font-medium text-heading">{e.product_code || 'New design'}</span>
+                    {itemName(e.product_code) && <span className="text-muted-foreground"> {itemName(e.product_code)}</span>}
+                  </TableCell>
+                  <TableCell>{[e.material_grade, gradeName(e.material_grade)].filter(Boolean).join(' · ')}</TableCell>
                   <TableCell className={NUM}>{num(e.batch_qty, 0)}</TableCell>
                   <TableCell className={NUM}>{paise(e.total_per_part)}</TableCell>
                   <TableCell className={NUM}>{paise(e.batch_total)}</TableCell>
@@ -240,7 +251,7 @@ export default function CostPage() {
             onRetry={() => setOperationsTries((n) => n + 1)} />
         </>
       )}
-      <RecentEstimates items={history} error={historyError} onRetry={readHistory} />
+      <RecentEstimates items={history} data={data} error={historyError} onRetry={readHistory} />
     </section>
   )
 }

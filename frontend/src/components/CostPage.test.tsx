@@ -429,11 +429,17 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(await screen.findByRole('form', { name: 'Typed geometry' })).toBeInTheDocument()
   })
 
-  it('lists the recent estimates', async () => {
-    await openPage()
+  it('lists the recent estimates: the SAP item and the material with their names, a code alone when no name is known', async () => {
+    const { estimates } = HISTORY
+    fakeFetch(replies({
+      '/api/cost/options': { body: { ...OPTIONS, materials: OPTIONS.materials.map((m) => (m.grade === 'EN8' ? { ...m, description: 'Medium carbon steel' } : m)) } },
+      '/api/cost/history': { body: { estimates: [...estimates, { ...estimates[0], id: 6, product_code: 'RM9999', material_grade: 'SS304' }] } },
+    }))
+    renderAt('/cost', <CostPage />)
     const table = await screen.findByRole('table', { name: 'Recent estimates' })
-    const row = within(table).getAllByRole('row')[1]
-    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['09-Dec-2026, 10:15 AM', 'FG01484', 'EN8', '20', 'INR 226.00', 'INR 4,520.00'])
+    const cells = (i: number) => within(within(table).getAllByRole('row')[i]).getAllByRole('cell').map((c) => c.textContent)
+    await waitFor(() => expect(cells(1)).toEqual(['09-Dec-2026, 10:15 AM', 'FG01484 Pump shaft 25 mm', 'EN8 · Medium carbon steel', '20', 'INR 226.00', 'INR 4,520.00']))
+    expect(cells(2).slice(1, 3)).toEqual(['RM9999', 'SS304'])
   })
 
   it('says so when there are no estimates yet, and shows a red box with "Try again" when the data cannot be read', async () => {
