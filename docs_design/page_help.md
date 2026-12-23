@@ -53,7 +53,7 @@ The answer is streamed (section 5).
 ## 4. What it does not do
 
 - No change to the Assistant's routing, prompts, SQL guard or the golden / eval / sql_examples questions.
-- No new table, no migration, no audit line (the audit log never records questions; a hand-over is a saved Question).
+- (Until 23-Dec, section 11: the chats are saved now.) No new table, no migration, no audit line (the audit log never records questions; a hand-over is a saved Question).
 - History keeps the Assistant's own answer as saved; only the panel's copy is cleaned of demo words.
 
 ## 5. The streamed answer (19-Dec)
@@ -322,3 +322,23 @@ not changed. Code: `portal/page_trace.py` (detection, the trace read, the compac
   warranty claims in 2026?" streamed 1,080 ("Supplier 04 - bearings and seals (SUP04) ... 898 claims", then SUP03 485,
   with its Path line). The first two listed names twice and ran past the word cap before their Path line - fixed after
   the run (Path line kept, names in sentences OR bullets, at most 8), checked by tests, not live again (the 3-call rule).
+
+## 11. New chat and History, one chat per page (23-Dec)
+
+Owner, 23-Dec: a clear New chat, a History of the person's chats, and a new chat when moving to a different page.
+Code: `portal/page_chats_api.py` (`/api/page-help/chats...`), model `PageChat` (mi_app, migration 0030),
+`frontend/src/pageHelpChats.ts` (calls, page names and addresses, the saver), `PageHelpHistory.tsx`, the rules in
+`PageHelpWidget.tsx`; tests `portal/tests/test_page_chats.py`, `PageHelpHistory.test.tsx`.
+
+- Saved after each answer, per user, from the first question on. The panel makes the chat's key, and saving the same
+  key updates it. At most 100 chats per user, 60 messages per chat, 6,000 characters per text, 512 KB per save; the
+  panel itself keeps the last 40 messages. A data answer's rows are not saved: its text and "Open in Assistant" are.
+- A save that fails waits in the browser tab and is tried again (30 seconds, the next save, the next load).
+- One chat = one page. Another page of the app = a new chat (also with the panel closed); a selection, popup, step,
+  product or date of the same page is not. The Assistant's own pages do not count (no robot there).
+- An answer being written is finished in its own chat first, then the new page's chat starts with a line "Your answer
+  about <page> is ready - Show it".
+- A chat of another page opened from History is read-only there, under its page's name, with "Open <page>" (it goes on
+  there) and "New chat here": a question never gets another page's data.
+- The Data Catalog's docked Chat tab has its own conversation and list (`CatalogChat`), not in this History; the robot
+  on the Catalog's Overview is a separate chat, saved here.

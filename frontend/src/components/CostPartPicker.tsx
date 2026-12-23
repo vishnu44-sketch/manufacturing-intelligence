@@ -4,6 +4,8 @@
 // 22-Dec (owner): the STEP upload's "For SAP item" offers only the raw materials used to make our parts, each by its
 // name ("RM0002 · Shaft FC200 type 2 · Grey cast iron · Round bar 35 mm x 256 mm"); an upload keeps its 2D drawing
 // and operations (costInsights.tsx shows them).
+// 23-Dec (owner): a file with many bodies, or several files chosen together, is a whole pump: the server keeps it and
+// onPump opens its page.
 // 22-Dec (owner): the "Pick a part" cards (search, badges, "Missing: ...", "Show N more") are gone - step 1 is only
 // the STEP upload (and the typed geometry; its button opens and closes the form, 23-Dec). /cost?part=<code> pre-selects that SAP item.
 import { Check, FileUp, PencilLine } from 'lucide-react'
@@ -12,8 +14,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { ApiError, AuthError, problemText } from '../api'
-import { STEP_MAX_BYTES, costApi } from '../costApi'
-import type { CostDrawing, CostGeometry, CostMaterial, CostPart, CostStepReply } from '../costTypes'
+import { PUMP_MAX_BYTES, PUMP_MAX_FILES, STEP_MAX_BYTES, costApi } from '../costApi'
+import type { CostDrawing, CostGeometry, CostMaterial, CostPart, CostPumpShort, CostStepReply } from '../costTypes'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines } from './costShared'
 
 /** What the estimate is for: a STEP file read by the server, or geometry typed in (each for an SAP item or none). */
@@ -126,11 +128,13 @@ interface PickerProps {
   parts: CostPart[]
   stepReader: boolean
   onSubject: (subject: Subject) => void
+  /** the upload was a whole pump */
+  onPump?: (pump: CostPumpShort) => void
   /** an SAP item to pre-select (/cost?part=<code>, any case); ignored when it is not offered */
   initialFor?: string
 }
 
-export default function CostPartPicker({ parts, stepReader, onSubject, initialFor = '' }: PickerProps) {
+export default function CostPartPicker({ parts, stepReader, onSubject, onPump, initialFor = '' }: PickerProps) {
   const offered = usableParts(parts)
   // the SAP item an upload / typed geometry is for ('' none)
   const [forCode, setForCode] = useState(() => {
@@ -147,19 +151,34 @@ export default function CostPartPicker({ parts, stepReader, onSubject, initialFo
 
   const readerOff = !stepReader || readerDown
 
-  async function upload(file: File) {
+  /** One file: a part (or a whole pump, when it holds many bodies); several files: the parts of one pump. */
+  async function upload(files: File[]) {
+    const [file] = files
+    const several = files.length > 1
     setError('')
-    if (!/\.(step|stp)$/i.test(file.name)) {
-      setError('Choose a STEP file (.step or .stp).')
-      return
-    }
-    if (file.size > STEP_MAX_BYTES) {
-      setError('The file is bigger than 20 MB - the STEP reader takes files up to 20 MB.')
+    const wrong = files.find((f) => !/\.(step|stp)$/i.test(f.name))
+    const big = files.find((f) => f.size > STEP_MAX_BYTES)
+    const refused = wrong ? (several ? `${wrong.name} is not a STEP file (.step or .stp).` : 'Choose a STEP file (.step or .stp).')
+      : big ? `${several ? big.name : 'The file'} is bigger than 20 MB - the STEP reader takes files up to 20 MB.`
+        : files.length > PUMP_MAX_FILES ? `Choose at most ${PUMP_MAX_FILES} STEP files at once.`
+          : files.reduce((sum, f) => sum + f.size, 0) > PUMP_MAX_BYTES ? 'The files are bigger than 60 MB together.' : ''
+    if (refused) {
+      setError(refused)
+      if (fileBox.current) fileBox.current.value = ''
       return
     }
     setBusy(true)
     try {
+      if (several) {
+        const { pump } = await costApi.uploadPump(files)
+        onPump?.(pump)
+        return
+      }
       const reply = await costApi.step(file, forCode || undefined)
+      if (reply.pump) {
+        onPump?.(reply.pump)
+        return
+      }
       // 16-Dec: no SAP item chosen and the file is named after a catalog part (RM0002_revA.step): the server matched it
       const code = forCode || reply.matched_product_code || ''
       onSubject({ kind: 'step', geometry: reply.geometry, fileName: file.name, productCode: code, warnings: reply.warnings ?? [],
@@ -189,12 +208,15 @@ export default function CostPartPicker({ parts, stepReader, onSubject, initialFo
       </label>
       {/* 22-Dec (owner): the upload button is always there - when the STEP reader is off the note below says so */}
       <div className="flex flex-wrap items-center gap-2">
-        <input ref={fileBox} id={`${id}-file`} type="file" accept=".step,.stp" className="sr-only" data-testid="step-file"
-          onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file) }} />
+        <input ref={fileBox} id={`${id}-file`} type="file" multiple accept=".step,.stp" className="sr-only" data-testid="step-file"
+          onChange={(event) => { const files = [...(event.target.files ?? [])]; if (files.length) void upload(files) }} />
         <Button type="button" size="sm" disabled={busy} onClick={() => fileBox.current?.click()} aria-busy={busy || undefined}>
           <FileUp aria-hidden="true" />{busy ? 'Reading the STEP file…' : 'Choose a STEP file'}
         </Button>
-        <span className={NOTE}>.step or .stp, up to 20 MB</span>
+        <span className={NOTE} data-upload-note="">
+          {busy ? 'A part takes a few seconds, a whole pump up to a minute.'
+            : '.step or .stp, up to 20 MB each'}
+        </span>
         <Button type="button" variant="ghost" size="sm" aria-expanded={typing} aria-controls={`${id}-typed`}
           onClick={() => setTyping(!typing)}>
           <PencilLine aria-hidden="true" />{typing ? 'Hide the geometry form' : 'Type the geometry instead'}

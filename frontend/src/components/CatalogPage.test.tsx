@@ -18,7 +18,7 @@ import {
   CATALOG_REPLIES, FAILED_RULE, LINEAGE, NOT_CONNECTED, OVERVIEW, TABLE_LIST, columnLineageUrl, fqn,
 } from '../test/catalogReplies'
 import type { CatalogConnectionState } from '../catalogTypes'
-import { PageHelpProvider } from '../pageHelp'
+import { PageHelpProvider, STORAGE_VERSION } from '../pageHelp'
 import { catalogPart } from './CatalogChats'
 import CatalogPage from './CatalogPage'
 import PageHelpWidget from './PageHelpWidget'
@@ -477,8 +477,8 @@ describe('Data Catalog: saved chats', () => {
 
   it('saves a chat after its answer and deletes one', async () => {
     window.sessionStorage.clear()
-    window.sessionStorage.setItem('mi.pageHelp.asha', JSON.stringify({
-      version: 2, chatId: null, startedKey: 'catalog||{}', suggestions: ['What does R002 check?'],
+    window.sessionStorage.setItem('mi.pageHelpDock.asha', JSON.stringify({
+      version: STORAGE_VERSION, chatId: null, startedKey: 'catalog||{}', suggestions: ['What does R002 check?'],
       messages: SAVED_CHAT.messages.map((m, i) => ({ id: i + 1, ...m, ...(m.kind === 'greeting' ? { title: 'Data Catalog' } : {}) })),
     }))
     const fetch = chatPage({

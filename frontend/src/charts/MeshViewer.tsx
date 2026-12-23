@@ -15,6 +15,7 @@
 //   - a small X / Y / Z axis sign (SVG over the drawing, bottom-left; X red, Y green, Z blue) turns with the camera; it
 //     is not in the PNG (only the canvas is saved).
 //   - onFree() is called once the user has turned the model away from the named view (a zoom or pan keeps the name).
+// 23-Dec: a whole pump has a colour per part (runs: one per body); a single part follows the theme.
 import { type RefObject, useEffect, useRef } from 'react'
 import {
   AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry, LineBasicMaterial,
@@ -123,8 +124,13 @@ export function fitDistance(size: [number, number, number], aspect: number): num
   return (radius / Math.sin(narrow)) * 1.08
 }
 
-export default function MeshViewer({ mesh, label, handle, onError, onFree }: {
+/** A run of the mesh's indices in one colour (a body of a pump). */
+export interface ColourRun { start: number; count: number; colour: string }
+
+export default function MeshViewer({ mesh, label, handle, onError, onFree, runs }: {
   mesh: CostMesh
+  /** The colour of each body; must be the same array while the mesh is (else the model is built again). */
+  runs?: ColourRun[]
   label: string
   handle: RefObject<MeshViewerHandle | null>
   onError?: (reason: string) => void
@@ -169,13 +175,17 @@ export default function MeshViewer({ mesh, label, handle, onError, onFree }: {
     const [min, max] = [mesh.bbox.min, mesh.bbox.max]
     geometry.translate(-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -(min[2] + max[2]) / 2)
     geometry.computeVertexNormals()
-    const surface = new MeshStandardMaterial({
+    const shine = {
       metalness: 0.35, roughness: 0.5, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-    })
+    }
+    const surface = new MeshStandardMaterial(shine)
+    const colourList = [...new Set(runs?.map((run) => run.colour) ?? [])]
+    const surfaces = colourList.map((colour) => new MeshStandardMaterial({ ...shine, metalness: 0, roughness: 0.7, color: new Color(colour) }))
+    for (const run of runs ?? []) geometry.addGroup(run.start, run.count, colourList.indexOf(run.colour))
     const edges = new EdgesGeometry(geometry, 28)
     const outline = new LineBasicMaterial({ transparent: true, opacity: 0.45 })
     const scene = new Scene()
-    scene.add(new Mesh(geometry, surface), new LineSegments(edges, outline))
+    scene.add(new Mesh(geometry, surfaces.length ? surfaces : surface), new LineSegments(edges, outline))
 
     const camera = new PerspectiveCamera(FOV, width() / height(), 1, 10)
     camera.up.set(0, 0, 1) // before the controls are made: they keep this "up"
@@ -336,12 +346,13 @@ export default function MeshViewer({ mesh, label, handle, onError, onFree }: {
       geometry.dispose()
       edges.dispose()
       surface.dispose()
+      for (const one of surfaces) one.dispose()
       outline.dispose()
       renderer.dispose()
       renderer.forceContextLoss?.()
       canvas.remove()
     }
-  }, [mesh, label, handle])
+  }, [mesh, label, handle, runs])
 
   useEffect(() => {
     paint.current?.(theme === 'dark')

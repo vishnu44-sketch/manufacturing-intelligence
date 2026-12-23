@@ -55,7 +55,7 @@ async function openCost(replies: Parameters<typeof fakeFetch>[0] = {}) {
   const fetch = fakeFetch({
     [OVERVIEW]: { body: OVERVIEW_ALL }, [STAGE('stage=rfq')]: { body: STAGE_RFQ }, [COST()]: { body: RFQ_COST_ALL }, ...replies,
   })
-  renderAt('/lifecycle?stage=rfq', <Routed />)
+  renderAt('/lifecycle?scope=all&stage=rfq', <Routed />)
   const open = await waitFor(() => {
     const button = document.querySelector('[data-rfq-cost-open]') as HTMLElement | null
     expect(button).not.toBeNull()
@@ -165,7 +165,7 @@ describe('RFQ cost estimate popup', () => {
     fireEvent.click(dialog.querySelector('[data-rfq-across-target="FG00849"]')!)
     await waitFor(() => expect([...dialog.querySelectorAll('[data-rfq-crumbs] li')].map((li) => li.textContent)).toEqual(['All products', 'FG00849']))
     fireEvent.click(dialog.querySelector('[data-rfq-across-target="costing"]')!)
-    await waitFor(() => expect(where()).toBe('/lifecycle?stage=costing'))
+    await waitFor(() => expect(where()).toBe('/lifecycle?scope=all&stage=costing'))
   })
 
   it('a part bar opens the part in the Cost Estimator', async () => {
@@ -184,7 +184,7 @@ describe('RFQ cost estimate popup', () => {
       [OVERVIEW]: { body: OVERVIEW_ALL }, [STAGE('stage=rfq')]: { body: STAGE_RFQ },
       [COST()]: { status: 503, body: { detail: 'The lifecycle records (MySQL) can\'t be read right now - please try again in a minute.' } },
     })
-    renderAt('/lifecycle?stage=rfq', <Routed />)
+    renderAt('/lifecycle?scope=all&stage=rfq', <Routed />)
     const open = await waitFor(() => { const b = document.querySelector('[data-rfq-cost-open]'); expect(b).not.toBeNull(); return b as HTMLElement })
     fireEvent.click(open)
     const alert = await waitFor(() => { const a = document.querySelector('[data-rfq-error]'); expect(a).not.toBeNull(); return a as HTMLElement })
@@ -194,7 +194,7 @@ describe('RFQ cost estimate popup', () => {
 
   it('the To Be Costing composition keeps its chart and shows what is missing under it', async () => {
     fakeFetch({ [OVERVIEW]: { body: OVERVIEW_ALL }, [STAGE('stage=costing')]: { body: STAGE_COSTING } })
-    renderAt('/lifecycle?stage=costing', <Routed />)
+    renderAt('/lifecycle?scope=all&stage=costing', <Routed />)
     const card = await waitFor(() => { const c = document.querySelector('[data-primary-chart="composition"]'); expect(c).not.toBeNull(); return c as HTMLElement })
     expect(card.querySelector('[data-chart-missing]')).toBeNull()
     expect(card.querySelector('[data-missing-fields]')).toBeNull() // 22-Dec: the missing note with "Show details"

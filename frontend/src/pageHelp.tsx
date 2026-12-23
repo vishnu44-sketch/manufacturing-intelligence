@@ -1,7 +1,13 @@
 // 18-Dec: the page assistant's shared state (components/PageHelpWidget.tsx is the button and the chat panel).
 // - PageHelpProvider (once, in App.tsx, around the signed-in pages): the context the page on screen published and the
-//   panel's conversation. The conversation stays while the panel is closed and while moving between pages; it is kept
-//   for this browser tab (sessionStorage, per user), so a page reload keeps it too.
+//   panel's conversation. It stays while the panel is closed and is kept for this browser tab (sessionStorage, per
+//   user), so a page reload keeps it too.
+//   23-Dec owner: every chat belongs to ONE page. Moving to a different page of the app starts a new chat there (a new
+//   selection, popup, step or product on the same page does not); an answer still being written is finished first, in
+//   its own chat (PageHelpWidget.tsx). After each answer the chat is saved for the person (pageHelpChats.ts,
+//   /api/page-help/chats) and listed in the panel's History.
+//   Two conversations are kept: `main` (the robot's panel, saved in History) and `docked` (the Data Catalog's Chat tab,
+//   which saves its own "Chats" list: CatalogChats.tsx) - so no chat is saved twice.
 // - usePageHelpContext(page, context): a page tells the assistant what it shows - its title, the selection (product,
 //   stage, machine ...), up to 12 short summary lines (KPI label: value, status) and its Past / Present / Future
 //   analysis. Only what the page shows; trimContext keeps it under ~8 KB. Without the provider (a page rendered on its
@@ -11,8 +17,9 @@
 //   (Fullscreen API) the widget follows by itself; a page's own full-screen layer (a fixed layer over the page, e.g. the
 //   Knowledge graph when the browser refuses its full screen) tells it with usePageHelpHost. Only the place changes:
 //   the conversation, the open panel and an answer being written stay.
-import { type ReactNode, type RefObject, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, type RefObject, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PageHelpAnalysis, PageHelpContext, PageHelpPage, PageHelpLineage, PageHelpRecords } from './pageHelpApi'
+import { type PageChatSaver, createSaver, savedForm } from './pageHelpChats'
 
 /** The most JSON a page context may be (the server trims too). */
 export const CONTEXT_LIMIT = 8000
@@ -37,6 +44,8 @@ export interface PageHelpConversation {
   suggestions: string[]
   chatId: number | null // the Assistant chat of an earlier hand-over
   startedKey: string // "<page>||<selection>" of the last greeting / chips (19-Dec: a greeting only for a new page)
+  chat?: { key: string; page: PageHelpPage; title: string } // 23-Dec: what it is saved as (made with the first question)
+  openedOn?: string // 23-Dec: a chat of another page, opened from History while this page (its key) was on screen
 }
 
 export const EMPTY_CONVERSATION: PageHelpConversation = { messages: [], suggestions: [], chatId: null, startedKey: '' }
@@ -48,14 +57,21 @@ interface Published {
   json: string
 }
 
-interface Store {
-  published: Published | null
+export interface PageHelpSlot {
   conversation: PageHelpConversation
   setConversation: (change: (c: PageHelpConversation) => PageHelpConversation) => void
-  open: boolean
-  setOpen: (open: boolean) => void
   busy: boolean // a question or a greeting is on its way
   setBusy: (busy: boolean) => void
+}
+
+interface Store {
+  published: Published | null
+  main: PageHelpSlot   // the robot's panel
+  docked: PageHelpSlot // the Data Catalog's Chat tab
+  showSaved: (conversation: PageHelpConversation) => void // main: a chat that is saved already (not saved again)
+  saver: PageChatSaver
+  open: boolean
+  setOpen: (open: boolean) => void
   host: HTMLElement | null // a page's own full-screen layer the assistant is drawn in (usePageHelpHost), or null
   dock: HTMLElement | null // 21-Dec: a page's chat area the assistant is drawn in full size, always open (usePageHelpDock)
 }
@@ -76,27 +92,24 @@ const KEEP_MESSAGES = 40
 // parse) is removed on load and the robot starts fresh - so a save from before the "AI-only suggestions" change (old
 // fixed chips such as "What does this path show?" and old-style answers) never comes back after a reload.
 // BUMP THIS whenever the saved message / chip format (PageHelpMessage, PageHelpConversation) changes.
-export const STORAGE_VERSION = 2
+// 23-Dec: 3 = one chat per page (a version 2 save could hold questions of several pages).
+export const STORAGE_VERSION = 3
 
-function storageKey(user: string) {
-  return `mi.pageHelp.${user}`
-}
-
-function forget(user: string) {
+function forget(place: string) {
   try {
-    window.sessionStorage.removeItem(storageKey(user))
+    window.sessionStorage.removeItem(place)
   } catch {
     // storage blocked: nothing saved
   }
 }
 
-function readConversation(user: string): PageHelpConversation {
+function readConversation(place: string): PageHelpConversation {
   try {
-    const raw = window.sessionStorage.getItem(storageKey(user))
+    const raw = window.sessionStorage.getItem(place)
     if (!raw) return EMPTY_CONVERSATION
     const saved = JSON.parse(raw) as Partial<PageHelpConversation> & { version?: unknown }
     if (!saved || typeof saved !== 'object' || saved.version !== STORAGE_VERSION) {
-      forget(user) // an old-format save: dropped
+      forget(place) // an old-format save: dropped
       return EMPTY_CONVERSATION
     }
     return {
@@ -104,12 +117,37 @@ function readConversation(user: string): PageHelpConversation {
       suggestions: Array.isArray(saved.suggestions) ? saved.suggestions : [],
       chatId: typeof saved.chatId === 'number' ? saved.chatId : null,
       startedKey: typeof saved.startedKey === 'string' ? saved.startedKey : '',
+      ...(saved.chat?.key ? { chat: saved.chat } : {}),
+      ...(saved.openedOn ? { openedOn: saved.openedOn } : {}),
     }
   } catch {
-    forget(user) // does not parse: dropped
+    forget(place) // does not parse: dropped
     return EMPTY_CONVERSATION
   }
 }
+
+/** One conversation, kept for this browser tab under `place`. */
+function useSlot(place: string): PageHelpSlot {
+  const [conversation, setConversationState] = useState<PageHelpConversation>(() => readConversation(place))
+  const [busy, setBusy] = useState(false)
+  const setConversation = useCallback((change: (c: PageHelpConversation) => PageHelpConversation) => {
+    setConversationState((c) => {
+      const next = change(c)
+      return next.messages.length > KEEP_MESSAGES ? { ...next, messages: next.messages.slice(-KEEP_MESSAGES) } : next
+    })
+  }, [])
+  useEffect(() => {
+    try {
+      if (!conversation.messages.length && !conversation.startedKey) window.sessionStorage.removeItem(place)
+      else window.sessionStorage.setItem(place, JSON.stringify({ version: STORAGE_VERSION, ...conversation }))
+    } catch {
+      // storage blocked: the conversation lasts until the page is loaded again
+    }
+  }, [conversation, place])
+  return useMemo(() => ({ conversation, setConversation, busy, setBusy }), [conversation, setConversation, busy])
+}
+
+const savedText = (conversation: PageHelpConversation) => JSON.stringify(savedForm(conversation))
 
 const cut = (text: unknown, most: number) => {
   const s = String(text ?? '').trim()
@@ -150,31 +188,36 @@ export function trimContext(context: PageHelpContext, limit = CONTEXT_LIMIT): Pa
 
 export function PageHelpProvider({ user, children }: { user: string; children: ReactNode }) {
   const [published, setPublished] = useState<Published | null>(null)
-  const [conversation, setConversationState] = useState<PageHelpConversation>(() => readConversation(user))
+  const main = useSlot(`mi.pageHelp.${user}`)
+  const docked = useSlot(`mi.pageHelpDock.${user}`)
   const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [host, setHost] = useState<{ owner: object; element: HTMLElement } | null>(null)
   const [dock, setDock] = useState<{ owner: object; element: HTMLElement } | null>(null)
   const [question, setQuestion] = useState<PageHelpQuestion | null>(null) // 19-Dec: usePageHelpAsk
 
-  const setConversation = useCallback((change: (c: PageHelpConversation) => PageHelpConversation) => {
-    setConversationState((c) => {
-      const next = change(c)
-      return next.messages.length > KEEP_MESSAGES ? { ...next, messages: next.messages.slice(-KEEP_MESSAGES) } : next
-    })
-  }, [])
-
+  // 23-Dec: the robot's chat is saved after each answer (not while one is being written). What the browser tab kept was
+  // saved before the reload - but not a question whose answer the reload cut off
+  const [saver] = useState(() => createSaver(user))
+  const lastSaved = useRef<string | null>(null)
+  if (lastSaved.current === null) {
+    lastSaved.current = main.conversation.messages.at(-1)?.kind === 'question' ? '' : savedText(main.conversation)
+  }
   useEffect(() => {
-    try {
-      if (!conversation.messages.length && !conversation.startedKey) {
-        window.sessionStorage.removeItem(storageKey(user))
-      } else {
-        window.sessionStorage.setItem(storageKey(user), JSON.stringify({ version: STORAGE_VERSION, ...conversation }))
-      }
-    } catch {
-      // storage blocked: the conversation lasts until the page is loaded again
-    }
-  }, [conversation, user])
+    void saver.flush() // what an earlier load could not save
+    return () => saver.stop()
+  }, [saver])
+  const { conversation, busy, setConversation } = main
+  useEffect(() => {
+    if (busy) return
+    const chat = savedForm(conversation)
+    if (!chat || JSON.stringify(chat) === lastSaved.current) return
+    lastSaved.current = JSON.stringify(chat)
+    saver.put(chat)
+  }, [conversation, busy, saver])
+  const showSaved = useCallback((c: PageHelpConversation) => {
+    lastSaved.current = savedText(c)
+    setConversation(() => c)
+  }, [setConversation])
 
   const publisher = useMemo<Publisher>(() => ({
     publish: (owner, page, json) => setPublished((prev) => (
@@ -193,8 +236,8 @@ export function PageHelpProvider({ user, children }: { user: string; children: R
 
   const hostElement = host?.element ?? null
   const dockElement = dock?.element ?? null
-  const store = useMemo<Store>(() => ({ published, conversation, setConversation, open, setOpen, busy, setBusy, host: hostElement, dock: dockElement }),
-    [published, conversation, setConversation, open, busy, hostElement, dockElement])
+  const store = useMemo<Store>(() => ({ published, main, docked, showSaved, saver, open, setOpen, host: hostElement, dock: dockElement }),
+    [published, main, docked, showSaved, saver, open, hostElement, dockElement])
 
   return (
     <PublisherContext.Provider value={publisher}>
@@ -236,8 +279,8 @@ export function usePageHelpHost(ref: RefObject<HTMLElement | null>, active: bool
 }
 
 /** 21-Dec (the Data Catalog's Chat tab): while `active`, the page assistant is drawn INSIDE the element of `ref`, full
- *  size and always open (no robot button, no minimise) - the same conversation, greeting and AI chips as the robot's
- *  panel. Without the provider it does nothing. */
+ *  size and always open (no robot button, no minimise) - the same greeting and AI chips as the robot's panel; 23-Dec: with
+ *  its own conversation (Store.docked), New chat and saved chats (CatalogChats.tsx). Without the provider it does nothing. */
 export function usePageHelpDock(ref: RefObject<HTMLElement | null>, active: boolean) {
   const publisher = useContext(PublisherContext)
   const [owner] = useState(() => ({}))

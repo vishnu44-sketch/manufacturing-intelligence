@@ -51,10 +51,10 @@ const UNREACHABLE = 'The server cannot be reached - check that Django is running
 // 19-Dec: exported for the page assistant's streamed ask (pageHelpApi.ts). signal (19-Dec, the Knowledge graph's trace):
 // a call the page no longer waits for (another trace started, Cancel) is stopped - its own AbortError is thrown then,
 // never the "cannot be reached" text.
-export async function send(method: 'GET' | 'POST', url: string, body?: unknown, accept = 'application/json',
+export async function send(method: 'GET' | 'POST' | 'DELETE', url: string, body?: unknown, accept = 'application/json',
   signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { Accept: accept }
-  if (method === 'POST') {
+  if (method !== 'GET') {
     headers['Content-Type'] = 'application/json'
     headers['X-CSRFToken'] = csrfToken()
   }
@@ -88,7 +88,7 @@ export function check(response: Response, data: unknown) {
 }
 
 // 09-Dec: exported, so a page can keep its own API calls in its own file (costApi.ts)
-export async function request<T>(method: 'GET' | 'POST', url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function request<T>(method: 'GET' | 'POST' | 'DELETE', url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await send(method, url, body, 'application/json', signal)
   let data: unknown = null
   try {

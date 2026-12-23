@@ -279,8 +279,9 @@ describe('App', () => {
     }
     // 19-Dec: Product Lifecycle - the scope (product, customer order, production order / serial / lot, date range) and
     // the stage whose popup is open (the 11 stage keys only)
-    const none = { product: '', line: '', so: '', fy: '', order_no: '', serial: '', lot: '', from: '', to: '', stage: '' }
+    const none = { scope: '', product: '', line: '', so: '', fy: '', order_no: '', serial: '', lot: '', from: '', to: '', stage: '' }
     expect(parseRoute('/lifecycle')).toEqual({ kind: 'lifecycle', ...none })
+    expect(parseRoute('/lifecycle', '?scope=all')).toEqual({ kind: 'lifecycle', ...none, scope: 'all' }) // 23-Dec: all products
     expect(parseRoute('/lifecycle/', '?product=fg00849&stage=Production')).toEqual(
       { kind: 'lifecycle', ...none, product: 'FG00849', stage: 'production' })
     expect(parseRoute('/lifecycle', '?so=125&fy=2425&stage=bom')).toMatchObject({ so: '125', fy: '2425', stage: '' })

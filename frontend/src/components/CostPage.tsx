@@ -5,6 +5,8 @@
 //   2. Cost breakdown - material, route, batch size -> the estimate (CostEstimatePanel.tsx);
 //   3. What-if - 2-3 batch sizes and / or a second material side by side (CostEstimatePanel.tsx);
 //   4. Recent estimates.
+// 23-Dec (owner): a STEP file with many bodies, or several part files chosen together, is a whole pump: it opens its own
+// pages (CostPumpPage.tsx); "Your pumps" lists them here.
 // 22-Dec redesign (owner: KPI tiles and charts for the IIT Palakkad presentation, no raw text dumps): a row of KPI
 // tiles under the banner (materials, routes, the ML model's error) instead of the long model line; the chosen SAP
 // item's "Where this part is used" is its own section (tiles + a chart, the product table only behind a toggle).
@@ -23,10 +25,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostHistoryItem, CostOperationsReply, CostOptions, CostPart } from '../costTypes'
+import { pumpPath, useRouter } from '../router'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { runText } from './MlDashboard'
 import CostEstimatePanel from './CostEstimatePanel'
+import { PumpList } from './CostPumpPage'
+import { cameFrom } from './costPumpShared'
 import CostPartPicker, { type Subject, SubjectSummary, partOf } from './CostPartPicker'
 import { ProductUsage } from './costProductLink'
 import { OperationsOverview, PartDrawing, PartOperations, operationsOf } from './costInsights'
@@ -163,6 +168,7 @@ export function costHelpContext(data: { options: CostOptions; parts: CostPart[] 
 }
 
 export default function CostPage() {
+  const { navigate } = useRouter()
   const [data, setData] = useState<{ options: CostOptions; parts: CostPart[] } | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
@@ -229,8 +235,9 @@ export default function CostPage() {
         <>
           <OverviewTiles options={data.options} />
           <Section id="part" step={1} icon={Boxes} title="Part and drawing"
-            note="Upload the STEP file of the drawing - the geometry is read from it">
-            <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} onSubject={chooseSubject} initialFor={asked} />
+            note="Upload one part, or a whole pump: its assembly file, or all its part files together">
+            <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} onSubject={chooseSubject} initialFor={asked}
+              onPump={(pump) => navigate(pumpPath(pump.id), { state: cameFrom() })} />
             {subject && (
               <SubjectSummary subject={subject} parts={data.parts} stockKg={inputs.stockKg}
                 material={data.options.materials.find((m) => m.grade === inputs.material) ?? null} />
@@ -251,6 +258,7 @@ export default function CostPage() {
             onRetry={() => setOperationsTries((n) => n + 1)} />
         </>
       )}
+      <PumpList />
       <RecentEstimates items={history} data={data} error={historyError} onRetry={readHistory} />
     </section>
   )

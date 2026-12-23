@@ -10,13 +10,14 @@ POST /api/cost/estimate   the rule's estimate (+ the model's machining predictio
 POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running;
                           16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code;
                           22-Dec: + "drawing" (its 2D views, cost_drawing.py), "features" (the face counts) and
-                          "operations" (what it needs, cost_operations.py)
+                          "operations" (what it needs, cost_operations.py); 23-Dec: a file with many bodies is a
+                          whole pump: it is read and kept (cost_pump.py), the reply is only {"pump": {"id", ...}}
 GET  /api/cost/history    the user's own estimates, newest first (50)
 GET  /api/cost/drawing    22-Dec: ?part_id=N -> a stored part's 2D drawing (cost_drawing.part_drawing); 404 no part
 GET  /api/cost/operations 22-Dec: every part's operations and machines + the summary (cost_operations.for_parts)
 GET  /api/cost/mesh       22-Dec: ?part_id=N -> a stored part's 3D model for the design view (cost_mesh.part_mesh;
                           200 with status 'unavailable' and the reason when it can't be built); 404 no part
-POST /api/cost/mesh       22-Dec: a STEP file (+ product_code) -> its 3D model (cost_mesh.upload_mesh); 400 a bad
+POST /api/cost/mesh       22-Dec: a STEP file -> its 3D model (cost_mesh.upload_mesh); 400 a bad
                           file; 503 + the reason when the reader is not running and nothing can be shown
 
 22-Dec: each part of /api/cost/parts also has "raw_material": {"name" (the grade's name and the stock form, e.g.
@@ -31,7 +32,7 @@ import re
 from django.http import JsonResponse
 from django.utils import timezone
 
-from . import cost, cost_drawing, cost_links, cost_mesh, cost_operations
+from . import cost, cost_drawing, cost_links, cost_mesh, cost_operations, cost_pump
 from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
 from .page_help import no_demo_words
@@ -274,17 +275,9 @@ def _stock_for_other_material(part, rate, rates, geometry, stock_typed):
             f"({part.stock_weight_kg:g} kg) x density {rate.density_g_cm3:g} / {own.density_g_cm3:g} = {weight:.3f} kg.")
 
 
-@api_view(["POST"])
-def estimate(request):
-    data = _body(request)
-    if data is None:
-        return _error(400, "Send a JSON object.")
-    try:
-        part, product_code, geometry, grade, route, batch_qty, stock_typed = _resolve(data)
-    except BadInput as exc:
-        return _error(400, str(exc))
-
-    rates = _current_rates()
+def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, rates):
+    """The page's estimate of one part: the costing rule + the model's machining prediction, with everything that went
+    in ("inputs"). 23-Dec: also a pump's made parts (cost_pump.py). geometry may be changed in place (stock weight)."""
     rate = rates.get(grade.upper()) if grade else None
     material = ({"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg}
                 if rate else None)
@@ -314,16 +307,29 @@ def estimate(request):
             result["assumptions"].append(f"Route: {route.name} ({_shown(route.source) or 'no source given'}).")
         if simulated:
             result["assumptions"].append(REFERENCE_NOTE)
-    reply = {"ok": result["ok"], "missing": result["missing"],
-             "message": "" if result["ok"] else "No estimate yet - missing: " + "; ".join(result["missing"]) + ".",
-             "inputs": inputs, "material": result["material"], "operations": result["operations"],
-             "machining_per_part": result["machining_per_part"], "total_per_part": result["total_per_part"],
-             "batch_qty": batch_qty, "batch_total": result["batch_total"], "model": model,
-             "assumptions": result["assumptions"], "simulated": simulated}
-    if result["ok"]:
+    return {"ok": result["ok"], "missing": result["missing"],
+            "message": "" if result["ok"] else "No estimate yet - missing: " + "; ".join(result["missing"]) + ".",
+            "inputs": inputs, "material": result["material"], "operations": result["operations"],
+            "machining_per_part": result["machining_per_part"], "total_per_part": result["total_per_part"],
+            "batch_qty": batch_qty, "batch_total": result["batch_total"], "model": model,
+            "assumptions": result["assumptions"], "simulated": simulated}
+
+
+@api_view(["POST"])
+def estimate(request):
+    data = _body(request)
+    if data is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        part, product_code, geometry, grade, route, batch_qty, stock_typed = _resolve(data)
+    except BadInput as exc:
+        return _error(400, str(exc))
+    reply = make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, _current_rates())
+    if reply["ok"]:
         CostEstimate.objects.create(user=request.user, part=part, product_code=product_code, material_grade=grade,
-                                    batch_qty=batch_qty, total_per_part=result["total_per_part"],
-                                    batch_total=result["batch_total"], inputs=inputs, result=reply, simulated=simulated)
+                                    batch_qty=batch_qty, total_per_part=reply["total_per_part"],
+                                    batch_total=reply["batch_total"], inputs=reply["inputs"], result=reply,
+                                    simulated=reply["simulated"])
     return JsonResponse(reply)
 
 
@@ -339,7 +345,12 @@ def step(request):
     except cost.StepRejected as exc:
         return _error(400, str(exc))
     try:
-        found = cost.read_step(upload.name, upload.read(), views=True)
+        data = upload.read()
+        found = cost.read_step(upload.name, data, views=True)
+        if (found.get("solids") or 0) > 1:      # 23-Dec: many bodies = a whole pump, never one merged block
+            pump = cost_pump.create(request.user, [(upload.name, data)])
+            return JsonResponse({"pump": {"id": pump.pk, "name": pump.name, "bodies": pump.bodies,
+                                          "parts": pump.parts.count()}})
     except cost.StepReaderDown as exc:
         return _error(503, str(exc))
     except cost.StepRejected as exc:
@@ -347,8 +358,6 @@ def step(request):
 
     geometry = {key: _num(found.get(key)) for key in cost.GEOMETRY_KEYS}
     warnings = list(found.get("warnings") or [])
-    if (found.get("solids") or 0) > 1:
-        warnings.append(f"The file holds {found['solids']} solids - their volumes are added together.")
     product_code = (request.POST.get("product_code") or "").strip()
     matched = ""
     if not product_code:
@@ -414,13 +423,8 @@ def mesh(request):
         cost.check_step_upload(upload.name, upload.size, head)
     except cost.StepRejected as exc:
         return _error(400, str(exc))
-    code = (request.POST.get("product_code") or "").strip()
-    if not code:
-        found_code = FILE_CODE.match(os.path.basename(upload.name or ""))
-        code = found_code.group(1) if found_code else ""
-    part = CadPart.objects.filter(product_code__iexact=code).order_by("-revision", "-pk").first() if code else None
     try:
-        found = cost_mesh.upload_mesh(upload.name, upload.read(), part)
+        found = cost_mesh.upload_mesh(upload.name, upload.read())
     except cost.StepRejected as exc:
         return _error(400, str(exc) or cost_mesh.NOT_BUILT)
     if found["status"] != "ok" and found["reason"] == cost_mesh.READER_DOWN:

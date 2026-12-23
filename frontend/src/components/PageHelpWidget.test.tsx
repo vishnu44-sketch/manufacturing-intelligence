@@ -1,7 +1,7 @@
 // 18-Dec: the page assistant (PageHelpWidget.tsx + pageHelp.tsx): the robot button on the signed-in pages (not on the
 // Login page, not on the Assistant), the panel opening and closing with the conversation kept, the greeting and its
 // suggestions, a suggestion asking, a page answer, a data answer with its rows preview and "Open in Assistant", the
-// 429 / 503 errors, the question length limit, the keyboard (Enter / Shift+Enter / Escape), "New conversation", the
+// 429 / 503 errors, the question length limit, the keyboard (Enter / Shift+Enter / Escape), "New chat", the
 // context the Product Lifecycle page publishes - and no demo / simulated / synthetic words.
 // 19-Dec: the streamed answer (typing dots, words as they come, "Checking the database...", reset, error events,
 // the fall back to the plain ask) - fake event streams from test/sseStream.ts.
@@ -10,7 +10,7 @@
 // and 'fullscreenchange' sent by hand). The Knowledge graph's own full screen: GraphPage.test.tsx.
 // 19-Dec owner ("the questions are not going, it is staying, and follow-up questions are not coming"): the real flow
 // over the stream twice and more in a row (chip, Enter, Send), the chips under the newest answer with their caption,
-// follow-ups after a data answer, "New conversation" greeting again, the chips back after a failed question, the
+// follow-ups after a data answer, "New chat" greeting again, the chips back after a failed question, the
 // stream let go after its done event and given up when it stalls.
 // 19-Dec owner ("I told before only - no hardcode, AI suggestion questions should come"): every chip comes from
 // /api/page-help/suggest (the AI) - the opening ones (a placeholder, then the chips), after an answer without
@@ -48,6 +48,7 @@ afterEach(() => {
 const START = '/api/page-help/start'
 const ASK = '/api/page-help/ask'
 const SUGGEST = '/api/page-help/suggest'
+const SAVE = '/api/page-help/chats/save'
 const DEMO_WORDS = /\b(demo|simulated|synthetic)\b/i
 
 // 19-Dec: /start brings only the greeting sentence; the chips are the AI's (/suggest)
@@ -309,19 +310,19 @@ describe('Page assistant: the panel and the conversation', () => {
     expect(button()).toHaveFocus()
   })
 
-  it('"New conversation" clears it and greets again', async () => {
+  it('"New chat" clears it and greets again', async () => {
     const fetch = widget({ [START]: GREETING, [ASK]: answer() })
     await openWithGreeting()
     fireEvent.change(box(), { target: { value: 'How is delivery doing?' } })
     fireEvent.keyDown(box(), { key: 'Enter' })
     await screen.findByText('on-time 92%')
-    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
     expect(screen.queryByText('on-time 92%')).not.toBeInTheDocument()
     await waitFor(() => expect(callsTo(fetch, START)).toHaveLength(2))
     expect(await screen.findByText('This page shows the lifecycle of one product.')).toBeInTheDocument()
   })
 
-  it('keeps the conversation while moving to another page, and greets for the new page when open', async () => {
+  it('moving to another page starts a new chat for it, greeted when open; the one before is saved', async () => { // 23-Dec: was one chat across pages
     const fetch = fakeFetch({ [START]: GREETING, [ASK]: answer(), [SUGGEST]: OPENING })
     let go: (page: 'lifecycle' | 'ml-dashboard') => void = () => {}
     function Pages() {
@@ -340,7 +341,8 @@ describe('Page assistant: the panel and the conversation', () => {
     act(() => go('ml-dashboard'))
     await waitFor(() => expect(callsTo(fetch, START)).toHaveLength(2))
     expect(callsTo(fetch, START)[1].page).toBe('ml-dashboard')
-    expect(log().getByText('on-time 92%')).toBeInTheDocument() // the earlier answer is still there
+    expect(log().queryByText('on-time 92%')).not.toBeInTheDocument() // 23-Dec: the earlier chat is in History now
+    expect(callsTo(fetch, SAVE).at(-1)).toMatchObject({ page: 'lifecycle', chat_id: null })
     expect(screen.getByText('ML Dashboard', { selector: '[data-page-help-title]' })).toBeInTheDocument()
   })
 
@@ -492,7 +494,7 @@ describe('Page assistant: the streamed answer', () => {
     stream.send({ type: 'token', text: 'Delivery is ' })
     await waitFor(() => expect(streamingBubble()).toHaveTextContent('Delivery is'))
     expect(typing()).toBeNull()
-    expect(screen.getByRole('button', { name: 'New conversation' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New chat' })).toBeDisabled()
     stream.send({ type: 'token', text: 'in progress' }, { type: 'token', text: ' with 3 shipments' })
     await waitFor(() => expect(streamingBubble()).toHaveTextContent('Delivery is in progress with 3 shipments'))
     expect(log().queryByText('on-time 92%')).not.toBeInTheDocument() // not finished yet
@@ -656,7 +658,7 @@ describe('Page assistant: the streamed answer', () => {
     expect((panel() as HTMLElement).textContent).not.toMatch(DEMO_WORDS)
   })
 
-  it('a move to another page while the answer is written greets only after it, and keeps the answer', async () => {
+  it('a move to another page while the answer is written lets it finish in its own chat, then starts the new page\'s', async () => {
     const stream = sseStream()
     const fetch = fakeFetch({ [START]: GREETING, [STREAM]: stream.reply, [SUGGEST]: OPENING })
     let go: (page: 'lifecycle' | 'ml-dashboard') => void = () => {}
@@ -678,10 +680,19 @@ describe('Page assistant: the streamed answer', () => {
     expect(streamingBubble()).toHaveTextContent('Delivery is')
     stream.send(done())
     stream.end()
-    expect(await screen.findByText('on-time 92%')).toBeInTheDocument()
     await waitFor(() => expect(callsTo(fetch, START)).toHaveLength(2))
     expect(callsTo(fetch, START)[1].page).toBe('ml-dashboard')
+    // 23-Dec: the answer is in its own chat (saved for its page), one click away
+    const saved = callsTo(fetch, SAVE).at(-1)
+    expect(saved.page).toBe('lifecycle')
+    expect(saved.messages.at(-1)).toMatchObject({ kind: 'answer', text: expect.stringContaining('on-time 92%') })
+    expect(log().queryByText('on-time 92%')).not.toBeInTheDocument()
+    expect(await screen.findByText('Your answer about Product Lifecycle is ready.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Show it' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Show it' }))
     expect(log().getByText('on-time 92%')).toBeInTheDocument()
+    expect(screen.getByText('Product Lifecycle', { selector: '[data-page-help-title]' })).toBeInTheDocument()
+    expect(screen.queryByText(/is ready\.$/)).not.toBeInTheDocument()
   })
 
   // 19-Dec: the AI's own follow-up questions (the FOLLOW_UPS line of its reply, taken off by the server)
@@ -884,9 +895,9 @@ describe('Page assistant: the context a page publishes', () => {
       '/api/lifecycle/v2/overview': { body: OVERVIEW_ALL }, '/api/lifecycle/v2/stage?stage=production': { body: STAGE_PRODUCTION },
       [START]: GREETING,
     })
-    renderAt('/lifecycle?stage=production', (
+    renderAt('/lifecycle?scope=all&stage=production', (
       <PageHelpProvider user="asha">
-        <LifecyclePage stage="production" />
+        <LifecyclePage scope="all" stage="production" />
         <PageHelpWidget me={ASHA} title="Product Lifecycle" />
       </PageHelpProvider>
     ))
@@ -984,7 +995,7 @@ describe('Page assistant: one question after another over the stream (19-Dec)', 
     expect(callsTo(fetch, STREAM)[1]).toMatchObject({ question: 'Show their sales by month', chat_id: 12 })
   })
 
-  it('"New conversation" after a streamed answer greets again with its 3 chips, and they ask', async () => {
+  it('"New chat" after a streamed answer greets again with its 3 chips, and they ask', async () => {
     const streams = [sseStream(), sseStream()]
     let next = 0
     const fetch = widget({ [START]: GREETING, [STREAM]: () => streams[next++].reply })
@@ -994,7 +1005,7 @@ describe('Page assistant: one question after another over the stream (19-Dec)', 
     streams[0].send(done({ answer: 'Delivery is late.', suggestions: ['Which lanes are late?'] }))
     await waitFor(() => expect(chipNames()).toEqual(['Which lanes are late?']))
 
-    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
     expect(screen.queryByText('Delivery is late.')).not.toBeInTheDocument()
     await waitFor(() => expect(callsTo(fetch, START)).toHaveLength(2))
     await waitFor(() => expect(chipNames()).toEqual(OPENING_CHIPS))

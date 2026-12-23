@@ -25,7 +25,16 @@
 //   question box, where new ones looked like the old ones staying. A question takes them away (also from the old
 //   message), the new ones come under its answer; after a failed question the chips before it come back.
 // - Enter sends, Shift+Enter is a new line, Escape closes; the question is cut at the user's max_question_chars.
-// - The conversation stays when the panel is closed and while moving between pages; "New conversation" clears it.
+// - The conversation stays when the panel is closed. 23-Dec owner: every chat is about ONE page (pageHelp.tsx), the
+//   header has New chat (the page greets again) and History (PageHelpHistory.tsx: the person's saved chats, in place of
+//   the conversation; Back / Escape return to it). The rules:
+//   - Moving to a different page of the app (pageKey) starts a new chat; the one before is in History. The Assistant's
+//     own pages have no robot and do not count: going there and back keeps the chat ("Open in Assistant").
+//   - An answer being written is finished first: until then its chat stays in the panel under its own page's name, then
+//     it is saved, the new page's chat starts, and a line on top ("Your answer about ... is ready") shows it again.
+//   - A chat of another page opened from History can be read here; its question box is replaced by "Open <page>" (there
+//     it goes on) and "New chat". So a question is only ever answered with the data of the page its chat is about.
+//   - The docked Chat tab (Data Catalog) has its own conversation, New chat and list, so neither button is shown there.
 // - 19-Dec owner ("when I gave full screen that bot going hide - don't hide, stay on that page only"): the browser's
 //   full screen shows only the full-screen element and what is inside it, so in full screen the button and the panel
 //   are drawn INSIDE that element (a portal; 'fullscreenchange', also the older webkit name), and inside a page's own
@@ -39,19 +48,22 @@
 // owner decision: on the Product Lifecycle only, the basis words (Real / Simulated / Estimated / Predicted / Missing)
 // stay in answers and chips (cleanFor).
 // Tailwind + shadcn/ui theme colours only, so it follows the light and the dark theme.
-import { ArrowDown, ArrowUp, Bot, Check, Cog, Copy, Download, ExternalLink, Minus, Pencil, RefreshCw, RotateCcw, Square, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowLeft, Bot, Check, Clock, Cog, Copy, Download, ExternalLink, MessageSquarePlus, Minus, Pencil, RefreshCw, Square, X } from 'lucide-react'
 import { type KeyboardEvent, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@/components/ui/button'
 import { Dots } from '@/components/ui/dots'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { ApiError, AuthError, StreamUnavailable } from '../api'
-import { type PageHelpMessage, EMPTY_CONVERSATION, usePageHelpQuestion, usePageHelpStore } from '../pageHelp'
+import { type PageHelpConversation, type PageHelpMessage, EMPTY_CONVERSATION, usePageHelpQuestion, usePageHelpStore } from '../pageHelp'
 import { type PageHelpAskReply, type PageHelpContext, type PageHelpRecords, type PageHelpPage, type PageHelpStreamEvent, type PageHelpTurn, askStream, pageHelpApi } from '../pageHelpApi'
+import { type PageChatDetail, conversationPage, newChatKey, pageKeyOf, pageName, pageOfTitle, pagePath } from '../pageHelpChats'
 import { Link } from '../router'
 import { ModelPicker, useModelChoice } from './AskThread'
+import PageHelpHistory from './PageHelpHistory'
 import type { Me } from '../types'
 import { cleanText } from '@/lib/cleanText'
 
@@ -72,8 +84,8 @@ function newId(): number {
   return lastId
 }
 
-const ICON_BUTTON = 'inline-flex size-8 flex-none items-center justify-center rounded-full text-muted-foreground transition-colors '
-  + 'hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+const ICON_BUTTON = 'inline-flex size-7 flex-none items-center justify-center rounded-full text-muted-foreground transition-colors '
+  + 'hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40'
 
 // 19-Dec: the AI ends a page reply with "FOLLOW_UPS: q1 | q2 | q3" - the server takes it off (the chips are the done
 // reply's suggestions); defensively it is never shown here either, nor its start while an answer is streaming.
@@ -144,6 +156,27 @@ function useFullscreenHost(): HTMLElement | null {
   }, [])
   return host
 }
+
+/** A saved chat as the panel's conversation, its texts cleaned as when they were new. */
+function savedConversation(chat: PageChatDetail): PageHelpConversation {
+  const name = pageName(chat.page, chat.page_title)
+  return {
+    chat: { key: chat.key, page: chat.page, title: chat.page_title },
+    chatId: chat.chat_id,
+    startedKey: `${pageKeyOf(chat.page, chat.page_title)}||`,
+    suggestions: chat.suggestions.map((s) => cleanFor(chat.page, s)).filter(Boolean),
+    messages: chat.messages.map((m, i) => ({
+      id: -(i + 1), role: m.kind === 'question' ? 'user' : 'assistant', kind: m.kind,
+      text: m.kind === 'question' ? m.text : m.kind === 'answer' && m.mode !== 'data' ? cleanFor(chat.page, m.text) : clean(m.text),
+      ...(m.kind === 'greeting' ? { title: name } : {}), ...(m.mode ? { mode: m.mode } : {}),
+      link: m.link ?? null, traceLink: m.trace_link ?? null, lineage: m.lineage ?? null,
+    })),
+  }
+}
+
+type SlotName = 'main' | 'docked'
+/** The answer being streamed: its text so far, the status line shown until its first word, and the page it was asked on. */
+interface Live { text: string; status: string; page: PageHelpPage }
 
 /** A friendly line for a failed call. */
 export function failText(error: unknown): string {
@@ -323,9 +356,14 @@ function Message({ message, onLink, docked = false, busy = false, onEdit, onAgai
 export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; title: string; hidden?: boolean }) {
   const store = usePageHelpStore()
   const [text, setText] = useState('')
-  // the answer being streamed: its text so far, the status line shown until its first word, and the page it was asked
-  // on (its words are cleaned for that page - the user may move on while it is written)
-  const [live, setLive] = useState<{ text: string; status: string; page: PageHelpPage } | null>(null)
+  // the answer being streamed in each conversation (its words are cleaned for the page it was asked on - the user may
+  // move on while it is written)
+  const [lives, setLives] = useState<Record<SlotName, Live | null>>({ main: null, docked: null })
+  const [view, setView] = useState<'chat' | 'history'>('chat')            // 23-Dec: the panel shows History
+  const [ready, setReady] = useState<PageHelpConversation | null>(null)   // 23-Dec: "Your answer about ... is ready"
+  const historyButton = useRef<HTMLButtonElement>(null)
+  const backButton = useRef<HTMLButtonElement>(null)
+  const elsewhereBar = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLOListElement>(null)
@@ -341,10 +379,10 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const host = fullscreen ?? dock ?? store?.host ?? null
 
   const published = store?.published ?? null
-  const page: PageHelpPage = published ? published.page : 'other'
+  const page: PageHelpPage = published ? published.page : pageOfTitle(title)
   const context: PageHelpContext = published ? { ...published.context, title: published.context.title || title } : { title }
   // the page part (a greeting when it changes) and the selection part (only new chips when it changes)
-  const pageKey = page === 'other' ? `other|${context.title}` : page
+  const pageKey = pageKeyOf(page, context.title)
   const key = `${pageKey}||${JSON.stringify(context.selection ?? {})}`
   // the newest page and context, for the calls that start after a short wait
   const latest = useRef({ page, context })
@@ -353,23 +391,35 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   const open = !!store?.open || !!dock
   // 22-Dec owner: the docked chat (Data Catalog) has the Assistant's model pill - administrators pick the AI model
   const modelChoice = useModelChoice(!!dock && me.is_staff)
-  const conversation = store?.conversation ?? EMPTY_CONVERSATION
-  const busy = !!store?.busy
+  // 23-Dec: the docked chat and the robot's are two conversations (also when the docked page is in full screen)
+  const slotName: SlotName = store?.dock ? 'docked' : 'main'
+  const slot = store?.[slotName]
+  const live = lives[slotName]
+  const conversation = slot?.conversation ?? EMPTY_CONVERSATION
+  const busy = !!slot?.busy
+  const robot = slotName === 'main'
+  const showHistory = robot && view === 'history'
+  // the chat is about another page: opened from History here (openedOn), or its answer is still being written
+  const elsewhere = robot && !!conversationPage(conversation) && conversationPage(conversation) !== pageKey
+  const reading = elsewhere && !busy && conversation.openedOn === pageKey
+  const chatName = conversation.chat ? pageName(conversation.chat.page, conversation.chat.title) : ''
   const shownMessages = useRef(conversation.messages)
   shownMessages.current = conversation.messages
 
   // 19-Dec: the AI's chips (suggest) - the call being made (a newer one, a question or "New conversation" makes an
   // older one's answer count for nothing), and the opening chips per page + selection already written
-  const [suggesting, setSuggesting] = useState(false)
-  const chipsRun = useRef(0)
+  const [suggestingIn, setSuggestingIn] = useState<Record<SlotName, boolean>>({ main: false, docked: false })
+  const suggesting = suggestingIn[slotName]
+  const chipsRuns = useRef<Record<SlotName, number>>({ main: 0, docked: 0 })
   const openingChips = useRef(new Map<string, string[]>())
 
   /** The AI's chips for this page and chat (see the file note). cacheKey: the opening chips of that page + selection. */
   function loadChips(p: PageHelpPage, c: PageHelpContext, history: PageHelpTurn[], columns?: string[], cacheKey?: string) {
-    if (!store) return
-    const { setConversation } = store
+    if (!slot) return
+    const { setConversation } = slot
+    const setSuggesting = (on: boolean) => setSuggestingIn((now) => ({ ...now, [slotName]: on }))
     const cached = cacheKey ? openingChips.current.get(cacheKey) : undefined
-    const run = ++chipsRun.current
+    const run = ++chipsRuns.current[slotName]
     if (cached) {
       setSuggesting(false)
       setConversation((conv) => ({ ...conv, suggestions: cached }))
@@ -379,20 +429,54 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     setConversation((conv) => ({ ...conv, suggestions: [] }))
     pageHelpApi.suggest({ page: p, context: c, history, ...(columns?.length ? { columns } : {}) })
       .then((reply) => {
-        if (run !== chipsRun.current) return
+        if (run !== chipsRuns.current[slotName]) return
         const chips = (reply.suggestions ?? []).map((s) => cleanFor(p, s)).filter(Boolean).slice(0, 3)
         if (cacheKey && chips.length) openingChips.current.set(cacheKey, chips)
         setConversation((conv) => ({ ...conv, suggestions: chips }))
       })
       .catch(() => {})   // no AI chips (429, not available ...): no chips, no error line - never a fixed list
-      .finally(() => { if (run === chipsRun.current) setSuggesting(false) })
+      .finally(() => { if (run === chipsRuns.current[slotName]) setSuggesting(false) })
   }
 
-  /** A call for chips that is on its way counts for nothing any more (a question, "New conversation"). */
-  function stopChips() {
-    chipsRun.current += 1
-    setSuggesting(false)
+  /** A call for chips that is on its way counts for nothing any more (a question, a new chat). */
+  function stopChips(where: SlotName = slotName) {
+    chipsRuns.current[where] += 1
+    setSuggestingIn((now) => ({ ...now, [where]: false }))
   }
+
+  /** 23-Dec: the robot's panel shows another chat - an empty one (the page greets), or a saved one. */
+  function showChat(chat: PageHelpConversation | null) {
+    stopChips('main')
+    if (chat) store?.showSaved(conversationPage(chat) === pageKey ? { ...chat, openedOn: undefined } : { ...chat, openedOn: pageKey })
+    else store?.main.setConversation(() => EMPTY_CONVERSATION)
+  }
+
+  // 23-Dec: a different page of the app - the robot starts a new chat there (see the file note). A short wait: a page
+  // that is only passed through (a redirect) starts nothing. Also while the panel is closed or a page's own chat is docked
+  const mainChat = store?.main.conversation ?? EMPTY_CONVERSATION
+  const mainBusy = !!store?.main.busy
+  const lateKey = useRef('') // the chat whose answer was still being written when the page changed
+  useEffect(() => {
+    if (!store || hidden) return
+    const from = conversationPage(mainChat)
+    if (!from || from === pageKey) {
+      lateKey.current = ''
+      if (mainChat.openedOn) store.main.setConversation((conv) => ({ ...conv, openedOn: undefined })) // on its own page now
+      return
+    }
+    if (mainChat.openedOn === pageKey) return // a chat of another page, read here
+    if (mainBusy) {
+      lateKey.current = mainChat.chat?.key ?? ''
+      return
+    }
+    const wait = window.setTimeout(() => {
+      if (lateKey.current && lateKey.current === mainChat.chat?.key) setReady(mainChat)
+      lateKey.current = ''
+      showChat(null)
+    }, 150)
+    return () => window.clearTimeout(wait)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- store's setters are stable
+  }, [hidden, pageKey, mainChat, mainBusy])
 
   // on opening: a greeting when the PAGE changed since the last one (a short wait lets a page that has just opened
   // publish its context first), then the AI's opening chips; when only the selection changed: no message - new AI
@@ -404,8 +488,9 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   startedNow.current = startedKey
   // (not while an answer is being written: a new page's greeting waits for it, so it cannot end the busy state early)
   useEffect(() => {
-    if (!store || hidden || !open || busy || key === startedKey) return
-    const { setConversation, setBusy } = store
+    if (!slot || hidden || !open || busy || key === startedKey) return
+    if (elsewhere || showHistory) return // another page's chat (the effect above), or History is shown: no greeting yet
+    const { setConversation, setBusy } = slot
     const newPage = startedKey.split('||')[0] !== pageKey
     const wait = window.setTimeout(() => {
       if (startedNow.current === key) return // already started meanwhile (a saved chat was opened)
@@ -435,26 +520,44 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     }, newPage ? 150 : CHIPS_WAIT_MS)
     return () => window.clearTimeout(wait)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- store's setters are stable; latest holds the context
-  }, [open, hidden, busy, key, startedKey])
+  }, [open, hidden, busy, key, startedKey, elsewhere, showHistory, slotName])
 
   // 19-Dec: a question a page asked for the user (usePageHelpAsk - the Lifecycle popup's "Ask AI about this"): asked
   // once the panel is open and this page's greeting is there
   const asked = usePageHelpQuestion()
   const waiting = asked?.question ?? null
   useEffect(() => {
-    if (!waiting || !store || hidden || !open || busy || key !== startedKey) return
+    if (!waiting || !store || hidden || !open || busy) return
+    if (showHistory) setView('chat')
+    if (reading) showChat(null) // a chat of another page is open: the question gets a chat of this page
+    if (key !== startedKey) return
     asked?.take(waiting.id)
     void ask(waiting.text)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ask is this render's; asked changes with waiting
-  }, [waiting, open, hidden, busy, key, startedKey])
+  }, [waiting, open, hidden, busy, key, startedKey, showHistory, reading])
 
   // focus the question box on opening; the newest line comes into view
   useEffect(() => { if (open && !hidden) box.current?.focus() }, [open, hidden])
+  // 23-Dec: History takes the focus to its Back arrow; Back returns it to the History button, an opened chat to its
+  // question box (or to "Open <page>"); a chat that can go on again (its page was opened) to its question box
+  const elsewhereButton = () => elsewhereBar.current?.querySelector<HTMLElement>('a, button')
+  const focusNext = useRef<'' | 'history' | 'chat'>('')
+  useLayoutEffect(() => {
+    if (showHistory) backButton.current?.focus()
+    else if (focusNext.current === 'history') historyButton.current?.focus()
+    else if (focusNext.current === 'chat') (box.current ?? elsewhereButton())?.focus()
+    focusNext.current = ''
+  }, [showHistory])
+  const wasReading = useRef(false)
+  useEffect(() => {
+    if (wasReading.current && !reading && open && !showHistory) box.current?.focus()
+    wasReading.current = reading
+  }, [reading, open, showHistory])
   const count = conversation.messages.length
   useEffect(() => {
     const el = list.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [count, busy, open, live?.text.length, live?.status, host, conversation.suggestions.length, suggesting])
+  }, [count, busy, open, live?.text.length, live?.status, host, conversation.suggestions.length, suggesting, showHistory, conversation.chat?.key])
 
   // 19-Dec: moving into / out of full screen draws the button and the panel anew in the other place: when the focus
   // was in them, it comes back (the question box of an open panel, else the button)
@@ -468,31 +571,58 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
   useLayoutEffect(() => {
     if (shownIn.current === host) return
     shownIn.current = host
-    if (focusInside.current) (open ? box.current : button.current)?.focus()
+    if (focusInside.current) (open ? box.current ?? backButton.current ?? elsewhereButton() : button.current)?.focus()
   }, [host, open])
 
-  if (!store || hidden) return null
-  const { setConversation, setOpen, setBusy } = store
+  if (!store || !slot || hidden) return null
+  const { setOpen } = store
+  const { setConversation, setBusy } = slot
+  const setLive = (change: Live | null | ((now: Live | null) => Live | null)) =>
+    setLives((now) => ({ ...now, [slotName]: typeof change === 'function' ? change(now[slotName]) : change }))
   const max = me.max_question_chars
 
   function close() {
     if (dock) return // the page's chat area stays
     setOpen(false)
+    setView('chat')
     button.current?.focus()
+  }
+
+  // 23-Dec: New chat, History
+  function newChat() {
+    showChat(null)
+    setReady(null)
+    focusNext.current = 'chat'
+    setView('chat')
+    box.current?.focus()
+  }
+  function leaveHistory(to: 'history' | 'chat') {
+    focusNext.current = to
+    setView('chat')
+  }
+  function openSaved(chat: PageHelpConversation) {
+    showChat(chat)
+    if (ready?.chat?.key === chat.chat?.key) setReady(null)
+    leaveHistory('chat')
+  }
+  function deleted(chatKey: string) {
+    if (ready?.chat?.key === chatKey) setReady(null)
+    if (conversation.chat?.key === chatKey) showChat(null)
   }
 
   async function ask(question: string) {
     const q = question.trim().slice(0, max)
-    if (!q || busy) return
+    if (!q || busy || elsewhere) return // never another page's chat with this page's data
     const history: PageHelpTurn[] = conversation.messages
       .filter((m) => m.kind === 'question' || m.kind === 'answer')
       .slice(dock ? -10 : -6) // 21-Dec: the Chat tab remembers more of the chat (follow-up questions)
       .map((m) => ({ role: m.role, text: m.text }))
     const chatId = conversation.chatId
     const before = conversation.suggestions // they come back when the question fails
+    const chat = { key: newChatKey(), page, title: context.title }
     stopChips()
     setText('')
-    setConversation((conv) => ({ ...conv, suggestions: [], messages: [...conv.messages, { id: newId(), role: 'user', kind: 'question', text: q }] }))
+    setConversation((conv) => ({ ...conv, ...(robot ? { chat: conv.chat ?? chat, startedKey: conv.startedKey || key } : {}), suggestions: [], messages: [...conv.messages, { id: newId(), role: 'user', kind: 'question', text: q }] }))
     setBusy(true)
     setLive({ text: '', status: '', page })
     const stop = new AbortController()
@@ -557,6 +687,8 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     }
   }
 
+  const readyName = ready?.chat ? pageName(ready.chat.page, ready.chat.title) : ''
+  const chatPath = conversation.chat ? pagePath(conversation.chat.page, conversation.chat.title, me.is_staff) : null
   const near = text.length >= max * 0.8
   // 21-Dec (the Chat tab): "Ask again" sits under the newest answer and asks its question once more
   const lastAnswer = conversation.messages.map((m) => m.kind).lastIndexOf('answer')
@@ -569,7 +701,12 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     <div ref={root} className="ui-scope contents" data-page-help="" data-page-help-place={host ? 'full-screen' : 'page'}>
       {open && (
         <div role={dock ? 'region' : 'dialog'} aria-label={dock ? 'Chat' : 'Page assistant'} data-page-help-panel=""
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return
+            e.stopPropagation()
+            if (showHistory) leaveHistory('history')
+            else close()
+          }}
           data-page-help-docked={dock ? '' : undefined}
           className={cn(
             'flex flex-col overflow-hidden rounded-2xl border border-border bg-card text-foreground',
@@ -577,31 +714,61 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
               'fixed right-5 bottom-24 z-50 h-[520px] max-h-[calc(100vh-8rem)] w-[380px]',
               'shadow-[0_18px_50px_-12px_color-mix(in_srgb,var(--shadow-c)_40%,transparent)]',
               'max-[520px]:right-2 max-[520px]:left-2 max-[520px]:bottom-22 max-[520px]:w-auto'))}>
-          <header className="flex flex-none items-center gap-2.5 border-b border-border bg-primary-soft px-3 py-2.5">
-            <span className="relative inline-flex size-9 flex-none items-center justify-center rounded-full bg-primary text-primary-foreground">
+          <header className="flex flex-none items-center gap-2.5 border-b border-border bg-primary-soft px-3 py-2.5 max-[360px]:gap-1.5 max-[360px]:px-2.5">
+            {showHistory ? (
+              <button ref={backButton} type="button" className={cn(ICON_BUTTON, 'size-9')} aria-label="Back to the chat" title="Back to the chat"
+                onClick={() => leaveHistory('history')}>
+                <ArrowLeft aria-hidden="true" className="size-5" />
+              </button>
+            ) : <span className="relative inline-flex size-9 flex-none items-center justify-center rounded-full bg-primary text-primary-foreground">
               <Bot aria-hidden="true" className="size-5" />
               <Cog aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full bg-card p-px text-primary" />
-            </span>
+            </span>}
             <div className="flex min-w-0 flex-1 flex-col leading-tight">
-              <h2 className="m-0 text-[14px] font-semibold text-heading">{dock ? 'Chat' : 'Page assistant'}</h2>
-              <span className="truncate text-[11.5px] text-muted-foreground" data-page-help-title="">{context.title}</span>
+              <h2 className="m-0 truncate text-[14px] font-semibold text-heading">{showHistory ? 'History' : dock ? 'Chat' : 'Page assistant'}</h2>
+              <span className="truncate text-[11.5px] text-muted-foreground" data-page-help-title="">
+                {showHistory ? 'Your saved chats' : elsewhere && chatName ? chatName : context.title}
+              </span>
             </div>
-            <button type="button" className={ICON_BUTTON} aria-label="New conversation" title="New conversation" disabled={busy}
-              onClick={() => { stopChips(); setConversation(() => EMPTY_CONVERSATION) }}>
-              <RotateCcw aria-hidden="true" className="size-4" />
-            </button>
             {!dock && (
-              <>
+              <div className="flex flex-none items-center gap-0.5 max-[360px]:gap-0">
+                {robot && (
+                  <button type="button" className={ICON_BUTTON} aria-label="New chat" title="New chat" disabled={busy} onClick={newChat}>
+                    <MessageSquarePlus aria-hidden="true" className="size-4" />
+                  </button>
+                )}
+                {robot && !showHistory && (
+                  <button ref={historyButton} type="button" className={ICON_BUTTON} aria-label="History" title="History" onClick={() => setView('history')}>
+                    <Clock aria-hidden="true" className="size-4" />
+                  </button>
+                )}
                 <button type="button" className={ICON_BUTTON} aria-label="Minimise" title="Minimise" onClick={close}>
                   <Minus aria-hidden="true" className="size-4" />
                 </button>
                 <button type="button" className={ICON_BUTTON} aria-label="Close" title="Close" onClick={close}>
                   <X aria-hidden="true" className="size-4" />
                 </button>
-              </>
+              </div>
             )}
           </header>
 
+          {showHistory ? (
+            <PageHelpHistory saver={store.saver} currentKey={conversation.chat?.key ?? ''} busy={busy}
+              onOpen={(chat) => openSaved(savedConversation(chat))} onCurrent={() => leaveHistory('chat')} onDeleted={deleted} />
+          ) : (
+          <>
+          {robot && ready && !elsewhere && (
+            <div role="status" data-help-ready="" className="flex flex-none items-center gap-2 border-b border-border bg-muted px-3 py-1.5 text-[12px] text-foreground">
+              <span className="min-w-0 flex-1">
+                {ready.messages.at(-1)?.kind === 'answer' ? `Your answer about ${readyName} is ready.` : `Your question about ${readyName} was not answered.`}
+              </span>
+              <button type="button" disabled={busy} onClick={() => openSaved(ready)}
+                className="flex-none rounded font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40">Show it</button>
+              <button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => setReady(null)} className={cn(ACTION, 'flex-none')}>
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            </div>
+          )}
           <div className="relative flex min-h-0 flex-1 flex-col">
           <ol ref={list} role="log" aria-label="Conversation" aria-live="polite"
             onScroll={(e) => { const el = e.currentTarget; setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight < 40) }}
@@ -624,7 +791,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
                   : <><Dots /><span className="sr-only">Thinking…</span></>}
               </li>
             )}
-            {!busy && !!conversation.suggestions.length && (
+            {!busy && !elsewhere && !!conversation.suggestions.length && (
               <li className="flex flex-col gap-1.5" data-help-chips={lastKind === 'answer' ? 'follow-ups' : 'suggestions'}>
                 <span className="text-[10.5px] font-semibold tracking-[.08em] text-muted-foreground uppercase" aria-hidden="true">{chipsCaption}</span>
                 <div className="flex flex-wrap gap-1.5" aria-label="Suggested questions" role="group">
@@ -637,7 +804,7 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
                 </div>
               </li>
             )}
-            {suggesting && !conversation.suggestions.length && (
+            {suggesting && !elsewhere && !conversation.suggestions.length && (
               <li className="flex flex-wrap gap-1.5" role="status" data-help-chips-loading="">
                 <span className="rounded-full border border-dashed border-border bg-card px-2.5 py-1 text-[12px] leading-snug text-muted-foreground" aria-hidden="true">…</span>
                 <span className="sr-only">Writing questions you could ask…</span>
@@ -654,7 +821,22 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
           </div>
 
           <div className="flex flex-none flex-col gap-2 border-t border-border p-2.5">
-            <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); void ask(text) }}>
+            {reading ? (
+              <div className="flex flex-col gap-2 px-0.5" data-help-elsewhere="">
+                <p className="m-0 text-[12.5px] leading-snug text-muted-foreground">
+                  This chat is about <span className="font-semibold text-heading">{chatName}</span>.
+                  {chatPath ? ' Open that page to go on with it.' : ' It can only be read here.'}
+                </p>
+                <div ref={elsewhereBar} className="flex flex-wrap gap-1.5">
+                  {chatPath && (
+                    <Link to={chatPath} className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-[12.5px] font-medium text-primary-foreground! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                      Open {chatName}
+                    </Link>
+                  )}
+                  <Button variant="outline" size="sm" onClick={newChat}>New chat here</Button>
+                </div>
+              </div>
+            ) : <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); void ask(text) }}>
               <div className="flex min-w-0 flex-1 flex-col">
                 <Textarea ref={box} rows={2} maxLength={max} aria-label="Your question about this page"
                   placeholder="Ask about this page…" value={text} className="min-h-0 text-[13px]!"
@@ -671,13 +853,15 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
                 className="inline-flex size-9 flex-none items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <ArrowUp aria-hidden="true" className="size-4" />
               </button>}
-            </form>
+            </form>}
           </div>
+          </>
+          )}
         </div>
       )}
 
       {!dock && <button ref={button} type="button" aria-label={BUTTON_NAME} title={BUTTON_NAME} aria-expanded={open}
-        aria-haspopup="dialog" data-page-help-button="" onClick={() => setOpen(!open)}
+        aria-haspopup="dialog" data-page-help-button="" onClick={() => (open ? close() : setOpen(true))}
         className={cn(
           'fixed right-5 bottom-5 z-50 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground',
           'shadow-[0_12px_28px_-10px_color-mix(in_srgb,var(--brand)_80%,transparent)] transition-transform hover:scale-105',

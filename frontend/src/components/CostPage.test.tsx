@@ -170,7 +170,7 @@ describe('Cost Estimator (09-Dec)', () => {
   it('step 1 is only the STEP upload: no part cards, search, badges or "Missing" text; the KPI row', async () => {
     await openPage()
     const step1 = section(/Part and drawing/)
-    expect(step1).toHaveTextContent('Upload the STEP file of the drawing - the geometry is read from it')
+    expect(step1).toHaveTextContent('Upload one part, or a whole pump: its assembly file, or all its part files together')
     expect(within(step1).getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
     expect(within(step1).getByRole('button', { name: 'Type the geometry instead' })).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: 'Parts' })).toBeNull()

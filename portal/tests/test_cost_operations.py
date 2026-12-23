@@ -4,7 +4,7 @@
   parts, kept; a failure keeps the cost route and shape operations), the shape rules (STEP face counts / the size),
   the merge order (routing, then cost route, then shape) and the summary; /api/cost/operations.
 - cost_drawing.py: the reader's SVG views are checked (unsafe ones dropped), a stored part is drawn through the reader
-  or - reader down - from its recorded design sizes (catalog parts only), else "unavailable" with the reason;
+  or - reader down - shown as kept with the catalog's own STEP file (cost_kept.py), else "unavailable" with the reason;
   /api/cost/drawing and the "drawing" of /api/cost/step.
 - /api/cost/parts: each part's raw material name and whether it is used to make our parts.
 - cad/service.py: the X-Views header adds the views, without it the reply is as before (a local test server, the
@@ -26,7 +26,7 @@ from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_drawing, cost_links, cost_operations, materials
+from portal import cost, cost_drawing, cost_kept, cost_links, cost_operations, materials
 from portal.models import CadPart, CostOperation, CostRoute, MaterialRate
 from portal.rag import warehouse
 
@@ -264,15 +264,13 @@ def test_each_part_names_its_raw_material_and_says_if_it_makes_our_parts(client,
 
 # ---------- the drawing ----------
 
-@pytest.mark.parametrize("kind_code", ["RM0001", "RM0002", "RM0003", "RM0006"])
-def test_the_catalog_solids_are_drawn_as_three_views_of_well_formed_svg(kind_code):
-    record = next(r for r in cost_demo.PARTS if r[0] == kind_code)
-    views = cost_drawing.outline_views(record[2], record[5])
-    assert [key for key, _ in views] == ["front", "top", "side"]
-    for _, svg in views:
-        root = ET.fromstring(svg)
+@pytest.mark.parametrize("code", ["RM0001", "RM0002", "RM0003", "RM0006"])
+def test_the_kept_catalog_drawings_are_well_formed_safe_svg(code):
+    views = cost_drawing.clean_views(cost_kept.results()[code]["views"])
+    assert [v["key"] for v in views] == ["front", "top", "side", "iso"]
+    for view in views:
+        root = ET.fromstring(view["svg"])
         assert root.tag.endswith("svg") and len(list(root.iter())) > 2
-        assert not cost_drawing.UNSAFE.search(svg)
 
 
 def test_unsafe_or_unknown_views_are_dropped():
@@ -288,11 +286,12 @@ def test_unsafe_or_unknown_views_are_dropped():
     assert views[0]["label"] == "Front" and views[0]["svg"].startswith("<svg")     # the XML line is dropped
 
 
-def test_reader_down_draws_a_catalog_part_from_its_recorded_sizes(client, user, parts):
+def test_reader_down_draws_a_catalog_part_as_kept_with_its_file(client, user, parts):
+    sample = Path(cost_kept.RESULTS).parent / "RM0002_revA.step"
+    parts["RM0002"].step_file.save(sample.name, ContentFile(sample.read_bytes()), save=True)
     body = signed_in(client, user).get(reverse("api_cost_drawing"), {"part_id": parts["RM0002"].pk}).json()
-    assert body["status"] == "ok" and body["from"] == "recorded_sizes"
-    assert [v["label"] for v in body["views"]] == ["Front", "Top", "Side"]
-    assert "<circle" in body["views"][2]["svg"]                    # the shaft's end view: its two diameters
+    assert body["status"] == "ok" and body["from"] == "step"
+    assert [v["label"] for v in body["views"]] == ["Front", "Top", "Side", "3D"]
 
 
 def test_reader_down_and_not_a_catalog_part_is_unavailable_with_the_reason(client, user, parts):

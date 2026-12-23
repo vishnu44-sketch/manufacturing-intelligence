@@ -20,7 +20,7 @@ vi.mock('three', async (importOriginal) => ({
 }))
 vi.mock('three/examples/jsm/controls/OrbitControls.js', () => import('../test/fakeThree'))
 
-const DATA_WORDS = /\b(demo|simulated|simulation|synthetic|sample data|generated|real data|recorded_sizes)\b/i
+const DATA_WORDS = /\b(demo|simulated|simulation|synthetic|sample data|generated|real data)\b/i
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8"/></svg>'
 
 function part(id: number, code: string, description: string, extra: Partial<CostPart> = {}): CostPart {
@@ -68,7 +68,7 @@ async function openPage(extra: Replies = {}) {
     '/api/cost/parts': { body: { parts: PARTS } },
     '/api/cost/history': { body: { estimates: [] } },
     '/api/cost/operations': { body: { status: 'ok', parts: [], summary: { parts: 0, with_operations: 0, from_routing: 0, turning_centre_parts: 0, by_operation: [] } } },
-    '/api/cost/drawing?part_id=1': { body: { ...VIEWS, from: 'recorded_sizes' } },
+    '/api/cost/drawing?part_id=1': { body: { ...VIEWS, from: 'step' } },
     '/api/cost/drawing?part_id=2': { body: { status: 'unavailable', from: null, reason: 'This part has no STEP file yet.', views: [] } },
     ...extra,
   })

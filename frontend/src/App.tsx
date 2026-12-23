@@ -12,6 +12,7 @@ import AskPage from './components/AskPage'
 import AuditPage from './components/AuditPage'
 import CatalogPage from './components/CatalogPage' // 21-Dec: the Data Catalog (/catalog, every user)
 import CatalogLineagePage from './components/CatalogLineagePage' // 22-Dec: a lineage full size (/catalog/lineage)
+import CostPumpPage from './components/CostPumpPage' // 23-Dec: a whole pump on the Cost Estimator
 import CostPage from './components/CostPage' // 09-Dec: the Cost Estimator (/cost, every user)
 import DataPage from './components/DataPage'
 import DocumentsPage from './components/DocumentsPage'
@@ -47,6 +48,7 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Maintenance', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
+    case 'costPump': return ['Cost Estimator', 'cost']
     case 'catalog': return ['Data Catalog', 'catalog'] // 21-Dec
     case 'catalogLineage': return ['Data Catalog', 'catalog'] // 22-Dec
     case 'lifecycle': return ['Product Lifecycle', 'lifecycle'] // 18-Dec
@@ -72,6 +74,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'oldAnalytics': return null // on its way to the Product Lifecycle
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} type={route.type} category={route.category} />
     case 'cost': return <CostPage />
+    case 'costPump': return <CostPumpPage key={route.id} id={route.id} view={route.view} seq={route.seq} />
     case 'catalog': return <CatalogPage view={route.view} />
     case 'catalogLineage': return <CatalogLineagePage fqn={route.fqn} type={route.type} />
     case 'lifecycle': {

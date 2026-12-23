@@ -8,6 +8,7 @@ import re
 
 import httpx
 import pytest
+from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.urls import reverse
 
@@ -40,13 +41,12 @@ def test_every_demo_part_has_its_step_sample():
         assert sample.read_bytes().startswith(b"ISO-10303-21;"), sample.name
 
 
-def test_the_demo_geometry_is_exact():
-    # a rotor of 160 mm with a 30 mm bore, 30 mm thick: pi/4 (160^2 - 30^2) x 30
-    rotor = cost_demo.geometry("rotor", {"d": 160, "t": 30, "bore": 30})
-    assert rotor["volume_mm3"] == pytest.approx(581980.04, abs=0.01)
-    casing = cost_demo.geometry("casing", {"l": 220, "w": 180, "h": 150, "wall": 12})
-    assert casing["volume_mm3"] == 220 * 180 * 150 - 196 * 156 * 138
-    assert (casing["length_mm"], casing["width_mm"], casing["height_mm"]) == (220, 180, 150)
+def test_the_catalog_has_every_shape_with_sensible_sizes():
+    records = {r["product_code"]: r for r in cost_demo.part_records()}
+    assert len(records) == 13 and {r["kind"] for r in records.values()} == set(cost_demo.SHAPES)
+    for r in records.values():
+        assert 0 < r["volume_mm3"] < r["length_mm"] * r["width_mm"] * r["height_mm"]
+        assert r["stock_weight_kg"] > r["finished_weight_kg"] > 0
 
 
 def test_seed_fills_simulated_records_and_is_idempotent():
@@ -67,6 +67,21 @@ def test_seed_fills_simulated_records_and_is_idempotent():
     assert shaft.stock_weight_kg > shaft.finished_weight_kg > 0
 
 
+def test_seed_puts_the_new_catalog_file_in_place_of_an_old_one_but_never_touches_a_real_part():
+    seed()
+    old, real = CadPart.objects.get(product_code="RM0002"), CadPart.objects.get(product_code="RM0003")
+    for part in (old, real):
+        part.step_file.delete(save=False)
+        part.step_file.save("old.step", ContentFile(b"ISO-10303-21; an older drawing"), save=True)
+    CadPart.objects.filter(pk=real.pk).update(simulated=False)
+    storage, old_name, real_name = old.step_file.storage, old.step_file.name, real.step_file.name
+    assert "(1 STEP files stored)" in seed()
+    old.refresh_from_db()
+    real.refresh_from_db()
+    assert not storage.exists(old_name) and b"an older drawing" not in old.step_file.read()
+    assert real.step_file.name == real_name and b"an older drawing" in real.step_file.read()
+
+
 def test_seed_never_overwrites_a_real_row():
     seed()
     MaterialRate.objects.filter(grade="SUS304").update(simulated=False, inr_per_kg=333)
@@ -80,14 +95,14 @@ def test_seed_skips_codes_not_in_the_item_master(monkeypatch):
     assert list(CadPart.objects.values_list("product_code", flat=True)) == ["RM0001"]
 
 
-SMALL_VARIANTS = 6      # per shape kind: 13 catalog designs + 4 x 6 variants = 37 designs (the real run uses 90)
+SMALL_VARIANTS = 6      # per shape kind: 13 catalog designs + 5 x 6 variants = 43 designs (the real run uses 90)
 
 
 def test_the_cases_have_only_step_known_inputs_and_simulated_job_labels():
     seed()
     cases = cost_model.build_cases(SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
-    # (13 catalog + 24 variant designs) x 4 materials x 3 batch sizes - each design on its own family's route
-    assert len(cases) == 37 * 4 * 3 and cases["design"].nunique() == 37
+    # (13 catalog + 30 variant designs) x 4 materials x 3 batch sizes - each design on its own family's route
+    assert len(cases) == 43 * 4 * 3 and cases["design"].nunique() == 43
     inputs = set(cases.columns) - {"machining_per_part", "design", "catalog"}
     assert inputs == set(cost.GEOMETRY_FEATURES) | {"material", "route_category", "batch_qty"}
     assert not {c for c in cases.columns if "min" in c or "rate" in c}      # no route minutes, no hourly rates
@@ -135,7 +150,7 @@ def test_training_holds_out_whole_designs_and_saves_the_model(client, user):
     seed()
     run = cost_model.train(keep_back="RM0011", folds=4, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
     assert run is not None and CostModelRun.objects.get() == run
-    assert run.designs == 36 and run.cases == 36 * 4 * 3 and run.test_designs == 9
+    assert run.designs == 42 and run.cases == 42 * 4 * 3 and run.test_designs == 11
     assert run.mae_inr_per_part is not None and run.mae_inr_per_part >= 0
     assert run.metrics["schema"] == cost.MODEL_SCHEMA and run.metrics["simulated_labels"] is True
     assert run.metrics["kept_back_design"] == "RM0011" and "machining job records" in run.note.lower()
@@ -146,7 +161,7 @@ def test_training_holds_out_whole_designs_and_saves_the_model(client, user):
     client.force_login(user)
     options = client.get(reverse("api_cost_options")).json()
     model = options["model"]
-    assert model["cases"] == run.cases and model["test_designs"] == 9 and model["designs"] == 36
+    assert model["cases"] == run.cases and model["test_designs"] == 11 and model["designs"] == 42
     assert model["label"] == "STEP-Based ML Estimate" and model["retrain_needed"] is False
     assert model["mae_inr_per_part"] == run.mae_inr_per_part and model["simulated_labels"] is True
     part = CadPart.objects.get(product_code="RM0011")

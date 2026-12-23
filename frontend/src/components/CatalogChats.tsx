@@ -1,8 +1,8 @@
 // 21-Dec: the Data Catalog Chat tab's "Chats" list - New chat, the person's saved chats (newest first; a click opens
 // one again with its AI chips), and Delete. The chat itself is the page assistant drawn in the page (usePageHelpDock);
 // this list saves its conversation (/api/catalog/chats/save) a moment after each answer - only the part since the
-// Data Catalog's greeting (the panel's conversation is shared with the robot on other pages). Kept apart from the
-// Assistant's chats.
+// Data Catalog's greeting. Kept apart from the Assistant's chats and (23-Dec) from the robot's: the docked chat has its
+// own conversation (Store.docked), so it is saved only here and never in the robot's History.
 import { MessageSquarePlus, MessagesSquare, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -46,7 +46,7 @@ function keepCurrent(id: number | null) {
 }
 
 export default function CatalogChats({ startedKey }: { startedKey: string }) {
-  const store = usePageHelpStore()
+  const store = usePageHelpStore()?.docked
   const [chats, setChats] = useState<CatalogChatSummary[] | null>(null)
   const [current, setCurrentState] = useState<number | null>(readCurrent)
   const [error, setError] = useState('')
@@ -87,7 +87,7 @@ export default function CatalogChats({ startedKey }: { startedKey: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature holds the part and the chips
   }, [signature, busy])
 
-  // the chat's own "New conversation" (the panel's ↻) empties it: the next answer starts a new saved chat
+  // an emptied chat (New chat): the next answer starts a new saved chat
   const empty = conversation.messages.length === 0
   useEffect(() => {
     if (empty && currentRef.current) {

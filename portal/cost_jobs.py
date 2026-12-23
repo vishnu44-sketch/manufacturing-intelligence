@@ -7,8 +7,8 @@ minutes depend on the part's shape and material, as on a real shop floor. Every 
 not a measured time; the model's error measures how well it learns this simulated shape -> time relation.
 
 Designs: the demo catalog parts (cost_demo.PARTS, RM0001 - RM0014) plus VARIANTS_PER_KIND parametric variants of each
-of the 4 shapes (stepped shaft, disc rotor, plate with holes, open box casing), each with its own design id
-(SIM-D0001 ...), exact geometry (cost_demo.geometry) and raw stock (bar / plate / casting allowance).
+of the 5 shapes (stepped shaft, lobed ring, hub rotor, cover plate, pump casing; 23-Dec: better-shaped than the first
+ones), each with its own design id (SIM-D0001 ...), exact geometry (cost_demo.geometry) and raw stock (bar / plate / casting allowance).
 
 Simulated minutes of one operation of the part family's route (the route's work centres and hourly rates are the
 recorded ones; its standard minutes are the starting point):
@@ -38,7 +38,9 @@ CASTING_ALLOWANCE = 1.15    # a variant cast / die-cast blank: finished volume x
 # how long a material takes to cut, relative to grey cast iron (simulated, from the usual machinability ranking)
 MACHINING_FACTOR = {"FC200": 1.0, "SPCC": 0.85, "ADC12": 0.55, "SUS304": 1.7}
 # a shape kind -> the route part family it is made on (CostRoute.part_family)
-FAMILY_OF_KIND = {"shaft": "Shaft", "rotor": "Rotor / cover plate", "plate": "Rotor / cover plate", "casing": "Casing"}
+KINDS = ("shaft", "ring", "rotor", "plate", "casing")
+FAMILY_OF_KIND = {"shaft": "Shaft", "ring": "Rotor / cover plate", "rotor": "Rotor / cover plate", 
+                  "plate": "Rotor / cover plate", "casing": "Casing"}
 SIMULATED_NOTE = ("Simulated job records (16-Dec-2026): machining minutes worked out from the part's geometry and "
                   "material - not measured shop-floor times.")
 
@@ -72,31 +74,60 @@ def _variant_sizes(kind, rng):
     """Random but sensible sizes of one variant (mm)."""
     u = rng.uniform
     if kind == "shaft":
-        d1 = round(u(20, 60))
-        return {"d1": d1, "l1": round(u(120, 320)), "d2": round(d1 * u(0.6, 0.9)), "l2": round(u(30, 120))}
+        d = round(u(20, 60))
+        last = round(d * u(0.75, 0.95))
+        steps = ((round(d * 0.93), round(u(30, 80))), (d, round(u(40, 130))), (round(d * 0.93), round(u(25, 70))),
+                 (min(last, round(d * 0.93)), round(u(40, 100))))
+        return {"steps": steps, "chamfer": 1, "key_b": max(4, round(last / 3.5)), "key_t": max(2, round(last / 7)),
+                "key_l": round(steps[-1][1] * u(0.5, 0.75))}
+    if kind == "ring":
+        d = round(u(80, 240))
+        pitch = d * 0.4
+        return {"d": d, "t": round(u(10, 60)), "lobes": int(rng.integers(5, 10)), "pitch_r": round(pitch, 1),
+                "lobe_r": round(pitch * u(0.18, 0.25), 1), "root_r": round(pitch * u(0.9, 0.96), 1)}
     if kind == "rotor":
         d = round(u(90, 240))
-        return {"d": d, "t": round(u(4, 50)), "bore": round(u(15, d / 4))}
+        hub = round(d * u(0.3, 0.38))
+        sheet = u(0, 1) < 0.2            # a sheet rotor: no hub, no vanes
+        n = int(rng.integers(5, 9))
+        t = round(u(3, 6)) if sheet else round(u(8, 20))
+        return {"d": d, "t": t, "hub": 0 if sheet else hub, "hub_h": 0 if sheet else round(u(12, 34)),
+                "bore": round(hub * u(0.45, 0.6)), "vanes": n, "vane_r": round(hub / 2 + 5),
+                "vane_l": 0 if sheet else round(d * u(0.2, 0.24)), "vane_b": 0 if sheet else round(u(4, 7)),
+                "vane_h": 0 if sheet else round(u(8, 24)), "hole": round(d * u(0.05, 0.08)), "hole_r": round(d * 0.35)}
     if kind == "plate":
         length = round(u(120, 300))
-        width = round(length * u(0.6, 1.0))
-        bolt = round(u(8, 16))
-        return {"l": length, "w": width, "t": round(u(6, 22)), "hole": round(u(25, width / 3)), "bolt": bolt,
-                "px": round(length / 2 - bolt - 10), "py": round(width / 2 - bolt - 10)}
+        width = round(length * u(0.75, 1.0))
+        boss = round(width * u(0.4, 0.55))
+        seat, bolt = round(boss * 0.74), round(u(8, 16))
+        boss_h = round(u(10, 34))
+        return {"l": length, "w": width, "t": round(u(8, 22)), "r": round(width * u(0.08, 0.15)), "boss": boss,
+                "boss_h": boss_h, "hole": round(seat * 0.55), "seat": seat, "seat_d": round(boss_h * u(0.6, 1.0)),
+                "bolt": bolt, "px": round(length / 2 - bolt - 6), "py": round(width / 2 - bolt - 6), "ecc": 0}
     if kind == "casing":
-        length = round(u(140, 320))
-        width = round(length * u(0.65, 0.95))
-        return {"l": length, "w": width, "h": round(width * u(0.6, 0.95)), "wall": round(u(6, 18))}
+        length = round(u(130, 300))
+        width = round(length * u(0.88, 1.0))
+        h = round(length * u(0.36, 0.5))
+        pocket = round(width * u(0.72, 0.82), 1)
+        pocket_d = round(h * u(0.38, 0.45), 1)
+        seat, bolt = round(pocket * 0.44), round(length * 0.055)
+        foot_l = round(length * u(1.28, 1.4))
+        return {"l": length, "w": width, "h": h, "r": round(width * 0.14), "foot_l": foot_l,
+                "foot_t": round(length * u(0.09, 0.14)), "foot_hole": round(length * 0.07),
+                "foot_px": round((foot_l + length) / 4), "foot_pz": round(h * 0.23), "pocket": pocket, "pocket_d": pocket_d,
+                "seat": seat, "seat_d": round(h * 0.26), "bore": round(seat * 0.55), "port": round(pocket_d * 0.8, 1),
+                "port_z": round(h - pocket_d / 2, 1), "bolt": bolt, "bolt_d": round(h * 0.27),
+                "px": round(length / 2 - bolt - 8), "py": round(width / 2 - bolt - 8), "ecc": 0}
     raise ValueError(kind)
 
 
 def _variant_stock_volume(kind, sizes, geometry):
-    """A variant's raw stock (mm3): a bar for a shaft, a plate blank for a plate, a casting allowance otherwise."""
+    """A variant's raw stock (mm3): a bar for a shaft, a sheet blank for a sheet rotor, a casting allowance otherwise."""
     if kind == "shaft":
-        bar = math.ceil((sizes["d1"] + 5) / 5) * 5
-        return cost_demo.disc(bar) * (sizes["l1"] + sizes["l2"] + 6)
-    if kind == "plate":
-        return (sizes["l"] + 10) * (sizes["w"] + 10) * (sizes["t"] + 3)
+        bar = math.ceil((geometry["width_mm"] + 3) / 5) * 5
+        return cost_demo.disc(bar) * (geometry["length_mm"] + 6)
+    if kind == "rotor" and not sizes["hub"]:
+        return (sizes["d"] + 10) ** 2 * sizes["t"]
     return geometry["volume_mm3"] * CASTING_ALLOWANCE
 
 
@@ -109,7 +140,7 @@ def designs(variants_per_kind=VARIANTS_PER_KIND, seed=SEED):
                      "catalog": True, **geo, "stock_volume_mm3": _catalog_stock_volume(record)})
     rng = np.random.default_rng(seed)
     number = 0
-    for kind in ("shaft", "rotor", "plate", "casing"):
+    for kind in KINDS:
         for _ in range(variants_per_kind):
             number += 1
             sizes = _variant_sizes(kind, rng)

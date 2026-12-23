@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, catalog_api, cost_api, graph_trace_api, lifecycle_api, maintenance_api, page_help_api, views
+from . import api, catalog_api, cost_api, cost_pump_api, graph_trace_api, lifecycle_api, maintenance_api, page_chats_api, page_help_api, views
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -76,6 +76,15 @@ urlpatterns = [
     path("api/cost/drawing", cost_api.drawing, name="api_cost_drawing"),  # 22-Dec: a part's 2D drawing
     path("api/cost/operations", cost_api.operations, name="api_cost_operations"),  # 22-Dec: operations per part
     path("api/cost/mesh", cost_api.mesh, name="api_cost_mesh"),  # 22-Dec: a part's 3D model (the design view)
+    # 23-Dec: whole pumps (an assembly STEP or several part files), each person's own - see cost_pump_api.py
+    path("api/cost/pumps", cost_pump_api.pumps, name="api_cost_pumps"),
+    path("api/cost/pumps/<int:pk>", cost_pump_api.pump, name="api_cost_pump"),
+    path("api/cost/pumps/<int:pk>/model", cost_pump_api.model, name="api_cost_pump_model"),
+    path("api/cost/pumps/<int:pk>/drawing", cost_pump_api.drawing, name="api_cost_pump_drawing"),
+    path("api/cost/pumps/<int:pk>/pictures", cost_pump_api.pictures, name="api_cost_pump_pictures"),
+    path("api/cost/pumps/<int:pk>/prices", cost_pump_api.prices, name="api_cost_pump_prices"),
+    path("api/cost/pumps/<int:pk>/parts/<int:seq>", cost_pump_api.part, name="api_cost_pump_part"),
+    path("api/cost/pumps/<int:pk>/parts/<int:seq>/mesh", cost_pump_api.part_mesh, name="api_cost_pump_part_mesh"),
     # 18-Dec: the Product Lifecycle page (8 stages RFQ -> Delivery and the raw material flow of a product or sales
     # order line, each fact with its source; every user, read-only) - lifecycle_api.py
     path("api/lifecycle", lifecycle_api.view, name="api_lifecycle"),
@@ -83,6 +92,7 @@ urlpatterns = [
     # 19-Dec: the Lifecycle page v2 (analysis first: 11 stages, popup, drill) - lifecycle_v2.py
     path("api/lifecycle/v2/overview", lifecycle_api.v2_overview, name="api_lifecycle_v2_overview"),
     path("api/lifecycle/v2/stage", lifecycle_api.v2_stage, name="api_lifecycle_v2_stage"),
+    path("api/lifecycle/v2/pumps", lifecycle_api.v2_pumps, name="api_lifecycle_v2_pumps"),  # 23-Dec: Select product
     path("api/lifecycle/v2/drill", lifecycle_api.v2_drill, name="api_lifecycle_v2_drill"),
     # 22-Dec: the RFQ cost estimate popup (STEP files, the Cost Estimator's rule and model) - lifecycle_rfq_cost.py
     path("api/lifecycle/v2/rfq-cost", lifecycle_api.v2_rfq_cost, name="api_lifecycle_v2_rfq_cost"),
@@ -114,6 +124,11 @@ urlpatterns = [
     path("api/page-help/suggest", page_help_api.suggest, name="api_page_help_suggest"),  # 19-Dec: the AI's chips
     path("api/page-help/ask", page_help_api.ask, name="api_page_help_ask"),  # page answer or Assistant hand-over
     path("api/page-help/ask/stream", page_help_api.ask_stream, name="api_page_help_ask_stream"),  # the same, streamed (SSE)
+    # 23-Dec: the page assistant's History (each person's own saved chats) - page_chats_api.py
+    path("api/page-help/chats", page_chats_api.chats, name="api_page_chats"),
+    path("api/page-help/chats/save", page_chats_api.save, name="api_page_chat_save"),
+    path("api/page-help/chats/<int:pk>", page_chats_api.chat, name="api_page_chat"),
+    path("api/page-help/chats/<int:pk>/delete", page_chats_api.delete, name="api_page_chat_delete"),
     re_path(r"^api(?:/(?P<rest>.*))?$", api.not_found),  # any other API address: JSON 404
     # every other address (not the admin, not a static file) is a page of the React app
     path("", views.react_app, name="react_app"),

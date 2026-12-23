@@ -159,6 +159,14 @@ CHAT_TITLE_CHARS = 80
 CHAT_KINDS = {"greeting": "assistant", "question": "user", "answer": "assistant"}
 
 
+def _chat_lineage(message):
+    """22-Dec: the table an answer's lineage drawing is about, or None (also used by page_chats_api.py)."""
+    lin = message.get("lineage")
+    if not isinstance(lin, dict) or not isinstance(lin.get("fqn"), str) or not lin["fqn"].strip():
+        return None
+    return {"fqn": lin["fqn"].strip()[:catalog_om.MAX_NAME], "name": str(lin.get("name") or "")[:200]}
+
+
 def _chat_messages(raw):
     if not isinstance(raw, list):
         raise catalog_connection.BadInput("messages must be a list.")
@@ -169,10 +177,9 @@ def _chat_messages(raw):
         text = m["text"].strip()[:CHAT_TEXT_CHARS]
         if text:
             kept.append({"role": CHAT_KINDS[m["kind"]], "kind": m["kind"], "text": text})
-            lin = m.get("lineage")   # 22-Dec: an answer's lineage drawing (the table it is about)
-            if m["kind"] == "answer" and isinstance(lin, dict) and isinstance(lin.get("fqn"), str) and lin["fqn"].strip():
-                kept[-1]["lineage"] = {"fqn": lin["fqn"].strip()[:catalog_om.MAX_NAME],
-                                       "name": str(lin.get("name") or "")[:200]}
+            lineage = _chat_lineage(m) if m["kind"] == "answer" else None
+            if lineage:
+                kept[-1]["lineage"] = lineage
     return kept[-CatalogChat.MOST_MESSAGES:]
 
 

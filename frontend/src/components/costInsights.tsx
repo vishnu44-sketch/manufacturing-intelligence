@@ -14,7 +14,7 @@
 // CNC lathe is a "Turning centre". The operations come from /api/cost/operations; an uploaded file brings its own
 // (its SAP item's and what its shape says); typed geometry without an item falls back to what its size says.
 import { Cog, PenTool, Wrench } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -222,7 +222,7 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
 
 // ------------------------------------------------------------------------------------------------ the drawing
 
-const svgSource = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+export const svgSource = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 
 function ViewCard({ view, code, big, onToggle }: { view: CostView; code: string; big: boolean; onToggle: () => void }) {
   return (
@@ -243,7 +243,6 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
   const own = subject.kind === 'step' ? subject.drawing : undefined
   const askFor = !own && part ? part.part_id : null
   const [asked, setAsked] = useState<{ id: number; drawing: CostDrawing | null; error: string } | null>(null)
-  const [big, setBig] = useState('')
   useEffect(() => {
     if (askFor == null) return
     let gone = false
@@ -263,12 +262,24 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
   const views = reply?.status === 'ok' ? reply.views : []
   const code = part?.product_code ?? (subject.kind === 'step' ? subject.fileName : 'the part')
   return (
+    <DrawingBox views={views} code={code} loading={loading} reason={reason}>
+      {!loading && <DesignViewButton subject={subject} views={views} />}
+    </DrawingBox>
+  )
+}
+
+/** The 2D drawing's box: the views (a click makes one larger) or the reason, and what goes under them. */
+export function DrawingBox({ views, code, loading, reason, children }: {
+  views: CostView[]; code: string; loading: boolean; reason: string; children?: ReactNode
+}) {
+  const [big, setBig] = useState('')
+  return (
     <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3" data-part-drawing={views.length ? 'ok' : loading ? 'loading' : 'unavailable'}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <PenTool aria-hidden="true" className="size-4 text-primary" />
         <span className="text-[13px] font-semibold text-heading">2D drawing</span>
         <DetailsToggle what="the 2D drawing"
-          text="Front, top and side views of the part projected from its STEP file; grey dashed lines are hidden edges. Click a view to enlarge it." />
+          text="Front, top and side views projected from the STEP file; grey dashed lines are hidden edges. Click a view to enlarge it." />
       </div>
       {loading ? (
         <Skeleton className="h-[150px] w-full rounded-lg" />
@@ -284,7 +295,7 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
           2D view unavailable{reason ? ` - ${reason.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}` : ''}
         </div>
       )}
-      {!loading && <DesignViewButton subject={subject} views={views} />}
+      {children}
     </div>
   )
 }

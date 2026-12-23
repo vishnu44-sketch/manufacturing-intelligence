@@ -4,6 +4,8 @@ from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.db.models import Q
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 
@@ -401,6 +403,62 @@ class CostEstimate(models.Model):
         ordering = ["-created_at", "-pk"]
 
 
+class CostPump(models.Model):
+    """23-Dec: a whole pump someone uploaded on the Cost Estimator (an assembly STEP, or several part files): the
+    person's own, with what the STEP reader made of it. Its files are in <cad_files>/<folder> (cost_pump.py): the STEP
+    files, pump.json (drawings, 3D model) and part_<seq>.json. The folder goes with the row (signals below)."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+    name = models.CharField(max_length=120)
+    source = models.CharField(max_length=10)                    # 'assembly' (one file) | 'files' (part files together)
+    file_names = models.JSONField(default=list)
+    folder = models.CharField(max_length=120)                   # pumps/<user id>/<random name>
+    bodies = models.PositiveIntegerField(default=0)
+    volume_mm3 = models.FloatField(default=0)
+    size_mm = models.JSONField(default=list)                    # [length, width, height]
+    warnings = models.JSONField(default=list, blank=True)
+    batch_qty = models.PositiveIntegerField(default=20)         # pumps made together
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.bodies} bodies)"
+
+
+class CostPumpPart(models.Model):
+    """23-Dec: one different part of a CostPump and how often it is in it, with what the person chose for it. An empty
+    material / route = the matched item's own."""
+    pump = models.ForeignKey(CostPump, on_delete=models.CASCADE, related_name="parts")
+    seq = models.PositiveIntegerField()                         # 1, 2, ... in the file's order
+    name = models.CharField(max_length=120)
+    file_name = models.CharField(max_length=120, blank=True)
+    quantity = models.PositiveIntegerField(default=1)           # per pump
+    geometry = models.JSONField(default=dict)                   # volume, area, length, width, height (mm)
+    features = models.JSONField(null=True, blank=True)
+    item_code = models.CharField(max_length=30, blank=True)
+    make_or_buy = models.CharField(max_length=4, blank=True)    # 'make' | 'buy' | '' not decided
+    material_grade = models.CharField(max_length=30, blank=True)
+    route = models.ForeignKey(CostRoute, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    stock_weight_kg = models.FloatField(null=True, blank=True)  # typed raw stock per part
+    unit_price = models.FloatField(null=True, blank=True)       # a bought part's price, INR each
+    unit_weight_kg = models.FloatField(null=True, blank=True)   # a bought part's weight, when typed
+
+    class Meta:
+        ordering = ["pump", "seq"]
+        constraints = [models.UniqueConstraint(fields=["pump", "seq"], name="cost_pump_part_seq")]
+
+    def __str__(self):
+        return f"{self.pump_id}/{self.seq} {self.name} x{self.quantity}"
+
+
+@receiver(post_delete, sender=CostPump)
+def delete_pump_files(sender, instance, **kwargs):
+    """A pump's files go with it, also when its user is deleted."""
+    from .cost_pump import remove_folder
+    remove_folder(instance.folder)
+
+
 class CostModelRun(models.Model):
     """09-Dec: one training of the machining-cost model (train_cost_model): its metrics and the model file."""
     trained_at = models.DateTimeField(default=timezone.now)
@@ -620,6 +678,33 @@ class CatalogChat(models.Model):
 
     class Meta:
         ordering = ["-updated_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.user_id}: {self.title}"
+
+
+class PageChat(models.Model):
+    """23-Dec: one saved chat of the page assistant (the robot panel's History, page_chats_api.py) - the person's own.
+    key = the panel's own name for it (one row per user and key). page = page_help.PAGES; page_title = the page's name
+    for "other" pages. messages = [{role, kind, text, mode?, link?, trace_link?, lineage?}] - only what the panel shows,
+    never a data answer's rows. assistant_chat = the Assistant chat its data questions went to (Conversation id)."""
+    KEPT = 100          # chats per user, the newest
+    MOST_MESSAGES = 60
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    key = models.CharField(max_length=40)
+    page = models.CharField(max_length=20)
+    page_title = models.CharField(max_length=120, blank=True)
+    title = models.CharField(max_length=200)                    # the first question
+    messages = models.JSONField(default=list, blank=True)
+    suggestions = models.JSONField(default=list, blank=True)
+    assistant_chat = models.BigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-updated_at", "-pk"]
+        constraints = [models.UniqueConstraint(fields=["user", "key"], name="page_chat_user_key")]
 
     def __str__(self):
         return f"{self.user_id}: {self.title}"

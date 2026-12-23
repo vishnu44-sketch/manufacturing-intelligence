@@ -456,14 +456,20 @@ part = material + machining; batch = per part x batch quantity. Direct costs onl
   in a temporary folder in a child process with a 60 s limit (`CAD_PARSE_TIMEOUT`), and keeps nothing. Its image is
   large (over 1 GB: OpenCascade + VTK); it needs no `.env`, no volume and no database.
 - When mi-cad is not running (or not built) the page says "The STEP reader is not running - enter the geometry by
-  hand" and still estimates from typed geometry. On the laptop there is no mi-cad: that message is expected there.
+  hand" and still estimates from typed geometry. On the laptop it can run without Docker from its own Python
+  environment (never the website's venv): `pip install -r cad/requirements.txt` there, then
+  `python cad/service.py --host 127.0.0.1 --port 8044` (the website looks for it at that address).
+- Whole pumps (23-Dec, migration `0029_cost_pumps`): one STEP file with many bodies, or up to 40 part files chosen
+  together (20 MB each, 60 MB in all), are read by `POST /assembly` of mi-cad (up to 180 s, `CAD_ASSEMBLY_TIMEOUT`)
+  and kept per person as `CostPump` + `CostPumpPart`, with the files in `cad_files/pumps/<user>/`. Only the person sees
+  them; the newest 10 are kept. mi-cad and mi-web must be rebuilt together: an older mi-cad reads single parts only.
 
 First time (office PC, after pulling this change):
 
     docker compose build mi-web mi-cad
     docker compose up -d
     docker compose exec mi-web python manage.py seed_cost_demo      (simulated materials, routes, parts; safe to repeat)
-    docker compose exec mi-web python manage.py train_cost_model    (about 10 s; RM0011 kept back for the demo)
+    docker compose exec mi-web python manage.py train_cost_model    (1-2 minutes; RM0011 kept back for the demo)
 
 On the laptop:
 
@@ -475,7 +481,11 @@ On the laptop:
   overwrites a row entered for real (simulated = False).
 - The model's labels come from the costing rule with simulated rates and times, so its error (MAE, INR per part,
   whole designs held out) shows how closely it reproduces the rule - not real job costs. Train it again after the
-  rates or routes change. The demo STEP files (simple POC solids) are in `portal/cost_samples/`.
+  rates or routes change. The catalog's STEP files are in `portal/cost_samples/`. The
+  whole pump to upload by hand (`trochoid_pump_GX-280-1B.step`, `pump_parts/`) is on the laptop only, not in git.
+  `reader_results.json.gz` holds the reader's drawings and 3D models of the catalog files, shown when mi-cad is off.
+- After new catalog STEP files (23-Dec) run `seed_cost_demo`, then `train_cost_model`, once: the seed replaces the
+  stored files that differ, and never those of a part entered for real.
 - Only this service is added to the shared Docker: one more container, no port on the office PC, no change to
   the other apps.
 

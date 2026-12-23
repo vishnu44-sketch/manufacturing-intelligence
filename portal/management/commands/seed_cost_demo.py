@@ -1,12 +1,13 @@
 """09-Dec: fill the Cost Estimator's records with SIMULATED, clearly labelled demo values (portal/cost_demo.py):
 material rates, three part-family routes with their operations, and the pump components of the item master as parts
-with POC geometry, raw stock and (when portal/cost_samples/ has it) the STEP file. Every row says simulated=True.
+with their geometry, raw stock and (when portal/cost_samples/ has it) the STEP file. Every row says simulated=True.
 
 python manage.py seed_cost_demo                    check the item codes in ss_gold (read-only), then fill
 python manage.py seed_cost_demo --no-item-check    fill without reading ss_gold (descriptions from cost_demo.py)
 
 Safe to run again (idempotent): the same rows are updated, never doubled; a row someone entered for real
-(simulated=False) is never overwritten.
+(simulated=False) is never overwritten. 23-Dec: a stored STEP file that differs from the one in portal/cost_samples/ is
+replaced by it (the old copy goes), so the file and the stored geometry always belong together.
 """
 import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from portal import cost_demo
+from portal import cost_demo, cost_kept
 from portal.models import CadPart, CostOperation, CostRoute, MaterialRate
 
 SAMPLES = Path(__file__).resolve().parents[2] / "cost_samples"
@@ -107,9 +108,17 @@ class Command(BaseCommand):
                                                        revision=record["revision"], defaults=fields)
             count += 1
             sample = SAMPLES / cost_demo.step_file_name(code, record["revision"])
-            stored = bool(part.step_file) and part.step_file.storage.exists(part.step_file.name)
-            if sample.exists() and not stored:
+            if sample.exists() and not self.same_file(part, sample):
+                if part.step_file:
+                    part.step_file.delete(save=False)
                 with sample.open("rb") as handle:
                     part.step_file.save(sample.name, File(handle), save=True)
                 files += 1
         return count, files
+
+    def same_file(self, part, sample):
+        """True when the part's stored STEP file is the sample's (line ends aside)."""
+        if not part.step_file or not part.step_file.storage.exists(part.step_file.name):
+            return False
+        with part.step_file.open("rb") as handle:
+            return cost_kept.fingerprint(handle.read()) == cost_kept.fingerprint(sample.read_bytes())

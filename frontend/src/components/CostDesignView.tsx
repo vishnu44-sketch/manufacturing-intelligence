@@ -17,9 +17,9 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
-import type { DesignView, MeshViewerHandle } from '../charts/MeshViewer'
+import type { ColourRun, DesignView, MeshViewerHandle } from '../charts/MeshViewer'
 import { costApi } from '../costApi'
-import type { CostMeshReply, CostView } from '../costTypes'
+import type { CostMesh, CostMeshReply, CostView } from '../costTypes'
 import { CAPTION, DetailsToggle, KpiTile, num } from './costShared'
 import type { Subject } from './CostPartPicker'
 
@@ -57,6 +57,53 @@ export function DesignViewButton({ subject, views }: { subject: Subject; views: 
   )
 }
 
+/** The model with its view buttons (the popup's, and the full pump's page where every body has its colour). */
+export function DesignStage({ mesh, code, runs, onError }: {
+  mesh: CostMesh; code: string; runs?: ColourRun[]; onError: (reason: string) => void
+}) {
+  const viewer = useRef<MeshViewerHandle | null>(null)
+  const [view, setView] = useState<ShownView>('iso')
+  const show = (key: DesignView) => { setView(key); viewer.current?.show(key) }
+  const reset = () => { setView('iso'); viewer.current?.reset() }
+  const download = () => {
+    const url = viewer.current?.snapshot()
+    if (!url) return
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${code.replace(/[^A-Za-z0-9._-]+/g, '_')}-design-${view}.png`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
+        {VIEWS.map(([key, name]) => (
+          <Button key={key} type="button" variant={view === key ? 'secondary' : 'outline'} className={TARGET}
+            aria-pressed={view === key} onClick={() => show(key)} data-design-view={key}>{name}</Button>
+        ))}
+        <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={reset} data-design-reset="">
+          <RotateCcw aria-hidden="true" className="size-4" />Reset view
+        </Button>
+        <Button type="button" variant="outline" className={cn(TARGET, 'ml-auto gap-1.5')} onClick={download} data-design-download="">
+          <Download aria-hidden="true" className="size-4" />Download image
+        </Button>
+      </div>
+      <div className="relative h-[min(56vh,460px)] w-full overflow-hidden rounded-xl border border-border bg-muted">
+        <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
+          <MeshViewer mesh={mesh} runs={runs} label={code} handle={viewer} onError={onError}
+            onFree={() => setView('free')} />
+        </Suspense>
+        <div aria-live="polite" data-design-view-name={view}
+          className="pointer-events-none absolute top-2 left-2 rounded-md bg-card/85 px-2 py-1 text-[12px] leading-none font-semibold text-heading shadow-sm">
+          {VIEW_NAMES[view]}
+        </div>
+      </div>
+    </>
+  )
+}
+
 type Asked = { reply: CostMeshReply | null; reason: string }
 
 export function DesignPopup({ code, load, views, onClose }: {
@@ -66,12 +113,10 @@ export function DesignPopup({ code, load, views, onClose }: {
   onClose: () => void
 }) {
   const closeButton = useRef<HTMLButtonElement>(null)
-  const viewer = useRef<MeshViewerHandle | null>(null)
   const loadRef = useRef(load)
   const closeRef = useRef(onClose)
   useEffect(() => { closeRef.current = onClose })
   const [asked, setAsked] = useState<Asked | null>(null)
-  const [view, setView] = useState<ShownView>('iso')
   const [drawFailed, setDrawFailed] = useState('')
 
   useEffect(() => {
@@ -89,18 +134,6 @@ export function DesignPopup({ code, load, views, onClose }: {
   const mesh = asked?.reply?.status === 'ok' && !drawFailed ? asked.reply.mesh : null
   const reason = drawFailed || asked?.reason || ''
   const faces = asked?.reply?.faces ?? null
-  const show = (key: DesignView) => { setView(key); viewer.current?.show(key) }
-  const reset = () => { setView('iso'); viewer.current?.reset() }
-  const download = () => {
-    const url = viewer.current?.snapshot()
-    if (!url) return
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${code.replace(/[^A-Za-z0-9._-]+/g, '_')}-design-${view}.png`
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-  }
 
   return (
     <AlertDialogPrimitive.Root open onOpenChange={(isOpen) => { if (!isOpen) onClose() }}>
@@ -129,28 +162,7 @@ export function DesignPopup({ code, load, views, onClose }: {
               <Skeleton className="h-[min(56vh,460px)] w-full rounded-xl" data-design-loading="" />
             ) : mesh ? (
               <>
-                <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
-                  {VIEWS.map(([key, name]) => (
-                    <Button key={key} type="button" variant={view === key ? 'secondary' : 'outline'} className={TARGET}
-                      aria-pressed={view === key} onClick={() => show(key)} data-design-view={key}>{name}</Button>
-                  ))}
-                  <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={reset} data-design-reset="">
-                    <RotateCcw aria-hidden="true" className="size-4" />Reset view
-                  </Button>
-                  <Button type="button" variant="outline" className={cn(TARGET, 'ml-auto gap-1.5')} onClick={download} data-design-download="">
-                    <Download aria-hidden="true" className="size-4" />Download image
-                  </Button>
-                </div>
-                <div className="relative h-[min(56vh,460px)] w-full overflow-hidden rounded-xl border border-border bg-muted">
-                  <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
-                    <MeshViewer mesh={mesh} label={code} handle={viewer} onError={(why) => setDrawFailed(why)}
-                      onFree={() => setView('free')} />
-                  </Suspense>
-                  <div aria-live="polite" data-design-view-name={view}
-                    className="pointer-events-none absolute top-2 left-2 rounded-md bg-card/85 px-2 py-1 text-[12px] leading-none font-semibold text-heading shadow-sm">
-                    {VIEW_NAMES[view]}
-                  </div>
-                </div>
+                <DesignStage mesh={mesh} code={code} onError={setDrawFailed} />
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <KpiTile label="Size (L × W × H)" value={`${mesh.bbox.size.map((v) => num(v, 1)).join(' × ')} mm`} />
                   {faces ? (
@@ -166,8 +178,7 @@ export function DesignPopup({ code, load, views, onClose }: {
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                   <span className={CAPTION}>{num(mesh.triangles, 0)} triangles</span>
                   <DetailsToggle what="the design view"
-                    text={`Drag to turn, scroll or pinch to zoom, right-drag or two fingers to pan. Built from ${
-                      asked.reply?.from === 'step' ? 'the STEP file' : 'the part\'s design sizes'}.`} />
+                    text="Drag to turn, scroll or pinch to zoom, right-drag or two fingers to pan. Built from the STEP file." />
                 </div>
               </>
             ) : views.length ? (

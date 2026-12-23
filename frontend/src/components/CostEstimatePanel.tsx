@@ -34,7 +34,7 @@ function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'product_co
   return { geometry: subject.geometry, ...(subject.productCode ? { product_code: subject.productCode } : {}) }
 }
 
-const materialText = (m: CostMaterial) => [m.grade, cleanText(m.description ?? ''), `${paise(m.inr_per_kg)}/kg`].filter(Boolean).join(' · ')
+export const materialText = (m: CostMaterial) => [m.grade, cleanText(m.description ?? ''), `${paise(m.inr_per_kg)}/kg`].filter(Boolean).join(' · ')
 
 /** 22-Dec: the materials our parts' raw materials are made of (+ the part's own grade); all of them when no part
  * says its raw material (an older server) or none matches, so the list is never empty. */

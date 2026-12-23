@@ -19,7 +19,7 @@ import { sizeOperations } from './costInsights'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
-const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic|sample data|generated|real data|recorded_sizes|routing)\b/i
+const DEMO_WORDS = /\b(demo|simulated|simulation|synthetic|sample data|generated|real data|routing)\b/i
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8"/></svg>'
 
 function part(id: number, code: string, description: string, grade: string, usable: boolean, extra: Partial<CostPart> = {}): CostPart {
@@ -83,7 +83,7 @@ const OPERATIONS: CostOperationsReply = {
 }
 
 const DRAWN: CostDrawing = {
-  status: 'ok', from: 'recorded_sizes', reason: '',
+  status: 'ok', from: 'step', reason: '',
   views: [{ key: 'front', label: 'Front', svg: SVG }, { key: 'top', label: 'Top', svg: SVG }, { key: 'side', label: 'Side', svg: SVG }],
 }
 

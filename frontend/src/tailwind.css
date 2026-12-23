@@ -133,6 +133,9 @@
 @source "./components/costProductLink.tsx";
 @source "./components/costInsights.tsx";
 @source "./components/CostDesignView.tsx";
+@source "./components/CostPumpPage.tsx";
+@source "./components/CostPumpPart.tsx";
+@source "./components/costPumpShared.tsx";
 @source "./charts/MeshViewer.tsx";
 @source "./components/MaintenancePage.tsx";
 @source "./components/maintenanceParts.tsx";
@@ -143,6 +146,7 @@
 @source "./charts/MaintenanceForecastChart.tsx";
 /* 18-Dec: the page assistant (the robot button and its chat panel on every signed-in page) */
 @source "./components/PageHelpWidget.tsx";
+@source "./components/PageHelpHistory.tsx";
 /* 21-Dec: the top bar's global search and the Home FY target card */
 @source "./components/GlobalSearch.tsx";
 @source "./components/HomeTarget.tsx";
@@ -155,6 +159,8 @@
 @source "./components/LifecycleFallback.tsx";
 /* 22-Dec: the Product Lifecycle "Show details" toggle (main page and every popup) */
 @source "./components/lifecycleDetails.tsx";
+/* 23-Dec: its "Select product" list */
+@source "./components/LifecycleProductPicker.tsx";
 /* 22-Dec: the Data Catalog page, its chats and the lineage diagram */
 @source "./components/CatalogPage.tsx";
 @source "./components/CatalogChats.tsx";

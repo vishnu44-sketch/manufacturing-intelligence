@@ -4,11 +4,14 @@
 import { ApiError, check, csrfToken, request } from './api'
 import type {
   CostDrawing, CostEstimate, CostEstimateRequest, CostHistoryReply, CostMeshReply, CostOperationsReply, CostOptions,
-  CostPartsReply, CostStepReply,
+  CostPartsReply, CostPump, CostPumpChoice, CostPumpModel, CostPumpPartReply, CostPumpShort, CostStepReply,
 } from './costTypes'
 
 /** The biggest STEP file the server reads (20 MB): a bigger one is refused here, before it is sent. */
 export const STEP_MAX_BYTES = 20 * 1024 * 1024
+/** 23-Dec: a pump's part files chosen together: at most so many, and so big in all (the server's own limits). */
+export const PUMP_MAX_FILES = 40
+export const PUMP_MAX_BYTES = 60 * 1024 * 1024
 
 /** Sends one STEP file (and the SAP item it is for, when chosen) and gives the geometry read from it. A 503 means the
  *  STEP reader is not running (the page then offers typed geometry); a 400 is not a STEP file or too big. */
@@ -26,6 +29,17 @@ async function postStep<T>(url: string, file: File, productCode?: string): Promi
   const form = new FormData()
   form.append('file', file)
   if (productCode) form.append('product_code', productCode)
+  return postForm<T>(url, form)
+}
+
+/** 23-Dec: several part files as one pump. */
+async function uploadPump(files: File[]): Promise<{ pump: CostPumpShort }> {
+  const form = new FormData()
+  for (const file of files) form.append('files', file)
+  return postForm('/api/cost/pumps', form)
+}
+
+async function postForm<T>(url: string, form: FormData): Promise<T> {
   let response: Response
   try {
     response = await fetch(url, {
@@ -58,4 +72,18 @@ export const costApi = {
   operations: () => request<CostOperationsReply>('GET', '/api/cost/operations'),
   // 22-Dec: the design view's 3D model of an uploaded file (sent again)
   meshOfFile,
+  // 23-Dec: whole pumps (each person's own)
+  uploadPump,
+  pumps: () => request<{ pumps: CostPumpShort[]; kept: number }>('GET', '/api/cost/pumps'),
+  pump: (id: number) => request<CostPump>('GET', `/api/cost/pumps/${id}`),
+  setPumps: (id: number, batch_qty: number) => request<CostPump>('POST', `/api/cost/pumps/${id}`, { batch_qty }),
+  deletePump: (id: number) => request<{ deleted: boolean }>('DELETE', `/api/cost/pumps/${id}`),
+  pumpDrawing: (id: number) => request<CostDrawing>('GET', `/api/cost/pumps/${id}/drawing`),
+  pumpModel: (id: number) => request<CostPumpModel>('GET', `/api/cost/pumps/${id}/model`),
+  pumpPictures: (id: number) => request<{ pictures: Record<string, string> }>('GET', `/api/cost/pumps/${id}/pictures`),
+  pumpPrices: (id: number) => request<CostPump>('POST', `/api/cost/pumps/${id}/prices`),
+  pumpPart: (id: number, seq: number) => request<CostPumpPartReply>('GET', `/api/cost/pumps/${id}/parts/${seq}`),
+  choosePart: (id: number, seq: number, choice: CostPumpChoice) =>
+    request<CostPumpPartReply>('POST', `/api/cost/pumps/${id}/parts/${seq}`, choice),
+  pumpPartMesh: (id: number, seq: number) => request<CostMeshReply>('GET', `/api/cost/pumps/${id}/parts/${seq}/mesh`),
 }

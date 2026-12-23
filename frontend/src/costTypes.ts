@@ -44,10 +44,10 @@ export interface CostRawMaterial {
 /** 22-Dec: one view of the part's 2D drawing (an SVG, shown as an image). */
 export interface CostView { key: 'front' | 'top' | 'side' | 'iso'; label: string; svg: string }
 
-/** 22-Dec: the part's 2D drawing - from its STEP file, or from its recorded design sizes; else unavailable. */
+/** 22-Dec: the part's 2D drawing - from its STEP file; else unavailable. */
 export interface CostDrawing {
   status: 'ok' | 'unavailable'
-  from: 'step' | 'recorded_sizes' | null
+  from: 'step' | null
   reason: string
   views: CostView[]
 }
@@ -63,10 +63,10 @@ export interface CostMesh {
 /** 22-Dec: the part's faces by kind (flat, cylindrical, other). */
 export interface CostFaces { total: number; planar: number; cylindrical: number; other: number }
 
-/** 22-Dec: /api/cost/mesh - the 3D model from the STEP file, or from the recorded design sizes; else unavailable. */
+/** 22-Dec: /api/cost/mesh - the 3D model from the STEP file; else unavailable. */
 export interface CostMeshReply {
   status: 'ok' | 'unavailable'
-  from: 'step' | 'recorded_sizes' | null
+  from: 'step' | null
   reason: string
   mesh: CostMesh | null
   faces: CostFaces | null
@@ -226,6 +226,7 @@ export interface CostEstimate {
 }
 
 export interface CostStepReply {
+  pump?: CostPumpShort // 23-Dec: the file holds many bodies: it was read as a whole pump (then nothing else is here)
   geometry: CostGeometry
   warnings: string[]
   matched_product_code?: string | null // 16-Dec: the catalog part the file name names (RM0002_revA.step), else null
@@ -244,3 +245,100 @@ export interface CostHistoryItem {
 }
 
 export interface CostHistoryReply { estimates: CostHistoryItem[] }
+
+// ------------------------------------------------------------------------------------------ 23-Dec: a whole pump
+
+/** A pump in the person's own list. */
+export interface CostPumpShort {
+  id: number
+  name: string
+  bodies: number
+  parts: number
+  source?: 'assembly' | 'files'
+  created_at?: string
+}
+
+/** An item a part can be: a part set up for costing, or a bought item (price = its recorded price per piece). */
+export interface CostPumpItem { code: string; name: string; make_or_buy: 'make' | 'buy'; price: number | null }
+
+/** One different part of a pump. '' / null = not chosen or not known yet; needs = what its cost still misses. */
+export interface CostPumpPart {
+  seq: number
+  name: string
+  file: string
+  quantity: number
+  item: { code: string; name: string } | null
+  make_or_buy: 'make' | 'buy' | ''
+  material_grade: string
+  route_id: number | null
+  own_material: string // its item's own material and route
+  own_route_id: number | null
+  stock_weight_kg: number | null // typed
+  unit_price: number | null
+  recorded_price: number | null
+  unit_weight_kg: number | null // typed (a bought part)
+  geometry: CostGeometry
+  weight_kg: number | null // of one
+  batch: number // pumps x quantity
+  unit_cost: number | null
+  line_cost: number | null
+  needs: string[]
+}
+
+export interface CostPumpTotals {
+  parts: number
+  costed: number
+  complete: boolean
+  per_pump: number | null
+  batch_total: number | null
+  material: number
+  machining: number
+  bought: number
+  missing: { seq: number; name: string; needs: string[] }[]
+  weight_kg: number | null
+  weight_known: number
+  recorded_prices: number // bought parts without a price whose item has a recorded one
+}
+
+export interface CostPump {
+  id: number
+  name: string
+  created_at: string
+  source: 'assembly' | 'files'
+  files: string[]
+  bodies: number
+  size_mm: number[]
+  batch_qty: number
+  warnings: string[]
+  parts: CostPumpPart[]
+  items: CostPumpItem[]
+  totals: CostPumpTotals
+}
+
+export interface CostPumpPartReply {
+  pump: CostPump
+  part: CostPumpPart
+  estimate: CostEstimate | null
+  operations: CostPartOperation[]
+  drawing: CostDrawing
+}
+
+/** What a person can choose for a part (only what is sent changes). */
+export interface CostPumpChoice {
+  item_code?: string
+  make_or_buy?: 'make' | 'buy'
+  material_grade?: string
+  route_id?: number | null
+  stock_weight_kg?: number | null
+  unit_price?: number | null
+  unit_weight_kg?: number | null
+  quantity?: number
+}
+
+/** The pump's 3D model: the meshes and where each body sits (matrix = 3 rows of 4; part = the part's number). */
+export interface CostPumpModel {
+  status: 'ok' | 'unavailable'
+  reason: string
+  meshes: { vertices: number[]; indices: number[] }[]
+  placements: { part: number; mesh: number; matrix: number[] }[]
+}

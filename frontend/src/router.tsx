@@ -21,7 +21,9 @@
 //                          19-Dec: Product Lifecycle (every user): RFQ -> To Be Costing -> Order -> Procurement ->
 //                          Planning -> Production -> Shipment -> Delivery, then Invoice -> Support -> Warranty, of all
 //                          products, a product, a customer order (and below it a production order / serial / lot) in a
-//                          date range; stage= opens that stage's analysis popup (components/lifecycleData.ts)
+//                          date range; stage= opens that stage's analysis popup (components/lifecycleData.ts).
+//                          23-Dec: with no scope the page opens with ONE pump (portal/lifecycle_pumps.py);
+//                          ?scope=all = all products
 //   /ml-dashboard          the ML Dashboard: the 5 ML result cards (every user)
 //   /analytics[?product=FG00849]  19-Dec: the Analytics & ML Insights page is removed (its cards live on in the Product
 //                          Lifecycle's stage popups): an old address goes on to /lifecycle[?product=..] (oldAnalyticsPath)
@@ -30,6 +32,8 @@
 //                          type (its machines), a machine (its categories), a category (its runs) - a product's runs, or
 //                          one run (&category= from a category page: the run page's path shows it)
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
+//   /cost/pump/<id>[/full|/parts[/<n>]]  23-Dec: a whole pump someone uploaded there - its page with the two buttons, the
+//                          full pump, its parts, one part
 //   /catalog               21-Dec: the Data Catalog - what the office data catalog (OpenMetadata) holds (every user);
 //                          ?view=chat = its Chat tab (the page assistant drawn full size in the page)
 // 18-Dec: Production, Bill of materials (with its Product journey tab), Supply, Order to sale, Manufacturing insights,
@@ -67,6 +71,7 @@ export type Route =
   // 09-Dec: Machine Maintenance; 22-Dec: type (a machine type's page) and category (a machine's category page)
   | { kind: 'maintenance'; machine: string; product: string; run: string; type: string; category: string }
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
+  | { kind: 'costPump'; id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number } // 23-Dec: a whole pump
   | { kind: 'catalog'; view?: 'chat' } // 21-Dec: the Data Catalog (?view=chat: its Chat tab)
   | { kind: 'catalogLineage'; fqn: string; type: string } // 22-Dec: a lineage full size (/catalog/lineage?fqn=&type=)
   // 19-Dec: Product Lifecycle - the scope (product, customer order, production order / serial / lot, date range) and
@@ -120,6 +125,11 @@ export function parseRoute(pathname: string, search = ''): Route {
     }
   }
   if (rest === '/cost') return { kind: 'cost' }
+  const pump = /^\/cost\/pump\/(\d{1,9})(?:\/(full|parts)(?:\/(\d{1,4}))?)?$/.exec(rest)
+  if (pump && !(pump[2] === 'full' && pump[3])) {
+    const view = pump[3] ? 'part' : (pump[2] as 'full' | 'parts' | undefined) ?? 'home'
+    return { kind: 'costPump', id: Number(pump[1]), view, seq: Number(pump[3] ?? 0) }
+  }
   if (rest === '/catalog') return params.get('view') === 'chat' ? { kind: 'catalog', view: 'chat' } : { kind: 'catalog' }
   if (rest === '/catalog/lineage') return { kind: 'catalogLineage', fqn: (params.get('fqn') ?? '').trim(), type: (params.get('type') ?? '').trim() || 'table' }
   if (rest === '/lifecycle') return { kind: 'lifecycle', ...parseLifecycle(params) }
@@ -134,6 +144,9 @@ export function parseRoute(pathname: string, search = ''): Route {
   return { kind: 'notfound' }
 }
 
+/** 23-Dec: a whole pump on the Cost Estimator: its page, 'full', 'parts' or one part. */
+export const pumpPath = (id: number, at?: 'full' | 'parts' | number) =>
+  `/cost/pump/${id}${at == null ? '' : typeof at === 'number' ? `/parts/${at}` : `/${at}`}`
 export const ASK_PATH = '/ask' // the Ask page (the latest chat); "/" is Home
 export const chatPath = (id: number) => `/c/${id}`
 export const questionPath = (id: number) => `/q/${id}`

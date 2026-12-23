@@ -1,11 +1,11 @@
 """22-Dec: the Cost Estimator's 3D design view (cost_mesh.py, /api/cost/mesh, cad/service.py POST /mesh).
 
 - the reader's mesh is checked (numbers, indices in range, the caps) before the page gets it;
-- a stored part: through the reader (kept), else - reader down / older - from its recorded design sizes (catalog parts
-  only), else "unavailable" with the reason; never a 500;
+- a stored part: through the reader (kept), else - reader down / older - the model kept with the catalog's own STEP
+  file (cost_kept.py), else "unavailable" with the reason; never a 500;
 - an upload: sent again to the reader; a bad file is a 400, the reader down is a 503 with the reason unless the file is
-  a catalog part's (then its recorded sizes);
-- the recorded-size models: closed, the right size, the face counts;
+  a catalog part's own;
+- the kept results belong to the files in portal/cost_samples: closed models of the stored size and volume;
 - cad/service.py: the pure helpers (packing, the fine-to-coarse pick under the caps) and the /mesh route on a local test
   server - CadQuery itself is never called (it is not installed on the laptop).
 The STEP reader is always a fake here (never the real mi-cad). Run with:
@@ -24,11 +24,12 @@ from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_mesh
+from portal import cost, cost_demo, cost_drawing, cost_kept, cost_mesh
 from portal.models import CadPart, CostRoute
 
 D = datetime.date
 STEP_TEXT = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
+CATALOG = Path(cost_kept.RESULTS).parent
 CUBE = {"vertices": [0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 5.5561],
         "indices": [0, 1, 2, 0, 2, 3], "faces": {"total": 6, "planar": 6, "cylindrical": 0, "other": 0}}
 
@@ -116,7 +117,7 @@ def test_a_full_size_mesh_stays_under_2_mb():
     assert len(json.dumps(found)) < 2_000_000
 
 
-# ---------- the models from the recorded design sizes ----------
+# ---------- the results kept with the catalog's STEP files ----------
 
 def _edges(mesh):
     """How often each edge between two positions is used (a closed solid: every edge twice)."""
@@ -140,47 +141,45 @@ def _volume(mesh):
     return total / 6
 
 
-@pytest.mark.parametrize("code", [p[0] for p in cost_demo.PARTS])
-def test_every_catalog_part_has_a_closed_model_of_its_recorded_size(code):
-    _code, _description, kind, _grade, _route, sizes, *_ = next(p for p in cost_demo.PARTS if p[0] == code)
-    mesh, faces = cost_mesh.recorded_mesh(kind, sizes)
-    geo = cost_demo.geometry(kind, sizes)
+@pytest.mark.parametrize("record", cost_demo.part_records(), ids=lambda r: r["product_code"])
+def test_every_catalog_file_has_its_kept_result_with_a_closed_model_of_the_stored_size(record):
+    file = (CATALOG / cost_demo.step_file_name(record["product_code"])).read_bytes()
+    kept = cost_kept.of_file(file)
+    assert kept is cost_kept.results()[record["product_code"]]
+    assert cost_kept.of_file(file.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")) is kept     # git's line ends
+    for key, value in kept["geometry"].items():             # the file measures what the record says
+        assert value == pytest.approx(record[key], rel=2e-6), key
+    mesh = cost_mesh.clean_mesh(kept["mesh"])
     assert sorted(mesh["bbox"]["size"], reverse=True) == pytest.approx(
-        [geo["length_mm"], geo["width_mm"], geo["height_mm"]], abs=0.05)
-    assert 0 < mesh["triangles"] <= cost_mesh.MAX_TRIANGLES and len(mesh["indices"]) == 3 * mesh["triangles"]
-    assert max(mesh["indices"]) < len(mesh["vertices"]) // 3
-    assert faces["total"] == faces["planar"] + faces["cylindrical"] + faces["other"]
-    # every face turned outwards and nothing missing: the enclosed volume is the part's (circles as 64-gons)
-    assert _volume(mesh) == pytest.approx(geo["volume_mm3"], rel=0.01)
-    if kind != "plate":     # a plate's face meets its holes' cells at extra points (flat, no gap to see)
-        assert set(_edges(mesh).values()) <= {2}, "the model has a gap or an overlap"
-    assert cost_mesh.clean_mesh(mesh) == mesh          # the page's own check passes too
-
-
-def test_the_shaft_lies_along_x_from_zero_and_the_plate_has_its_holes():
-    mesh, faces = cost_mesh.recorded_mesh("shaft", {"d1": 30, "l1": 190, "d2": 24, "l2": 60})
-    assert mesh["bbox"]["min"][0] == 0 and mesh["bbox"]["max"][0] == 250 and mesh["bbox"]["size"][1:] == [30, 30]
-    assert faces == {"total": 5, "planar": 3, "cylindrical": 2, "other": 0}
-    _, faces = cost_mesh.recorded_mesh("plate", {"l": 200, "w": 150, "t": 12, "hole": 40, "bolt": 12, "px": 80, "py": 55})
-    assert faces["cylindrical"] == 5
-    assert cost_mesh.recorded_mesh("bracket", {}) == (None, None)
+        sorted((record[k] for k in ("length_mm", "width_mm", "height_mm")), reverse=True), rel=0.01)
+    assert _volume(mesh) == pytest.approx(record["volume_mm3"], rel=0.01)
+    assert set(_edges(mesh).values()) <= {2}, "the model has a gap or an overlap"
+    assert cost_mesh.clean_faces(kept["faces"])
+    assert [v["key"] for v in cost_drawing.clean_views(kept["views"])] == ["front", "top", "side", "iso"]
 
 
 # ---------- a stored part: GET /api/cost/mesh?part_id= ----------
 
-def test_reader_down_builds_a_catalog_part_from_its_recorded_sizes(client, user, parts):
+def catalog_file(part):
+    name = f"{part.product_code}_revA.step"
+    part.step_file.save(name, ContentFile((CATALOG / name).read_bytes()), save=True)
+
+
+def test_reader_down_shows_the_model_kept_with_the_catalog_file(client, user, parts):
+    catalog_file(parts["RM0002"])
     body = signed_in(client, user).get(reverse("api_cost_mesh"), {"part_id": parts["RM0002"].pk}).json()
-    assert body["status"] == "ok" and body["from"] == "recorded_sizes" and body["reason"] == ""
-    assert body["mesh"]["bbox"]["size"] == [250, 30, 30] and body["faces"]["cylindrical"] == 2
+    assert body["status"] == "ok" and body["from"] == "step" and body["reason"] == ""
+    assert body["mesh"]["triangles"] == len(cost_kept.results()["RM0002"]["mesh"]["indices"]) // 3
 
 
-def test_not_a_catalog_part_is_unavailable_with_the_reason(client, user, parts):
+def test_reader_down_and_any_other_file_is_unavailable_with_the_reason(client, user, parts):
     part = parts["OTHER"]
     body = signed_in(client, user).get(reverse("api_cost_mesh"), {"part_id": part.pk}).json()
-    assert body == {"status": "unavailable", "from": None, "reason": cost_mesh.NOT_CATALOG, "mesh": None, "faces": None}
-    part.step_file.save("FG01484.step", ContentFile(STEP_TEXT), save=True)
-    body = client.get(reverse("api_cost_mesh"), {"part_id": part.pk}).json()
-    assert body["status"] == "unavailable" and body["reason"] == cost_mesh.READER_DOWN
+    assert body == {"status": "unavailable", "from": None, "reason": cost_mesh.NO_STEP, "mesh": None, "faces": None}
+    for other in parts.values():        # also a catalog item whose stored file is not the catalog's
+        other.step_file.save("other.step", ContentFile(STEP_TEXT), save=True)
+        body = client.get(reverse("api_cost_mesh"), {"part_id": other.pk}).json()
+        assert body["status"] == "unavailable" and body["reason"] == cost_mesh.READER_DOWN
 
 
 def test_a_stored_step_file_is_built_by_the_reader_and_kept(client, user, parts, monkeypatch):
@@ -203,11 +202,11 @@ def test_a_stored_step_file_is_built_by_the_reader_and_kept(client, user, parts,
 
 def test_an_older_reader_without_mesh_falls_back_or_says_so(client, user, parts, monkeypatch):
     reader_up(monkeypatch, lambda *a, **k: httpx.Response(404, json={"detail": "Not found."}))
-    for part in parts.values():
-        part.step_file.save(f"{part.product_code}.step", ContentFile(STEP_TEXT), save=True)
+    catalog_file(parts["RM0002"])
+    parts["OTHER"].step_file.save("FG01484.step", ContentFile(STEP_TEXT), save=True)
     signed_in(client, user)
     body = client.get(reverse("api_cost_mesh"), {"part_id": parts["RM0002"].pk}).json()
-    assert body["status"] == "ok" and body["from"] == "recorded_sizes"
+    assert body["status"] == "ok" and body["from"] == "step"
     body = client.get(reverse("api_cost_mesh"), {"part_id": parts["OTHER"].pk}).json()
     assert body["status"] == "unavailable" and body["reason"] == cost_mesh.OLD_READER
 
@@ -269,16 +268,14 @@ def test_reader_down_an_upload_is_a_503_with_the_reason(client, user, parts):
     assert body["detail"] == cost_mesh.READER_DOWN and body["status"] == "unavailable" and body["mesh"] is None
 
 
-def test_reader_down_a_catalog_parts_file_shows_its_recorded_sizes(client, user, parts):
-    signed_in(client, user)
-    body = upload(client, "RM0002_revA.step").json()            # matched from the file name
-    assert body["status"] == "ok" and body["from"] == "recorded_sizes"
-    body = upload(client, "my_shaft.step", product_code="RM0002").json()      # the item chosen on the page
-    assert body["from"] == "recorded_sizes"
+def test_reader_down_a_catalog_parts_own_file_shows_its_model(client, user, db):
+    body = upload(signed_in(client, user), "any name.step", (CATALOG / "RM0002_revA.step").read_bytes()).json()
+    assert body["status"] == "ok" and body["from"] == "step"
+    assert upload(client, "RM0002_revA.step").status_code == 503       # the name alone proves nothing
 
 
 def test_no_shown_text_says_where_the_data_comes_from():
-    for text in (cost_mesh.OLD_READER, cost_mesh.NOT_BUILT, cost_mesh.NOT_CATALOG, cost_mesh.READER_DOWN,
+    for text in (cost_mesh.OLD_READER, cost_mesh.NOT_BUILT, cost_mesh.READER_DOWN,
                  cost_mesh.NO_STEP):
         assert not any(w in text.lower() for w in ("demo", "simulat", "synthetic", "sample", "generated"))
 
