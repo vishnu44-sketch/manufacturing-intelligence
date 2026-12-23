@@ -874,14 +874,15 @@ def test_a_proposed_revision_is_left_out_with_or_without_the_approval_column(bom
 
 # ---------- 18-Dec: every family, simulated anchors, the 14-Dec rows unchanged, chunk by chunk ----------
 
-FAMILY_PRODUCTS = [   # one made-up product of each other family (+ a second spare part: frame 615 -> option 6, a motor)
+FAMILY_PRODUCTS = [   # made-up products of the other families (22-Dec: five families; the gear pump and spare part
+                      # families are gone with their categories)
     (1002, "FG02001", "Coolant pump CP-110-2C 0.75kW (415V 50Hz)", "Coolant pumps"),
     (1003, "FG02002", "Hydraulic motor HM-210-2C 7.5kW (415V 50Hz)", "Hydraulic motors"),
-    (1004, "FG02003", "GCI GC-310-2C 0.75kW (415V 50Hz)", None),
+    (1004, "FG02003", "Procon Pump PP-310-2C 0.75kW (415V 50Hz)", None),          # no category: by its description
     (1005, "FG02004", "Procon Pump PP-410-2C 7.5kW (415V 50Hz)", "Procon Pumps"),
     (1006, "FG02005", "Coolant Unit CU-510-2C 0.75kW (415V 50Hz)", "Coolant Units"),
-    (1007, "FG02006", "YTH-PARTS YP-610-2C 0.75kW (415V 50Hz)", "YTH-PARTS"),
-    (1008, "FG02007", "YTH-PARTS YP-615-2C 7.5kW (415V 50Hz)", None),
+    (1007, "FG02006", "Coolant Unit CU-610-2C 0.75kW (415V 50Hz)", "Coolant Units"),
+    (1008, "FG02007", "Hydraulic motor HM-615-2C 7.5kW (415V 50Hz)", None),
 ]
 
 
@@ -903,7 +904,7 @@ def _all_bom():
     return {name: tables[name] for name in demo.READS}
 
 
-OTHER_LINES = [   # real SI lines of the other families (one product per family; GC and the motor spare part get none)
+OTHER_LINES = [   # real SI lines of the other families (FG02003 and FG02007 get none: simulated anchors only)
     {"product_code": "FG02001", "document_no": "SI 40", "doc_row": 1, "posting_date": D(2024, 5, 20), "quantity": 14.0, "warehouse_code": "03"},
     {"product_code": "FG02002", "document_no": "SI 41", "doc_row": 1, "posting_date": D(2024, 6, 3), "quantity": 6.0, "warehouse_code": "03"},
     {"product_code": "FG02004", "document_no": "SI 300", "doc_row": 2, "posting_date": D(2025, 2, 10), "quantity": 9.0, "warehouse_code": "03"},
@@ -953,7 +954,7 @@ def test_every_family_is_made_and_every_rule_holds_chunk_by_chunk(everything, al
     assert demo.verify(tables, all_bom, [*SI_LINES, *OTHER_LINES, *sims], MACHINES, RUNS) == []
     finished = [o for o in tables["sim_production_orders"] if o["order_level"] == demo.FINISHED]
     families = {o["order_no"].split("-")[1] for o in finished}
-    assert families == {"TP", "CP", "HM", "GC", "PP", "CU", "YP"}
+    assert families == {"TP", "CP", "HM", "PP", "CU"}
     sim_orders = [o for o in finished if o["anchor_kind"] == demo.SIM_ANCHOR]
     assert len(sim_orders) == len(sims) and all(o["source_document_no"] is None for o in sim_orders)
     receipts = {r["order_no"]: r for r in tables["sim_production_receipts"]}
@@ -968,17 +969,11 @@ def test_every_family_is_made_and_every_rule_holds_chunk_by_chunk(everything, al
             assert centre["cell_code"] == f"CNC-{family}"
             if family == "TP" and int(log["order_no"].split("-")[2]) <= len(SI_LINES):
                 assert log["machine_id"] in ("MC01", "MC02")
-    # a hydraulic motor has no insulation check, a spare part no run test and no subassembly
+    # a hydraulic motor has no insulation check
     serials = tables["sim_serials"]
-    hm = [s for s in serials if s["item_code"] == "FG02002"]
-    yp = [s for s in serials if s["item_code"] in ("FG02006", "FG02007")]
+    hm = [s for s in serials if s["item_code"] in ("FG02002", "FG02007")]
     assert hm and all(s["insulation_result"] == "Not required" and s["run_test_result"] != "Not required" for s in hm)
-    assert yp and all((s["run_test_result"], s["insulation_result"], s["leak_test_result"]) ==
-                      ("Not required",) * 3 for s in yp)
-    assert any(s["status"] == "Released" for s in yp) and any(s["status"] == "Released" for s in hm)
-    motor_part = [a for a in tables["sim_as_built_lines"] if a["serial_no"].startswith("SN-YP-")
-                  and a["role"] == "Motor"]
-    assert motor_part and all(a["component_serial"] for a in motor_part)
+    assert any(s["status"] == "Released" for s in hm)
 
 
 def test_the_14_dec_rows_do_not_change_when_the_other_families_are_added(everything, dataset):

@@ -12,6 +12,9 @@ writes a small gold star schema into the MySQL database `ss_gold`:
 Every run DROPS and RECREATES these tables (only inside ss_gold), so running
 it twice gives the same result. Each dimension has an Unknown row with id -1:
 a fact row whose code or date is not found gets -1 and is never dropped.
+The ONE exception (22-Dec owner decision): the products of EXCLUDED_CATEGORIES
+and every fact line of them are left out (dropped and counted in load_log.fixes);
+the ids of everything that stays are the same as without the exclusion.
 At the end it creates / updates the read-only MySQL user the AI uses
 (SELECT on ss_gold only) and prints a summary.
 
@@ -112,6 +115,15 @@ MOVEMENT_TYPES = [
 OPENING_BALANCE, CLOSING_BALANCE = 1, 2
 PREFIX_TO_MOVEMENT = {p.strip(): mt[0] for mt in MOVEMENT_TYPES
                       for p in mt[3].split(",") if p.strip()}
+
+# 22-Dec owner decision: these two product categories are not part of the project's data. A product whose client
+# category (product_category) or SAP Segment (sap_segment) is one of them, or whose description starts with one of
+# them and a space ('GCI TX-675-3A ...', 'YTH-PARTS VT-...'), is NOT loaded, and neither is any fact line of such a
+# product (sales order lines, invoice / note lines, stock ledger rows): dropped and counted, never turned into the
+# Unknown -1 row. Every id is given over the FULL lists first and the rows are dropped afterwards, so each row that
+# stays keeps the id it had before (the sim_* and ml_* tables point at those ids); the dropped rows leave gaps.
+EXCLUDED_CATEGORIES = ("GCI", "YTH-PARTS")
+EXCLUDED_FIX = "row of a product of an excluded category dropped (22-Dec owner decision)"   # load_log.fixes: no names
 
 PLACEHOLDERS = {"", "NA", "N/A", "#N/A", "-", "--", "NULL", "NONE", "NAN"}
 TITLE_RE = re.compile(r"^(MR|MRS|MS|DR|SHRI|SMT)\.?\s+", re.IGNORECASE)
@@ -400,7 +412,60 @@ def load_info(table, source_file, source_rows, rows, fixes, unknown_rows=0,
     return {"table_name": table, "source_file": source_file,
             "source_rows": source_rows,
             "loaded_rows": len(rows) - (1 if has_unknown_row else 0),
-            "unknown_key_rows": unknown_rows, "fixes": fixes}
+            "unknown_key_rows": unknown_rows, "fixes": fixes, "excluded_rows": 0}
+
+
+# ============================================================== excluded categories (22-Dec)
+def excluded_name(value):
+    """True when a category / segment is one of EXCLUDED_CATEGORIES, or a description starts with one and a space
+    (upper / lower case alike)."""
+    found = (value or "").strip().upper()
+    return any(found == name or found.startswith(name + " ") for name in EXCLUDED_CATEGORIES)
+
+
+def is_excluded_product(row):
+    """A dim_products row of an excluded category (client category, SAP segment or the description's first word)."""
+    return row.get("product_id") != UNKNOWN and any(
+        excluded_name(row.get(column)) for column in ("product_category", "sap_segment", "product_description"))
+
+
+def drop_excluded_products(rows, info):
+    """dim_products rows without the excluded products; the ids of the rest are not touched.
+    Returns (kept rows, ids dropped, codes dropped); the count goes into info (fixes, excluded_rows, loaded_rows)."""
+    kept, ids, codes = [], set(), set()
+    for row in rows:
+        if is_excluded_product(row):
+            ids.add(row["product_id"])
+            codes.add(row["product_code"])
+        else:
+            kept.append(row)
+    dropped = len(rows) - len(kept)
+    info["fixes"].add(EXCLUDED_FIX, dropped)
+    info["excluded_rows"] += dropped
+    info["loaded_rows"] -= dropped
+    return kept, ids, codes
+
+
+def excluded_line(ids, codes):
+    """Fact line -> True when it is a line of an excluded product: its product id is one of `ids`, or (no product
+    found: -1) its item code is one of `codes` or its item description starts with an excluded category."""
+    def check(row):
+        if row.get("product_id") in ids:
+            return True
+        return row.get("product_id") == UNKNOWN and (
+            row.get("src_product_code") in codes or excluded_name(row.get("item_description")))
+    return check
+
+
+def split_excluded(rows, exclude, fixes):
+    """(kept rows, dropped rows) - the ids are already given, so the kept rows keep theirs. Counted in fixes."""
+    if exclude is None:
+        return rows, []
+    kept, dropped = [], []
+    for row in rows:
+        (dropped if exclude(row) else kept).append(row)
+    fixes.add(EXCLUDED_FIX, len(dropped))
+    return kept, dropped
 
 
 # ============================================================== table definitions
@@ -717,10 +782,10 @@ LOAD_LOG = Table("load_log", (
     ("loaded_rows", "INT", "FULL run: rows loaded, not counting the -1 Unknown row. INCREMENTAL run: rows written by the run = inserted_rows + updated_rows."),
     ("inserted_rows", "INT", "Rows added by this run (business key not in the table before)."),
     ("updated_rows", "INT", "Rows already in the table (same business key) whose values changed: updated in place, same id. 0 on a FULL run."),
-    ("skipped_rows", "INT", "Rows read but not written: already in the table with the same values, or exact duplicate lines inside the batch (see fixes). 0 on a FULL run. For facts: source_rows = inserted_rows + updated_rows + skipped_rows."),
+    ("skipped_rows", "INT", "Rows read but not written: already in the table with the same values, or exact duplicate lines inside the batch (see fixes). Also (22-Dec) the rows of the products of an excluded category - on a FULL run only those. For facts: source_rows = inserted_rows + updated_rows + skipped_rows."),
     ("table_rows_after", "INT", "Rows in the table after this run, not counting the -1 Unknown row."),
     ("unknown_key_rows", "INT", "Fact rows of this run where a key that should have matched fell back to -1 (details in fixes)."),
-    ("fixes", "TEXT", "Every cleaning fix with its count, '; ' separated. Rows are never dropped."),
+    ("fixes", "TEXT", "Every cleaning fix with its count, '; ' separated. Rows are never dropped, except (22-Dec owner decision) the products of an excluded category and every line of them."),
     ("loaded_at", "DATETIME NOT NULL", "When this run loaded the table."),
 ])
 
@@ -1089,9 +1154,11 @@ def count_unknown_keys(rows, key_columns, fixes, reasons, skip=None):
 
 
 # ============================================================== facts
-def build_sales_order_lines(source, lookups, fixes, batch=False):
+def build_sales_order_lines(source, lookups, fixes, batch=False, exclude=None):
     """One row per Sales Order Report line; keys looked up, never dropped.
-    batch: exact duplicate lines are skipped (a line sent twice), not kept."""
+    batch: exact duplicate lines are skipped (a line sent twice), not kept.
+    exclude(row) -> True: a line of an excluded product, dropped after the ids are given (22-Dec);
+    info["dropped_rows"] keeps them (an invoice still finds its customer through the whole order)."""
     rows = []
     for r in source:
         order_date = clean_date(r["Posting Date"], "%d/%m/%y", fixes)
@@ -1134,6 +1201,7 @@ def build_sales_order_lines(source, lookups, fixes, batch=False):
             "src_sales_person": sales_person,
             "src_tax_code": tax_written,
         })
+    rows, dropped = split_excluded(rows, exclude, fixes)
     if batch:
         rows = drop_exact_duplicates(rows, {"sales_order_line_id", "source_row_no"}, fixes)
     else:
@@ -1144,16 +1212,18 @@ def build_sales_order_lines(source, lookups, fixes, batch=False):
         {"product_id": "service line without item no. or item not in master",
          "fx_rate_id": "order date before the first rate window"})
     info = load_info("fact_sales_order_lines", SALES_ORDER_FILE, len(source), rows, fixes, unknown)
+    info["excluded_rows"], info["dropped_rows"] = len(dropped), dropped
     return rows, info
 
 
 def build_invoice_lines(invoices, notes, sales_orders, lookups, fixes, earlier_invoices=(),
-                        batch=False):
+                        batch=False, exclude=None):
     """Sales Invoice Details lines + credit/debit note lines in ONE fact.
     Credit notes: net_* are NEGATIVE and invoice_date = the note date.
     sales_orders: every sales order line known (for the customer of an invoice);
     earlier_invoices: invoice lines already in ss_gold (a batch's notes may
-    correct them) - their rows are NOT returned."""
+    correct them) - their rows are NOT returned.
+    exclude(row) -> True: a line of an excluded product, dropped after the ids are given (22-Dec)."""
     # (SO number, financial year) -> customer codes, from the sales order lines
     so_customers = {}
     for s in sales_orders:
@@ -1341,6 +1411,7 @@ def build_invoice_lines(invoices, notes, sales_orders, lookups, fixes, earlier_i
 
     for i, row in enumerate(rows, start=1):
         row["invoice_line_id"] = i
+    rows, dropped = split_excluded(rows, exclude, fixes)
     if batch:
         rows = drop_exact_duplicates(rows, {"invoice_line_id", "source_row_no"}, fixes)
     else:
@@ -1353,12 +1424,14 @@ def build_invoice_lines(invoices, notes, sales_orders, lookups, fixes, earlier_i
         skip=lambda row, col: col == "note_date_id" and row["document_type"] == "INVOICE")
     info = load_info("fact_invoice_lines", f"{INVOICE_FILE} + {NOTE_FILE}",
                      len(invoices) + len(notes), rows, fixes, unknown)
+    info["excluded_rows"], info["dropped_rows"] = len(dropped), dropped
     return rows, info
 
 
-def build_stock_ledger(lookups, src, batch=False):
+def build_stock_ledger(lookups, src, batch=False, exclude=None):
     """Inventory Audit Report(s): item number filled down, report date from
-    the file name, movement type from the document prefix."""
+    the file name, movement type from the document prefix.
+    exclude(row) -> True: a row of an excluded product, dropped after the ids are given (22-Dec)."""
     fixes = Fixes()
     rows, source_rows, names = [], 0, []
     for path in src.stock_files():
@@ -1405,6 +1478,7 @@ def build_stock_ledger(lookups, src, batch=False):
                 "cumulative_qty": clean_number(r["Cumulative Qty"], fixes),
                 "cumulative_value": clean_number(r["Cumulative Value"], fixes),
             })
+    rows, dropped = split_excluded(rows, exclude, fixes)
     if batch:
         rows = drop_exact_duplicates(rows, {"stock_ledger_id", "source_row_no"}, fixes)
     else:
@@ -1415,6 +1489,7 @@ def build_stock_ledger(lookups, src, batch=False):
         {"movement_type_id": "document prefix not in the movement map"},
         skip=lambda row, col: col == "posting_date_id" and row["movement_type_id"] in balance)
     info = load_info("fact_stock_ledger", files_text(names), source_rows, rows, fixes, unknown)
+    info["excluded_rows"] = len(dropped)
     return rows, info
 
 
@@ -1528,7 +1603,7 @@ def write_gold(table_rows, infos):
                      "batch_name": INPUT_DIR.name, "table_name": info["table_name"],
                      "source_file": info["source_file"], "source_rows": info["source_rows"],
                      "loaded_rows": info["loaded_rows"], "inserted_rows": info["loaded_rows"],
-                     "updated_rows": 0, "skipped_rows": 0, "table_rows_after": info["loaded_rows"],
+                     "updated_rows": 0, "skipped_rows": info["excluded_rows"], "table_rows_after": info["loaded_rows"],
                      "unknown_key_rows": info["unknown_key_rows"],
                      "fixes": info["fixes"].text(), "loaded_at": loaded_at}
                     for i, info in enumerate(infos, start=1)]
@@ -1640,6 +1715,18 @@ def plan_dimension(table, batch_rows, gold_rows, keep_existing):
     return planned, len(real_rows) - len(planned), max_old_id
 
 
+def plan_products(batch_rows, gold_rows, base_excluded, info):
+    """plan_dimension for dim_products with the 22-Dec exclusion: an excluded base product (base_excluded, with
+    the id the full load gave it) counts as known - it is not in ss_gold, but its id is never given again - and the
+    batch's own excluded products get an id first and are dropped after. So every product that stays gets the id a
+    load without the exclusion gives it. Returns (planned rows, duplicates, max_old_id, excluded codes)."""
+    in_gold = {g["product_code"] for g in gold_rows}
+    known = list(gold_rows) + [p for p in base_excluded if p["product_code"] not in in_gold]
+    planned, duplicates, max_old_id = plan_dimension(PRODUCTS, batch_rows, known, False)
+    planned, _, codes = drop_excluded_products(planned, info)
+    return planned, duplicates, max_old_id, codes
+
+
 def plan_fact(conn, table, rows):
     """Give each batch line its id: the same (document, line no.) already in
     ss_gold -> that id (update or skip), else the next free id (insert)."""
@@ -1736,6 +1823,11 @@ def load_batch(batch_dir):
     dimensions = {}
     if src.has(CUSTOMER_FILE):
         dimensions["dim_customers"] = (*build_customers(src, sheet_only=src.has(CLIENT_FILE)), False)
+    # 22-Dec: the excluded products of the base item master (inputdata/), with the ids the full load gave them
+    base_excluded = []
+    if (INPUT_DIR / ITEM_FILE).is_file() and Path(src.folder).resolve() != INPUT_DIR.resolve():
+        base_excluded = [p for p in build_products(Source(INPUT_DIR))[0] if is_excluded_product(p)]
+    excluded_codes = {p["product_code"] for p in base_excluded}
     if src.has(ITEM_FILE):
         dimensions["dim_products"] = (*build_products(src), False)
     if src.has(FX_FILE):
@@ -1771,7 +1863,11 @@ def load_batch(batch_dir):
             by_id = {g[table.primary_key]: g for g in gold_rows}
             if name in dimensions:
                 rows, info, keep_existing = dimensions[name]
-                planned, duplicates, max_old_id = plan_dimension(table, rows, gold_rows, keep_existing)
+                if name == "dim_products":
+                    planned, duplicates, max_old_id, codes = plan_products(rows, gold_rows, base_excluded, info)
+                    excluded_codes |= codes
+                else:
+                    planned, duplicates, max_old_id = plan_dimension(table, rows, gold_rows, keep_existing)
                 # a dimension key twice in the batch: first row used (no extra row)
                 info["fixes"].counts.pop(DUPLICATES_KEPT, None)
                 info["fixes"].counts.pop("duplicate customer code (first row used for matching)", None)
@@ -1783,29 +1879,36 @@ def load_batch(batch_dir):
             merged[name] = list(by_id.values())
         lookups = make_lookups(merged["dim_customers"], merged["dim_products"], merged["dim_fx_rates"],
                                merged["dim_sales_people"], merged["dim_tax_codes"])
+        # an excluded code still in ss_gold (loaded before 22-Dec): its lines are dropped too
+        exclude = excluded_line({lookups["product_by_code"][c] for c in excluded_codes
+                                 if c in lookups["product_by_code"]}, excluded_codes)
 
-        so_rows = []
+        so_rows, so_dropped = [], []
         if sales_orders_raw:
-            so_rows, info = build_sales_order_lines(sales_orders_raw, lookups, so_fixes, batch=True)
+            so_rows, info = build_sales_order_lines(sales_orders_raw, lookups, so_fixes, batch=True,
+                                                    exclude=exclude)
+            so_dropped = info.pop("dropped_rows")
             plans.append((TABLES["fact_sales_order_lines"], so_rows,
                           plan_fact(conn, TABLES["fact_sales_order_lines"], so_rows), info,
                           info["fixes"].counts.get(DUPLICATES_SKIPPED, 0)))
             step(f"fact_sales_order_lines: {len(so_rows):,} lines built, keys matched")
         if invoices_raw or notes_raw:
             known_orders = read_rows(conn, "SELECT so_number, order_date, src_customer_code "
-                                           "FROM fact_sales_order_lines") + so_rows
+                                           "FROM fact_sales_order_lines") + so_rows + so_dropped
             earlier = read_rows(conn, "SELECT invoice_number, customer_id, product_id, sales_person_id, "
                                       "so_number, so_date, customer_ref_no, customer_type, territory, "
                                       "sale_type, country, item_description FROM fact_invoice_lines "
                                       "WHERE document_type = 'INVOICE'")
             rows, info = build_invoice_lines(invoices_raw, notes_raw, known_orders, lookups,
-                                             invoice_fixes, earlier_invoices=earlier, batch=True)
+                                             invoice_fixes, earlier_invoices=earlier, batch=True,
+                                             exclude=exclude)
+            info.pop("dropped_rows")
             plans.append((TABLES["fact_invoice_lines"], rows,
                           plan_fact(conn, TABLES["fact_invoice_lines"], rows), info,
                           info["fixes"].counts.get(DUPLICATES_SKIPPED, 0)))
             step(f"fact_invoice_lines: {len(rows):,} lines built, keys matched")
         if src.stock_files():
-            rows, info = build_stock_ledger(lookups, src, batch=True)
+            rows, info = build_stock_ledger(lookups, src, batch=True, exclude=exclude)
             plans.append((TABLES["fact_stock_ledger"], rows,
                           plan_fact(conn, TABLES["fact_stock_ledger"], rows), info,
                           info["fixes"].counts.get(DUPLICATES_SKIPPED, 0)))
@@ -1815,10 +1918,11 @@ def load_batch(batch_dir):
         results = []
         for table, rows, max_old_id, info, duplicates in plans:
             counts = stage(conn, table, rows, max_old_id)
-            accounted = counts["inserted"] + counts["updated"] + counts["unchanged"] + duplicates
+            accounted = (counts["inserted"] + counts["updated"] + counts["unchanged"] + duplicates
+                         + info["excluded_rows"])
             if accounted != info["source_rows"]:
                 raise SystemExit(f"{table.name}: {info['source_rows']} rows read but {accounted} accounted "
-                                 "for (inserted + updated + skipped) - stopping, nothing written.")
+                                 "for (inserted + updated + skipped + excluded) - stopping, nothing written.")
             results.append((table, max_old_id, info, counts, duplicates))
         step("every table staged and counted, all counts add up - writing")
 
@@ -1837,7 +1941,8 @@ def load_batch(batch_dir):
                 "source_rows": info["source_rows"],
                 "loaded_rows": counts["inserted"] + counts["updated"],
                 "inserted_rows": counts["inserted"], "updated_rows": counts["updated"],
-                "skipped_rows": counts["unchanged"] + duplicates, "table_rows_after": rows_after,
+                "skipped_rows": counts["unchanged"] + duplicates + info["excluded_rows"],
+                "table_rows_after": rows_after,
                 "unknown_key_rows": info["unknown_key_rows"], "fixes": info["fixes"].text(),
                 "loaded_at": loaded_at})
         insert_rows(conn, LOAD_LOG, log_rows)
@@ -1856,10 +1961,11 @@ def load_batch(batch_dir):
 
 
 # ============================================================== full load
-def load_full():
-    started = time.time()
-    src = Source(INPUT_DIR)
-    print(f"Reading input files from {INPUT_DIR}")
+def build_full(src):
+    """Read + clean every input file of a FULL load, in memory (nothing written).
+    Returns (table_rows, infos, excluded): excluded = {"product_ids", "product_codes", "customers_without_sales"}
+    - the products left out (EXCLUDED_CATEGORIES) and the customers who bought only those products (kept in
+    dim_customers, same ids, but no invoice line left)."""
     # source rows the dimensions and facts share (read once)
     so_fixes, invoice_fixes = Fixes(), Fixes()
     sales_orders_raw = records(read_excel(src.path(SALES_ORDER_FILE)), so_fixes)
@@ -1874,17 +1980,24 @@ def load_full():
     tax_codes, tax_info = build_tax_codes(sales_orders_raw)
     movement_types, movement_info = build_stock_movement_types()
 
+    # the ids of every product (and fact line) are given over the full lists; the excluded ones are dropped after
     lookups = make_lookups(customers, products, fx_rates, sales_people, tax_codes)
-    sales_orders, so_info = build_sales_order_lines(sales_orders_raw, lookups, so_fixes)
-    invoice_lines, invoice_info = build_invoice_lines(invoices_raw, notes_raw, sales_orders,
-                                                      lookups, invoice_fixes)
-    stock, stock_info = build_stock_ledger(lookups, src)
+    products, excluded_ids, excluded_codes = drop_excluded_products(products, products_info)
+    exclude = excluded_line(excluded_ids, excluded_codes)
+    sales_orders, so_info = build_sales_order_lines(sales_orders_raw, lookups, so_fixes, exclude=exclude)
+    invoice_lines, invoice_info = build_invoice_lines(invoices_raw, notes_raw,
+                                                      sales_orders + so_info.pop("dropped_rows"),
+                                                      lookups, invoice_fixes, exclude=exclude)
+    stock, stock_info = build_stock_ledger(lookups, src, exclude=exclude)
 
-    # facts: every source row must be loaded - stop if not
+    # facts: every source row must be loaded (or dropped as an excluded product's line) - stop if not
     for info in (so_info, invoice_info, stock_info):
-        if info["source_rows"] != info["loaded_rows"]:
+        if info["source_rows"] != info["loaded_rows"] + info["excluded_rows"]:
             raise SystemExit(f"{info['table_name']}: {info['source_rows']} rows read but "
-                             f"{info['loaded_rows']} built - stopping, nothing written.")
+                             f"{info['loaded_rows']} built + {info['excluded_rows']} excluded - stopping, "
+                             "nothing written.")
+    with_sales = {line["customer_id"] for line in invoice_lines}
+    raw_with_sales = with_sales | {line["customer_id"] for line in invoice_info.pop("dropped_rows", [])}
 
     table_rows = {"dim_calendar": calendar, "dim_customers": customers, "dim_products": products,
                   "dim_fx_rates": fx_rates, "dim_sales_people": sales_people, "dim_tax_codes": tax_codes,
@@ -1892,6 +2005,16 @@ def load_full():
                   "fact_invoice_lines": invoice_lines, "fact_stock_ledger": stock}
     infos = [calendar_info, customers_info, products_info, fx_info, people_info, tax_info,
              movement_info, so_info, invoice_info, stock_info]
+    excluded = {"product_ids": excluded_ids, "product_codes": excluded_codes,
+                "customers_without_sales": sorted(c for c in raw_with_sales - with_sales if c != UNKNOWN)}
+    return table_rows, infos, excluded
+
+
+def load_full():
+    started = time.time()
+    src = Source(INPUT_DIR)
+    print(f"Reading input files from {INPUT_DIR}")
+    table_rows, infos, excluded = build_full(src)
 
     counts = write_gold(table_rows, infos)
     create_reader_user()
@@ -1903,6 +2026,9 @@ def load_full():
         print(f"{name:<26}{counts[name]:>11}{info['source_rows']:>8}"
               f"{info['loaded_rows']:>8}{info['unknown_key_rows']:>13}")
     print(f"{'load_log':<26}{counts['load_log']:>11}")
+    print(f"\nExcluded categories {', '.join(EXCLUDED_CATEGORIES)} (22-Dec): "
+          + ", ".join(f"{info['table_name']} {info['excluded_rows']:,}" for info in infos if info["excluded_rows"])
+          + f" rows dropped; {len(excluded['customers_without_sales']):,} customers kept with no invoice line left")
     print("\nCleaning fixes per table (also in load_log.fixes):")
     for info in infos:
         print(f"- {info['table_name']}: {info['fixes'].text()}")

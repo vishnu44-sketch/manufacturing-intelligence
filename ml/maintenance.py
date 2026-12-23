@@ -124,7 +124,9 @@ from .db import MlTable, day_text
 SCENARIO = "maintenance"
 SEED = 20261209
 RANDOM_STATE = 42
-PRODUCT_CODES = ("FG01484", "FG00542", "FG00006")
+# 22-Dec: FG01116 (Procon pump) and FG01656 (trochoid pump) replace FG01484 and FG00542, whose categories are
+# no longer loaded (loader/load_gold.py EXCLUDED_CATEGORIES); both have 27 - 28 production days like the old ones.
+PRODUCT_CODES = ("FG01116", "FG01656", "FG00006")
 MACHINES = (("MC01", "CNC Lathe L-01", "CNC lathe"),
             ("MC02", "CNC Lathe L-02", "CNC lathe"),
             ("MC03", "Machining Centre VMC-03", "Vertical machining centre"),
@@ -189,8 +191,8 @@ RUNS_TABLE = MlTable("sim_production_runs", (
     "Made by ml/run_ml.py (ml/maintenance.py)."), [
     ("run_id", "VARCHAR(10) NOT NULL", "Run id, e.g. 'R0001' (in time order)."),
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id: the machine of the run."),
-    ("product_code", "VARCHAR(30) NOT NULL", "SAP item code of the real finished good made, e.g. 'FG01484' (-> dim_products.product_code)."),
-    ("product_description", "VARCHAR(255)", "Its item description from dim_products, e.g. 'GCI TX-675-3A 0.4kW (415V 50Hz)'."),
+    ("product_code", "VARCHAR(30) NOT NULL", "SAP item code of the real finished good made, e.g. 'FG01116' (-> dim_products.product_code)."),
+    ("product_description", "VARCHAR(255)", "Its item description from dim_products, e.g. 'Procon Pump PR-317-3A 7.5kW (415V 50Hz)'."),
     ("run_start", "DATETIME NOT NULL", "Start of the run (local time; 06:00 or 14:00)."),
     ("run_end", "DATETIME NOT NULL", "End of the run (run_start + 8 hours)."),
     ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement), 'heat_dissipation' (a heat dissipation fault, then a cooling service), 'power' (a power fault, then a drive service), 'overstrain' (an overstrain fault, then a feed reduction) or, 15-Dec, 'bearing' (a spindle bearing fault the model was never taught, then a bearing service; runs R0088 ... added after the original runs)."),
@@ -1121,7 +1123,7 @@ def _period(sim):
 
 
 def trained_on(inputs, data_to, rows):
-    """ml_run_log.trained_on, e.g. 'SIMULATED: 87 runs (4,176 readings) of 4 machines making FG01484, FG00542,
+    """ml_run_log.trained_on, e.g. 'SIMULATED: 87 runs (4,176 readings) of 4 machines making FG01116, FG01656,
     FG00006 on their production days 04-Apr-2024 - 19-Oct-2026; 23 runs held out'."""
     if not rows:
         return None

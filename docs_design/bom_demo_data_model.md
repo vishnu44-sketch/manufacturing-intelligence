@@ -545,6 +545,12 @@ Four family templates were added to the three of section 4 (`FAMILIES` in `ml/bo
 - **YP - Spare part** (category YTH-PARTS): no subassembly; one part picked by frame number mod 7 (rotor set, shaft,
   casing, cover plate - machined; seal kit, bearing pair, motor - bought), plus a part tag, a carton and packing tape.
 
+**22-Dec owner decision:** the categories GCI and YTH-PARTS are no longer loaded into ss_gold
+(`loader/load_gold.py` `EXCLUDED_CATEGORIES`), so the GC and YP templates were removed from `TEMPLATES`: five families
+remain (TP, CP, HM, PP, CU). BOM-39 now names the five families, BOM-41 drops the gear pump materials and BOM-42 (the
+spare part rule) became the rule that only loaded categories get a family. The code for a family without a
+subassembly and for an OPTION line stays (no family uses it).
+
 A finished good without a category belongs to the family its description names (BOM-40). A seventh fictional
 supplier, SUP07, supplies tanks, filters and hoses. New assumptions BOM-39 - BOM-43 (all Unverified).
 

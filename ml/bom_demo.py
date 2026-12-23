@@ -6,8 +6,8 @@ simulated). Every row it writes has synthetic = 'Y'. The BOM quantities, scrap r
 suppliers and synthetic stock are PROJECT ASSUMPTIONS - not the engineering data of any real company. The whole
 model and every assumption: docs_design/bom_demo_data_model.md.
 
-    venv\\Scripts\\python.exe ml\\bom_demo.py                 every finished product of the 7 families (18-Dec: about
-                                                             4,120 products; 1,101 of 3 families from 14-Dec), into ss_gold
+    venv\\Scripts\\python.exe ml\\bom_demo.py                 every finished product of the 5 families (1,101 of 3
+                                                             families from 14-Dec; 22-Dec: 2 families removed), into ss_gold
     venv\\Scripts\\python.exe ml\\bom_demo.py --dry-run       build and check, write nothing
     venv\\Scripts\\python.exe ml\\bom_demo.py --scope pilot   only the 6 pilot products (PILOT_CODES)
     docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py     (office Docker)
@@ -19,12 +19,13 @@ depends on the run or on the scope: each item's numbers come from SEED and its o
 
 How the data is made
 - Families and templates (TEMPLATES): one reviewed template per product family - Trochoid pump (TP), Coolant pump
-  (CP), Hydraulic motor (HM); 18-Dec also Cast-iron gear pump (GC, category 'GCI'), Rotary vane pump (PP, category
-  'Procon Pumps'), Coolant unit (CU, category 'Coolant Units') and Spare part (YP, category 'YTH-PARTS'). A template
+  (CP), Hydraulic motor (HM); 18-Dec also Rotary vane pump (PP, category 'Procon Pumps') and Coolant unit (CU,
+  category 'Coolant Units'). 22-Dec owner decision: the gear pump (GC) and spare part (YP) families of 18-Dec are
+  removed - their two categories are no longer loaded into ss_gold (loader/load_gold.py EXCLUDED_CATEGORIES). A template
   names the component ROLES (casing, rotor set, shaft, cover plate, seal, bearing, fasteners, motor, packaging ...),
   where each role sits (in the finished product or in its subassembly), its quantity, unit, scrap and whether the
-  design BOM has it. A spare part (YP) has no subassembly: it is ONE machined or bought part, labelled and packed -
-  which part is an option of the template picked by the frame number (SPARE_OPTIONS).
+  design BOM has it. The code still handles a family without a subassembly and an OPTION line (one part picked by
+  the frame number) - no family uses them since 22-Dec.
 - Variants: a finished good of dim_products whose description reads '<family> <series>-<frame>-<suffix> <kW>kW
   (415V 50Hz)' and whose product_category is the family's category or empty (18-Dec: about 1,500 finished goods
   have no category; their description names the family). Its own description gives the series, the frame number,
@@ -157,8 +158,8 @@ SAME_ITEM, MANUFACTURING_ONLY = "Same item", "Manufacturing only"
 ALLOWED_COMPONENTS = {FINISHED: (SUBASSEMBLY, MACHINED, PURCHASED, CONSUMABLE),
                       SUBASSEMBLY: (MACHINED, PURCHASED, CONSUMABLE),
                       MACHINED: (RAW,)}
-DESCRIPTION = re.compile(r"^(?P<family>Trochoid pump|Coolant pump|Hydraulic motor|Procon Pump|Coolant Unit|GCI|"
-                         r"YTH-PARTS) (?P<series>[A-Z]{2})-"
+DESCRIPTION = re.compile(r"^(?P<family>Trochoid pump|Coolant pump|Hydraulic motor|Procon Pump|Coolant Unit) "
+                         r"(?P<series>[A-Z]{2})-"
                          r"(?P<frame>\d{3})-(?P<suffix>\d[A-Z]) (?P<kw>\d+(?:\.\d+)?)kW \((?P<supply>[^)]*)\)$")
 SIZE_LIMITS = (("S", 0.75), ("M", 2.2), ("L", float("inf")))        # size class = the first limit the kW fits under
 SIZE_NAMES = {"S": "small", "M": "medium", "L": "large"}
@@ -327,31 +328,9 @@ TEMPLATES = {
             _line("SA", "Bearing", "NEW", part="BRG", qty=2),
         ],
     },
-    # ---- 18-Dec: the other four categories of the sold products (every quantity and material an assumption) ----
-    "GC": {
-        "name": "Cast-iron gear pump", "desc_name": "GCI", "category": "GCI", "sa_tag": "GCH",
-        "sa_name": "Gear pump head assembly",
-        "design": "External gear pump (the data's category GCI, read as a cast-iron gear pump - an assumption): a gear "
-                  "pair in a machined cast iron housing, driven by an electric motor through a shaft coupling.",
-        "lines": [
-            _line("FG", "Pump head", "SA"),
-            _line("FG", "Motor", "NEW", part="MOT"),
-            _line("FG", "Coupling", "NEW", part="CPL"),
-            *_common_fg_lines(),
-            _line("SA", "Housing", "MC", tag="HS", name="Machined gear pump housing", raw=("Cast iron housing blank",),
-                  raw_scrap=3),
-            _line("SA", "Rotor set", "MC", tag="RT", name="Finished gear pair", raw=("Rotor FC200", "Rotor SPCC"),
-                  raw_scrap=4, substitute=True),
-            _line("SA", "Shaft", "MC", tag="SH", name="Ground drive shaft", raw=("Shaft FC200",), raw_scrap=2),
-            _line("SA", "Cover plate", "MC", tag="CV", name="Machined end cover", raw=("Cover plate SUS304",),
-                  raw_scrap=2),
-            _line("SA", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
-            _line("SA", "Bearing", "NEW", part="BRG", qty=2),
-            _line("SA", "Assembly fasteners", "NEW", part="FKH", uom="SET", scrap=1),
-            _line("SA", "Assembly grease", "EXISTING", types=("Grease",), item_type=CONSUMABLE,
-                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
-        ],
-    },
+    # ---- 18-Dec: the other categories of the sold products (every quantity and material an assumption).
+    # 22-Dec owner decision: the gear pump (GC) and spare part (YP) families are gone with their two
+    # categories, which loader/load_gold.py no longer loads (EXCLUDED_CATEGORIES). ----
     "PP": {
         "name": "Rotary vane pump", "desc_name": "Procon Pump", "category": "Procon Pumps", "sa_tag": "PVH",
         "sa_name": "Vane pump head assembly",
@@ -402,29 +381,6 @@ TEMPLATES = {
                   qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False),
         ],
     },
-    "YP": {
-        "name": "Spare part", "desc_name": "YTH-PARTS", "category": "YTH-PARTS", "sa_tag": None, "sa_name": None,
-        "design": "A spare part sold on its own (the data's category YTH-PARTS): ONE machined part made from raw "
-                  "stock, or one bought part, tagged and packed - no assembly. Which part: SPARE_OPTIONS by the frame "
-                  "number.",
-        "lines": [
-            _line("FG", "Spare part", "OPTION", options=[
-                _line("FG", "Rotor set", "MC", tag="RT", name="Spare rotor set", raw=("Rotor FC200", "Rotor SPCC"),
-                      raw_scrap=4, substitute=True),
-                _line("FG", "Shaft", "MC", tag="SH", name="Spare drive shaft", raw=("Shaft FC200",), raw_scrap=2),
-                _line("FG", "Casing", "MC", tag="CS", name="Spare pump casing", raw=("Casing FC200",), raw_scrap=3),
-                _line("FG", "Cover plate", "MC", tag="CV", name="Spare cover plate", raw=("Cover plate SUS304",),
-                      raw_scrap=2),
-                _line("FG", "Seal", "EXISTING", types=("Seal kit SUS304",), item_type=PURCHASED, substitute=True),
-                _line("FG", "Bearing", "NEW", part="BRG", qty=2),
-                _line("FG", "Motor", "NEW", part="MOT"),
-            ]),
-            _line("FG", "Part tag", "NEW", part="TAG", scrap=1),
-            _line("FG", "Carton", "NEW", part="CTN", scrap=2, ebom=False),
-            _line("FG", "Packing tape", "EXISTING", types=("Packing tape",), item_type=CONSUMABLE,
-                  qty=by_size(0.01, 0.02, 0.03), scrap=5, ebom=False, substitute=True),
-        ],
-    },
 }
 FAMILY_OF_NAME = {t.get("desc_name", t["name"]): code for code, t in TEMPLATES.items()}
 # 18-Dec: the categories of the 14-Dec dataset. Their products are built first, so their rows stay as they were.
@@ -447,7 +403,7 @@ def _assumption(number, area, statement, source="Project assumption"):
 # applied to loaded data). Nobody has checked them yet: approval_status 'Unverified'.
 ASSUMPTIONS = [
     _assumption(1, "Product structure", "Every family is built as in its template: pump head / pump end / rotating "
-                "group / pump module is the one subassembly (a spare part has none), with the listed roles and no "
+                "group / pump module is the one subassembly, with the listed roles and no "
                 "others."),
     _assumption(2, "Product structure", "A hydraulic motor has no electric motor; the kW in its description is its "
                 "rated output and only sets its size class."),
@@ -532,21 +488,18 @@ ASSUMPTIONS = [
     _assumption(38, "Supply policy", "Shaft bar (Shaft FC200) is 'Buy, direct to subcontractor': the bar supplier "
                 "delivers straight to a heat-treat subcontractor, who anneals it and delivers it to the plant."),
     # 18-Dec: every sold category
-    _assumption(39, "Product structure", "Seven families: the data's categories GCI, Procon Pumps, Coolant Units and "
-                "YTH-PARTS are read as a cast-iron gear pump, a rotary vane pump, a coolant unit (bought tank, filter, "
-                "level gauge and hose kit with a pump module on a motor) and spare parts. The data does not explain "
-                "these names; the readings are assumptions."),
+    _assumption(39, "Product structure", "Five families: the data's categories Procon Pumps and Coolant Units are "
+                "read as a rotary vane pump and a coolant unit (bought tank, filter, level gauge and hose kit with a "
+                "pump module on a motor). The data does not explain these names; the readings are assumptions."),
     _assumption(40, "Product structure", "A finished good without a product category belongs to the family its "
                 "description names ('Procon Pump PR-181-3A 1.5kW ...' -> rotary vane pump).", "Item master"),
-    _assumption(41, "Items and materials", "Materials per role of the families added 18-Dec: gear pump housing cast "
-                "iron blank, gear pair FC200 or SPCC, shaft FC200, end cover SUS304; vane pump body ADC12 or FC200, "
+    _assumption(41, "Items and materials", "Materials per role of the families added 18-Dec: vane pump body ADC12 or FC200, "
                 "rotor SPCC or FC200, shaft FC200, end plate SUS304; coolant unit pump body ADC12, impeller ADC12, "
                 "shaft FC200."),
-    _assumption(42, "Product structure", "A spare part is one part, picked by frame number mod 7: 0 rotor set, 1 "
-                "shaft, 2 casing, 3 cover plate (machined from raw stock), 4 seal kit, 5 bearing pair, 6 motor of the "
-                "product's power (bought); it gets a part tag, a carton and packing tape, and no subassembly."),
+    _assumption(42, "Product structure", "Only the product categories loaded into ss_gold get a family (22-Dec "
+                "owner decision: two categories of the source files are not loaded).", "Item master"),
     _assumption(43, "Supply", "Parts added 18-Dec (vane sets, relief valves, tanks, filters, level gauges, hose "
-                "kits, spare part tags): assumed prices, lead times 15 - 30 days, minimum orders and multiples; tanks, "
+                "kits): assumed prices, lead times 15 - 30 days, minimum orders and multiples; tanks, "
                 "filters and hoses come from a seventh fictional supplier."),
 ]
 
@@ -568,7 +521,7 @@ ITEMS_TABLE = MlTable("sim_items", (
     ("uom", "VARCHAR(5) NOT NULL", "Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit)."),
     ("item_origin", "VARCHAR(15) NOT NULL", "'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables."),
     ("product_id", "INT", "-> dim_products.product_id of an existing item; NULL for a synthetic item."),
-    ("family_code", "VARCHAR(4)", "Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP' (-> sim_product_families); NULL for bought items (shared)."),
+    ("family_code", "VARCHAR(4)", "Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'PP' or 'CU' (-> sim_product_families); NULL for bought items (shared)."),
     ("role", "VARCHAR(40)", "The template role the item fills, e.g. 'Rotor set', 'Motor', 'Packing tape' (the raw stock of a machined component: 'Raw stock of <role>')."),
     ("material", "VARCHAR(100)", "Material type: of an existing item its description without the number ('Rotor FC200'); of a machined component the type of its raw stock."),
     ("size_class", "VARCHAR(1)", "'S', 'M' or 'L' when the item belongs to one size class, else NULL."),
@@ -579,12 +532,12 @@ ITEMS_TABLE = MlTable("sim_items", (
 
 FAMILIES_TABLE = MlTable("sim_product_families", (
     "SYNTHETIC product families of the BOM demo: one row per family template (TP trochoid pump, CP coolant pump, "
-    "HM hydraulic motor; 18-Dec GC cast-iron gear pump, PP rotary vane pump, CU coolant unit, YP spare part). "
+    "HM hydraulic motor; 18-Dec PP rotary vane pump, CU coolant unit). "
     + MADE_BY), [
-    ("family_code", "VARCHAR(4) NOT NULL", "'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP'."),
-    ("family_name", "VARCHAR(40) NOT NULL", "'Trochoid pump', 'Coolant pump', 'Hydraulic motor', 'Cast-iron gear pump', 'Rotary vane pump', 'Coolant unit' or 'Spare part'."),
+    ("family_code", "VARCHAR(4) NOT NULL", "'TP', 'CP', 'HM', 'PP' or 'CU'."),
+    ("family_name", "VARCHAR(40) NOT NULL", "'Trochoid pump', 'Coolant pump', 'Hydraulic motor', 'Rotary vane pump' or 'Coolant unit'."),
     ("product_category", "VARCHAR(50) NOT NULL", "The dim_products.product_category the family covers."),
-    ("subassembly_name", "VARCHAR(60)", "Name of the family's subassembly, e.g. 'Pump head assembly'; NULL for the spare parts (YP: no subassembly)."),
+    ("subassembly_name", "VARCHAR(60)", "Name of the family's subassembly, e.g. 'Pump head assembly'; NULL for a family without one."),
     ("design_assumption", "VARCHAR(255)", "The assumed design of the family, in one sentence."),
     ("template_revision", "VARCHAR(4) NOT NULL", "Revision of the family template (the newest BOM revision it makes)."),
     ("variants", "INT NOT NULL", "Finished products of the family in this dataset."),
@@ -599,7 +552,7 @@ TEMPLATE_TABLE = MlTable("sim_family_template_lines", (
     ("parent_level", "VARCHAR(20) NOT NULL", "'Finished product' or 'Subassembly': where the role sits."),
     ("role", "VARCHAR(40) NOT NULL", "Component role, e.g. 'Casing', 'Rotor set', 'Shaft', 'Seal', 'Bearing', 'Motor', 'Carton'."),
     ("component_type", "VARCHAR(20) NOT NULL", "Item type of the role's item."),
-    ("pick_rule", "VARCHAR(255) NOT NULL", "How the item is chosen for a variant (never by a similar name). A spare part (YP) has one row per option of its 'Spare part' line: the option a variant uses is its frame number mod the number of options."),
+    ("pick_rule", "VARCHAR(255) NOT NULL", "How the item is chosen for a variant (never by a similar name). An OPTION line (no family has one since 22-Dec) gives one row per option: the option a variant uses is its frame number mod the number of options."),
     ("qty_s", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class S."),
     ("qty_m", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class M."),
     ("qty_l", "DECIMAL(12,4) NOT NULL", "Quantity per parent for size class L."),
@@ -625,7 +578,7 @@ VARIANTS_TABLE = MlTable("sim_product_variants", (
     ("suffix", "VARCHAR(4) NOT NULL", "Suffix of the description, e.g. '2C'."),
     ("power_kw", "DECIMAL(6,2) NOT NULL", "Power in kW from the description."),
     ("size_class", "VARCHAR(1) NOT NULL", "'S' (up to 0.75 kW), 'M' (1.5 - 2.2 kW) or 'L' (from 3.7 kW)."),
-    ("subassembly_code", "VARCHAR(40)", "-> sim_items.item_code of its subassembly; NULL for a spare part (family YP: one part, no subassembly)."),
+    ("subassembly_code", "VARCHAR(40)", "-> sim_items.item_code of its subassembly; NULL for a family without one."),
     ("avg_monthly_sales_12m", "DECIMAL(15,2)", "Average net units invoiced per month in the 12 months before the stock date (sizes the synthetic stock)."),
     ("pilot", "CHAR(1) NOT NULL", "'Y' = one of the stage-1 pilot products."),
     SYNTHETIC,

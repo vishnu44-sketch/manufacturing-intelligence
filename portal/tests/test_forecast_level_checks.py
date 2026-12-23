@@ -33,7 +33,7 @@ QUESTION = "What is the sales forecast for March 2027?"
 
 # what MySQL has (24-Nov): the same 6 months at every level, 3,779 products and 3,328 customers
 MONTHS = [sales_month(2026 + (m > 12), (m - 1) % 12 + 1)[0] for m in range(11, 17)]
-CODES = {"FG01484", "FG00542", "FG02256"}
+CODES = {"FG01484", "FG00542", "FG02256", "FG01116"}   # 22-Dec: FG01116 = the docs example product
 LEVELS = {"TOTAL": MONTHS, "PRODUCT": MONTHS, "CUSTOMER": MONTHS, "counts": {"TOTAL": 1, "PRODUCT": 3779,
                                                                              "CUSTOMER": 3328}, "codes": CODES}
 # the rows of agent.FORECAST_LEVELS_SQL (level, sales_month, period_start, items)

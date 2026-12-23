@@ -198,7 +198,7 @@ ORDER BY net_sales_inr DESC;
 ```
 
 Why: product_category is the client classification; NULL (not classified, incl. service lines with product_id -1) is shown as 'Not classified', never dropped.
-Expected: 8 categories; Not classified 1,126,760,793.20; GCI 404,260,334.50; Procon Pumps 357,916,886.50; YTH-PARTS 347,939,763.00; Trochoid pumps 315,554,003.23 ...
+Expected: (22-Dec data) 6 categories; Not classified 754,059,976.70; Procon Pumps 357,916,886.50; Trochoid pumps 315,554,003.23; Hydraulic motors 277,213,275.90; Coolant pumps 265,229,312.25; Coolant Units 265,143,240.50.
 
 ## Q: What is the stock value as on 30-Sep-2026?
 
@@ -461,7 +461,7 @@ LIMIT 5;
 ```
 
 Why: the stock of each item on the report date is its 'Closing balance' row (cumulative_qty / cumulative_value). report_date is returned so the answer names the stock report ("as of the stock report 30-Sep-2026").
-Expected: FG01484 GCI TX-675-3A 0.4kW 7,696,934.93; FG00542 5,759,696.49; FG01116 5,652,256.17; RM0130 5,142,443.80; FG01656 4,878,600.34.
+Expected: FG01116 Procon Pump PR-317-3A 7.5kW 5,652,256.17; RM0130 5,142,443.80; FG01656 4,878,600.34; RM0194 4,837,999.29; RM0396 4,687,281.93.
 
 ## Q: Which products have the most stock right now?
 
@@ -1629,9 +1629,9 @@ LIMIT 5;
 Why: level 'CUSTOMER' has every customer that bought in the last 12 complete sales months, one row per customer and month, in INR (forecast_units is NULL: there is no unit forecast per customer). The months come from TODAY's sales month (m: LIMIT 3 = this month and the 2 after it; "next month" = LIMIT 1 OFFSET 1). Each customer's months are added up (SUM per customer), the answer names the months, and the range of one customer's months added up (low_inr to high_inr) is a wide, careful range. One named customer: WHERE f.customer_name LIKE '%Lotus Hydraulics%' with one row per month instead. mape_pct on CUSTOMER rows = the backtest error of all customers' 6-month totals - customers buy in jumps, so give it as "about X % average error per customer".
 Expected: (run of 24-Nov-2026, data to 31-Oct-2026; these amounts were for Nov 2026 to Jan 2027) 5 rows: Sakura Pump Japan Co., Ltd. about 5.59 Cr (3.74 - 6.27 Cr); Crescent Tech Industries Limited 5.21 Cr; Lotus Hydraulics Limited 4.68 Cr; Tejas Metal Works Private Limited 4.21 Cr; Southern Machine Tools Limited 2.19 Cr.
 
-## Q: What is the sales forecast for GCI TX-675 next month?
+## Q: What is the sales forecast for Procon Pump PR-317 next month?
 
-Also asked as: forecast for product FG01484; how many units of this product will we sell next month / in the next 6 months; how much of this product will we sell (units and INR); product-wise sales forecast.
+Also asked as: forecast for product FG01116; how many units of this product will we sell next month / in the next 6 months; how much of this product will we sell (units and INR); product-wise sales forecast.
 
 ```sql
 SELECT f.product_code,
@@ -1651,12 +1651,12 @@ SELECT f.product_code,
 FROM ml_sales_forecast f
 JOIN (SELECT sales_month FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >= CURDATE() ORDER BY period_start LIMIT 1 OFFSET 1) m ON m.sales_month = f.sales_month
 WHERE f.level = 'PRODUCT'
-  AND (f.product_description LIKE '%GCI TX-675%' OR f.product_code LIKE '%GCI TX-675%')
+  AND (f.product_description LIKE '%Procon Pump PR-317%' OR f.product_code LIKE '%Procon Pump PR-317%')
 ORDER BY f.forecast_units DESC;
 ```
 
 Why: level 'PRODUCT' has every product sold in the last 12 complete sales months, one row per product and month (Nov 2026 to Apr 2027): units (forecast_units, low_units to high_units) and INR (forecast_inr = the units x the product's recent price). "Next month" = the month after TODAY's sales month (m: LIMIT 1 OFFSET 1); for the next N months use LIMIT N (from this month) and ORDER BY f.product_code, f.period_start. Match the typed name with LIKE on the description and the code, one row per product. No row = the product had no sale in the last 12 complete months, so it is not forecast - say so.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 1 row: FG01484 GCI TX-675-3A 0.4kW (415V 50Hz), sales month Nov 2026: about 72 units (71 - 111), INR 10,097,493.70 = about 1.0 Cr (1.01 - 1.57 Cr). All 6 months: Nov 72, Dec 106, Jan 110, Feb 103, Mar 114, Apr 112 units.
+Expected: (run of 10-Dec-2026, data to 31-Oct-2026) 1 row: FG01116 Procon Pump PR-317-3A 7.5kW (415V 50Hz), sales month Nov 2026: about 56 units (46 - 67), INR 7,955,293.99 = about 0.80 Cr (0.65 - 0.95 Cr). All 6 months: Nov 56, Dec 53, Jan 51, Feb 51, Mar 56, Apr 56 units.
 
 ## Q: What are the top 2 products we will sell in the next 6 months?
 
@@ -1682,11 +1682,11 @@ LIMIT 2;
 ```
 
 Why: the ML forecast HAS units per product (level 'PRODUCT'): each product's units over the months asked = SUM(forecast_units) per product, ranked. The months come from TODAY's sales month (m: LIMIT 6 = this month and the 5 after it, as many as are forecast; "next quarter" = LIMIT 3; "next month" = LIMIT 1 OFFSET 1). "How many / sold / best sellers" ranks by units; "sales value / revenue / INR" by SUM(forecast_inr). The answer calls them the ML forecast, names the months, gives each product with its code, units and range - never actual past sales as the forecast.
-Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 2 rows, Nov 2026 to Apr 2027: FG00542 YTH-PARTS TX-325-3A 2.2kW about 858 units (748 - 1,029), INR 3.25 Cr; FG02256 Coolant pump PR-550-2C 1.5kW about 806 units (619 - 902), INR 0.52 Cr.
+Expected: (run of 24-Nov-2026, data to 31-Oct-2026) 2 rows, Nov 2026 to Apr 2027: first FG02256 Coolant pump PR-550-2C 1.5kW about 806 units (619 - 902), INR 0.52 Cr, then the next product by units.
 
 ## Q: How many coolant pumps will we sell in the next 6 months?
 
-Also asked as: how many coolant pumps will be sold in next 6 months; count / number / units / pieces / quantity of a product group (coolant pumps, hydraulic motors, GCI ...) in the next 3 / 6 months; how many hydraulic motors should we produce next month; coolant pump sales forecast in rupees; category-wise forecast.
+Also asked as: how many coolant pumps will be sold in next 6 months; count / number / units / pieces / quantity of a product group (coolant pumps, hydraulic motors, Procon pumps ...) in the next 3 / 6 months; how many hydraulic motors should we produce next month; coolant pump sales forecast in rupees; category-wise forecast.
 
 ```sql
 SELECT f.sales_month,
@@ -1857,7 +1857,7 @@ ORDER BY cs.suggestion_rank;
 ```
 
 Why: the cross-sell suggestions of one product are the rows of ml_cross_sell with product_code = that product (the product bought, A), best first by suggestion_rank (1 to 5, ranked by rule_score). A name instead of a code: WHERE cs.product_description LIKE '%PR-543-2C%'. confidence_pct = of the invoices with FG00006, the % that also had the suggestion (ALREADY a percent: 4.25 = 4.25 %, never x 100); lift = how many times more often than by chance. Say whether each suggestion is 'strong' (5 or more invoices) or 'weak' (2 - 4), give its stock (stock report of stock_report_date) and call them products customers bought on the same invoice - purchase associations, not proven technical compatibility. The direction matters: these are the suggestions FOR FG00006, not the products that suggest it (suggested_code = 'FG00006').
-Expected: (run of 25-Nov-2026, invoices 02-Apr-2024 to 31-Oct-2026, stock report 31-Oct-2026) 5 rows, all strong, FG00006 on 777 invoices: 1 FG00020 Trochoid pump VT-924-3A 2.2kW (33 invoices, confidence 4.25 %, lift 9.71, stock 18), 2 FG02434 Coolant pump PR-688-2C 0.4kW (31, 3.99 %, lift 9.98, stock 11 + 5 on order), 3 FG02595 Trochoid pump TX-312-1B 7.5kW (28, 3.60 %, 9.77), 4 FG01040 YTH-PARTS CP-941-2C 0.75kW (31, 3.99 %, 6.08), 5 FG00603 YTH-PARTS PR-647-3A 1.5kW (26, 3.35 %, 8.50).
+Expected: (run of 25-Nov-2026, invoices 02-Apr-2024 to 31-Oct-2026, stock report 31-Oct-2026) 5 rows, all strong, FG00006 on 777 invoices: 1 FG00020 Trochoid pump VT-924-3A 2.2kW (33 invoices, confidence 4.25 %, lift 9.71, stock 18), 2 FG02434 Coolant pump PR-688-2C 0.4kW (31, 3.99 %, lift 9.98, stock 11 + 5 on order), 3 FG02595 Trochoid pump TX-312-1B 7.5kW (28, 3.60 %, 9.77), then 2 more.
 
 ## Q: Which products are bought together?
 
@@ -1893,11 +1893,11 @@ LIMIT 10;
 ```
 
 Why: ml_cross_sell has each pair in both directions (A -> B, B -> A), so each pair is kept once (the direction with the higher confidence), strong rules only (5+ invoices). Most often = most invoices with both (pair_invoices); support_pct and confidence_pct are ALREADY percents (0.4687 = 0.47 %, never x 100); lift above 1 = more often than by chance. Purchase associations, not proven compatibility. suggestion_rows / strong_suggestions = the whole table, not only the 10 shown.
-Expected: (run of 25-Nov-2026) 10 rows of 8,363 suggestions (1,896 strong): first FG00542 with FG01484 on 150 invoices (confidence 9.83 %, lift 2.00), then FG00580 with FG01116 on 147 invoices (confidence 27.32 %, lift 11.90).
+Expected: (run of 25-Nov-2026) 10 rows of 8,363 suggestions (1,896 strong): first FG00580 with FG01116 on 147 invoices (confidence 27.32 %, lift 11.90).
 
 ## Q: What can we cross-sell to customers who buy coolant pumps?
 
-Also asked as: cross-sell for coolant pumps; what do coolant pump buyers also buy; products to suggest with hydraulic motors / GCI / Procon pumps; basket of a product category; upsell for a product group.
+Also asked as: cross-sell for coolant pumps; what do coolant pump buyers also buy; products to suggest with hydraulic motors / coolant units / Procon pumps; basket of a product category; upsell for a product group.
 
 ```sql
 WITH pumps AS (
@@ -1922,7 +1922,7 @@ LIMIT 10;
 ```
 
 Why: a product group is the category of the product bought (product_category, the client classification; match the user's words in the singular with LIKE: '%coolant pump%' finds 'Coolant pumps', not 'Coolant Units'). Unclassified products (product_category NULL, e.g. FG00006) are not in the group - say so if the user names one. One row per suggested product: how many coolant pumps suggest it and on how many invoices in all (pair_invoices added up over those rules), with the average confidence and lift - never add confidence_pct or lift up. strong_rules = how many of those rules are strong; say when a suggestion rests mostly on weak rules (2 - 4 invoices). A suggestion may itself be a coolant pump.
-Expected: (run of 25-Nov-2026) 10 rows, 231 coolant pumps have suggestions: first FG02256 Coolant pump PR-550-2C 1.5kW (Not classified) suggested for 24 coolant pumps on 176 invoices (avg confidence 15.28 %, 10 strong rules, stock 128), then FG01484 GCI TX-675-3A 0.4kW (23 pumps, 75 invoices) and FG00542 YTH-PARTS TX-325-3A 2.2kW (20 pumps, 54 invoices).
+Expected: (run of 25-Nov-2026) 10 rows, 231 coolant pumps have suggestions: first FG02256 Coolant pump PR-550-2C 1.5kW (Not classified) suggested for 24 coolant pumps on 176 invoices (avg confidence 15.28 %, 10 strong rules, stock 128), then the next suggested products.
 
 ## Q: For which products is FG00020 suggested?
 
@@ -2305,7 +2305,7 @@ ORDER BY m.machine_id, flagged_runs DESC, r.product_code;
 ```
 
 Why: the machine data is SIMULATED (say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). The fault types: 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'. One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
-Expected: (run of 10-Dec-2026, simulated data, 4 fault types, model with temperature gap / power / strain inputs) 12 rows, every machine with all 3 products; MC04 Machining Centre VMC-04 with FG00542 YTH-PARTS TX-325-3A 2.2kW: 8 flagged runs, 19 tool wear, 8 heat dissipation, 0 power and 19 overstrain readings, last 30-Jul-2026 13:20; MC01 CNC Lathe L-01 with FG01484 GCI TX-675-3A 0.4kW: 7 flagged runs, 26 power readings. Tool wear in Oct 2026: MC03 only (R0085 FG00006, 5 readings, last 14-Oct-2026 12:50).
+Expected: (run of 10-Dec-2026, simulated data, 4 fault types, model with temperature gap / power / strain inputs) 12 rows, every machine with all 3 products (22-Dec: FG01116 Procon Pump PR-317-3A 7.5kW, FG01656 Trochoid pump GX-280-1B 7.5kW and FG00006 Coolant pump PR-543-2C 2.2kW); one row per machine and product with its flagged runs, the readings per fault type and the first / last flag time.
 
 ## Q: How accurate is the predictive maintenance model?
 

@@ -64,7 +64,7 @@ FORECAST_2027 = ("FROM ml_sales_forecast WHERE level = 'TOTAL' AND period_end >=
 CR = "CONCAT(ROUND({col} / 10000000, 1))"
 FORECAST_MONTH = "FROM ml_sales_forecast WHERE level = 'TOTAL' AND sales_month = '{m}'"
 # 25-Nov: products bought together = the cross-sell rules of invoices (ml_cross_sell, ml_product_pairs removed): the
-# invoices with the pair bought most often (150, FG00542 with FG01484 - both directions are rows, the one with the
+# invoices with the pair bought most often (both directions are rows, the one with the
 # higher confidence first)
 PAIR_INVOICES = "SELECT pair_invoices FROM ml_cross_sell ORDER BY pair_invoices DESC, lift DESC LIMIT 1"
 TOP_PAIR = ("SELECT product_code, suggested_code FROM ml_cross_sell "
@@ -172,7 +172,7 @@ ITEMS = [
      "must_have": ["21-sep-2026"],
      "must_not": ["unknown customer", "20-oct-2026"]},
     {"id": "Q49", "question": "Which product category sold the most quantity in FY 2026-27?",
-     "must_have": ["yth-parts", "not classified"]},
+     "must_have": ["hydraulic motors", "not classified"]},
     {"id": "Q50", "question": "How much did OEM customers buy compared to after-market customers in each quarter of FY 2026-27?",
      "should": """SELECT ROUND(SUM(il.net_taxable_value), 2) FROM fact_invoice_lines il
                   JOIN dim_calendar c ON c.date_id = il.invoice_date_id
@@ -316,12 +316,6 @@ ITEMS = [
      "must_have": ["forecast"]},
     {"id": "N22", "question": "What will our sales be in the next 3 months?",
      "must": f"SELECT {CR.format(col='forecast_inr')} {FORECAST.format(limit=3)}",
-     "must_have": ["forecast"]},
-    {"id": "N23", "question": "What is the sales forecast for GCI TX-675 next month?",
-     "must": """SELECT forecast_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
-                AND """ + AHEAD.format(n=NEXT_MONTH).replace("f.sales_month", "sales_month"),
-     "should": """SELECT low_inr, high_inr FROM ml_sales_forecast WHERE level = 'PRODUCT' AND product_code = 'FG01484'
-                  AND """ + AHEAD.format(n=NEXT_MONTH).replace("f.sales_month", "sales_month"),
      "must_have": ["forecast"]},
     {"id": "N24", "question": "Which customers might stop buying from us?",
      "must": "SELECT customer_name FROM ml_customer_risk ORDER BY risk_score DESC, lifetime_sales_inr DESC LIMIT 1",
@@ -477,16 +471,10 @@ ITEMS = [
     {"id": "N60", "question": "What are the top 10 products by quantity sold this year, and how much stock do we have of each?",
      "must": f"""SELECT p.product_code, CAST(SUM(il.net_quantity) AS SIGNED) q {FY.format(join=PROD)}
                  GROUP BY p.product_code ORDER BY q DESC LIMIT 1""",
-     "should": f"SELECT CAST(sl.cumulative_qty AS SIGNED), sl.report_date {LATEST_CLOSE} AND p.product_code = 'FG00542'"},
+     "should": f"SELECT CAST(sl.cumulative_qty AS SIGNED), sl.report_date {LATEST_CLOSE} AND p.product_code = 'FG02256'"},
     {"id": "N61", "question": "Which raw material do we hold the most stock of by value right now?",
      "must": f"""SELECT p.product_description, ROUND(sl.cumulative_value, 2) {LATEST_CLOSE}
                  AND p.item_group = 'Raw material' ORDER BY sl.cumulative_value DESC LIMIT 1""",
-     "should": LATEST_REPORT},
-    {"id": "N62", "question": "How many units of FG00542 are on open sales orders, and how much of it do we have in stock?",
-     "must": f"""SELECT (SELECT CAST(SUM(s.quantity) AS SIGNED) FROM fact_sales_order_lines s
-                 JOIN dim_products op ON op.product_id = s.product_id WHERE op.product_code = 'FG00542'
-                 AND s.status = 'Open' AND s.order_date <= CURDATE()),
-                 CAST(sl.cumulative_qty AS SIGNED) {LATEST_CLOSE} AND p.product_code = 'FG00542'""",
      "should": LATEST_REPORT},
     {"id": "N63", "question": "What share of our FY 2025-26 sales came from Trochoid pumps?",
      "must": f"""SELECT ROUND(SUM(CASE WHEN p.product_category = 'Trochoid pumps' THEN il.net_taxable_value ELSE 0 END)
@@ -510,9 +498,6 @@ ITEMS = [
     {"id": "N67", "question": "What will our coolant pump sales be in the next 3 months, in rupees?",
      "must": GROUP_CR.format(n=3, where=COOLANT_PUMPS),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast", "coolant unit"]},
-    {"id": "N68", "question": "How many units of GCI TX-675 will we sell next month?",
-     "must": GROUP_UNITS.format(n=NEXT_MONTH, where="p.product_description LIKE '%GCI TX-675%'"),
-     "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},
     {"id": "N69", "question": "how much will Sakura Pump buy next quarter?",
      "must": CUSTOMER_CR.format(n=3, where="cu.customer_name LIKE '%Sakura Pump%'"),
      "must_have": ["forecast"], "must_not": NOT_ANSWERED + ["no forecast"]},

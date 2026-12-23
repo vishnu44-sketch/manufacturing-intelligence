@@ -239,6 +239,16 @@ MySQL server is never touched. A sales month runs from the 21st of the previous 
    `load_log` shows each run. Then build the search indexes again: `python manage.py ingest_docs` and
    `python manage.py ingest_pdfs`.
 
+22-Dec (owner decision): the product categories GCI and YTH-PARTS are not loaded (`EXCLUDED_CATEGORIES` in
+`loader/load_gold.py`): their products (client category, SAP segment, or a description starting with the name) and
+every sales order line, invoice / note line and stock row of them are dropped and counted (load_log.fixes, skipped_rows;
+the loader prints the counts and how many customers are left without an invoice line). Every row that stays keeps
+its id, so the sim_* / ml_* tables still match. After pulling this change, load again and rebuild the derived data, in
+this order: the full load and the batch (above, or section 3 point 4 on the office PC), then the generators of section
+7 in their order (`ml/bom_demo.py` first, then `ml/run_ml.py --only maintenance`, production, supply, order-to-sale,
+lifecycle, assumptions register), then the whole `ml/run_ml.py`, then `ingest_docs` and a restart of mi-web / mi-mcp.
+Every total, chart and ML number changes (about a third of the net sales were these two categories).
+
 ## 7. ML: forecast, customers at risk, groups, cross-sell, raw-material reorder plan
 
 `ml/run_ml.py` reads ss_gold, trains six small models (scikit-learn, statsmodels) and writes their results back
@@ -301,8 +311,8 @@ Assistant. On the office PC this change needs only the usual update (pull, `dock
 `ingest_docs`); `ml/run_ml.py` need not run again - the ml_* tables stay as they are.
 
 Predictive Maintenance (09-Dec, the Machine Health page `/api/maintenance`): run_ml's step `maintenance`
-(`ml/maintenance.py`, about 2 s) first makes SIMULATED machine data - 4 machines, about 87 runs of FG01484, FG00542
-and FG00006 on their real production days, 48 readings each, fault events - and writes it as `sim_machines`,
+(`ml/maintenance.py`, about 2 s) first makes SIMULATED machine data - 4 machines, about 87 runs of FG01116, FG01656
+and FG00006 on their real production days (22-Dec: FG01116 and FG01656 replace FG01484 and FG00542), 48 readings each, fault events - and writes it as `sim_machines`,
 `sim_production_runs`, `sim_machine_readings`, `sim_machine_events` (the only non-ml_ tables run_ml may write; the same
 data on every run), then trains its model and writes `ml_maintenance_scores` and `ml_maintenance_models`. The office
 command is unchanged: after pulling, `docker compose build`, then

@@ -527,6 +527,9 @@ and NC numbers differ a little from 14-Dec (4,809 NCs, 44 open).
 The owner chose on 18-Dec to build the full set, not a sample. `ml/production_demo.py` (default `--scope all`) now
 makes production records for every sold product of the BOM demo: TP trochoid pumps, CP coolant pumps, HM hydraulic
 motors, GC gear pumps (GCI), PP vane pumps (Procon Pumps), CU coolant units and YP spare parts (YTH-PARTS).
+22-Dec owner decision: GCI and YTH-PARTS are no longer loaded (`loader/load_gold.py` `EXCLUDED_CATEGORIES`) and the BOM
+demo has no GC / YP family, so production makes the five families TP, CP, HM, PP, CU; the GC / YP routes and lathe
+cells stay in the code but are never used (work centres are listed only when used).
 `--scope family` = the 77 trochoid pumps of 14-Dec, `--scope pilot` = FG00849 and FG01241.
 
 ### 13.1 Anchors

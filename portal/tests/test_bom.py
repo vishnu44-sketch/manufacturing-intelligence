@@ -431,7 +431,7 @@ def test_the_product_list(mysql_copy):
     assert product["family_name"] == "Trochoid pump" and product["pilot"] is True
     assert product["revisions"] == {"ebom": 3, "mbom": 3, "approved": 4, "proposed": 2, "letters": ["A", "B", "C"]}
     assert product["released_revision"] == "B" and product["has_proposed"] is True
-    assert {f["family_code"]: f["products"] for f in body["families"]} == {"CP": 2, "HM": 2, "TP": 2, "GC": 0, "PP": 0, "CU": 0, "YP": 0}   # 18-Dec: seven families
+    assert {f["family_code"]: f["products"] for f in body["families"]} == {"CP": 2, "HM": 2, "TP": 2, "PP": 0, "CU": 0}   # 22-Dec: five families (GC, YP removed)
     found = _get("products", q="pr-123").json()
     assert [p["product_code"] for p in found["products"]] == [PRODUCT] and found["total"] == 1
     assert _get("products", q="coolant").json()["total"] == 2

@@ -455,10 +455,10 @@ Columns:
 - `loaded_rows` INT: FULL run: rows loaded, not counting the -1 Unknown row. INCREMENTAL run: rows written by the run = inserted_rows + updated_rows.
 - `inserted_rows` INT: Rows added by this run (business key not in the table before).
 - `updated_rows` INT: Rows already in the table (same business key) whose values changed: updated in place, same id. 0 on a FULL run.
-- `skipped_rows` INT: Rows read but not written: already in the table with the same values, or exact duplicate lines inside the batch (see fixes). 0 on a FULL run. For facts: source_rows = inserted_rows + updated_rows + skipped_rows.
+- `skipped_rows` INT: Rows read but not written: already in the table with the same values, or exact duplicate lines inside the batch (see fixes). Also (22-Dec) the rows of the products of an excluded category - on a FULL run only those. For facts: source_rows = inserted_rows + updated_rows + skipped_rows.
 - `table_rows_after` INT: Rows in the table after this run, not counting the -1 Unknown row.
 - `unknown_key_rows` INT: Fact rows of this run where a key that should have matched fell back to -1 (details in fixes).
-- `fixes` TEXT: Every cleaning fix with its count, '; ' separated. Rows are never dropped.
+- `fixes` TEXT: Every cleaning fix with its count, '; ' separated. Rows are never dropped, except (22-Dec owner decision) the products of an excluded category and every line of them.
 - `loaded_at` DATETIME: When this run loaded the table.
 
 ## ml_run_log - the ML runs (when the forecasts and estimates were made)
@@ -821,12 +821,12 @@ Columns:
 ## sim_production_runs - SIMULATED production runs: which machine made which product when
 
 Table `sim_production_runs` (SIMULATED demo data). Primary key: `run_id`.
-What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01484, FG00542, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01484'. Since 15-Dec 14 runs are added after the 87 original runs (R0088 ... on the same run days, another machine or shift): 10 'bearing' runs (a fault the model was never taught) and 4 more 'normal' runs; per scenario the earlier half is the review pool (a technician reviews its alarms, no model trains on it), the later half is held out.
+What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01116, FG01656, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01116'. Since 15-Dec 14 runs are added after the 87 original runs (R0088 ... on the same run days, another machine or shift): 10 'bearing' runs (a fault the model was never taught) and 4 more 'normal' runs; per scenario the earlier half is the review pool (a technician reviews its alarms, no model trains on it), the later half is held out.
 
 Columns:
 - `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (the original runs in time order; the added runs R0088 ... after them, in time order among themselves).
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
-- `product_code` VARCHAR(30): SAP item code of the real product made, e.g. 'FG01484' (-> dim_products.product_code).
+- `product_code` VARCHAR(30): SAP item code of the real product made, e.g. 'FG01116' (-> dim_products.product_code).
 - `product_description` VARCHAR(255): Its description from dim_products.
 - `run_start` DATETIME: Start of the run.
 - `run_end` DATETIME: End of the run (run_start + 8 hours).
@@ -1437,7 +1437,7 @@ Columns:
 - `uom` VARCHAR(5): Unit of measure of stock and BOM quantities: 'EA' (each: one stock unit) or 'SET'. An assumption for existing items (the item master has no unit).
 - `item_origin` VARCHAR(15): 'Existing item' = a loaded item of dim_products; 'Synthetic item' = generated, exists only in the sim_ tables.
 - `product_id` INT: -> dim_products.product_id of an existing item; NULL for a synthetic item.
-- `family_code` VARCHAR(4): Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'GC', 'PP', 'CU' or 'YP' (-> sim_product_families); NULL for bought items (shared).
+- `family_code` VARCHAR(4): Product family of a finished product / subassembly / machined component: 'TP', 'CP', 'HM', 'PP' or 'CU' (-> sim_product_families); NULL for bought items (shared).
 - `role` VARCHAR(40): The template role the item fills, e.g. 'Rotor set', 'Motor', 'Packing tape' (the raw stock of a machined component: 'Raw stock of <role>').
 - `material` VARCHAR(100): Material type: of an existing item its description without the number ('Rotor FC200'); of a machined component the type of its raw stock.
 - `size_class` VARCHAR(1): 'S', 'M' or 'L' when the item belongs to one size class, else NULL.
