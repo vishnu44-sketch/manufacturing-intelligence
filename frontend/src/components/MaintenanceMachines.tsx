@@ -16,6 +16,9 @@
 //    red a fault run with a fault probability of 80 % or more, amber the other fault runs) - the PART it made (not the
 //    product), the run, the date and a small bar of the fault probability; "Show more" adds 5 a click (GET
 //    /api/maintenance/machine/runs), hidden when none are left. A run opens the run page (?run=R0006&category=power).
+// 23-Dec (owner): every health percentage explains itself - the big rings with an arrow and one short line, every ring and
+// chip with how it is worked out on mouse over / focus / tap (HealthTip in maintenanceVisuals.tsx). A card with a ring is
+// a box with its own button stretched under the content (OPEN_CARD), so the ring's button is not inside another button.
 // Back: one step up - the browser's Back when the page before was that step (a forward click passes the page it came
 // from along in the history state), else a new visit to it. On open the cards rise in one after the other and their
 // numbers count up; the gear turns / the spindle spins on hover. Calm only - nothing flashes or bounces. Nothing moves
@@ -23,7 +26,7 @@
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Cog, Drill, Loader2, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
-  type CSSProperties, Fragment, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState,
+  type CSSProperties, Fragment, type ReactNode, Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState,
 } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -43,7 +46,7 @@ import { CountText } from './MotionCard'
 import { dayOf, maintenancePath } from './maintenanceData'
 import { CAPTION, ChartWithNote, Empty, ErrorBox, PATH_LINK, Panel, TILE, count, pct } from './maintenanceParts'
 import {
-  CATEGORY_ICON, HEALTH_COLOUR, HealthRing, Sparkline, StatusDot, healthLevel, healthyShare,
+  CATEGORY_ICON, HEALTH_COLOUR, HealthCallout, HealthTip, RingTip, Sparkline, StatusDot, healthLevel, healthyShare,
 } from './maintenanceVisuals'
 
 const ForecastChart = lazy(() => import('../charts/MaintenanceForecastChart'))
@@ -65,6 +68,8 @@ const SHELL = `min-w-0 overflow-hidden rounded-xl border border-border border-l-
 const CARD = `group flex w-full min-w-0 rounded-xl border border-border border-l-4 bg-card text-left text-card-foreground ${SHADOW} `
   + 'outline-none transition-[box-shadow,background-color,transform] duration-300 '
   + 'hover:shadow-[0_14px_30px_-18px_rgba(17,16,16,.45)] focus-visible:ring-3 focus-visible:ring-ring/40 dark:hover:bg-accent'
+// the button of a card with a ring: it covers the whole card, under the content (which lets the clicks through)
+const OPEN_CARD = 'absolute inset-0 cursor-pointer rounded-[inherit] outline-none focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:ring-inset'
 const NORMAL_COLOUR = 'var(--color-success)'
 
 const ICONS: Record<string, LucideIcon> = { turning: Cog, machining: Drill }
@@ -222,15 +227,17 @@ function MachineChip({ machine, typeName, index, moves, delay, onOpen }:
     <motion.li className="min-w-0"
       initial={moves ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: EASE, delay: moves ? delay + index * 0.07 : 0 }}>
-      <button type="button" onClick={onOpen} title={machine.machine_name} aria-label={`${short} ${text}`} data-machine-chip={machine.machine_id} data-level={level}
-        className={cn('inline-flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-[13px] font-semibold',
-          'text-heading outline-none transition-[box-shadow,background-color,transform] duration-300 hover:bg-accent',
-          'hover:shadow-[0_8px_18px_-12px_rgba(17,16,16,.45)] focus-visible:ring-3 focus-visible:ring-ring/40', moves && 'hover:-translate-y-px')}>
-        <span>{short}</span>
-        <span aria-hidden="true" className="inline-block size-2 flex-none rounded-full"
-          style={{ background: share === null ? 'var(--color-border)' : HEALTH_COLOUR[level] }} />
-        <span className="tabular-nums text-muted-foreground">{text}</span>
-      </button>
+      <HealthTip runs={machine.runs} flagged={machine.flagged_runs} name={machine.machine_name}>
+        <button type="button" onClick={onOpen} aria-label={`${short} ${text}`} data-machine-chip={machine.machine_id} data-level={level}
+          className={cn('inline-flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-[13px] font-semibold',
+            'text-heading outline-none transition-[box-shadow,background-color,transform] duration-300 hover:bg-accent',
+            'hover:shadow-[0_8px_18px_-12px_rgba(17,16,16,.45)] focus-visible:ring-3 focus-visible:ring-ring/40', moves && 'hover:-translate-y-px')}>
+          <span>{short}</span>
+          <span aria-hidden="true" className="inline-block size-2 flex-none rounded-full"
+            style={{ background: share === null ? 'var(--color-border)' : HEALTH_COLOUR[level] }} />
+          <span className="tabular-nums text-muted-foreground">{text}</span>
+        </button>
+      </HealthTip>
     </motion.li>
   )
 }
@@ -240,6 +247,7 @@ function MachineChip({ machine, typeName, index, moves, delay, onOpen }:
 function TypeCard({ group, index, moves, onOpen, onMachine }:
   { group: MachineTypeGroup; index: number; moves: boolean; onOpen: () => void; onMachine: (id: string) => void }) {
   const Icon = ICONS[group.key] ?? Cog
+  const nameId = useId()
   const share = healthyShare(group.runs, group.flagged_runs)
   const level = healthLevel(share)
   const delay = index * CARD_STAGGER
@@ -249,19 +257,26 @@ function TypeCard({ group, index, moves, onOpen, onMachine }:
       transition={{ duration: 0.6, ease: EASE, delay: moves ? delay : 0 }}>
       <div className={cn(SHELL, 'mm-big flex h-full flex-col', moves && 'hover:-translate-y-0.5')}
         style={{ borderLeftColor: HEALTH_COLOUR[level] }}>
-        <button type="button" onClick={onOpen} data-type-card={group.key}
-          className="relative flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-t-xl px-8 pt-6 pb-5 text-center outline-none focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:ring-inset max-[520px]:px-5">
-          <ChevronRight aria-hidden="true" className="absolute top-5 right-5 size-5 text-faint" />
-          <span className="flex flex-col items-center gap-2">
-            <span aria-hidden="true" className="flex size-14 flex-none items-center justify-center rounded-2xl bg-primary-soft text-primary">
-              <Icon className={cn('size-7', moves && ICON_MOTION[group.key])} data-type-icon={group.key} />
+        <div data-type-card={group.key}
+          className="mm-ring-card relative flex w-full min-w-0 flex-1 flex-col rounded-t-xl">
+          <button type="button" onClick={onOpen} aria-labelledby={nameId} data-card-open="" className={OPEN_CARD} />
+          <div className="pointer-events-none relative flex w-full flex-1 flex-col items-center justify-center gap-4 px-8 pt-6 pb-5 text-center max-[520px]:px-5">
+            <ChevronRight aria-hidden="true" className="absolute top-5 right-5 size-5 text-faint" />
+            <span className="flex flex-col items-center gap-2">
+              <span aria-hidden="true" className="flex size-14 flex-none items-center justify-center rounded-2xl bg-primary-soft text-primary">
+                <Icon className={cn('size-7', moves && ICON_MOTION[group.key])} data-type-icon={group.key} />
+              </span>
+              <span id={nameId} className="text-[21px] leading-tight font-semibold text-heading">{group.name}</span>
+              <StatusDot level={level} />
             </span>
-            <span className="text-[21px] leading-tight font-semibold text-heading">{group.name}</span>
-            <StatusDot level={level} />
-          </span>
-          <HealthRing share={share} size={140} stroke={11} moves={moves} delay={delay + 0.25} />
-          <Kpis big items={[['Machines', group.machines.length], ['Runs', group.runs], ['Flagged', group.flagged_runs]]} />
-        </button>
+            <span className="mm-ring-row">
+              <RingTip runs={group.runs} flagged={group.flagged_runs} name={group.name} onOpen={onOpen} size={140} stroke={11}
+                moves={moves} delay={delay + 0.25} />
+              <HealthCallout share={share} moves={moves} delay={delay + 0.8} />
+            </span>
+            <Kpis big items={[['Machines', group.machines.length], ['Runs', group.runs], ['Flagged', group.flagged_runs]]} />
+          </div>
+        </div>
         {group.machines.length > 0 && (
           <ul className="m-0 flex list-none flex-wrap justify-center gap-2 border-t border-border px-6 py-3.5"
             aria-label={`${group.name} machine maintenance`}>
@@ -296,8 +311,8 @@ function TypesPage({ reply, moves, go }: { reply: MachinesReply; moves: boolean;
  *  per quarter (the same scale for every machine of the type). */
 function MachineCard({ machine, index, moves, sparkMax, onOpen }:
   { machine: MachineInfo; index: number; moves: boolean; sparkMax: number; onOpen: () => void }) {
-  const share = healthyShare(machine.runs, machine.flagged_runs)
-  const level = healthLevel(share)
+  const nameId = useId()
+  const level = healthLevel(healthyShare(machine.runs, machine.flagged_runs))
   const colour = HEALTH_COLOUR[level]
   const quarters = machine.quarters ?? []
   const delay = 0.1 + index * 0.09
@@ -305,33 +320,38 @@ function MachineCard({ machine, index, moves, sparkMax, onOpen }:
     <motion.li className="min-w-0"
       initial={moves ? { opacity: 0, y: 18 } : false} animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.45, ease: EASE, delay: moves ? delay : 0 }}>
-      <button type="button" onClick={onOpen} data-machine-card={machine.machine_id}
-        className={cn(CARD, 'h-full flex-col gap-4 p-5 max-[520px]:p-4', moves && 'hover:-translate-y-0.5')}
+      <div data-machine-card={machine.machine_id} className={cn(CARD, 'relative h-full', moves && 'hover:-translate-y-0.5')}
         style={{ borderLeftColor: colour }}>
-        <span className="flex w-full min-w-0 items-start gap-3">
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[17px] font-semibold text-heading">{machine.machine_name}</span>
-            <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <StatusDot level={level} />
-              <Badge variant={machine.age === 'newer' ? 'info' : 'secondary'} data-age={machine.age ?? ''}>{machine.label}</Badge>
+        <button type="button" onClick={onOpen} aria-labelledby={nameId} data-card-open="" className={OPEN_CARD} />
+        <div className="pointer-events-none relative flex w-full min-w-0 flex-col gap-4 p-5 max-[520px]:p-4">
+          <span className="flex w-full min-w-0 items-start gap-3">
+            <span className="min-w-0 flex-1">
+              <span id={nameId} className="block truncate text-[17px] font-semibold text-heading">{machine.machine_name}</span>
+              <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <StatusDot level={level} />
+                <Badge variant={machine.age === 'newer' ? 'info' : 'secondary'} data-age={machine.age ?? ''}>{machine.label}</Badge>
+              </span>
+            </span>
+            <ChevronRight aria-hidden="true" className="size-5 flex-none text-faint transition-transform group-hover:translate-x-0.5" />
+          </span>
+          <span className="flex w-full min-w-0 items-center gap-5 max-[520px]:flex-col max-[520px]:items-stretch">
+            <span className="flex flex-none justify-center">
+              <RingTip runs={machine.runs} flagged={machine.flagged_runs} name={machine.machine_name} onOpen={onOpen} size={112} stroke={9}
+                moves={moves} delay={delay + 0.2} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-3">
+              <Kpis items={[['Runs', machine.runs], ['Flagged', machine.flagged_runs]]} />
+              {quarters.length > 1 && (
+                <span className="flex min-w-0 flex-col gap-1">
+                  <Sparkline periods={quarters.map((q) => q.period)} values={quarters.map((q) => q.flagged_runs)} max={sparkMax}
+                    colour={colour} moves={moves} delay={delay + 0.3} width={240} />
+                  <span className="text-[11px] text-muted-foreground">Flagged runs per quarter</span>
+                </span>
+              )}
             </span>
           </span>
-          <ChevronRight aria-hidden="true" className="size-5 flex-none text-faint transition-transform group-hover:translate-x-0.5" />
-        </span>
-        <span className="flex w-full min-w-0 items-center gap-5 max-[520px]:flex-col max-[520px]:items-stretch">
-          <span className="flex flex-none justify-center"><HealthRing share={share} size={112} stroke={9} moves={moves} delay={delay + 0.2} /></span>
-          <span className="flex min-w-0 flex-1 flex-col gap-3">
-            <Kpis items={[['Runs', machine.runs], ['Flagged', machine.flagged_runs]]} />
-            {quarters.length > 1 && (
-              <span className="flex min-w-0 flex-col gap-1">
-                <Sparkline periods={quarters.map((q) => q.period)} values={quarters.map((q) => q.flagged_runs)} max={sparkMax}
-                  colour={colour} moves={moves} delay={delay + 0.3} width={240} />
-                <span className="text-[11px] text-muted-foreground">Flagged runs per quarter</span>
-              </span>
-            )}
-          </span>
-        </span>
-      </button>
+        </div>
+      </div>
     </motion.li>
   )
 }

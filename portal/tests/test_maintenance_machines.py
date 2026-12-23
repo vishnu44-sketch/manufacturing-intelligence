@@ -299,10 +299,34 @@ def test_the_part_is_stable_turned_for_a_turning_centre_others_for_a_machining_c
     assert machines.part_for("R0001", "FG09999", machined, turned, items) is None
 
 
+def test_a_run_has_the_same_part_on_its_row_its_page_and_the_product_list(client, user, copy, result):  # noqa: F811
+    """23-Dec (owner): the run page names the part of the row that was opened - for both machine types, also when the
+    run's address is opened directly (the part is in the run's own reply)."""
+    copy()
+    client.force_login(user)
+    listed = {}
+    for machine_id in ("MC01", "MC02", "MC03", "MC04"):
+        for cat in machines.CATEGORY_OF:
+            for run in machines.machine_runs(machine_id, cat, 0, machines.MAX_LIMIT)["runs"]:
+                listed[run["run_id"]] = (machine_id, run["part"])
+    every = {r["run_id"]: r["part"] for r in api_get(client, "api_maintenance_runs").json()["runs"]}
+    assert listed and all(every[run_id] == part for run_id, (_, part) in listed.items())
+    # the run page's own reply: some runs of each machine, with a part and without one
+    for machine_id in ("MC01", "MC02", "MC03", "MC04"):
+        mine = [(run_id, part) for run_id, (mid, part) in sorted(listed.items()) if mid == machine_id]
+        assert any(part for _, part in mine)
+        for run_id, part in mine[:3] + [m for m in mine if m[1] is None][:1]:
+            machines.clear_cache()
+            assert api_get(client, "api_maintenance_run", data={"id": run_id}).json()["run"]["part"] == part
+
+
+@pytest.mark.django_db
 def test_no_bom_no_routing_still_answers(copy):
     copy(bom=None, routing=False)
     reply = machines.machine_runs("MC02", "normal")
     assert reply["runs"] and all(r["part"] is None for r in reply["runs"])
+    assert machines.run_detail(reply["runs"][0]["run_id"])["run"]["part"] is None
+    assert all(r["part"] is None for r in machines.runs("MC02")["runs"])
 
 
 def test_bad_values(copy):

@@ -537,7 +537,8 @@ def test_a_model_table_of_an_older_ml_run_still_shows(client, user, mysql_copy, 
 
 RUN_KEYS = {"run_id", "machine_id", "machine_name", "product_code", "product_description", "run_start", "run_end",
             "readings", "flagged_readings", "first_flag_time", "max_fault_probability", "in_test", "flagged_types",
-            "unusual_readings", "alarms", "unknown_problem_readings"}                  # 15-Dec: + the last 3
+            "unusual_readings", "alarms", "unknown_problem_readings",                   # 15-Dec: + the last 3
+            "part"}                                                                     # 23-Dec: the part it made
 
 
 def test_the_runs_and_their_filters(client, user, mysql_copy, result):

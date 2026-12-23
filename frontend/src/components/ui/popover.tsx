@@ -12,6 +12,11 @@ function PopoverTrigger(props: ComponentProps<typeof PopoverPrimitive.Trigger>) 
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
+/** The element a popover sits next to when nothing opens it by a click (a hover explanation). */
+function PopoverAnchor(props: ComponentProps<typeof PopoverPrimitive.Anchor>) {
+  return <PopoverPrimitive.Anchor data-slot="popover-anchor" {...props} />
+}
+
 function PopoverContent({ className, align = 'center', sideOffset = 4, portal = true, ...props }:
   ComponentProps<typeof PopoverPrimitive.Content> & { portal?: boolean }) {
   const content = (
@@ -26,4 +31,4 @@ function PopoverContent({ className, align = 'center', sideOffset = 4, portal = 
   return portal ? <PopoverPrimitive.Portal>{content}</PopoverPrimitive.Portal> : content
 }
 
-export { Popover, PopoverContent, PopoverTrigger }
+export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger }

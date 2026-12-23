@@ -33,6 +33,10 @@ machine_runs(id, category, offset, limit)   GET /api/maintenance/machine/runs?id
     Ranked: a fault type by most flagged readings, then the highest fault probability, then the run id; Normal by the
     most recent run first. offset 0 and limit 3 by default; limit at most MAX_LIMIT.
 
+runs(machine, product) / run_detail(id)     GET /api/maintenance/runs and /api/maintenance/run
+    23-Dec (owner: the run page names the part, not the product): the replies of maintenance.py, each run with its
+    "part" ({"code", "name"} | null) - the same lookup as machine_runs, so a run has one part everywhere.
+
 Machine types: a type that says lathe / turning is a Turning centre (maintenance.is_turning); one that says machining /
 milling / VMC a Machining Centre. A machine of another type is left out.
 New vs older: sim_machines has no install date, so the machine of a type whose first production run is later is the
@@ -61,8 +65,8 @@ from . import graph_bom, maintenance
 from .maintenance import BadRequest, NotFound, Unavailable, is_turning, turning_name
 from .rag import warehouse
 
-__all__ = ("BadRequest", "NotFound", "Unavailable", "machines", "machine_runs", "clear_cache", "part_for", "trend",
-           "quarter_of", "run_quarters")
+__all__ = ("BadRequest", "NotFound", "Unavailable", "machines", "machine_runs", "runs", "run_detail", "clear_cache",
+           "part_for", "trend", "quarter_of", "run_quarters")
 
 HORIZON = 4                      # quarters ahead
 MAX_QUARTERS = 40                # the sparkline's quarters per machine (the latest kept)
@@ -433,3 +437,32 @@ def machine_runs(machine_id, category, offset=None, limit=None):
     return {"machine": machine, "category": {"key": key, "failure_type": failure, "name": name, "runs": len(mine),
                                              "readings": readings},
             "runs": out, "offset": offset, "limit": limit, "total": len(mine), "error": None}
+
+
+# ---------- the runs of maintenance.py with their part ----------
+
+def _with_parts(rows):
+    """Each run row (run_id, machine_id, product_code) + "part": the part machine_runs shows for that run."""
+    if not rows:
+        return rows
+    _, found = _ready()
+    type_of_machine = {m["machine_id"]: m["type_key"] for m in _machine_rows()}
+    machined_of, turned, items = _parts_index(found)
+    for row in rows:
+        key = type_of_machine.get(row["machine_id"])
+        row["part"] = part_for(row["run_id"], row["product_code"], machined_of, turned, items, key) if key else None
+    return rows
+
+
+def runs(machine="", product=""):
+    """The /api/maintenance/runs reply: maintenance.runs, each run with its part."""
+    reply = maintenance.runs(machine, product)
+    _with_parts(reply["runs"])
+    return reply
+
+
+def run_detail(run_id):
+    """The /api/maintenance/run reply: maintenance.run_detail, the run with its part."""
+    reply = maintenance.run_detail(run_id)
+    _with_parts([reply["run"]])
+    return reply

@@ -11,6 +11,20 @@
   .mm-big { min-height: clamp(26rem, calc(100svh - 13rem), 40rem); }
 }
 
+/* 23-Dec: the big ring stays in the middle of its card with its explanation line at its right; on a narrow card the line
+   goes under the ring and its arrow points down. */
+.mm-ring-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: 100%; }
+.mm-ring-row > :first-child { grid-column: 2; }
+.mm-callout { display: flex; align-items: center; gap: .5rem; padding-left: .5rem; text-align: left; }
+.mm-callout > :last-child { max-width: 8.5rem; text-wrap: balance; }
+.mm-ring-card { container: mm-ring-card / inline-size; }
+@container mm-ring-card (max-width: 439px) {
+  .mm-ring-row { display: flex; flex-direction: column; gap: .5rem; }
+  .mm-callout { flex-direction: column; gap: .25rem; padding-left: 0; text-align: center; }
+  .mm-callout > :first-child { height: 40px; margin: -8px 0; transform: rotate(90deg) scale(.6); }
+  .mm-callout > :last-child { max-width: none; }
+}
+
 @keyframes mm-ring { from { stroke-dashoffset: var(--mm-full); } }
 @keyframes mm-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes mm-fade { from { opacity: 0; } }
@@ -22,7 +36,7 @@
   .mm-moves .mm-fade { animation: mm-fade .7s ease-out both; }
   .mm-moves .mm-gear { transition: transform .8s cubic-bezier(.22, 1, .36, 1); }
   .mm-moves [data-type-card]:hover .mm-gear,
-  .mm-moves [data-type-card]:focus-visible .mm-gear { transform: rotate(120deg); }
+  .mm-moves [data-type-card]:has(:focus-visible) .mm-gear { transform: rotate(120deg); }
   .mm-moves [data-type-card]:hover .mm-spindle,
-  .mm-moves [data-type-card]:focus-visible .mm-spindle { animation: mm-spin 1s linear infinite; }
+  .mm-moves [data-type-card]:has(:focus-visible) .mm-spindle { animation: mm-spin 1s linear infinite; }
 }

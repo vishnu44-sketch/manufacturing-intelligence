@@ -67,6 +67,7 @@ export interface MaintenanceRun {
   machine_name: string
   product_code: string
   product_description: string
+  part?: { code: string; name: string } | null // 23-Dec: the machined part the run made (as on its MachineRun row)
   run_start: string
   run_end: string
   readings: number

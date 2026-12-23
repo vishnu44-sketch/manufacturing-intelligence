@@ -9,8 +9,8 @@
 // reply still carries them (test/maintenanceReplies.ts). No "> Details" links: one "Show details" toggle at the top of
 // the run page shows a short description box to the right of every chart (hidden by default). The "Or start from a
 // product" section (product cards + search) is gone from the start page; a product's runs (?product=) stay, opened
-// from the Product Lifecycle page's "Machine Maintenance" link and from a run's SAP code.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+// from the Product Lifecycle page's "Machine Maintenance" link.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
@@ -27,7 +27,7 @@ import {
   maintenancePath, nearestReading, periodText, powerKw, probabilityText, resultText, reviewText, runShows, shareText,
   statusText, strainOf, verdictOf,
 } from './maintenanceData'
-import MaintenancePage from './MaintenancePage'
+import MaintenancePage, { maintenanceHelpContext } from './MaintenancePage'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -63,6 +63,7 @@ const OVERVIEW: MaintenanceOverview = {
 
 const RUN: MaintenanceRun = {
   run_id: 'R0001', machine_id: 'MC01', machine_name: 'CNC Lathe 1', product_code: 'FG01484', product_description: 'Gear pump GP-120',
+  part: { code: 'MC-SH-01', name: 'Ground drive shaft' },
   run_start: '2026-10-30T08:00:00', run_end: '2026-10-30T16:00:00', readings: 6, flagged_readings: 2,
   first_flag_time: '2026-10-30T09:30:00', max_fault_probability: 0.91, in_test: true,
   flagged_types: [{ failure_type: 'Tool Wear Failure', readings: 1 }, { failure_type: 'Heat Dissipation Failure', readings: 1 }],
@@ -124,6 +125,8 @@ function pageWords(): string {
     .map((el) => `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''}`)
   return `${document.body.textContent ?? ''} ${attrs.join(' ')}`
 }
+/** The finished product of the runs: never on this page (23-Dec, owner). */
+const PRODUCT_WORDS = /Gear pump|FG\d{5}|SAP code/i
 const selectedReading = () => within(screen.getByRole('region', { name: 'Selected reading' }))
 
 
@@ -248,11 +251,15 @@ describe('Machine Maintenance: the start page', () => {
   it('a product\'s runs (the Lifecycle link) -> a run: the address follows; the path goes back to the machine and to Machines', async () => {
     const fetch = openApp('/maintenance?product=FG01484')
     const runs = await screen.findByRole('list', { name: 'Runs' })
-    expect(screen.getByRole('region', { name: 'Runs' })).toHaveTextContent('Gear pump GP-120 · FG01484')
+    // 23-Dec (owner): the parts the runs made; no product name or SAP code
+    expect(within(screen.getByRole('region', { name: 'Runs' })).getByRole('heading', { level: 2, name: 'Runs' })).toBeInTheDocument()
+    expect(within(screen.getByRole('navigation', { name: 'Machine Maintenance path' })).getByText('Runs')).toHaveAttribute('aria-current', 'page')
+    expect(pageWords()).not.toMatch(PRODUCT_WORDS)
     expect(callsTo(fetch, '/api/maintenance/runs?product=FG01484', 'GET')).toHaveLength(1)
     const first = within(runs).getByRole('link', { name: /Run R0001/ })
     expect(first).toHaveTextContent('Held-out test run')
-    expect(first).toHaveTextContent('SAP code FG01484')
+    expect(first).toHaveTextContent('Ground drive shaft')
+    expect(first).toHaveTextContent('CNC Lathe 1')
     expect(first).toHaveTextContent('30-Oct-2026, 8:00 AM – 4:00 PM')
     expect(first).toHaveTextContent('6 readings')
     expect(first).toHaveTextContent('2 flagged')
@@ -277,8 +284,11 @@ describe('Machine Maintenance: the start page', () => {
     expect(where()).toBe('/maintenance?run=R0001')
     const header = await screen.findByRole('region', { name: 'Run' })
     expect(header).toHaveTextContent('CNC Lathe 1')
-    expect(header).toHaveTextContent('Gear pump GP-120')
-    expect(within(header).getByRole('link', { name: 'FG01484' })).toHaveAttribute('href', '/maintenance?product=FG01484')
+    // the machine, the part (its name only) and the period - no product, no part code
+    expect([...header.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Machine', 'Part', 'Run period'])
+    expect(within(header).getByText('Part').nextElementSibling).toHaveTextContent(/^Ground drive shaft$/)
+    expect(pageWords()).not.toMatch(PRODUCT_WORDS)
+    expect(pageWords()).not.toMatch(/MC-SH-01/)
     expect(header).toHaveTextContent('Held-out test run')
     expect(header).toHaveTextContent('2 flagged (Tool wear 1 · Heat dissipation 1)')
     expect(header.querySelector('[data-run-anomaly]')).toBeNull()
@@ -371,6 +381,23 @@ function renderRun(replies: Replies = REPLIES) {
   renderAt('/maintenance?run=R0001', <MaintenancePage run="R0001" />)
   return fetch
 }
+
+describe('Machine Maintenance: the part of a run (23-Dec)', () => {
+  it('an address opened directly shows the part from the run\'s own reply; a run without one has no Part block', async () => {
+    renderRun()
+    const header = await screen.findByRole('region', { name: 'Run' })
+    expect(within(header).getByText('Part').nextElementSibling).toHaveTextContent(/^Ground drive shaft$/)
+    cleanup()
+    renderRun({ ...REPLIES, '/api/maintenance/run?id=R0001': { body: { ...DETAIL, run: { ...RUN, part: null } } } })
+    const bare = await screen.findByRole('region', { name: 'Run' })
+    expect([...bare.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Machine', 'Run period'])
+    expect(pageWords()).not.toMatch(PRODUCT_WORDS)
+  })
+
+  it('the page assistant is not told the product', () => {
+    expect(JSON.stringify(maintenanceHelpContext(OVERVIEW, { machine: '', run: 'R0001' }))).not.toMatch(/product|Gear pump|FG\d/i)
+  })
+})
 
 describe('Machine Maintenance: before the ML step, and failures', () => {
   it('ready false: says to run the ML step first (the note still on top)', async () => {

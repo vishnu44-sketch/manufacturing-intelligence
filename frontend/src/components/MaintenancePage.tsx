@@ -5,11 +5,14 @@
 //   forecast of the machine's type (MaintenanceMachines.tsx); 23-Dec: one page per step, each with Back and its path. The "Two models" section, the limits and the Alarms tab
 //   are gone (their backend stays, nothing shows it). 22-Dec (owner): the "Or start from a product" section (product
 //   cards + search) is gone too.
-// - A product's runs (?product=FG01484) - opened from the Product Lifecycle page (production stage "Machine Maintenance"
-//   link) and from a run's SAP code: one card per run - the product, the machine, the period, readings, flagged
+// - 23-Dec (owner): no finished product name / SAP code on this page (nor in what the page assistant is told): a run
+//   shows the PART it made, the same on its row and on its own page (run.part from the API); its
+//   own page has the name only, no part code.
+// - A list of runs (?product=FG01484) - opened from the Product Lifecycle page (production stage "Machine Maintenance"
+//   link): one card per run - the part, the machine, the period, readings, flagged
 //   readings (per fault type) and a "Held-out test run" badge; a filter by the model's result (all 5 conditions).
 // - One run (?run=R0001[&category=power]): Back and its path (Machines > the type > the machine > the category it was
-//   opened from > the run); the machine, the product and the period; the reading selector (a slider, previous / next and
+//   opened from > the run); the machine, the part and the period; the reading selector (a slider, previous / next and
 //   "next flagged" - keyboard friendly) with the reading's values, the model's result with the fault probability and
 //   the actual condition next to it; and line charts over the reading times (fault probability; temperatures; speed;
 //   torque; tool wear) with the flagged spans shaded in the fault type's colour, the events as dashed lines and the
@@ -89,8 +92,8 @@ function RunCard({ run }: { run: MaintenanceRun }) {
         {run.in_test && <Badge variant="info" data-held-out="">Held-out test run</Badge>}
         <ArrowRight aria-hidden="true" className="ml-auto size-4 flex-none text-faint transition-transform group-hover:translate-x-0.5" />
       </span>
-      <span className="block text-[13.5px] font-medium text-foreground">{run.product_description || run.product_code}</span>
-      <span className="block text-[12px] text-muted-foreground">SAP code {run.product_code} · {run.machine_name} ({run.machine_id})</span>
+      {run.part && <span className="block text-[13.5px] font-medium text-foreground">{run.part.name}</span>}
+      <span className="block text-[12px] text-muted-foreground">{run.machine_name}</span>
       <span className="block text-[12px] text-muted-foreground">{periodText(run.run_start, run.run_end)}</span>
       <span className="mt-1 flex flex-wrap gap-1.5">
         <Badge variant="secondary" className="tabular-nums">{count(run.readings)} readings</Badge>
@@ -133,7 +136,8 @@ function RunFilter({ runs, show, onShow }: { runs: MaintenanceRun[]; show: Failu
   )
 }
 
-function RunsView({ product, overview }: { product: string; overview: MaintenanceOverview }) {
+/** The runs behind the Product Lifecycle page's link (?product=): the product itself is not named (23-Dec, owner). */
+function RunsView({ product }: { product: string }) {
   const key = product
   const [reply, setReply] = useState<{ key: string; runs: MaintenanceRuns } | null>(null)
   const [error, setError] = useState('')
@@ -151,12 +155,10 @@ function RunsView({ product, overview }: { product: string; overview: Maintenanc
 
   const fresh = reply?.key === key ? reply.runs : null
   const shown = !fresh ? [] : show ? fresh.runs.filter((run) => runShows(run, show)) : fresh.runs
-  const p = overview.products.find((x) => x.product_code === product)
-  const title = p?.product_description || `Product ${product}`
   return (
     <>
-      <Path><Sep /><span aria-current="page" className="font-medium text-heading">{product}</span></Path>
-      <Panel title={`${title} · ${product}`} label="Runs">
+      <Path><Sep /><span aria-current="page" className="font-medium text-heading">Runs</span></Path>
+      <Panel title="Runs">
         {error ? <ErrorBox onRetry={() => setTries((n) => n + 1)}>{error}</ErrorBox>
           : !fresh ? (
             <div className={GRID} aria-hidden="true">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[140px] rounded-xl" />)}</div>
@@ -407,20 +409,18 @@ function RunView({ id, category, details }: { id: string; category: string; deta
                     ? <Badge variant="info" data-held-out="">Held-out test run</Badge>
                     : <Badge variant="secondary">Training run</Badge>}
                 </div>
-                <dl className="m-0 grid grid-cols-1 gap-3 @min-[640px]:grid-cols-3">
+                <dl className={cn('m-0 grid grid-cols-1 gap-x-6 gap-y-3', run.part ? '@min-[640px]:grid-cols-3' : '@min-[640px]:grid-cols-2')}>
                   <div className="min-w-0">
                     <dt className={CAPTION}>Machine</dt>
                     <dd className="m-0 text-[14px] font-semibold text-heading">{run.machine_name}</dd>
                     <dd className="m-0 text-[12.5px] text-muted-foreground">{run.machine_id}</dd>
                   </div>
-                  <div className="min-w-0">
-                    <dt className={CAPTION}>Product</dt>
-                    <dd className="m-0 text-[14px] font-semibold text-heading">{run.product_description || run.product_code}</dd>
-                    <dd className="m-0 text-[12.5px] text-muted-foreground">
-                      SAP code <Link to={maintenancePath({ product: run.product_code })} className={PATH_LINK}
-                        title="Every run of this product">{run.product_code}</Link>
-                    </dd>
-                  </div>
+                  {run.part && (
+                    <div className="min-w-0">
+                      <dt className={CAPTION}>Part</dt>
+                      <dd className="m-0 text-[14px] font-semibold text-heading">{run.part.name}</dd>
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <dt className={CAPTION}>Run period</dt>
                     <dd className="m-0 text-[14px] font-semibold text-heading">{periodText(run.run_start, run.run_end)}</dd>
@@ -467,11 +467,11 @@ function NotReady({ message }: { message: string | null }) {
   )
 }
 
-/** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the machine / product / run picked, the
+/** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the machine / run picked, the
  *  model's accuracy and false alarms and each machine's runs and flagged runs. */
-export function maintenanceHelpContext(overview: MaintenanceOverview | null, pick: { machine: string; product: string; run: string }): PageHelpContext {
+export function maintenanceHelpContext(overview: MaintenanceOverview | null, pick: { machine: string; run: string }): PageHelpContext {
   const title = 'Machine Maintenance'
-  const selection = { machine: pick.machine, product: pick.product, run: pick.run }
+  const selection = { machine: pick.machine, run: pick.run }
   if (!overview) return { title, selection }
   if (!overview.ready) return { title, selection, summary: ['The machine maintenance results are not ready yet'] }
   const summary: string[] = []
@@ -500,7 +500,7 @@ export default function MaintenancePage({ machine = '', product = '', run = '', 
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The machine maintenance data can't be read right now.")) })
     return () => { gone = true }
   }, [tries])
-  usePageHelpContext('maintenance', maintenanceHelpContext(overview, { machine, product, run })) // 18-Dec: the page assistant
+  usePageHelpContext('maintenance', maintenanceHelpContext(overview, { machine, run })) // 18-Dec: the page assistant
   const toggle = <DetailsToggle shown={details} onToggle={() => setDetails((d) => !d)} />
 
   return (
@@ -521,7 +521,7 @@ export default function MaintenancePage({ machine = '', product = '', run = '', 
                 <p className="m-0 flex items-start gap-2 text-[13px] text-muted-foreground"><Info aria-hidden="true" className="mt-0.5 size-4 flex-none" />{overview.error}</p>
               )}
               {run ? <RunView key={run} id={run} category={category} details={toggle} />
-                : product && !machine ? <RunsView key={product} product={product} overview={overview} />
+                : product && !machine ? <RunsView key={product} product={product} />
                 // the one toggle: only where a chart is on screen (a type's forecast), in that page's bar
                 : <MachinesFlow type={type} machine={machine} category={category} details={toggle} />}
             </>

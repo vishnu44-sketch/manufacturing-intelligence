@@ -19,7 +19,7 @@ import { ASHA } from '../test/render'
 import { MACHINES, MACHINES_OVERVIEW, MACHINE_RUN_REPLIES, RUNS_URL } from '../test/maintenanceMachinesReplies'
 import { withAnomaly } from '../test/maintenanceReplies'
 import { RED_PROBABILITY, RUNS_FIRST, RUNS_MORE, machineShortName, runEdge, runSteps } from './MaintenanceMachines'
-import { healthLevel, healthyShare } from './maintenanceVisuals'
+import { healthLevel, healthSteps, healthyShare } from './maintenanceVisuals'
 import { maintenancePath } from './maintenanceData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -55,6 +55,9 @@ function pageWords(): string {
 }
 
 const typeCard = (key: string) => document.querySelector(`[data-type-card="${key}"]`) as HTMLElement
+/** The card's own button (it covers the card; the ring's explanation button is next to it, not inside). */
+const openCard = (card: HTMLElement) => fireEvent.click(card.querySelector('[data-card-open]')!)
+const tip = () => screen.queryByRole('tooltip')
 const pages = () => [...document.querySelectorAll('[data-mh-page]')].map((p) => p.getAttribute('data-mh-page'))
 const pathBar = () => screen.getByRole('navigation', { name: 'Machine Maintenance path' })
 /** The path's steps: [text, link or null (the page itself)]. */
@@ -65,7 +68,8 @@ const backButton = () => screen.getByRole('button', { name: 'Back' })
 /** One run of MC03 (the run page after a category's run). */
 const RUN_R0006 = {
   run: { run_id: 'R0006', machine_id: 'MC03', machine_name: 'Machining Centre VMC-03', product_code: 'FG01484',
-    product_description: 'Gear pump GP-120', run_start: '2026-07-16T06:00:00', run_end: '2026-07-16T14:00:00', readings: 0,
+    product_description: 'Gear pump GP-120', part: { code: 'MC-HS-6', name: 'Machined housing 6' },
+    run_start: '2026-07-16T06:00:00', run_end: '2026-07-16T14:00:00', readings: 0,
     flagged_readings: 0, first_flag_time: null, max_fault_probability: 0.99, in_test: false, flagged_types: [] },
   readings: [], events: [], error: null,
 }
@@ -149,7 +153,6 @@ describe('Machines flow: 1. the Machines page', () => {
     // MC01: 25 runs, 11 flagged -> 56 % (watch); MC02: 27 / 14 -> 48 % (act)
     expect(chips.map((c) => c.textContent)).toEqual(['L-0156%', 'L-0248%'])
     expect(chips.map((c) => c.getAttribute('data-level'))).toEqual(['watch', 'act'])
-    expect(chips[0]).toHaveAttribute('title', 'Turning centre L-01')
     const machining = screen.getByRole('list', { name: 'Machining Centre machine maintenance' })
     expect(within(machining).getAllByRole('button').map((c) => c.textContent)).toEqual(['VMC-0343%', 'VMC-0448%'])
     expect(typeCard('turning').contains(chips[0])).toBe(false) // the chips are not inside the card's own button
@@ -180,7 +183,7 @@ describe('Machines flow: 1. the Machines page', () => {
 describe('Machines flow: 2. a type page', () => {
   it('a card opens its type page: only its machines as big cards and the forecast; Back is the browser\'s Back', async () => {
     openApp('/maintenance')
-    fireEvent.click(await screen.findByRole('button', { name: /Machining Centre/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Machining Centre' }))
     expect(where()).toBe('/maintenance?type=machining')
     const machines = await screen.findByRole('list', { name: 'Machining Centre machines' })
     expect(pages()).toEqual(['type'])
@@ -188,7 +191,7 @@ describe('Machines flow: 2. a type page', () => {
     expect(document.querySelector('[data-type-card]')).toBeNull()
     expect(screen.getByRole('heading', { level: 2, name: 'Machining Centre' })).toBeInTheDocument()
     expect(crumbs()).toEqual([['Machines', '/maintenance'], ['Machining Centre', null]])
-    const cards = within(machines).getAllByRole('button')
+    const cards = [...machines.querySelectorAll<HTMLElement>('[data-machine-card]')]
     expect(cards.map((c) => c.getAttribute('data-machine-card'))).toEqual(['MC03', 'MC04'])
     expect(cards[0]).toHaveTextContent('Machining Centre VMC-03')
     expect(cards[0]).toHaveTextContent('MC03 (older)')
@@ -213,8 +216,8 @@ describe('Machines flow: 2. a type page', () => {
     expect(pages()).toEqual(['types'])
 
     // a machine card opens the machine page
-    fireEvent.click(typeCard('turning'))
-    fireEvent.click(await screen.findByRole('button', { name: /Turning centre L-02/ }))
+    openCard(typeCard('turning'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turning centre L-02' }))
     expect(where()).toBe('/maintenance?machine=MC02')
     expect(await screen.findByRole('list', { name: 'Categories' })).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: 'Turning centre machines' })).toBeNull()
@@ -293,7 +296,9 @@ describe('Machines flow: 4. a category page', () => {
     // a run opens the run page; its path: Machines > the type > the machine > the category > the run
     fireEvent.click(first)
     expect(where()).toBe('/maintenance?run=R0006&category=power')
-    expect(await screen.findByRole('region', { name: 'Run' })).toBeInTheDocument()
+    const header = await screen.findByRole('region', { name: 'Run' })
+    expect(within(header).getByText('Part').nextElementSibling).toHaveTextContent(/^Machined housing 6$/) // the name of the row
+    expect(pageWords()).not.toMatch(/MC-HS-6|FG01484|Gear pump/) // its name only: no part code, no product
     await waitFor(() => expect(crumbs()).toEqual([['Machines', '/maintenance'], ['Machining Centre', '/maintenance?type=machining'],
       ['VMC-03', '/maintenance?machine=MC03'], ['Power', '/maintenance?machine=MC03&category=power'], ['Run R0006', null]]))
     // Back: the page before was the category page - the browser's Back, to its runs again
@@ -329,8 +334,8 @@ describe('Machines flow: 4. a category page', () => {
 
   it('the browser\'s Back and Forward move between the pages', async () => {
     openApp('/maintenance')
-    fireEvent.click(await screen.findByRole('button', { name: /Turning centre/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /Turning centre L-01/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turning centre' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turning centre L-01' }))
     fireEvent.click(within(await screen.findByRole('list', { name: 'Categories' })).getByRole('button', { name: /Power/ }))
     expect(where()).toBe('/maintenance?machine=MC01&category=power')
     act(() => window.history.back())
@@ -409,7 +414,7 @@ describe('Machines flow: the motion', () => {
       await screen.findByRole('list', { name: 'Machine types' })
       const flow = document.querySelector('[data-machines-flow]') as HTMLElement
       expect(flow).toHaveAttribute('data-dir', 'forward')
-      fireEvent.click(typeCard('turning'))
+      openCard(typeCard('turning'))
       expect(where()).toBe('/maintenance?type=turning')
       expect(await screen.findByRole('list', { name: 'Turning centre machines' })).toBeInTheDocument()
       expect(flow).toHaveAttribute('data-dir', 'forward')
@@ -425,7 +430,7 @@ describe('Machines flow: the motion', () => {
   it('without motion: the page changes at once - one page on screen, no slide wrapper, no delay', async () => {
     openApp('/maintenance')
     await screen.findByRole('list', { name: 'Machine types' })
-    fireEvent.click(typeCard('machining'))
+    openCard(typeCard('machining'))
     // at once, in the same tick: only the new page, drawn still
     expect(pages()).toEqual(['type'])
     const page = document.querySelector('[data-mh-page]') as HTMLElement
@@ -444,6 +449,122 @@ describe('Machines flow: the motion', () => {
     expect(runEdge({ max_probability: 0.79 }, false)).toBe('amber')
     expect(runEdge({ max_probability: null }, false)).toBe('amber')
     expect(runEdge({ max_probability: 0.99 }, true)).toBe('green')
+  })
+})
+
+describe('Machines flow: what a health percentage means (23-Dec)', () => {
+  const RULE = ['75% and aboveHealthy', '50-74%Watch', 'Below 50%Needs care']
+  const rule = () => [...tip()!.querySelectorAll('[data-rule]')].map((r) => r.textContent)
+  const now = () => tip()!.querySelector('[data-now]')?.getAttribute('data-rule')
+  const ring = (name: string) => screen.getByRole('button', { name })
+
+  it('an arrow and one short line next to each big ring, always there', async () => {
+    openApp('/maintenance')
+    await screen.findByRole('list', { name: 'Machine types' })
+    const lines = [...document.querySelectorAll('[data-health-callout]')]
+    expect(lines.map((l) => l.textContent)).toEqual(['52% of runs were normal', '46% of runs were normal'])
+    expect(lines.every((l) => l.querySelector('[data-callout-arrow]'))).toBe(true)
+    expect(tip()).toBeNull() // the calculation only on demand
+  })
+
+  it('mouse over a ring: how it is worked out, with that card\'s own numbers; leaving closes it', async () => {
+    openApp('/maintenance')
+    await screen.findByRole('list', { name: 'Machine types' })
+    const turning = ring('Turning centre: 52% of runs were normal')
+    fireEvent.pointerEnter(turning)
+    let box = await screen.findByRole('tooltip')
+    expect(box).toHaveTextContent('Normal runs ÷ all runs')
+    expect(box).toHaveTextContent('52 runs − 25 flagged = 27 normal')
+    expect(box).toHaveTextContent('27 ÷ 52 = 52%')
+    expect(rule()).toEqual(RULE)
+    expect(now()).toBe('watch')
+    fireEvent.pointerLeave(turning)
+    await waitFor(() => expect(tip()).toBeNull())
+
+    fireEvent.pointerEnter(ring('Machining Centre: 46% of runs were normal'))
+    box = await screen.findByRole('tooltip')
+    expect(box).toHaveTextContent('46 runs − 25 flagged = 21 normal')
+    expect(box).toHaveTextContent('21 ÷ 46 = 46%')
+    expect(now()).toBe('act')
+    expect(pageWords()).not.toMatch(BANNED)
+  })
+
+  it('keyboard focus opens it, Escape closes it, Enter opens it again; screen readers get the same words', async () => {
+    openApp('/maintenance')
+    await screen.findByRole('list', { name: 'Machine types' })
+    const turning = ring('Turning centre: 52% of runs were normal')
+    expect(turning).toHaveAccessibleDescription(
+      'Normal runs ÷ all runs. 52 runs − 25 flagged = 27 normal. 27 ÷ 52 = 52%. 75% and above: green, Healthy. '
+      + '50-74%: amber, Watch. Below 50%: red, Needs care.')
+    act(() => turning.focus())
+    expect(tip()).toHaveTextContent('27 ÷ 52 = 52%')
+    expect(turning).toHaveFocus()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await waitFor(() => expect(tip()).toBeNull())
+    expect(turning).toHaveFocus()
+    fireEvent.click(turning, { detail: 0 }) // Enter
+    expect(tip()).not.toBeNull()
+    expect(where()).toBe('/maintenance') // it explains, the card stays
+    act(() => turning.blur())
+    await waitFor(() => expect(tip()).toBeNull())
+  })
+
+  it('a tap opens and closes it; a mouse click on the ring opens the type page like the rest of the card', async () => {
+    openApp('/maintenance')
+    await screen.findByRole('list', { name: 'Machine types' })
+    const turning = ring('Turning centre: 52% of runs were normal')
+    const press = (pointerType: string) => {
+      const down = new Event('pointerdown', { bubbles: true })
+      Object.defineProperty(down, 'pointerType', { value: pointerType })
+      fireEvent(turning, down)
+      act(() => turning.focus())
+      fireEvent.click(turning, { detail: 1 })
+    }
+    press('touch')
+    expect(tip()).toHaveTextContent('27 ÷ 52 = 52%')
+    expect(where()).toBe('/maintenance')
+    press('touch')
+    await waitFor(() => expect(tip()).toBeNull())
+    press('mouse')
+    expect(where()).toBe('/maintenance?type=turning')
+  })
+
+  it('no button inside a button; the card\'s own button still opens the type page', async () => {
+    openApp('/maintenance')
+    await screen.findByRole('list', { name: 'Machine types' })
+    expect(document.querySelector('button button, a button, button a')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turning centre' }))
+    expect(where()).toBe('/maintenance?type=turning')
+    await screen.findByRole('list', { name: 'Turning centre machines' })
+    expect(document.querySelector('button button, a button, button a')).toBeNull()
+  })
+
+  it('a machine chip and a machine card\'s ring explain their own numbers', async () => {
+    openApp('/maintenance')
+    const chip = await screen.findByRole('button', { name: 'VMC-03 43%' })
+    act(() => chip.focus())
+    expect(tip()).toHaveTextContent('Machining Centre VMC-03')
+    expect(tip()).toHaveTextContent('21 runs − 12 flagged = 9 normal')
+    expect(tip()).toHaveTextContent('9 ÷ 21 = 43%')
+    act(() => chip.blur())
+    openCard(typeCard('turning'))
+    fireEvent.pointerEnter(await screen.findByRole('button', { name: 'Turning centre L-01: 56% of runs were normal' }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('25 runs − 11 flagged = 14 normal')
+    expect(tip()).toHaveTextContent('14 ÷ 25 = 56%')
+    expect(document.querySelector('[data-health-callout]')).toBeNull() // no arrow on the machine cards
+  })
+
+  it('no runs yet: says so, no percentage and no division', async () => {
+    const [turning, machining] = MACHINES.types
+    const idle = { ...turning, runs: 0, flagged_runs: 0, machines: [{ ...turning.machines[0], runs: 0, flagged_runs: 0 }] }
+    openApp('/maintenance', { ...REPLIES, '/api/maintenance/machines': { body: { ...MACHINES, types: [idle, machining] } } })
+    await screen.findByRole('list', { name: 'Machine types' })
+    expect(typeCard('turning').querySelector('[data-health-callout]')).toHaveTextContent(/^No runs yet$/)
+    act(() => ring('Turning centre: No runs yet').focus())
+    expect(tip()).toHaveTextContent('No runs yet, so there is no percentage.')
+    expect(tip()).not.toHaveTextContent(/÷|NaN|%/)
+    expect(healthSteps(1, 0)).toEqual(['Normal runs ÷ all runs', '1 run − 0 flagged = 1 normal', '1 ÷ 1 = 100%'])
+    expect(healthSteps(0, 0)).toEqual(['No runs yet, so there is no percentage.'])
   })
 })
 
@@ -478,7 +599,7 @@ describe('Machines flow: the forecast of the machine type', () => {
     openApp('/maintenance')
     await screen.findByRole('list', { name: 'Machine types' })
     expect(screen.queryByRole('button', { name: 'Show details' })).toBeNull() // no chart on screen yet
-    fireEvent.click(typeCard('machining'))
+    openCard(typeCard('machining'))
     const panel = await screen.findByRole('region', { name: 'Failure forecast' })
     expect(within(panel).getByRole('heading', { name: 'Machining Centre · Failure forecast' })).toBeInTheDocument()
     expect(panel.querySelectorAll('[data-forecast-tile]')).toHaveLength(1)

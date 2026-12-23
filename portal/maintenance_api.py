@@ -7,8 +7,8 @@ data (sim_* tables) and the models' results (ml_maintenance_*), as the read-only
 GET  /api/maintenance                     the machines, products, the model's held-out result and (15-Dec) the
                                           Isolation Forest's result, its alarm levels and the reviews (ready false
                                           before the first ML run)
-GET  /api/maintenance/runs?machine=MC01   the runs (both filters optional; &product=FG01484)
-GET  /api/maintenance/run?id=R0001        one run with its readings, events and alarms (404 unknown run)
+GET  /api/maintenance/runs?machine=MC01   the runs (both filters optional; &product=FG01484), each with the part it made
+GET  /api/maintenance/run?id=R0001        one run with its part, readings, events and alarms (404 unknown run)
 GET  /api/maintenance/alarms?status=open  (15-Dec) the alarms with their reviews: status open (default) / reviewed /
                                           all, &machine=MC01; the newest 300 at most, and the causes named so far
 GET  /api/maintenance/machines          (22-Dec) the machine types (Turning centre, Machining Centre), their
@@ -50,7 +50,7 @@ def overview(request):
 def runs(request):
     """The runs, oldest first: {"runs": [...], "error": null}; ?machine=MC01 and / or ?product=FG01484."""
     try:
-        return JsonResponse(maintenance.runs(request.GET.get("machine", ""), request.GET.get("product", "")))
+        return JsonResponse(maintenance_machines.runs(request.GET.get("machine", ""), request.GET.get("product", "")))
     except maintenance.BadRequest as exc:
         return _error(400, str(exc), runs=[], error=str(exc))
     except maintenance.Unavailable:
@@ -61,7 +61,7 @@ def runs(request):
 def run(request):
     """One run: {"run", "readings", "events", "alarms", "error": null}; ?id=R0001."""
     try:
-        return JsonResponse(maintenance.run_detail(request.GET.get("id", "")))
+        return JsonResponse(maintenance_machines.run_detail(request.GET.get("id", "")))
     except maintenance.BadRequest as exc:
         return _error(400, str(exc), error=str(exc))
     except maintenance.NotFound as exc:
