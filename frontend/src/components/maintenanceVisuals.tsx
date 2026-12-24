@@ -11,6 +11,7 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import type { CategoryKey } from '../maintenanceTypes'
+import { askAbout } from '../pageHelpClick'
 import { CountText } from './MotionCard'
 import './maintenanceMachines.css'
 
@@ -27,13 +28,13 @@ export function healthParts(runs: number, flagged: number): { runs: number; flag
 /** The share of healthy runs (runs with nothing flagged) as a whole percent; no runs: null. */
 export const healthyShare = (runs: number, flagged: number): number | null => healthParts(runs, flagged).share
 
-/** From this share of healthy runs a card is good (green) / watch (amber); below: act (red). */
+/** From this share of healthy runs a card is good (green) / watch (amber); below: act (orange). */
 export const GOOD_FROM = 75
 export const WATCH_FROM = 50
 
 /** The level of a healthy share - the thresholds the ring colour and the status dot use:
  *  75 % or more healthy runs (at most a quarter flagged) = good (green); 50 - 74 % = watch (amber);
- *  under 50 % (more than half the runs flagged) = act (red). No runs: watch. */
+ *  under 50 % (more than half the runs flagged) = act (orange: 24-Dec owner - no alarm red here). No runs: watch. */
 export function healthLevel(share: number | null): HealthLevel {
   if (share === null) return 'watch'
   if (share >= GOOD_FROM) return 'good'
@@ -42,7 +43,7 @@ export function healthLevel(share: number | null): HealthLevel {
 }
 
 export const HEALTH_COLOUR: Record<HealthLevel, string> = {
-  good: 'var(--color-success)', watch: 'var(--color-warning)', act: 'var(--color-destructive)',
+  good: 'var(--color-success)', watch: 'var(--color-warning)', act: 'var(--mm-act)',
 }
 export const HEALTH_TEXT: Record<HealthLevel, string> = { good: 'Healthy', watch: 'Watch', act: 'Needs care' }
 
@@ -76,7 +77,7 @@ export function HealthRing({ share, size = 64, stroke = 6, moves, delay = 0 }:
 const LEVELS: { level: HealthLevel; range: string; colour: string }[] = [
   { level: 'good', range: `${GOOD_FROM}% and above`, colour: 'green' },
   { level: 'watch', range: `${WATCH_FROM}-${GOOD_FROM - 1}%`, colour: 'amber' },
-  { level: 'act', range: `Below ${WATCH_FROM}%`, colour: 'red' },
+  { level: 'act', range: `Below ${WATCH_FROM}%`, colour: 'orange' },
 ]
 const NO_RUNS = 'No runs yet, so there is no percentage.'
 const whole = (n: number) => n.toLocaleString('en-IN')
@@ -172,6 +173,7 @@ export function RingTip({ runs, flagged, name, onOpen, size, stroke, moves, dela
   return (
     <HealthTip runs={runs} flagged={flagged} name={name} onMouseClick={onOpen}>
       <button type="button" aria-label={`${name}: ${shareLine(share)}`} data-health-explain=""
+        {...askAbout({ item: name, name: 'Share of normal runs', value: share === null ? '' : `${share}%`, missing: share === null })}
         className="pointer-events-auto relative inline-flex flex-none rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
         <HealthRing share={share} size={size} stroke={stroke} moves={moves} delay={delay} />
       </button>
@@ -209,7 +211,7 @@ const SPARK_W = 132
 const SPARK_H = 34
 const PAD = 3
 
-/** A small line of a machine's flagged runs per quarter that draws itself in; under 2 quarters: nothing. */
+/** A small line of a machine's flagged runs per 14 days that draws itself in; under 2 blocks: nothing. */
 export function Sparkline({ periods, values, max, colour, moves, delay = 0, width = SPARK_W }:
   { periods: string[]; values: number[]; max: number; colour: string; moves: boolean; delay?: number; width?: number }) {
   if (values.length < 2) return null
@@ -221,7 +223,7 @@ export function Sparkline({ periods, values, max, colour, moves, delay = 0, widt
   const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
   const area = `${line} L${pts[pts.length - 1][0].toFixed(1)},${SPARK_H - PAD} L${pts[0][0].toFixed(1)},${SPARK_H - PAD} Z`
   const [lastX, lastY] = pts[pts.length - 1]
-  const label = `Flagged runs per quarter, ${periods[0]} to ${periods[periods.length - 1]}: ${values.join(', ')}`
+  const label = `Flagged runs per 14 days, ${periods[0]} to ${periods[periods.length - 1]}: ${values.join(', ')}`
   const timing = { animationDelay: `${delay}s` }
   return (
     <svg role="img" aria-label={label} width={width} height={SPARK_H} viewBox={`0 0 ${width} ${SPARK_H}`}

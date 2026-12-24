@@ -10,6 +10,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { CostGeometry } from '../costTypes'
+import { askAbout } from '../pageHelpClick'
 import type { RfqCostChart } from '../rfqCostTypes'
 
 // the RFQ cost estimate popup's chart box draws the same two kinds (bars, the cost-heads donut)
@@ -49,6 +50,9 @@ export function paise(n: number | null | undefined): string {
 export function num(n: number | null | undefined, places = 2): string {
   return Number.isFinite(n) ? (n as number).toLocaleString('en-IN', { maximumFractionDigits: places }) : '-'
 }
+
+/** An SVG drawing as the source of an <img> (never put into the page as markup). */
+export const svgSource = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 
 /** The geometry as label / value lines (the tiles of the part, the hover of a card). */
 export function geometryLines(g: CostGeometry | null | undefined): [string, string][] {
@@ -122,7 +126,7 @@ export function KpiTile({ label, value, sub, strong, missing, ...rest }:
   return (
     <div className={cn('flex min-w-0 flex-col gap-0.5 rounded-lg border px-3.5 py-3',
       strong && !missing ? 'border-primary/30 bg-primary-soft' : 'border-border bg-muted')} data-tile={label}
-      data-missing={missing ? '' : undefined} {...rest}>
+      data-missing={missing ? '' : undefined} {...askAbout({ name: label, value: missing || value, missing: !!missing })} {...rest}>
       <span className={CAPTION}>{label}</span>
       {missing ? (
         <>

@@ -32,7 +32,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { MotionCard } from './MotionCard'
-import { MachinesFlow, StepBar, cameFrom, runSteps, useMachines } from './MaintenanceMachines' // 22-Dec
+import { MachinesFlow, StepBar, cameFrom, machinesSummary, runSteps, useMachines } from './MaintenanceMachines' // 22-Dec
 import { cleanText } from './lifecycleData'
 import {
   CAPTION, ChartWithNote, DetailsShownProvider, DetailsToggle, Empty, ErrorBox, GRID, NOTE, PATH_LINK, Panel, count,
@@ -45,10 +45,11 @@ import useThemeName from '../charts/useThemeName'
 import { maintenanceApi } from '../maintenanceApi'
 import type {
   FailureType, MaintenanceEvent, MaintenanceOverview, MaintenanceReading, MaintenanceRun,
-  MaintenanceRunDetail, MaintenanceRuns,
+  MachinesReply, MaintenanceRunDetail, MaintenanceRuns,
 } from '../maintenanceTypes'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
+import { askAbout } from '../pageHelpClick'
 import { Link } from '../router'
 import {
   CONDITIONS, FAULT_TYPES, VERDICT_TEXT, type Verdict, clockOf, conditionText, faultName, flaggedTypesText,
@@ -86,6 +87,7 @@ const Sep = () => <ChevronRight aria-hidden="true" className="size-3.5 text-fain
 function RunCard({ run }: { run: MaintenanceRun }) {
   return (
     <Link to={maintenancePath({ run: run.run_id })} state={cameFrom()} data-run={run.run_id}
+      {...askAbout({ item: run.machine_name, card: `run ${run.run_id}${run.part ? `, ${run.part.name}` : ''}`, value: `${count(run.flagged_readings)} of ${count(run.readings)} readings flagged` })}
       className={cn(CARD_LINK, 'flex-col gap-1.5', run.flagged_readings > 0 ? 'border-l-warning' : 'border-l-success')}>
       <span className="flex w-full flex-wrap items-center gap-1.5">
         <span className="text-[15px] font-semibold text-heading">Run {run.run_id}</span>
@@ -186,8 +188,8 @@ function RunsView({ product }: { product: string }) {
 
 // ------------------------------------------------------------------------------------------------ one run
 
-const VERDICT_VARIANT: Record<Verdict, 'success' | 'destructive' | 'warning' | 'secondary'> = {
-  normal: 'success', caught: 'success', missed: 'destructive', 'false-alarm': 'warning', 'other-fault': 'warning',
+const VERDICT_VARIANT: Record<Verdict, 'success' | 'warning'> = {
+  normal: 'success', caught: 'success', missed: 'warning', 'false-alarm': 'warning', 'other-fault': 'warning',
 }
 
 const VALUES: { name: string; unit: string; value: (r: MaintenanceReading) => number }[] = [
@@ -257,7 +259,7 @@ function ReadingPanel({ readings, selected, onSelect }:
 
         {/* the model's result and the actual condition: read out when the reading changes */}
         <div aria-live="polite" className="flex flex-col gap-3">
-          <div data-model-result="" className={cn('flex items-start gap-2.5 rounded-lg px-3.5 py-3',
+          <div data-model-result="" {...askAbout({ name: `Model result of reading ${selected + 1}`, value: `${resultText(r.predicted_failure_type)} (fault probability ${probabilityText(r.fault_probability)})` })} className={cn('flex items-start gap-2.5 rounded-lg px-3.5 py-3',
             fault ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success')}>
             {fault
               ? <TriangleAlert aria-hidden="true" className="mt-0.5 size-[18px] flex-none" />
@@ -268,7 +270,7 @@ function ReadingPanel({ readings, selected, onSelect }:
               <div className="text-[12.5px] text-foreground tabular-nums">Fault probability {probabilityText(r.fault_probability)}</div>
             </div>
           </div>
-          <div data-actual="" className="flex items-start gap-2.5 rounded-lg border border-border px-3.5 py-3">
+          <div data-actual="" {...askAbout({ name: `Actual condition of reading ${selected + 1}`, value: conditionText(r.actual_failure_type) })} className="flex items-start gap-2.5 rounded-lg border border-border px-3.5 py-3">
             <FlaskConical aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-muted-foreground" />
             <div className="min-w-0">
               <div className={CAPTION}>Actual condition</div>
@@ -280,7 +282,7 @@ function ReadingPanel({ readings, selected, onSelect }:
 
         <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5" aria-label="Readings">
           {VALUES.map((v) => (
-            <div key={v.name} className="min-w-0">
+            <div key={v.name} className="min-w-0" {...askAbout({ name: `${v.name} of reading ${selected + 1}`, value: `${reading1(v.value(r))} ${v.unit}` })}>
               <dt className={CAPTION}>{v.name}</dt>
               <dd className="m-0 text-[15px] font-semibold text-heading tabular-nums">
                 {reading1(v.value(r))} <span className="text-[12px] font-normal text-muted-foreground">{v.unit}</span>
@@ -468,8 +470,9 @@ function NotReady({ message }: { message: string | null }) {
 }
 
 /** 18-Dec: what this page shows, for the page assistant (pageHelp.tsx): the machine / run picked, the
- *  model's accuracy and false alarms and each machine's runs and flagged runs. */
-export function maintenanceHelpContext(overview: MaintenanceOverview | null, pick: { machine: string; run: string }): PageHelpContext {
+ *  model's accuracy and false alarms, each machine's runs and flagged runs and (24-Dec) its forecast. */
+export function maintenanceHelpContext(overview: MaintenanceOverview | null, pick: { machine: string; run: string },
+  machinesReply: MachinesReply | null = null): PageHelpContext {
   const title = 'Machine Maintenance'
   const selection = { machine: pick.machine, run: pick.run }
   if (!overview) return { title, selection }
@@ -482,6 +485,7 @@ export function maintenanceHelpContext(overview: MaintenanceOverview | null, pic
   for (const x of [...machines].sort((p, q) => q.flagged_runs - p.flagged_runs).slice(0, 8)) {
     summary.push(`${x.machine_id} ${x.machine_name} (${x.machine_type}): ${x.runs} runs, ${x.flagged_runs} flagged`)
   }
+  summary.push(...machinesSummary(machinesReply))
   return { title, selection, summary }
 }
 
@@ -490,6 +494,7 @@ export default function MaintenancePage({ machine = '', product = '', run = '', 
   const [overview, setOverview] = useState<MaintenanceOverview | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
+  const [flow, setFlow] = useState<MachinesReply | null>(null) // 24-Dec: for the page assistant
   const [details, setDetails] = useState(false) // 22-Dec: the charts' description boxes, hidden by default
 
   useEffect(() => {
@@ -500,7 +505,7 @@ export default function MaintenancePage({ machine = '', product = '', run = '', 
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setError(problemText(err, "The machine maintenance data can't be read right now.")) })
     return () => { gone = true }
   }, [tries])
-  usePageHelpContext('maintenance', maintenanceHelpContext(overview, { machine, run })) // 18-Dec: the page assistant
+  usePageHelpContext('maintenance', maintenanceHelpContext(overview, { machine, run }, flow)) // 18-Dec: the page assistant
   const toggle = <DetailsToggle shown={details} onToggle={() => setDetails((d) => !d)} />
 
   return (
@@ -523,7 +528,7 @@ export default function MaintenancePage({ machine = '', product = '', run = '', 
               {run ? <RunView key={run} id={run} category={category} details={toggle} />
                 : product && !machine ? <RunsView key={product} product={product} />
                 // the one toggle: only where a chart is on screen (a type's forecast), in that page's bar
-                : <MachinesFlow type={type} machine={machine} category={category} details={toggle} />}
+                : <MachinesFlow type={type} machine={machine} category={category} details={toggle} onReply={setFlow} />}
             </>
           )}
       </DetailsShownProvider>

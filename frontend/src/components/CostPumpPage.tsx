@@ -18,16 +18,18 @@ import type { CostDrawing, CostPump, CostPumpModel, CostPumpPart, CostPumpPartRe
 import { pumpLayout } from '../charts/pumpLayout'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
+import { askAbout } from '../pageHelpClick'
 import { Link, pumpPath, useRouter } from '../router'
 import { runText } from './MlDashboard'
 import CostPumpPartPage from './CostPumpPart'
 import { PartLinks, PumpStage } from './CostPumpStage'
-import { DrawingBox, svgSource } from './costInsights'
+import { sizeFrom } from './costDims'
+import { DrawingBox } from './costInsights'
 import {
-  type Crumb, KindBadge, NotComplete, NumberField, PumpBar, cameFrom, itemText, kindOf,
+  type Crumb, KindBadge, NotComplete, NumberField, PumpBar, cameFrom, itemText, kindOf, partAsk,
 } from './costPumpShared'
 import { PriceLabel, PriceNotes, pricesLine } from './costPrice'
-import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise } from './costShared'
+import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise, svgSource } from './costShared'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${num(n, 0)} ${n === 1 ? one : many}`
 
@@ -161,7 +163,8 @@ function FullPump({ pump, drawing, error }: { pump: CostPump; drawing: CostDrawi
   const built = useMemo(() => pumpLayout(model), [model])
   return (
     <>
-      <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !error} reason={error || drawing?.reason || ''} />
+      <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !error} reason={error || drawing?.reason || ''}
+        size={sizeFrom(pump.size_mm)} whole />
       <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-3.5 py-3" data-pump-model={built && !reason ? 'ok' : reason ? 'unavailable' : 'loading'}>
         <span className="flex items-center gap-2 text-[13px] font-semibold text-heading">
           <Box aria-hidden="true" className="size-4 text-primary" />3D model
@@ -192,6 +195,7 @@ function PartCard({ pump, part, picture, reading }: { pump: CostPump; part: Cost
           : <span className="flex h-[130px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">No picture</span>}
       <span className="flex items-start gap-2">
         <Link to={pumpPath(pump.id, part.seq)} state={cameFrom()} data-pump-part={part.seq} data-costed={part.unit_cost != null ? '' : undefined}
+          {...askAbout(partAsk(part))}
           className="min-w-0 flex-1 text-[14px] leading-snug font-semibold text-heading! no-underline! outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 after:rounded-xl">
           {part.name}
         </Link>

@@ -378,9 +378,7 @@ function BrowseStart({ fy, onList, back }: { fy: string; onList: (type: GraphNod
         <div className="min-w-0 flex-1">
           <h2 className="m-0 text-base font-semibold text-heading">Browse the data</h2>
           <p className="m-0 mt-1 max-w-[760px] text-[13px] leading-relaxed text-muted-foreground">
-            Pick a list - the biggest by net sales come first - and click a card to see its links: who buys what, from
-            whom and where. Know the name? Type it in the search above. The numbers are net sales (credit notes
-            subtracted), never after today{fresh?.period?.label ? ` · ${fresh.period.label}` : ''}. This page only reads the data and never asks the AI.
+            The numbers are net sales (credit notes subtracted), never after today{fresh?.period?.label ? ` · ${fresh.period.label}` : ''}.
           </p>
         </div>
         {back}

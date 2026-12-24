@@ -1248,9 +1248,11 @@ def insights_page(request):
 # ------------------------------------------------------------------ Knowledge graph (every user, read-only)
 def _graph_reply(make):
     """A knowledge-graph reply: 400 for a value it cannot use, 404 for an unknown node, 503 when MySQL cannot be
-    read now (MySQL's own words go to the log, not to the page)."""
+    read now (MySQL's own words go to the log, not to the page). 24-Dec: the many small reads of one reply share
+    one read-only connection (warehouse.one_connection)."""
     try:
-        return JsonResponse(make())
+        with warehouse.one_connection():
+            return JsonResponse(make())
     except knowledge_graph.BadRequest as exc:
         return _error(400, str(exc))
     except knowledge_graph.NotFound as exc:

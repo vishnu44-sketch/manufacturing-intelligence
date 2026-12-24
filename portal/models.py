@@ -246,6 +246,11 @@ class AuditLog(models.Model):
         # 21-Dec: an admin connected / disconnected the Data Catalog page (catalog_api.py; never the token)
         ("catalog_connected", "Data Catalog: connection saved"),
         ("catalog_disconnected", "Data Catalog: connection removed"),
+        # 24-Dec: the note of a new ss_gold table (new_tables_api.py): only an approved one reaches the Assistant
+        ("table_note_drafted", "New tables: draft note written"),
+        ("table_note_approved", "New tables: note approved"),
+        ("table_note_rejected", "New tables: table rejected"),
+        ("table_note_removed", "New tables: note removed"),
     ]
     USER_AGENT_CHARS = 200
 
@@ -714,3 +719,37 @@ class PageChat(models.Model):
 
     def __str__(self):
         return f"{self.user_id}: {self.title}"
+
+
+class TableNote(models.Model):
+    """24-Dec: the note of one ss_gold table the Assistant had no note for (Administration > Documents > New tables,
+    new_tables.py). One row per table. The AI (or the admin) writes a draft; ONLY an approved note counts: it is
+    loaded into the Assistant's notes (Qdrant, kind 'table'), read as a part of the data dictionary and added again
+    by `manage.py ingest_docs`. A draft, a rejected or a removed note counts nowhere. Never written into docs/*.md.
+    in_notes = its piece is in the Assistant's notes now (False after an approval Qdrant could not take - "Load now"
+    tries again; True on a removed note = it still has to be taken out)."""
+    DRAFT, APPROVED, REJECTED, REMOVED = "draft", "approved", "rejected", "removed"
+    STATUSES = [(DRAFT, "Draft"), (APPROVED, "Approved"), (REJECTED, "Rejected"), (REMOVED, "Removed")]
+    MAX_NOTE_CHARS = 8000
+
+    table_name = models.CharField(max_length=64, unique=True)     # exactly as in ss_gold's information_schema
+    note = models.TextField(blank=True)                           # "## table - what one row is" + the column lines
+    status = models.CharField(max_length=10, choices=STATUSES, default=DRAFT)
+    in_notes = models.BooleanField(default=False)
+    written_by_ai = models.BooleanField(default=False)            # the draft came from the AI (else typed / the blank form)
+    drafted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    drafted_by_name = models.CharField(max_length=150, blank=True)   # a copy, so the row stays readable
+    drafted_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")              # who approved / rejected / removed it
+    decided_by_name = models.CharField(max_length=150, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["table_name"]
+
+    def __str__(self):
+        return f"{self.table_name} ({self.status})"

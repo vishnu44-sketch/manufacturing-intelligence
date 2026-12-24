@@ -56,9 +56,14 @@
 // then the hidden cards come out of it to exactly their places again. About a second each way; at once for people
 // who asked for less motion. The camera shows the anchor and its connections (Fit brings that picture back).
 // 23-Dec: each of these cards is a chip, and the drawing is as tall as they need (acrossLayout.ts): none covers another.
+// 24-Dec (owner: the details panel hid the graph's left and right): Show / Hide details, full screen and the window change
+// the drawing's size, never the chain's places: the camera moves (graphFit.ts) so that every card with its label is in the
+// drawing - one short move once the size stands still (SIZE_WAIT), at once for less motion. A view the user turned,
+// moved or zoomed is kept; it only steps back as far as it must to keep what it showed, and comes back with the
+// room. Labels that would cover each other in a small drawing get a little smaller (LABEL_SIZES, never less).
 import ForceGraph3D, { type ForceGraph3DInstance } from '3d-force-graph'
 import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Camera, CanvasTexture, Group, LinearFilter, type PerspectiveCamera, SRGBColorSpace, Sprite, SpriteMaterial } from 'three'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -73,6 +78,8 @@ import {
   type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
   wrapName,
 } from './acrossLayout'
+import { type Box, besidePlace } from './besideCard'
+import { type CameraView, type DrawSize, type Reach, coverEachOther, fitView, focalOf, sameView, screenBoxes, shiftView, wholeInView } from './graphFit'
 import { type LayerCaption, type LayerPlan, guidedLayers, layerPlan, layersOf } from './graphLayers'
 import { ICON_BOX, LOOK_ICONS, cutName, factLine, linkPill } from './graphLook'
 import { LINK_OPACITY, LINK_OPACITY_DARK, MONEY_EDGES, describeGraph, edgeTip, edgeWidth, nodeTip } from './graphOption'
@@ -98,6 +105,10 @@ export interface Graph3DProps {
   across?: Across3D | null
   onMore?: (group: string) => void // 23-Dec: a click on a band's "+5 more" tile (its key)
   onBack?: (group: string) => void // ... on the "All categories" tile of an open category
+  panelRoom?: number // 24-Dec: px the drawing loses when the details panel opens (0: it is open, or under the graph)
+  // 24-Dec: a small HTML button standing beside this card in the picture (besideCard.ts): it follows the card as the
+  // camera moves, stays inside the picture, and is not shown while that card is hidden or out of the picture
+  beside?: { id: string; content: ReactNode } | null
 }
 
 const GATHER_MS = 280 // ms: one card flies into the anchor (it shrinks and fades out)
@@ -168,6 +179,9 @@ const LEGEND = 28 // px: the legend row above the drawing
 const EDGE = 0.07 // a link's width per px of the 2D line (thin), on top of EDGE_MIN; documents and "buys like"
 const EDGE_MIN = 0.25 // are the thinnest lines
 const MOVE_MS = 800 // camera moves: slow and gentle
+const SIZE_WAIT = 120 // ms: the camera moves once the drawing's size stands still this long (a window being resized)
+const SIZE_MS = 400 // ... in one short move
+const LABEL_SIZES = [1, 0.9, 0.8] // the labels' sizes tried when they cover each other (0.8: 9.6 px letters)
 const CARD_GAP = 5 // px between a disc and the card under it
 const MIDDLE_BELOW = 1.4 // the middle node's card starts this many radii under its middle (under its soft ring)
 const HALO = 1.22 // the middle node's soft ring, in radii of its disc
@@ -565,26 +579,36 @@ function pillSprite(text: string, colours: Colours): Sprite | null {
   return sprite
 }
 
+const CAPTION_FONT = `600 ${10.5 * 2}px ${FONT}` // a layer's caption, drawn at twice its size
+
+/** A caption's words on one line when they fit in `most`, else on two (as even as the words allow). */
+function captionLines(text: string, most: number, wide: (line: string) => number): string[] {
+  const words = text.split(' ')
+  if (wide(text) <= most || words.length < 2) return [text]
+  const long = (pair: string[]) => Math.max(...pair.map(wide))
+  return words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')])
+    .reduce((best, two) => (long(two) < long(best) ? two : best))
+}
+
+/** 24-Dec: how wide a layer's caption is drawn, in px (at most `most` px may be less than its longest word). */
+function captionWide(text: string, most: number): number {
+  const probe = drawing(1, 1)
+  if (!probe) return most
+  probe.ctx.font = CAPTION_FONT
+  const wide = (line: string) => probe.ctx.measureText(line).width / 2
+  return Math.ceil(Math.max(...captionLines(text, most, wide).map(wide))) + 4
+}
+
 /** 17-Dec: a layer's caption ('Subassemblies'): small semibold words in the muted colour, on up to two lines as
  *  wide as `most` px, no box. A sprite that keeps its size on the screen, its left end at its place. */
 function captionSprite(text: string, most: number, colours: Colours, head = false): Sprite | null {
   const scale = 2
   // 22-Dec: a band's heading across (head): a little bigger, in the ink colour
-  const font = `${head ? 700 : 600} ${(head ? 11.5 : 10.5) * scale}px ${FONT}`
+  const font = head ? HEAD_FONT : CAPTION_FONT
   const probe = drawing(1, 1)
   if (!probe) return null
   probe.ctx.font = font
-  const fits = (line: string) => probe.ctx.measureText(line).width <= most * scale
-  // the words on one line when they fit, else on two (as even as the words allow)
-  const words = text.split(' ')
-  let lines = [text]
-  if (!fits(text) && words.length > 1) {
-    const splits = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')])
-    lines = splits.reduce((best, two) => {
-      const long = (pair: string[]) => Math.max(...pair.map((line) => probe.ctx.measureText(line).width))
-      return long(two) < long(best) ? two : best
-    })
-  }
+  const lines = captionLines(text, most * scale, (line) => probe.ctx.measureText(line).width)
   const width = Math.ceil(Math.max(...lines.map((line) => probe.ctx.measureText(line).width))) + 4 * scale
   const line = 14 * scale
   const height = line * lines.length + 4 * scale
@@ -776,7 +800,7 @@ export function placeNodes(items: Placing[], width: number, height: number): num
  *  is `unit`) - or further, when a node or its card would be outside the view from there (FIT_PAD px kept around
  *  them). The controls are OrbitControls: they never roll the camera, so its "up" is still straight up. The nodes
  *  do not move. */
-function startCamera(graph: ForceGraph3DInstance, nodes: Node3D[], unit: number, middle: string | null) {
+function startView(graph: ForceGraph3DInstance, nodes: Node3D[], unit: number, middle: string | null): CameraView {
   const camera = graph.camera() as PerspectiveCamera
   const height = Math.max(1, graph.height() || 1)
   const width = graph.width() || height
@@ -795,7 +819,7 @@ function startCamera(graph: ForceGraph3DInstance, nodes: Node3D[], unit: number,
       z + needs(node.r * below - y, CARD_GAP + node.card.h, height / 2, up),
       z + needs(x + node.r, 0, width / 2, side), z + needs(x, node.card.w / 2, width / 2, side))
   }
-  graph.cameraPosition({ x: 0, y: 0, z: distance }, MIDDLE, MOVE_MS)
+  return { camera: { x: 0, y: 0, z: distance }, target: { ...MIDDLE } }
 }
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -848,8 +872,12 @@ async function withLegend(url: string, looks: GraphLook[], paper: Paper): Promis
 }
 
 export default function Graph3D({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false, across = null, onMore, onBack,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false, across = null, onMore, onBack, panelRoom = 0,
+  beside = null,
 }: Graph3DProps) {
+  const besideBox = useRef<HTMLDivElement>(null) // 24-Dec: the button beside a card, and whose it is
+  const besideId = useRef<string | null>(null)
+  besideId.current = beside?.id ?? null
   const box = useRef<HTMLDivElement>(null) // the outer box: the wheel is caught here first
   const mount = useRef<HTMLDivElement>(null) // where the library draws
   const graph = useRef<ForceGraph3DInstance | null>(null)
@@ -875,6 +903,16 @@ export default function Graph3D({
   // 17-Dec: a BOM graph drawn in layers: where the camera of its first picture stands and looks (Fit goes back
   // there; null: not layered), its layers' captions and their group in the scene
   const layered = useRef<{ camera: Spot; target: Spot } | null>(null)
+  // 24-Dec: the size the chain was laid out for; the view the camera was last put to by the page (until: its move ends),
+  // else the user moved it; the view the user chose and the drawing it was chosen in (null: none, the whole chain is
+  // shown); a change of size going on (the view before it, was it the user's, its timer); the room the panel takes
+  const laidFor = useRef<DrawSize>({ width: 0, height: 0 })
+  const put = useRef<(CameraView & { until: number }) | null>(null)
+  const chosenView = useRef<{ view: CameraView; size: DrawSize } | null>(null)
+  const sizing = useRef<{ timer: number; view: CameraView; size: DrawSize; moved: boolean } | null>(null)
+  const sizeDrawn = useRef<DrawSize>({ width: 0, height: 0 })
+  const panelTakes = useRef(panelRoom)
+  panelTakes.current = panelRoom
   const captions = useRef<LayerCaption[]>([])
   const captionBox = useRef<Group | null>(null)
   // 22-Dec: Show connections - the cards across drawn now (anchor + ids, '' none), their anchor and ids, the camera
@@ -896,10 +934,22 @@ export default function Graph3D({
   const [gathered, setGathered] = useState(0)
   const lastClick = useRef({ id: '', at: 0 })
   const lastMore = useRef({ tile: '', at: 0 }) // the last click on a tile
+  const besideClick = useRef(0) // 24-Dec: when the button beside a card was last clicked
   const [width, setWidth] = useState(0)
   const narrow = width > 0 && width < NARROW
   const total = height ?? (narrow ? 440 : 580)
   const baseHeight = Math.max(200, total - LEGEND)
+  // 24-Dec: the size the connections are laid out for: the drawing's once it stands still, so they move over only once
+  const screenful = height !== undefined
+  const [calm, setCalm] = useState({ width: 0, baseHeight, screen: screenful })
+  useEffect(() => {
+    const timer = window.setTimeout(() => setCalm((old) => (old.width === width && old.baseHeight === baseHeight && old.screen === screenful
+      ? old : { width, baseHeight, screen: screenful })), SIZE_WAIT)
+    return () => window.clearTimeout(timer)
+  }, [width, baseHeight, screenful])
+  const layWidth = calm.width || width
+  const layHeight = calm.width ? calm.baseHeight : baseHeight
+  const layScreen = calm.width ? calm.screen : screenful
   // 23-Dec: the connections' picture (acrossLayout.ts): their places and how tall the drawing must be for them
   const picture = useMemo(() => {
     const drawn = across ? visibleNodes(data, across) : data.nodes
@@ -907,16 +957,17 @@ export default function Graph3D({
     if (!across || !anchor || drawn === data.nodes) return null
     const types = new Map(drawn.map((node) => [node.id, node.type]))
     const groups = acrossGroups(drawn.filter((node) => node !== anchor).map((node) => node.id), (id) => types.get(id), across.groups)
-    const text = cardText(anchor, false, narrow)
+    const text = cardText(anchor, false, layWidth > 0 && layWidth < NARROW)
     const card = cardSize(text.name, text.fact, false) ?? { w: 0, h: 0 }
     const disc = MIDDLE_DISC / 2 // (a card of the band as the anchor: its disc is smaller)
     const room: Room = { side: Math.max(disc * HALO, card.w / 2), up: disc * HALO, down: disc * MIDDLE_BELOW + CARD_GAP + card.h }
-    return { groups, ...acrossPicture(groups, room, { width: width || 800, height: baseHeight, screen: height !== undefined }, headWidth) }
-  }, [across, data, narrow, width, baseHeight, height])
+    return { groups, ...acrossPicture(groups, room, { width: layWidth || 800, height: layHeight, screen: layScreen }, headWidth) }
+  }, [across, data, layWidth, layHeight, layScreen])
   const drawHeight = picture ? Math.max(baseHeight, picture.height) : baseHeight
   // what the marks show now (read by the library's callbacks, outside React) (short: as plan.short)
   // (22-Dec hidden: the cards hidden while the connections are shown - held at their places, not drawn, never picked)
   const view = useRef({ center, selected, hovered: null as string | null, short: false, height: drawHeight, narrow,
+    labels: 1, // 24-Dec: the labels' size (LABEL_SIZES)
     hidden: new Set<string>(), anchor: null as string | null, chips: new Map<string, CardSize>() })
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -932,8 +983,8 @@ export default function Graph3D({
 
   /** Sizes a sprite of the drawing: on the screen in px, or (world, while the connections are shown) in the graph's own
    *  units, 1 px of the first picture each - then it grows and shrinks with the places as the camera moves. */
-  const sizeSprite = useCallback((sprite: Sprite, world: boolean) => {
-    const per = world ? plan.current.unit : pxScale()
+  const sizeSprite = useCallback((sprite: Sprite, world: boolean, size = 1) => {
+    const per = (world ? plan.current.unit : pxScale()) * size
     if (sprite.material.sizeAttenuation !== world) {
       sprite.material.sizeAttenuation = world
       sprite.material.needsUpdate = true
@@ -1001,7 +1052,7 @@ export default function Graph3D({
       show(card, key === 'label' ? !open : open)
       card.userData.below = below
       card.position.set(0, -below, 0)
-      sizeSprite(card, isAnchor)
+      sizeSprite(card, isAnchor, key === 'label' && !isAnchor ? view.current.labels : 1)
     }
     if (id === middle && !made.middle) {
       // a wide, soft ring in the disc's own colour, light
@@ -1180,6 +1231,72 @@ export default function Graph3D({
         sprite.material.opacity = Math.max(0, Math.min(1, (elapsed - Number(sprite.userData.delay ?? 0)) / 200))
       }
     }
+  }, [])
+
+  /** 24-Dec: puts the button of `beside` next to its card as the picture is now (the camera, the card's place, its
+   *  label): right of its disc, else left, over or under it (besideCard.ts). Hidden while its card is hidden, behind
+   *  the camera or out of the picture. No animation: it is simply where the card is on every frame drawn. */
+  const placeBeside = useCallback(() => {
+    const el = besideBox.current
+    if (!el) return
+    const hide = () => { if (el.style.visibility !== 'hidden') el.style.visibility = 'hidden' }
+    const made = graph.current
+    const canvas = mount.current
+    const item = besideId.current ? nodes.current.get(besideId.current) : undefined
+    if (!made || !canvas || !item || view.current.hidden.has(item.id)) return hide()
+    const size = { width: made.width() || 800, height: made.height() || view.current.height }
+    const eye = made.cameraPosition() as Spot
+    const looks = (made.controls() as { target?: Spot } | undefined)?.target ?? MIDDLE
+    const far = Math.hypot(looks.x - eye.x, looks.y - eye.y, looks.z - eye.z) || 1
+    const focal = focalOf(size.height, (made.camera() as PerspectiveCamera | undefined)?.fov || 50)
+    const { center: middle, selected: chosen, anchor, chips, labels } = view.current
+    /** What one card takes in the picture, in px (y down): its disc (or chip, or tile) and its label; null: not seen. */
+    const taken = (one: Node3D): { disc: Box; all: Box[] } | null => {
+      if (![one.x, one.y, one.z].every(Number.isFinite)) return null
+      const [x, y, z] = [one.x as number, one.y as number, one.z as number]
+      const depth = ((x - eye.x) * (looks.x - eye.x) + (y - eye.y) * (looks.y - eye.y) + (z - eye.z) * (looks.z - eye.z)) / far
+      if (depth <= 0) return null
+      const per = focal / depth // px per unit of the graph, where this card is
+      const at = made.graph2ScreenCoords(x, y, z)
+      const around = (w: number, h: number): Box => ({ left: at.x - w / 2, right: at.x + w / 2, top: at.y - h / 2, bottom: at.y + h / 2 })
+      const flat = one.more ? (one.more.back ? BACK_SIZE : MORE_SIZE) : chips.get(one.id)
+      if (flat) { // a chip or a tile: one box, as big as the places are
+        const box = around(flat.w * plan.current.unit * per, flat.h * plan.current.unit * per)
+        return { disc: box, all: [box] }
+      }
+      const centre = one.id === middle
+      const ring = one.id === chosen ? (centre ? 1.6 : 1.3) : centre ? HALO : 1
+      const disc = around(one.r * 2 * ring * per, one.r * 2 * ring * per)
+      const drawn = marks.current.get(one.id)
+      const card = drawn?.full?.visible ? drawn.full : drawn?.label?.visible ? drawn.label : null
+      if (!card) return { disc, all: [disc] }
+      const by = one.id === anchor ? plan.current.unit * per : card === drawn?.label ? labels : 1 // the label's size on the screen
+      const top = at.y + one.r * (centre ? MIDDLE_BELOW : 1) * per + CARD_GAP * by
+      const half = (Number(card.userData.width) * by) / 2
+      return { disc, all: [disc, { left: at.x - half, right: at.x + half, top, bottom: top + Number(card.userData.height) * by }] }
+    }
+    const mine = taken(item)
+    const midX = mine ? (mine.disc.left + mine.disc.right) / 2 : -1
+    const midY = mine ? (mine.disc.top + mine.disc.bottom) / 2 : -1
+    if (!mine || midX < 0 || midX > size.width || midY < 0 || midY > size.height) return hide()
+    const others: Box[] = [{ left: size.width - 48, right: size.width, top: 0, bottom: 128 }] // the zoom buttons
+    for (const one of [...nodes.current.values(), ...junctions.current.values()]) {
+      if (one === item || view.current.hidden.has(one.id) || (one.junction !== undefined && !one.more)) continue
+      others.push(...(taken(one)?.all ?? []))
+    }
+    const place = besidePlace(mine.disc, mine.all, { width: el.offsetWidth || 140, height: el.offsetHeight || 28 },
+      { left: 0, right: size.width, top: 0, bottom: size.height }, others)
+    if (!place) return hide()
+    const move = `translate(${Math.round(place.x + canvas.offsetLeft)}px, ${Math.round(place.y + canvas.offsetTop)}px)`
+    if (el.style.transform !== move) el.style.transform = move
+    if (el.dataset.side !== place.side) el.dataset.side = place.side
+    if (el.style.visibility !== 'visible') el.style.visibility = 'visible'
+  }, [])
+
+  /** 24-Dec: a camera move still to come after a change of the drawing's size: not needed any more. */
+  const stopSizing = useCallback(() => {
+    if (sizing.current) window.clearTimeout(sizing.current.timer)
+    sizing.current = null
   }, [])
 
   /** Stops Fit's move back where it is now: the balls it held are let go (the middle one stays pinned). */
@@ -1370,6 +1487,8 @@ export default function Graph3D({
         if (unseen(n)) return // 22-Dec: a junction, a hidden card (the library never picks them: to be sure)
         const id = String((n as Node3D).id)
         const now = Date.now()
+        // 24-Dec: the 2nd click of a double-click on the button beside a card (the button moved away under the mouse)
+        if (now - besideClick.current < DOUBLE) return
         const again = lastClick.current.id === id && now - lastClick.current.at < DOUBLE
         if (again) {
           // the 2nd click of a double-click: only "go in" (GraphPage's BACK_QUIET ignores it right after going back)
@@ -1459,6 +1578,11 @@ export default function Graph3D({
     return () => {
       stopGlide()
       endMoves('end')
+      stopSizing()
+      put.current = null
+      chosenView.current = null
+      laidFor.current = { width: 0, height: 0 }
+      sizeDrawn.current = { width: 0, height: 0 }
       acrossDrawn.current = ''
       acrossAnchor.current = null
       acrossIds.current = new Set()
@@ -1505,10 +1629,122 @@ export default function Graph3D({
       if (global.scene === scene) delete global.scene // the library leaves its scene on window
       el.replaceChildren()
     }
-  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, linkShown, showLinks])
+  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, linkShown, showLinks, stopSizing])
+
+  /** 24-Dec: puts the camera there (ms: in one smooth move) and keeps where it was put. */
+  const putCamera = useCallback((to: CameraView, ms: number) => {
+    const made = graph.current
+    if (!made) return
+    if (ms && put.current && performance.now() < put.current.until) {
+      // a move still going on: from where the camera is now (the library would first jump to that move's end)
+      const { lookAt, ...at } = made.cameraPosition() as Spot & { lookAt: Spot }
+      made.cameraPosition(at, { x: lookAt.x, y: lookAt.y, z: lookAt.z } as never, 0)
+    }
+    made.cameraPosition(to.camera, to.target, ms)
+    put.current = { ...to, until: performance.now() + ms }
+  }, [])
+
+  /** What the chain's cards take in the picture: each disc (the middle one with its ring) and its label, this big,
+   *  and the layers' captions. From each card's own place: a card on its way there counts as there. */
+  const chainReach = useCallback((labels: number): Reach[] => {
+    const all: Reach[] = []
+    for (const item of nodes.current.values()) {
+      const middle = item.id === view.current.center
+      const at = middle ? MIDDLE : homes.current.get(item.id)
+      if (!at || acrossIds.current.has(item.id)) continue
+      const { w, h } = item.card
+      all.push({ ...at, card: item.id, r: item.r * (middle ? 1.6 : 1) })
+      all.push({ ...at, card: item.id, r: 0, drop: item.r * (middle ? MIDDLE_BELOW : 1),
+        px: { left: (w / 2) * labels, right: (w / 2) * labels, up: 0, down: (CARD_GAP + h) * labels } })
+    }
+    for (const one of captions.current) {
+      all.push({ x: one.x, y: one.y, z: one.z, card: one.key, r: 0, px: { left: 0, right: captionWide(one.caption, one.width), up: 14, down: 14 } })
+    }
+    return all
+  }, [])
+
+  /** 24-Dec: the camera that shows the whole chain in the drawing as big as it is now, and the labels' size there: the
+   *  first picture's in a drawing of that size (when all of it fits), else the nearest from the same direction - the
+   *  cards grow at most as much as the drawing did. */
+  const chainView = useCallback((): CameraView => {
+    const made = graph.current as ForceGraph3DInstance
+    const { unit } = plan.current
+    const size = { width: made.width() || 800, height: made.height() || view.current.height }
+    const fov = (made.camera() as PerspectiveCamera).fov || 50
+    const spots = [...nodes.current.values()].map((item) => ({ ...item, ...homes.current.get(item.id) }))
+    const home = layered.current ?? startView(made, spots, unit, view.current.center)
+    const laid = laidFor.current
+    const same = Math.abs(size.width - laid.width) < 2 && Math.abs(size.height - laid.height) < 2
+    const grown = Math.max(1, size.width / laid.width, size.height / laid.height)
+    let best: { view: CameraView; labels: number } | null = null
+    for (const labels of LABEL_SIZES) {
+      const reach = chainReach(labels)
+      const found = same && wholeInView(reach, home, size, 2, fov) ? home
+        : fitView(reach, home, size, { nearest: (focalOf(size.height, fov) * unit) / grown, pad: FIT_PAD, centred: true, fov })
+      best = { view: found, labels }
+      if (!coverEachOther(reach, found, size, fov)) break
+    }
+    view.current.labels = best?.labels ?? 1
+    markAll()
+    return best?.view ?? home
+  }, [chainReach, markAll])
+
+  /** The view the user chose, in the drawing as big as it is now: as it was when every card it showed is still whole,
+   *  else from the same direction a little further back (and aside), just enough for those cards. */
+  const keptView = useCallback(({ view: chosen, size: before }: { view: CameraView; size: DrawSize }): CameraView => {
+    const made = graph.current as ForceGraph3DInstance
+    const size = { width: made.width() || 800, height: made.height() || view.current.height }
+    // as much room as when it was chosen (or more): exactly that view
+    if (size.height >= before.height - 1 && size.width / size.height >= before.width / before.height - 0.002) return chosen
+    const fov = (made.camera() as PerspectiveCamera).fov || 50
+    const reach = chainReach(view.current.labels)
+    const boxes = screenBoxes(reach, chosen, before, fov)
+    // a card whose disc's middle was in the drawing was shown
+    const shown = new Set(reach.filter((_, i) => {
+      const at = boxes[i]
+      return at && Math.abs(at.left + at.right) <= before.width && Math.abs(at.top + at.bottom) <= before.height && !reach[i].px
+    }).map((one) => one.card))
+    const mine = reach.filter((one) => shown.has(one.card))
+    if (!mine.length || wholeInView(mine, chosen, size, 0, fov)) return chosen
+    const { camera, target } = chosen
+    return fitView(mine, chosen, size, { nearest: Math.hypot(camera.x - target.x, camera.y - target.y, camera.z - target.z), pad: FIT_PAD / 2, centred: false, fov })
+  }, [chainReach])
+
+  /** Where the camera is now, and did the user put it there? */
+  const viewNow = useCallback((): { view: CameraView; moved: boolean } => {
+    const made = graph.current as ForceGraph3DInstance
+    const last = put.current
+    if (last && performance.now() < last.until) return { view: { camera: last.camera, target: last.target }, moved: false }
+    const { x, y, z } = made.cameraPosition() as Spot
+    const looks = (made.controls() as { target?: Spot } | undefined)?.target ?? MIDDLE
+    const now = { camera: { x, y, z }, target: { x: looks.x, y: looks.y, z: looks.z } }
+    return { view: now, moved: !last || !sameView(last, now) }
+  }, [])
+
+  /** 24-Dec: the drawing has another size: until it stands still what is drawn keeps its place on the screen, then the
+   *  camera moves once. (The connections shown, or coming or going: they are laid out again for the new size instead.) */
+  const followSize = useCallback((size: DrawSize) => {
+    const before = sizeDrawn.current
+    if (!graph.current || (size.width === before.width && size.height === before.height)) return
+    sizeDrawn.current = size
+    if (!before.width || !laidFor.current.width) return
+    const now = sizing.current ?? { timer: 0, size: before, ...viewNow() }
+    window.clearTimeout(now.timer)
+    if (wantsMotion() && !acrossDrawn.current && size.height === now.size.height && !(put.current && performance.now() < put.current.until)) {
+      const held = shiftView(now.view, (size.width - now.size.width) / 2, size.height)
+      graph.current.cameraPosition(held.camera, held.target, 0)
+    }
+    now.timer = window.setTimeout(() => {
+      sizing.current = null
+      if (!graph.current || acrossDrawn.current || moving.current.kind === 'gather') return
+      if (now.moved) chosenView.current = { view: now.view, size: now.size }
+      putCamera(chosenView.current ? keptView(chosenView.current) : chainView(), wantsMotion() ? SIZE_MS : 0)
+    }, SIZE_WAIT)
+    sizing.current = now
+  }, [viewNow, putCamera, keptView, chainView])
 
   // (23-Dec: the drawing's size lays out only the connections again, never the chain)
-  const acrossWidth = picture ? width : 0
+  const acrossWidth = picture ? layWidth : 0
   const acrossHeight = picture ? drawHeight : 0
 
   // new data or another node in the middle: the graph again. Another node in the middle: every node gets a new
@@ -1529,7 +1765,7 @@ export default function Graph3D({
     const acrossNow = anchorId ? [anchorId, ...aside,
       ...(across?.groups ?? []).map((group) => `${acrossCaption(group)}+${group.more ?? 0}`)].join('\n') : ''
     // (23-Dec: another width or height - Hide details, full screen: laid out again, the cards move over)
-    const sizeNow = anchorId && picture ? `${width}x${drawHeight}|${picture.chip.w}` : ''
+    const sizeNow = anchorId && picture ? `${layWidth}x${drawHeight}|${picture.chip.w}` : ''
     const acrossChanged = acrossNow !== acrossDrawn.current || sizeNow !== acrossSize.current
     const base = aside.size ? {
       nodes: data.nodes.filter((node) => !aside.has(node.id)),
@@ -1625,7 +1861,7 @@ export default function Graph3D({
       const layout = () => {
         view.current.short = plan.current.short
         const rooms = new Map([...next.values()].map((item) => [item.id, roomOf(item)]))
-        return layerPlan(found, rooms, center, { width: viewWidth, height: viewHeight, unit, fov })
+        return layerPlan(found, rooms, center, { width: viewWidth, height: viewHeight, unit, fov, least: viewWidth - panelTakes.current })
       }
       let laid = layout()
       if (laid.overflow > 0 && !plan.current.short) {
@@ -1843,8 +2079,11 @@ export default function Graph3D({
       // the camera of the first picture: a BOM graph's from a little above its layers, else straight in front
       layered.current = laid ? { camera: laid.camera, target: laid.target } : null
       captions.current = laid?.captions ?? []
-      if (laid) made.cameraPosition(laid.camera, laid.target, MOVE_MS)
-      else startCamera(made, [...next.values()], unit, center)
+      laidFor.current = { width: viewWidth, height: viewHeight }
+      chosenView.current = null
+      sizeDrawn.current = { width: viewWidth, height: viewHeight }
+      stopSizing()
+      putCamera(chainView(), MOVE_MS)
     } else {
       // the same middle node (Similar customers): the places kept stay; new nodes get theirs when the layout settles
       for (const id of firstSpots.current.keys()) if (!next.has(id)) firstSpots.current.delete(id)
@@ -1858,10 +2097,13 @@ export default function Graph3D({
       acrossDrawn.current = acrossNow
       acrossSize.current = sizeNow
       acrossCamera.current = acrossView
-      if (acrossView) made.cameraPosition(acrossView.camera, acrossView.target, MOVE_MS)
-      else if (was && same) {
-        if (layered.current) made.cameraPosition(layered.current.camera, layered.current.target, MOVE_MS)
-        else startCamera(made, [...next.values()], unit, center)
+      if (acrossView || (was && same)) {
+        chosenView.current = null
+        sizeDrawn.current = { width: viewWidth, height: viewHeight }
+        stopSizing()
+        // (another size of the drawing: at once for less motion, as the cards)
+        if (acrossView) putCamera(acrossView, animate || !grows ? MOVE_MS : 0)
+        else putCamera(chainView(), MOVE_MS) // (the drawing's size may be another one than before)
       }
     } else if (acrossView) acrossCamera.current = acrossView
     acrossAnchor.current = anchorId
@@ -1889,7 +2131,7 @@ export default function Graph3D({
       fadeWords('spread', 0, false)
       runMoves('spread', spread, acrossNow, (elapsed) => fadeWords('spread', elapsed, false), () => {})
     }
-  }, [data, center, guided, across, picture, acrossWidth, acrossHeight, gathered, markAll, showPills, showCaptions, stopGlide, endMoves, runMoves, fadeWords, paintTiles])
+  }, [data, center, guided, across, picture, acrossWidth, acrossHeight, gathered, markAll, showPills, showCaptions, stopGlide, endMoves, runMoves, fadeWords, paintTiles, putCamera, chainView, stopSizing])
 
   // the panel or a search can select a node too: its ring moves (nothing is laid out again)
   useEffect(() => {
@@ -1927,12 +2169,22 @@ export default function Graph3D({
     view.current.narrow = narrow
     const made = graph.current
     if (!made) return
-    made.width(width || mount.current?.clientWidth || 800).height(drawHeight)
+    const size = { width: width || mount.current?.clientWidth || 800, height: drawHeight }
+    made.width(size.width).height(size.height)
+    followSize(size)
     markAll() // the cards, pills and captions keep their size on the screen
     showPills()
     showCaptions(false)
     paintTiles()
-  }, [width, drawHeight, narrow, markAll, showPills, showCaptions, paintTiles])
+  }, [width, drawHeight, narrow, markAll, showPills, showCaptions, paintTiles, followSize])
+
+  // 24-Dec: the button beside a card: placed now, and again on every frame the library draws (the camera turning,
+  // zooming or refitting, a card dragged, the connections coming and going) - no loop of our own
+  useEffect(() => {
+    const scene = graph.current?.scene() as { onBeforeRender?: () => void } | undefined
+    if (scene) scene.onBeforeRender = placeBeside
+    placeBeside()
+  })
 
   // Fit: back to the first picture, as 2D's Fit. Every ball with a kept place glides back to it in MOVE_MS
   // (held there on each frame, so the layout does not pull it elsewhere); at the end the middle node is pinned at
@@ -1950,12 +2202,13 @@ export default function Graph3D({
     const all = [...nodes.current.values()].filter((item) => !view.current.hidden.has(item.id)) // (22-Dec: not the hidden)
     const spots = firstSpots.current
     const items = all.filter((item) => spots.has(item.id))
-    // a BOM graph: back to the camera above its layers (22-Dec: with the connections shown, the camera over them)
-    const layers = acrossCamera.current ?? layered.current
-    if (layers) made.cameraPosition(layers.camera, layers.target, MOVE_MS)
-    else startCamera(made, all.map((item) => ({ ...item, ...spots.get(item.id) })), plan.current.unit, view.current.center) // the first picture's distance
-    if (!items.length) return // no first picture yet: only the camera
     for (const item of items) homes.current.set(item.id, { ...(spots.get(item.id) as Spot) })
+    // the camera over the whole chain (in a drawing of the first picture's size: that picture's camera; 22-Dec: with the
+    // connections shown, the camera over them)
+    chosenView.current = null
+    stopSizing()
+    putCamera(acrossCamera.current ?? chainView(), MOVE_MS)
+    if (!items.length) return // no first picture yet: only the camera
     relink.current()
     const from = new Map(items.map((item) => [item.id, { x: item.x ?? 0, y: item.y ?? 0, z: item.z ?? 0 }]))
     const engine = engineOf(made)
@@ -2077,6 +2330,13 @@ export default function Graph3D({
             <RotateCcw aria-hidden="true" />
           </Button>
         </div>
+        {/* 24-Dec: the selected card's own button, beside it in the picture (placeBeside moves it with the card) */}
+        {beside && (
+          <div ref={besideBox} data-beside={beside.id} className="graph3d-beside absolute top-0 left-0 z-[1] flex" style={{ visibility: 'hidden' }}
+            onClickCapture={() => { besideClick.current = Date.now() }}>
+            {beside.content}
+          </div>
+        )}
       </div>
       {saveError && (
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>

@@ -19,7 +19,7 @@
 // charts, the top 3 parts and "Show N more") is its own section (costInsights.tsx, /api/cost/operations).
 // It reads /api/cost/options, /api/cost/parts and /api/cost/history (costApi.ts); no AI call. Tailwind + shadcn/ui in
 // the theme's colour names only, so it follows the light and the dark theme; the grids fold to one column on a phone.
-import { Boxes, Calculator, History } from 'lucide-react'
+import { Boxes, History } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -47,21 +47,6 @@ function subjectKey(subject: Subject): string {
   return `${subject.kind}-${subject.productCode}-${JSON.stringify(subject.geometry)}-${subject.kind === 'step' ? subject.fileName : ''}`
 }
 
-/** The banner: what the page does and that the costing rule can be adapted (18-Dec owner rule: no demo words). */
-function Banner() {
-  return (
-    <div className="flex items-start gap-3 rounded-xl border border-info/25 bg-info-soft px-4 py-3 text-[13px] leading-relaxed"
-      role="note" aria-label="About this page" data-cost-banner="">
-      <Calculator aria-hidden="true" className="mt-0.5 size-[18px] flex-none text-info" />
-      <p className="m-0 min-w-0 text-foreground">
-        Estimates manufacturing cost from a STEP file: material from the part's weight and an INR/kg rate, machining from
-        each operation's setup and run time at its hourly rate. The costing rule and its inputs can be adapted to the
-        company's own.
-      </p>
-    </div>
-  )
-}
-
 /** 22-Dec: the page's KPI row: the material rates, the routes and how good the machining model is. */
 function OverviewTiles({ options }: { options: CostOptions }) {
   const m = options.model
@@ -74,7 +59,7 @@ function OverviewTiles({ options }: { options: CostOptions }) {
       .filter(Boolean).join(' · ')
     : undefined
   return (
-    <div className={TILE_GRID} aria-label="Cost Estimator at a glance" role="group" data-cost-overview="">
+    <div className={TILE_GRID} aria-label="Cost Estimator at a glance" role="group" data-cost-overview="" data-ask-item="">
       <KpiTile label="Materials with a rate" value={num(options.materials.length, 0)}
         sub={rates.length ? `${paise(Math.min(...rates))} – ${paise(Math.max(...rates))} per kg` : undefined}
         missing={options.materials.length ? undefined : 'no material rate is recorded yet'} />
@@ -236,7 +221,6 @@ export default function CostPage() {
   const chosenOps = data && !isBought ? operationsOf(shown, data.parts, operations) : []
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
-      <Banner />
       {error ? (
         <ErrorBox action={<Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
           {error}

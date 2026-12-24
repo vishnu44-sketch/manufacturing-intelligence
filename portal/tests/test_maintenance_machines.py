@@ -4,14 +4,15 @@ replaces the Turning centre section (its tests moved here, generalised to both m
 - the types: Turning centre (MC01 / MC02, renamed from the CNC lathes) and Machining Centre (MC03 / MC04), each with
   its machines' runs and flagged runs, newer / older from the first run within the type
 - the categories of a machine: Normal first (runs with nothing flagged), then the fault types with runs, by runs
-- the forecast per type: per quarter, the flagged-reading rate, a straight-line trend ahead, held to 0-100 %
+- the forecast per type (24-Dec): per 14-day block the flagged-reading rate, the last 13 complete blocks and 4 ahead
+  (the average of the last 26); a block without a run is a gap, the unfinished block is not history
 - one machine's runs of one category: failure types ranked by flagged readings then probability, Normal by the most
   recent run; a page at a time (offset / limit); the part each run made (a machined component of the product's BOM,
   stable per run; a turning centre prefers turned parts, a machining centre the others)
 - the API: sign-in, GET only, 400 / 404, 503 when MySQL is down, ready false before the first ML run; the machine id
   and category are driver parameters / checked values, never SQL text
 
-On the in-memory SQLite copy of the ML run of test_maintenance.py (YEAR / QUARTER added as SQLite functions); the BOM
+On the in-memory SQLite copy of the ML run of test_maintenance.py (DATE is SQLite's own); the BOM
 is a small fake of graph_bom.index. No MySQL, no AI call.
 Run with:  python -m pytest -q portal/tests/test_maintenance_machines.py
 """
@@ -43,12 +44,10 @@ def _stamp(value):
 
 
 class MachinesWarehouse(SqliteWarehouse):
-    """The SQLite copy + MySQL's YEAR() / QUARTER() and the routing read."""
+    """The SQLite copy + the routing read."""
 
     def __init__(self, tables, routing=True):
         super().__init__(tables)
-        self.conn.create_function("YEAR", 1, lambda v: _stamp(v).year if v else None)
-        self.conn.create_function("QUARTER", 1, lambda v: (_stamp(v).month - 1) // 3 + 1 if v else None)
         if routing:
             self.names += ["sim_routings", "sim_routing_operations"]
 
@@ -146,21 +145,85 @@ def test_the_categories_of_a_machine(copy, result):  # noqa: F811
                     assert not _expected_runs(result, m["machine_id"], failure)
 
 
+def _by_block(result, machine_id):  # noqa: F811
+    """{block: (readings, flagged)} of a machine, by hand from its scores."""
+    mine = _scores(result, machine_id)
+    block = mine["reading_time"].map(lambda t: (_stamp(t).date() - datetime.date(2024, 4, 1)).days // 14)
+    flagged = mine["predicted_failure_type"] != "No Failure"
+    return {b: (int((block == b).sum()), int(flagged[block == b].sum())) for b in set(block)}
+
+
 def test_the_forecast_per_type(copy, result):  # noqa: F811
     copy()
+    as_of = _stamp(_scores(result)["reading_time"].max()).date()
+    last = machines.last_complete(as_of)
     for kind in machines.machines()["types"]:
         forecast = kind["forecast"]
-        assert forecast["period"] == "quarter" and forecast["horizon"] == machines.HORIZON
+        assert forecast["period"] == "14 days" and forecast["horizon"] == machines.HORIZON == 4
+        assert forecast["as_of"] == as_of.isoformat() and forecast["average_blocks"] == machines.AVERAGE_BLOCKS
         assert [s["machine_id"] for s in forecast["series"]] == [m["machine_id"] for m in kind["machines"]]
         for series in forecast["series"]:
-            mine = _scores(result, series["machine_id"])
-            assert sum(h["readings"] for h in series["history"]) == len(mine)
-            assert sum(h["flagged"] for h in series["history"]) == int((mine["predicted_failure_type"] != "No Failure").sum())
-            assert all(re.fullmatch(r"\d{4}-Q[1-4]", h["period"]) for h in series["history"] + series["forecast"])
-            assert len(series["forecast"]) == machines.HORIZON
-            assert all(0 <= f["rate_pct"] <= 100 for f in series["forecast"])
-        a, b = forecast["series"]
-        assert [f["period"] for f in a["forecast"]] == [f["period"] for f in b["forecast"]]
+            blocks = _by_block(result, series["machine_id"])
+            wanted = list(range(last - 12, last + 1))
+            assert [(h["period"], h["to"]) for h in series["history"]] == \
+                [tuple(machines.block_days(b).values()) for b in wanted]
+            assert [(h["readings"], h["flagged"]) for h in series["history"]] == [blocks.get(b, (0, 0)) for b in wanted]
+            assert datetime.date.fromisoformat(series["history"][-1]["to"]) <= as_of     # complete blocks only
+            assert [f["period"] for f in series["forecast"]] == [machines.block_days(last + k)["period"] for k in (1, 2, 3, 4)]
+            year = [blocks[b] for b in range(last - 25, last + 1) if b in blocks]
+            rate = round(100 * sum(f for _, f in year) / sum(n for n, _ in year), 2)
+            assert {f["rate_pct"] for f in series["forecast"]} == {rate} and 0 < rate < 25
+
+
+def _type_forecast(rows, as_of):
+    """_forecast of one machine MC01 from [(day, readings, flagged)]."""
+    days = [{"machine_id": "MC01", "day": d, "readings": n, "flagged": f} for d, n, f in rows]
+    return machines._forecast([{"machine_id": "MC01", "label": "MC01", "age": None}], days, as_of)
+
+
+def test_the_block_borders_and_the_year_end():
+    assert machines.BLOCK_START.weekday() == 0
+    assert [machines.block_of(t) for t in ("2024-04-01", "2024-04-14 23:50:00", datetime.datetime(2024, 4, 15))] == [0, 0, 1]
+    assert machines.block_of(None) is None and machines.block_of("") is None and machines.block_of("2025-13-01") is None
+    assert machines.block_days(66) == {"period": "2026-10-12", "to": "2026-10-25"}
+    at = machines.block_of("2026-12-31")
+    assert machines.block_of("2027-01-01") == at and machines.block_days(at) == {"period": "2026-12-21", "to": "2027-01-03"}
+    # a block is complete on its last day, not before
+    assert machines.last_complete("2026-10-24") == 65 and machines.last_complete("2026-10-25") == 66
+    assert machines.last_complete(datetime.date(2026, 11, 7)) == 66
+
+
+def test_the_same_blocks_as_the_generator():
+    from ml import maintenance as generator
+    assert generator.BLOCK_START.date() == machines.BLOCK_START and generator.BLOCK_DAYS == machines.BLOCK_DAYS
+
+
+def test_a_block_without_a_run_is_a_gap_and_the_unfinished_one_is_not_history():
+    reply = _type_forecast([("2026-09-15", 48, 6), ("2026-10-13", 48, 0), ("2026-10-26", 48, 48)], "2026-10-26")
+    (series,) = reply["series"]
+    by_day = {h["period"]: h for h in series["history"]}
+    assert len(by_day) == 13 and series["history"][-1]["period"] == "2026-10-12"
+    assert by_day["2026-10-12"]["rate_pct"] == 0.0                                      # a run without a flag: 0 %
+    assert by_day["2026-09-28"] == {"period": "2026-09-28", "to": "2026-10-11", "readings": 0, "flagged": 0,
+                                    "rate_pct": None}                                   # no run: a gap
+    # the one day of the unfinished block (all flagged) is neither history nor averaged; that block comes next
+    assert series["forecast"][0] == {"period": "2026-10-26", "to": "2026-11-08", "rate_pct": 6.25}
+    assert [f["to"] for f in series["forecast"]][-1] == "2026-12-20"
+
+
+def test_the_average_of_the_last_year():
+    assert machines.expected_rate([]) is None and machines.expected_rate([(0, 0)]) is None
+    assert machines.expected_rate([(48, 0), (96, 12)]) == 8.33          # every reading counts the same
+    assert machines.expected_rate([(48, 48)] * 3) == 100.0 and machines.expected_rate([(48, 0)]) == 0.0
+    # one extreme block of 26 moves it by at most its share of the readings
+    calm = [(48, 3)] * 25
+    assert machines.expected_rate(calm + [(48, 48)]) - machines.expected_rate(calm + [(48, 3)]) < 4
+    # older than 26 blocks: not counted; only such readings: no forecast
+    old = ("2025-10-20", 48, 48)
+    assert machines.last_complete("2026-10-25") - machines.block_of(old[0]) == 26
+    reply = _type_forecast([old, ("2026-10-13", 48, 3)], "2026-10-25")
+    assert reply["series"][0]["forecast"][0]["rate_pct"] == 6.25
+    assert _type_forecast([old], "2026-10-25") is None
 
 
 def test_one_usable_machine_has_its_forecast_alone(copy, result):  # noqa: F811
@@ -169,58 +232,42 @@ def test_one_usable_machine_has_its_forecast_alone(copy, result):  # noqa: F811
     copy(tables)
     machining = machines.machines()["types"][1]
     assert [s["machine_id"] for s in machining["forecast"]["series"]] == ["MC03"]
-    assert machines._forecast([{"machine_id": "MC09", "label": "MC09", "age": None}], []) is None
+    assert machines._forecast([{"machine_id": "MC09", "label": "MC09", "age": None}], [], None) is None
 
 
-def test_the_quarters_of_each_machine(copy, result):  # noqa: F811
-    """22-Dec: the sparkline's runs and flagged runs per quarter: the same quarters for each machine of a type, from
-    the type's first to its last quarter with runs, no gap; they add up to the machine's scored and flagged runs."""
+def test_the_blocks_of_each_machine(copy, result):  # noqa: F811
+    """24-Dec: the sparkline's runs and flagged runs per 14 days: the same 13 blocks as the chart for every machine."""
     fake = copy()
     reply = machines.machines()
     runs = _frames(result[0])["sim_production_runs"]
+    spans = set()
     for kind in reply["types"]:
-        spans = [[q["period"] for q in m["quarters"]] for m in kind["machines"]]
-        assert spans[0] and all(span == spans[0] for span in spans)
-        years = [(int(p[:4]), int(p[-1])) for p in spans[0]]
-        assert all(re.fullmatch(r"\d{4}-Q[1-4]", p) for p in spans[0])
-        assert all((b[0] - a[0]) * 4 + b[1] - a[1] == 1 for a, b in zip(years, years[1:]))   # every quarter, in order
-        for m in kind["machines"]:
-            scored = set(_scores(result, m["machine_id"])["run_id"])
-            assert sum(q["runs"] for q in m["quarters"]) == len(scored)
-            assert sum(q["flagged_runs"] for q in m["quarters"]) == m["flagged_runs"]
-            assert all(0 <= q["flagged_runs"] <= q["runs"] for q in m["quarters"])
-            starts = runs[runs["run_id"].isin(scored)]["run_start"].astype(str)
-            first = machines.quarter_of(starts.min())
-            assert first is not None and years[0] <= first
-    # no extra SQL for the quarters: the same reads as before (machines, runs per condition, readings per quarter)
-    assert not any("sim_production_runs" in sql and "QUARTER" in sql for sql, _ in fake.calls)
+        for m, series in zip(kind["machines"], kind["forecast"]["series"]):
+            assert len(m["blocks"]) == machines.HISTORY == 13
+            assert [b["period"] for b in m["blocks"]] == [h["period"] for h in series["history"]]
+            spans.add(tuple(b["period"] for b in m["blocks"]))
+            mine = runs[runs["machine_id"] == m["machine_id"]]
+            scores = _scores(result, m["machine_id"])
+            flagged = set(scores.loc[scores["predicted_failure_type"] != "No Failure", "run_id"])
+            for b in m["blocks"]:
+                day = mine["run_start"].map(lambda t: _stamp(t).date().isoformat())
+                here = mine[(day >= b["period"]) & (day <= b["to"])]
+                assert (b["runs"], b["flagged_runs"]) == (len(here), len(set(here["run_id"]) & flagged))
+    assert len(spans) == 1
+    reads = [sql for sql, _ in fake.calls if re.search(r"(FROM|JOIN) ml_maintenance_scores", sql)]
+    assert len(reads) == 2      # no extra SQL for the sparkline
 
 
-def test_the_quarter_helpers():
-    assert machines.quarter_of(datetime.datetime(2026, 3, 11, 6)) == (2026, 1)
-    assert machines.quarter_of("2025-12-01T06:00:00") == (2025, 4)
-    assert machines.quarter_of("2025-07-01 06:00:00") == (2025, 3)
-    assert machines.quarter_of(None) is None and machines.quarter_of("") is None and machines.quarter_of("2025-13-01") is None
+def test_the_blocks_of_no_run():
     a = {"machine_id": "MC01"}
-    b = {"machine_id": "MC02"}
     run = lambda mid, start, flagged: {"machine_id": mid, "run_start": start,  # noqa: E731
                                        "types": {"No Failure": 5, **({"Power Failure": 2} if flagged else {})}}
-    machines.run_quarters([a, b], [run("MC01", "2025-02-01", True), run("MC01", "2025-03-01", False),
-                                   run("MC02", "2025-10-01", True), run("MC09", "2024-01-01", True),
-                                   run("MC02", None, True)])
-    assert [q["period"] for q in a["quarters"]] == ["2025-Q1", "2025-Q2", "2025-Q3", "2025-Q4"]
-    assert [(q["runs"], q["flagged_runs"]) for q in a["quarters"]] == [(2, 1), (0, 0), (0, 0), (0, 0)]
-    assert [(q["runs"], q["flagged_runs"]) for q in b["quarters"]] == [(0, 0), (0, 0), (0, 0), (1, 1)]
-    machines.run_quarters([a], [])
-    assert a["quarters"] == []
-
-
-def test_the_trend():
-    assert machines.trend([], 3) == []
-    assert machines.trend([(0, 5.0)], 2) == [(1, 5.0), (2, 5.0)]
-    assert machines.trend([(0, 10.0), (1, 20.0), (3, 40.0)], 2) == [(4, 50.0), (5, 60.0)]
-    assert machines.trend([(0, 90.0), (1, 99.0)], 2) == [(2, 100.0), (3, 100.0)]           # held to 100
-    assert machines.trend([(0, 4.0), (1, 2.0)], 3)[-1] == (4, 0.0)                         # and to 0
+    machines.run_blocks([a], [run("MC01", "2026-10-13 22:00:00", True), run("MC01", "2026-10-20", False),
+                              run("MC01", "2026-10-26", True), run("MC09", "2026-10-13", True), run("MC01", None, True)],
+                        "2026-10-26")
+    assert [(b["runs"], b["flagged_runs"]) for b in a["blocks"]] == [(0, 0)] * 12 + [(2, 1)]
+    machines.run_blocks([a], [], None)
+    assert a["blocks"] == []
 
 
 def test_the_machine_types():

@@ -30,6 +30,30 @@ def failure_text(exc, done, total):
     return f"Writing the collection to the vector DB failed ({what}). Run ingest_docs again."
 
 
+def approved_table_chunks():
+    """The chunks of the approved table notes (new_tables.py), [] when there are none. The app's database cannot be
+    read: CommandError - a rebuild without them would silently take approved tables away from the Assistant."""
+    from portal import new_tables  # imported here: it needs the app's database
+
+    try:
+        return new_tables.approved_chunks()
+    except Exception as exc:
+        raise CommandError("The approved table notes could not be read from the app's database "
+                           f"({type(exc).__name__}: {exc}). Nothing was changed - run `python manage.py migrate` "
+                           "if the app was just updated, then ingest_docs again.") from exc
+
+
+def mark_table_notes_loaded(stderr):
+    """After the rebuild: every approved table note is in the collection now, and no removed one."""
+    from portal import new_tables
+
+    try:
+        new_tables.after_rebuild()
+        new_tables.clear_cache()
+    except Exception as exc:  # the collection is built; only the "loaded" marks could not be saved
+        stderr.write(f"The approved table notes could not be marked as loaded: {exc}")
+
+
 class Command(BaseCommand):
     help = "Rebuild the vector store (Qdrant server, QDRANT_URL in .env) from docs/*.md"
 
@@ -40,6 +64,9 @@ class Command(BaseCommand):
         chunks = load_docs(docs_dir)
         if not chunks:
             raise CommandError(f"No '## ' sections found in {docs_dir}\\*.md")
+        # 24-Dec: plus the table notes an admin approved (Administration > Documents > New tables) - they live in
+        # the app's database, not in docs/, and must survive this rebuild. Drafts / rejected / removed: never.
+        chunks += approved_table_chunks()
 
         self.stdout.write(f"Chunks per file (from {docs_dir}):")
         for source, count in sorted(Counter(c["source"] for c in chunks).items()):
@@ -62,6 +89,7 @@ class Command(BaseCommand):
         except Exception as exc:  # e.g. MemoryError while embedding: a clear message, never a silent stop
             raise CommandError(failure_text(exc, done[0], len(chunks))) from exc
         seconds = time.perf_counter() - started
+        mark_table_notes_loaded(self.stderr)
         self.stdout.write(self.style.SUCCESS(
             f"Stored {stored} chunks in {describe()} (collection {store.COLLECTION}) in {seconds:.1f} s"))
         peak = embeddings.peak_memory_mb()

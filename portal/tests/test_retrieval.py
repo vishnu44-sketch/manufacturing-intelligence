@@ -77,7 +77,7 @@ def test_docs_folder_gives_the_expected_chunks():
     # 09-Dec: 82 (+ 2 Predictive Maintenance examples on the simulated machine data)
     # 10-Dec: 83 (+ how often the forecast's 80 % range held the actual sales: ml_forecast_coverage)
     # 10-Dec: 84 (+ the product demand forecast per calendar month: ml_demand_forecast)
-    assert len(EXAMPLES) == 84  # 25-Nov: 68 + 7 raw-material reorder + 5 cross-sell (net); 18-Nov: + "What will our total sales be in 2027?", + Aug 2027 forecast / top customer;
+    assert len(EXAMPLES) == 85  # 24-Dec: + the product categories of one customer (owner OK); 25-Nov: 68 + 7 raw-material reorder + 5 cross-sell (net); 18-Nov: + "What will our total sales be in 2027?", + Aug 2027 forecast / top customer;
     # 19-Nov: + "Which products have the most stock right now?" (returns report_date);
     # 20-Nov: + active customers invoiced in a month (a count), customers of FY 2024-25 not in FY 2025-26,
     # credit notes as a % of sales for the last 6 complete sales months;

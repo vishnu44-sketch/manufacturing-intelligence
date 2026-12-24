@@ -474,6 +474,26 @@ def test_maintenance_work_orders(dataset):
     assert vmc["work_centre_code"] is None and vmc["affected_operations"] == 0 and vmc["downtime_min"] == 40
 
 
+def test_work_orders_only_makes_the_same_rows_and_writes_only_its_table(dataset, inputs, monkeypatch):
+    """24-Dec: --work-orders-only after new machine runs: the rows of a full run, one table written, none on a dry run."""
+    tables = {"sim_machine_events": "events", "sim_machines": "machines", "sim_production_runs": "runs",
+              "sim_work_centres": "work_centres", "sim_operation_logs": "op_logs"}
+
+    class Engine:
+        def dispose(self):
+            pass
+
+    monkeypatch.setattr(demo, "gold_engine", Engine)
+    monkeypatch.setattr(demo, "read_frame", lambda engine, sql: inputs[tables[sql.split(" FROM ")[1].split()[0]]])
+    monkeypatch.setattr(demo, "_records", lambda rows: [dict(r) for r in rows])
+    written = []
+    monkeypatch.setattr(demo, "write_tables", lambda rows, engine, only=None: written.append((rows, only)) or {})
+    full = dataset["sim_maintenance_work_orders"]
+    assert demo.run_work_orders(dry_run=True, out=lambda line: None) == full and written == []
+    demo.run_work_orders(out=lambda line: None)
+    assert written == [({"sim_maintenance_work_orders": full}, [demo.MWO_TABLE])]
+
+
 def test_capacity_plan(dataset):
     assert demo.working_days(2026, 10) == 27 and demo.working_days(2024, 4) == 26
     rows = {(r["work_centre_code"], r["month"]): r for r in dataset["sim_capacity_plan"]}

@@ -372,7 +372,7 @@ READING_ANOMALY_SQL = (
 READING_ANOMALY_KEYS = ("anomaly_score", "status", "named_fault", "top_input", "top_input_label", "top_input_value",
                         "normal_value", "deviation_pct")
 RUN_ANOMALY_COUNTS = ("unusual_readings", "alarms", "unknown_problem_readings")
-MAX_RUNS = 500
+MAX_RUNS = 2000            # 24-Dec: 370 runs since the 14-day blocks are filled
 MAX_READINGS = 2000
 
 

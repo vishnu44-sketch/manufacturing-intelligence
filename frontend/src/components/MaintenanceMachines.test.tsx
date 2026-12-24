@@ -11,14 +11,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { readColours } from '../charts/chartOption'
-import { forecastOption, forecastPeriods } from '../charts/maintenanceForecastOption'
+import { forecastLabel, forecastOption, forecastPeriods } from '../charts/maintenanceForecastOption'
 import { parseRoute } from '../router'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA } from '../test/render'
 import { MACHINES, MACHINES_OVERVIEW, MACHINE_RUN_REPLIES, RUNS_URL } from '../test/maintenanceMachinesReplies'
 import { withAnomaly } from '../test/maintenanceReplies'
-import { RED_PROBABILITY, RUNS_FIRST, RUNS_MORE, machineShortName, runEdge, runSteps } from './MaintenanceMachines'
+import { HIGH_PROBABILITY, RUNS_FIRST, RUNS_MORE, machineShortName, machinesSummary, runEdge, runSteps } from './MaintenanceMachines'
 import { healthLevel, healthSteps, healthyShare } from './maintenanceVisuals'
 import { maintenancePath } from './maintenanceData'
 
@@ -132,7 +132,7 @@ describe('Machines flow: 1. the Machines page', () => {
     // the health ring: the share of healthy runs (52 runs, 25 flagged -> 52 %; 46 / 25 -> 46 %), in the middle too
     expect(within(typeCard('turning')).getByRole('img', { name: 'Healthy runs 52%' })).toHaveTextContent('52%')
     expect(within(typeCard('machining')).getByRole('img', { name: 'Healthy runs 46%' })).toHaveTextContent('46%')
-    // the status dot: amber (watch) at 50 - 74 % healthy, red (needs care) under 50 %
+    // the status dot: amber (watch) at 50 - 74 % healthy, orange (needs care) under 50 %
     expect(typeCard('turning').querySelector('[data-status]')).toHaveAttribute('data-status', 'watch')
     expect(typeCard('turning').querySelector('[data-status]')).toHaveTextContent('Watch')
     expect(typeCard('machining').querySelector('[data-status]')).toHaveAttribute('data-status', 'act')
@@ -198,11 +198,11 @@ describe('Machines flow: 2. a type page', () => {
     expect(cards[0].querySelector('[data-status]')).toHaveAttribute('data-status', 'act')
     expect(cards[0].querySelector('[data-kpi="runs"]')).toHaveTextContent('21')
     expect(cards[0].querySelector('[data-kpi="flagged"]')).toHaveTextContent('12')
-    // each machine card: its own ring (21 runs, 12 flagged -> 43 %) and a sparkline of its flagged runs per quarter
+    // each machine card: its own ring (21 runs, 12 flagged -> 43 %) and a sparkline of its flagged runs per 14 days
     expect(within(cards[0]).getByRole('img', { name: 'Healthy runs 43%' })).toBeInTheDocument()
-    const spark = within(cards[0]).getByRole('img', { name: 'Flagged runs per quarter, 2026-Q1 to 2026-Q4: 3, 4, 5, 0' })
+    const spark = within(cards[0]).getByRole('img', { name: 'Flagged runs per 14 days, 12-Oct to 23-Nov: 1, 2, 1, 0' })
     expect(spark.querySelector('[data-spark-line]')?.getAttribute('d')?.split('L')).toHaveLength(4)
-    expect(cards[0]).toHaveTextContent('Flagged runs per quarter')
+    expect(cards[0]).toHaveTextContent('Flagged runs per 14 days, last 6 months')
     // the forecast of the type under its machines, its toggle in the page's bar
     expect(screen.getByRole('region', { name: 'Failure forecast' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Show details' })).toBeInTheDocument()
@@ -279,7 +279,7 @@ describe('Machines flow: 4. a category page', () => {
     expect(first).not.toHaveTextContent('FG01484')               // never the finished product
     expect(first.querySelector('[data-run-indicator]')).toHaveTextContent('9 flagged')
     expect(first.querySelector('[data-run-indicator]')).toHaveTextContent('99%')
-    expect(first).toHaveAttribute('data-edge', 'red') // a fault run at 99 %: a red left edge
+    expect(first).toHaveAttribute('data-edge', 'orange') // a fault run at 99 %: an orange left edge
     expect(callsTo(fetch, RUNS_URL('MC03', 'power', 0, 3), 'GET')).toHaveLength(1)
 
     fireEvent.click(within(section).getByRole('button', { name: /Show more/ }))
@@ -287,7 +287,7 @@ describe('Machines flow: 4. a category page', () => {
     expect(callsTo(fetch, RUNS_URL('MC03', 'power', 3, 5), 'GET')).toHaveLength(1)
     expect(runs).toHaveTextContent('Part unavailable')
     expect(within(runs).getAllByRole('link').map((a) => a.getAttribute('data-edge')))
-      .toEqual(['red', 'red', 'red', 'red', 'red', 'red', 'amber', 'amber'])
+      .toEqual([...Array(6).fill('orange'), 'amber', 'amber'])
     expect(within(section).getByRole('button', { name: /Show more/ })).toHaveTextContent('Show more (1 of 1)')
     fireEvent.click(within(section).getByRole('button', { name: /Show more/ }))
     await waitFor(() => expect(within(runs).getAllByRole('link')).toHaveLength(9))
@@ -445,7 +445,7 @@ describe('Machines flow: the motion', () => {
     expect(healthyShare(10, 12)).toBe(0)
     expect([healthLevel(75), healthLevel(74), healthLevel(50), healthLevel(49), healthLevel(null)])
       .toEqual(['good', 'watch', 'watch', 'act', 'watch'])
-    expect(runEdge({ max_probability: RED_PROBABILITY }, false)).toBe('red')
+    expect(runEdge({ max_probability: HIGH_PROBABILITY }, false)).toBe('orange')
     expect(runEdge({ max_probability: 0.79 }, false)).toBe('amber')
     expect(runEdge({ max_probability: null }, false)).toBe('amber')
     expect(runEdge({ max_probability: 0.99 }, true)).toBe('green')
@@ -495,7 +495,7 @@ describe('Machines flow: what a health percentage means (23-Dec)', () => {
     const turning = ring('Turning centre: 52% of runs were normal')
     expect(turning).toHaveAccessibleDescription(
       'Normal runs ÷ all runs. 52 runs − 25 flagged = 27 normal. 27 ÷ 52 = 52%. 75% and above: green, Healthy. '
-      + '50-74%: amber, Watch. Below 50%: red, Needs care.')
+      + '50-74%: amber, Watch. Below 50%: orange, Needs care.')
     act(() => turning.focus())
     expect(tip()).toHaveTextContent('27 ÷ 52 = 52%')
     expect(turning).toHaveFocus()
@@ -573,8 +573,8 @@ describe('Machines flow: the forecast of the machine type', () => {
     openApp('/maintenance?type=turning')
     const panel = await screen.findByRole('region', { name: 'Failure forecast' })
     expect(within(panel).getByRole('heading', { name: 'Turning centre · Failure forecast: newer vs older' })).toBeInTheDocument()
-    expect(panel.querySelector('[data-forecast-tile="MC01"]')).toHaveTextContent('MC01 (newer) · 2027-Q14.7%')
-    expect(panel.querySelector('[data-forecast-tile="MC02"]')).toHaveTextContent('MC02 (older) · 2027-Q12.7%')
+    expect(panel.querySelector('[data-forecast-tile="MC01"]')).toHaveTextContent('MC01 (newer) · Next 14 days4.7%07-Dec – 20-Dec')
+    expect(panel.querySelector('[data-forecast-tile="MC02"]')).toHaveTextContent('MC02 (older) · Next 14 days2.7%07-Dec – 20-Dec')
     let option: Option | undefined
     await waitFor(() => {
       option = charts.filter((c) => !c.disposed && c.option).reverse().find((c) => c.dom.closest('[data-forecast-chart="forecast"]'))?.option as Option
@@ -590,7 +590,10 @@ describe('Machines flow: the forecast of the machine type', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(toggle)
     expect(screen.getByRole('button', { name: 'Hide details' })).toHaveAttribute('aria-pressed', 'true')
-    expect(within(panel).getByRole('note')).toHaveTextContent('Share of readings flagged as a fault, per quarter.')
+    expect(within(panel).getByRole('note')).toHaveTextContent('Share of readings flagged as a fault, per 14 days.')
+    expect(within(panel).getByRole('note')).toHaveTextContent('Readings up to 06-Dec-2026.')
+    expect(panel).toHaveTextContent('Flagged readings per 14 days (%)')
+    expect(panel).not.toHaveTextContent(/quarter|trend|demo|simulat|synthetic/i)
     fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
     await waitFor(() => expect(within(panel).queryByRole('note')).toBeNull())
   })
@@ -603,15 +606,30 @@ describe('Machines flow: the forecast of the machine type', () => {
     const panel = await screen.findByRole('region', { name: 'Failure forecast' })
     expect(within(panel).getByRole('heading', { name: 'Machining Centre · Failure forecast' })).toBeInTheDocument()
     expect(panel.querySelectorAll('[data-forecast-tile]')).toHaveLength(1)
-    expect(panel.querySelector('[data-forecast-tile="MC03"]')).toHaveTextContent('MC03 (older) · 2027-Q112%')
+    expect(panel.querySelector('[data-forecast-tile="MC03"]')).toHaveTextContent('MC03 (older) · Next 14 days12%07-Dec – 20-Dec')
     expect(screen.getByRole('button', { name: 'Show details' })).toBeInTheDocument()
   })
 
-  it('the chart option: every quarter in order, the forecast shaded', () => {
+  it('the chart option: every 14 days in order over the year end, the forecast shaded, a gap where there was no run', () => {
     const turning = MACHINES.types[0].forecast!.series
-    expect(forecastPeriods(turning)).toEqual(['2026-Q2', '2026-Q3', '2027-Q1', '2027-Q2'])
+    expect(forecastPeriods(turning)).toEqual(['2026-10-12', '2026-10-26', '2026-11-09', '2026-11-23', '2026-12-07', '2026-12-21'])
     const option = forecastOption({ series: turning, colours: readColours('light') }) as Option
-    expect(option.series[0].markArea.data[0][0].xAxis).toBe('2027-Q1')
+    expect(option.series[0].markArea.data[0][0].xAxis).toBe('2026-12-07')
+    expect(option.xAxis.axisLabel.formatter('2026-10-12')).toBe('12-Oct')
+    expect(option.series[2].data).toEqual([4.9, null, 0, 6.3, null, null]) // MC02: no run from 26-Oct - null, not 0
+    expect(option.series[2].connectNulls).toBe(false)
+    expect(option.series[3].data).toEqual([null, null, null, null, 2.7, 2.7]) // the level ahead, not tied to the last point
+    const tip = (period: string, points: Option[]) => option.tooltip.formatter(points.map((p) => ({ axisValue: period, color: '#000', ...p })))
+    const gap = tip('2026-10-26', [{ seriesName: 'MC01 (newer)', seriesIndex: 0, value: 0 }, { seriesName: 'MC02 (older)', seriesIndex: 2, value: null }])
+    expect(gap).toContain('26-Oct-2026 – 08-Nov-2026')
+    expect(gap).toContain('MC02 (older): no run')
+    const ahead = tip('2026-12-21', [{ seriesName: 'MC01 (newer)', seriesIndex: 1, value: 4.7 }, { seriesName: 'MC02 (older)', seriesIndex: 3, value: 2.7 }])
+    expect(ahead).toContain('21-Dec-2026 – 03-Jan-2027')
+    expect(ahead).toContain('(forecast)')
+    expect(forecastLabel(turning)).toBe('Flagged-fault rate per 14 days: MC01 (newer) last 4.2% (23-Nov – 06-Dec), next 14 days 4.7%; '
+      + 'MC02 (older) last 6.3% (23-Nov – 06-Dec), next 14 days 2.7%.')
+    expect(machinesSummary(MACHINES)[1]).toBe('Turning centre MC02 (older), flagged readings per 14 days: 6.3% in 23-Nov – 06-Dec, '
+      + 'usual level next 14 days (07-Dec – 20-Dec) 2.7% (average of the last year, not the day of a fault)')
     expect(option.legend.data.map((d: Option) => d.name)).toEqual(['MC01 (newer)', 'MC02 (older)'])
   })
 })

@@ -44,12 +44,7 @@ def rebuild(chunks, path=None, progress=None):
 
     name = collection_name()
     vectors = embed_in_batches(get_embeddings(), [c.get("embed_text", c["text"]) for c in chunks], progress)
-    points = [models.PointStruct(id=store.point_id(c["id"]), vector=vector,
-                                 payload={"id": c["id"], "text": c["text"], "source": c["source"],
-                                          "heading": c["heading"], "kind": c["kind"],
-                                          "metadata": {"id": c["id"], "source": c["source"],
-                                                       "heading": c["heading"], "kind": c["kind"]}})
-              for c, vector in zip(chunks, vectors)]
+    points = _points(chunks, vectors)
     client = store._client(path)
     with store._qdrant_errors():
         if client.collection_exists(name):
@@ -61,6 +56,46 @@ def rebuild(chunks, path=None, progress=None):
         for start in range(0, len(points), store.QDRANT_BATCH):
             client.upsert(name, points=points[start:start + store.QDRANT_BATCH], wait=True)
         return client.count(name, exact=True).count
+
+
+def _points(chunks, vectors):
+    """The Qdrant points of chunks with their vectors (the payload rebuild() and add_chunks() store)."""
+    from qdrant_client import models
+
+    return [models.PointStruct(id=store.point_id(c["id"]), vector=vector,
+                               payload={"id": c["id"], "text": c["text"], "source": c["source"],
+                                        "heading": c["heading"], "kind": c["kind"],
+                                        "metadata": {"id": c["id"], "source": c["source"],
+                                                     "heading": c["heading"], "kind": c["kind"]}})
+            for c, vector in zip(chunks, vectors)]
+
+
+def add_chunks(chunks, path=None):
+    """24-Dec: add (or replace, by chunk id) only these chunks in the collection as it is - an approved table note
+    (new_tables.py). Nothing else in the collection changes. RuntimeError(STORE_EMPTY) when the collection was never
+    built (ingest_docs makes it); VectorStoreUnavailable when Qdrant is down. Returns the number added."""
+    name = collection_name()
+    client = store._client(path)
+    with store._qdrant_errors():
+        if not client.collection_exists(name):
+            raise RuntimeError(store.STORE_EMPTY)
+    vectors = embed_in_batches(get_embeddings(), [c.get("embed_text", c["text"]) for c in chunks])
+    with store._qdrant_errors():
+        client.upsert(name, points=_points(chunks, vectors), wait=True)
+    return len(chunks)
+
+
+def remove_chunks(chunk_ids, path=None):
+    """24-Dec: take only the chunks with these ids out of the collection (a removed table note). A collection that
+    was never built has nothing to take out. VectorStoreUnavailable when Qdrant is down."""
+    from qdrant_client import models
+
+    name = collection_name()
+    client = store._client(path)
+    with store._qdrant_errors():
+        if client.collection_exists(name):
+            client.delete(name, points_selector=models.PointIdsList(
+                points=[store.point_id(chunk_id) for chunk_id in chunk_ids]), wait=True)
 
 
 def get_vectorstore(path=None):

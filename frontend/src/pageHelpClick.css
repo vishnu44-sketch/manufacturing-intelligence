@@ -1,0 +1,2 @@
+/* while the page assistant is open: a number or a card that can be asked about shows the hand (pageHelpClick.tsx) */
+[data-ask-clicks] [data-ask] { cursor: pointer; }

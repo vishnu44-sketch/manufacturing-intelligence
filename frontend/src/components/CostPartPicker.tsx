@@ -20,6 +20,7 @@ import { PUMP_MAX_BYTES, PUMP_MAX_FILES, STEP_MAX_BYTES, costApi } from '../cost
 import type {
   CostDrawing, CostGeometry, CostMaterial, CostPart, CostPartOperation, CostPrice, CostPumpItem, CostPumpShort, CostStepReply,
 } from '../costTypes'
+import { askAbout } from '../pageHelpClick'
 import { itemText } from './costPumpShared'
 import { CAPTION, ErrorBox, LABEL, NOTE, SELECT, WARN_BOX, geometryLines, num } from './costShared'
 
@@ -68,7 +69,7 @@ export function GeometryTiles({ geometry }: { geometry: CostGeometry | null }) {
   return (
     <dl className="m-0 grid grid-cols-2 gap-2.5 @min-[640px]:grid-cols-3 @min-[900px]:grid-cols-5" aria-label="Geometry">
       {lines.map(([label, value]) => (
-        <div key={label} className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-muted px-3 py-2.5">
+        <div key={label} className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-muted px-3 py-2.5" {...askAbout({ name: label, value })}>
           <dt className={CAPTION}>{label}</dt>
           <dd className="m-0 text-[14px] font-semibold text-heading tabular-nums [overflow-wrap:anywhere]">{value}</dd>
         </div>

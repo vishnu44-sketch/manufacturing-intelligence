@@ -13,6 +13,8 @@ invoice_number, customer_id) and use real dates and values as inputs. The design
     venv\\Scripts\\python.exe ml\\order_to_sale_demo.py --dry-run     build and check, write nothing
     venv\\Scripts\\python.exe ml\\order_to_sale_demo.py               written into ss_gold
     docker compose --profile load run --rm --entrypoint python loader ml/order_to_sale_demo.py      (office Docker)
+    ... order_to_sale_demo.py --work-orders-only      24-Dec: only sim_maintenance_work_orders (seconds), after a new
+                                                      run_ml step maintenance when nothing else changed
 
 It needs the BOM demo (sim_product_variants, sim_bom_headers), the production demo (sim_serials, sim_production_orders,
 sim_operation_logs, sim_work_centres, ...) and the Machine Health demo (sim_machines, sim_machine_events,
@@ -1243,6 +1245,30 @@ def _calibration(per_line, products, stock_date):
 
 # ---------- the checks ----------
 
+def _verify_maintenance(rows, inputs, bad):
+    """Rule 8 of verify(): one work order per fault event, its times, machine and affected operations."""
+    faults = [e for e in inputs["events"] if e["event_type"] == FAULT]
+    if len(rows) != len(faults) or {w["fault_event_id"] for w in rows} != {int(e["event_id"]) for e in faults}:
+        bad(8, f"{len(rows)} work orders for {len(faults)} fault events")
+    machines = {m["machine_id"] for m in inputs["machines"]}
+    logs = {g["log_id"]: g for g in inputs["op_logs"]}
+    for w in rows:
+        if w["machine_id"] not in machines:
+            bad(8, f"{w['wo_no']}: machine {w['machine_id']} unknown")
+        if w["finished_at"] <= w["started_at"] or \
+                w["downtime_min"] != int(round((w["finished_at"] - w["started_at"]).total_seconds() / 60.0)):
+            bad(8, f"{w['wo_no']}: finished {w['finished_at']} / downtime {w['downtime_min']} does not fit")
+        for log_id in (w["affected_log_ids"] or "").split("; "):
+            if not log_id:
+                continue
+            g = logs.get(log_id)
+            if g is None or g["work_centre_code"] != w["work_centre_code"] or \
+                    not (w["started_at"] <= g["setup_start"] < w["affected_window_end"]):
+                bad(8, f"{w['wo_no']}: log {log_id} is not on its work centre inside the window")
+        if w["work_centre_code"] is None and w["affected_operations"]:
+            bad(8, f"{w['wo_no']}: affected operations on a machine without a work centre")
+
+
 def verify(tables, inputs):
     """The problems of a dataset as text lines ([] = sound). Each line starts with its rule:
     rule 0  every row is marked synthetic, has exactly the table's columns, a source and a unique key
@@ -1516,27 +1542,7 @@ def verify(tables, inputs):
             bad(7, f"{f['feedback_no']}: action '{f['action']}' does not fit ECR {f['ecr_no']}")
 
     # rule 8
-    faults = [e for e in inputs["events"] if e["event_type"] == FAULT]
-    wos = tables[MWO_TABLE.name]
-    if len(wos) != len(faults) or {w["fault_event_id"] for w in wos} != {int(e["event_id"]) for e in faults}:
-        bad(8, f"{len(wos)} work orders for {len(faults)} fault events")
-    machines = {m["machine_id"] for m in inputs["machines"]}
-    logs = {g["log_id"]: g for g in inputs["op_logs"]}
-    for w in wos:
-        if w["machine_id"] not in machines:
-            bad(8, f"{w['wo_no']}: machine {w['machine_id']} unknown")
-        if w["finished_at"] <= w["started_at"] or \
-                w["downtime_min"] != int(round((w["finished_at"] - w["started_at"]).total_seconds() / 60.0)):
-            bad(8, f"{w['wo_no']}: finished {w['finished_at']} / downtime {w['downtime_min']} does not fit")
-        for log_id in (w["affected_log_ids"] or "").split("; "):
-            if not log_id:
-                continue
-            g = logs.get(log_id)
-            if g is None or g["work_centre_code"] != w["work_centre_code"] or \
-                    not (w["started_at"] <= g["setup_start"] < w["affected_window_end"]):
-                bad(8, f"{w['wo_no']}: log {log_id} is not on its work centre inside the window")
-        if w["work_centre_code"] is None and w["affected_operations"]:
-            bad(8, f"{w['wo_no']}: affected operations on a machine without a work centre")
+    _verify_maintenance(tables[MWO_TABLE.name], inputs, bad)
 
     # rule 9
     margins = tables[MARGINS_TABLE.name]
@@ -2030,20 +2036,55 @@ def read_inputs(engine):
             "op_load": load}
 
 
-def write_tables(tables, engine):
+def write_tables(tables, engine, only=None):
     """DROP + CREATE + INSERT of this command's own sim_* tables (TABLES), only inside ss_gold: every table name
     passes db.check_target first and the connection must really be on ss_gold. Nothing else is touched (no real
-    table, no other generator's table, not ml_run_log). Returns {table name: rows in the table}."""
-    for table in TABLES:
+    table, no other generator's table, not ml_run_log). only (24-Dec): just these of TABLES. Returns {table name:
+    rows in the table}."""
+    chosen = [t for t in TABLES if only is None or t in only]
+    for table in chosen:
         check_target(GOLD_DB, table.name)
     with engine.begin() as conn:
-        check_target(conn.execute(text("SELECT DATABASE()")).scalar(), TABLES[0].name)
-        for table in TABLES:
+        check_target(conn.execute(text("SELECT DATABASE()")).scalar(), chosen[0].name)
+        for table in chosen:
             run_ddl(conn, f"DROP TABLE IF EXISTS `{GOLD_DB}`.`{table.name}`")
             run_ddl(conn, table.create_sql())
             insert_rows(conn, table, tables[table.name])
         return {table.name: conn.execute(text(f"SELECT COUNT(*) FROM `{GOLD_DB}`.`{table.name}`")).scalar()
-                for table in TABLES}
+                for table in chosen}
+
+
+def run_work_orders(dry_run=False, out=print):
+    """24-Dec: only the maintenance work orders (rule OTS-11) from the machine events, runs and operation logs as they
+    are now - the same rows a full run makes; checked with rule 8. Returns the rows."""
+    engine = gold_engine()
+    try:
+        q = lambda sql: _records(read_frame(engine, sql))   # noqa: E731
+        inputs = {
+            "events": _plain(q("SELECT * FROM sim_machine_events"), datetimes=("event_time",)),
+            "machines": q("SELECT * FROM sim_machines"),
+            "runs": q("SELECT run_id, machine_id, product_code FROM sim_production_runs"),
+            "work_centres": q("SELECT * FROM sim_work_centres"),
+            "op_logs": _plain(q("SELECT log_id, order_no, work_centre_code, machine_id, setup_start, good_qty, scrap_qty, "
+                                "downtime_min FROM sim_operation_logs WHERE machine_id IS NOT NULL"),
+                              datetimes=("setup_start",))}
+        rows = _maintenance(inputs["events"], inputs["machines"], inputs["runs"], inputs["work_centres"],
+                            inputs["op_logs"])
+        problems = []
+        _verify_maintenance(rows, inputs, lambda rule, message: problems.append(f"rule {rule}: {message}"))
+        if problems:
+            for problem in problems[:25]:
+                out(f"  PROBLEM: {problem}")
+            raise SystemExit(f"The checks found {len(problems)} problem(s) - nothing written.")
+        out(f"Checks: rule 8 holds; {len(rows)} maintenance work orders for {len(inputs['events'])} machine events.")
+        if dry_run:
+            out("--dry-run: nothing written to MySQL.")
+        else:
+            counts = write_tables({MWO_TABLE.name: rows}, engine, only=[MWO_TABLE])
+            out(f"Wrote into {GOLD_DB}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        return rows
+    finally:
+        engine.dispose()
 
 
 def run(dry_run=False, out=print):
@@ -2082,8 +2123,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Make the SYNTHETIC customer-order-to-sale chain of the in-scope pumps (sim_* tables in ss_gold).")
     parser.add_argument("--dry-run", action="store_true", help="build and check, write nothing into MySQL")
+    parser.add_argument("--work-orders-only", action="store_true",
+                        help="make only sim_maintenance_work_orders again (after a new run_ml step maintenance)")
     args = parser.parse_args()
-    run(dry_run=args.dry_run)
+    (run_work_orders if args.work_orders_only else run)(dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

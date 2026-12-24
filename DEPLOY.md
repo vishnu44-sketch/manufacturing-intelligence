@@ -311,8 +311,9 @@ Assistant. On the office PC this change needs only the usual update (pull, `dock
 `ingest_docs`); `ml/run_ml.py` need not run again - the ml_* tables stay as they are.
 
 Predictive Maintenance (09-Dec, the Machine Health page `/api/maintenance`): run_ml's step `maintenance`
-(`ml/maintenance.py`, about 2 s) first makes SIMULATED machine data - 4 machines, about 87 runs of FG01116, FG01656
-and FG00006 on their real production days (22-Dec: FG01116 and FG01656 replace FG01484 and FG00542), 48 readings each, fault events - and writes it as `sim_machines`,
+(`ml/maintenance.py`, about 2 s) first makes SIMULATED machine data - 4 machines, about 370 runs of FG01116, FG01656
+and FG00006 on their real production days (24-Dec: and other working days, so that each machine has 1 - 2 runs in every
+14 days) (22-Dec: FG01116 and FG01656 replace FG01484 and FG00542), 48 readings each, fault events - and writes it as `sim_machines`,
 `sim_production_runs`, `sim_machine_readings`, `sim_machine_events` (the only non-ml_ tables run_ml may write; the same
 data on every run), then trains its model and writes `ml_maintenance_scores` and `ml_maintenance_models`. The office
 command is unchanged: after pulling, `docker compose build`, then
@@ -321,6 +322,14 @@ command is unchanged: after pulling, `docker compose build`, then
 10-Dec: the simulation has 4 fault types (Tool Wear, Heat Dissipation, Power, Overstrain Failure) - after pulling, run
 the step again (`... loader ml/run_ml.py --only maintenance`) and `ingest_docs`; until then the page shows the older
 run's two fault types.
+24-Dec: more machine runs (one or two per machine and 14 days) for the 14-day failure forecast. After pulling and
+building, in this order (the first avoids the production orders' busy times, so `ml/production_demo.py` need not run
+again; the second makes one maintenance work order per fault again, a few seconds):
+
+    docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py --only maintenance
+    docker compose --profile load run --rm --entrypoint python loader ml/order_to_sale_demo.py --work-orders-only
+
+then `docker compose exec mi-web python manage.py ingest_docs` and `docker compose restart mi-web mi-mcp`.
 
 Production records (14-Dec, stage 2 of the production digital thread, `docs_design/production_thread_data_model.md`):
 `ml/production_demo.py` makes SIMULATED production records of every TP trochoid pump of the BOM demo that has real

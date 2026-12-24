@@ -42,6 +42,7 @@ import { AuthError, api, problemText } from '../api'
 import type { GraphLifecycleFact, GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
 import { usePageHelpContext, usePageHelpHost } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
+import { askAbout, offerAsk, small } from '../pageHelpClick'
 import { cleanText } from '@/lib/cleanText'
 import { Loading } from './common'
 import GraphAcross from './GraphAcross'
@@ -73,6 +74,8 @@ const CLICK_HINT = 'Click a card for its details · double-click to go inside'
 const SEARCH_WAIT = 250 // ms after the last key before "Find in this list" asks
 const BAND_PAGE = 25 // cards one page of the next band has (Show more adds as many)
 const FULL_ROOM = 150 // px of the screen above and under the graph in full screen (path, title, note)
+const PANEL_ROOM = 354 // px the details panel takes beside the graph (its 340 px and the gap) ...
+const PANEL_BESIDE = 1100 // ... in a window wider than this (else it stands under the graph)
 const PANEL_KEY = 'mi.graphPanel' // 'hidden' when the user hid the details panel (kept in this browser)
 
 /** Did the user hide the details panel in this browser? (No storage: shown.) */
@@ -216,6 +219,9 @@ export function connectionFacts(reply: GraphNodeReply): { label: string; value: 
   return [...own, ...groups.map((group) => ({ label: group.title || bandName(group.band ?? group.type), value: group.total.toLocaleString('en-IN') }))]
 }
 
+/** 24-Dec: a card for a question to the page assistant (pageHelpClick.tsx): its kind and name, its second line. */
+const cardAsk = (node: GraphNode) => ({ item: '', card: `the ${small(nameOf(node))} ${node.label}`, value: subOf(node) })
+
 /** 18-Dec: what the guided chain shows, for the page assistant (pageHelp.tsx): the path (the steps' names), the card
  *  selected by one click (or the top card) with its facts, the top card's facts, the next band and its count, and why
  *  the chain stops when it does. */
@@ -294,12 +300,13 @@ function BandRow({ card, active, isDoc, onPick, onOpen }: { card: GraphNode; act
 /** The side panel: the selected card's details (the top card's facts with their source, a plan's planned vs
  *  actual, its BOM facts, the notes; a band card's own facts or its key numbers, as KPI tiles, with Go inside) and,
  *  always under them, the next band as a list (one click: its details, a double-click / Enter: inside). */
-function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop, across = null, extra = null, connections = null }: { node: GraphNode;
+function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop, across = null, extra = null, connections = null, action = null }: { node: GraphNode;
   top: boolean; reply: GraphLifecycleReply; list: BandPaging; selectedId: string | null; onPick: (id: string) => void;
   onOpen: (id: string, keyboard?: boolean) => void; onTop: () => void;
   across?: AcrossCard | null // 22-Dec: a card across another one (Drill across): a new chain may start from it, never 'Go inside'
   extra?: ReactNode // 22-Dec: the cards across (GraphAcross), between the details and the next band
   connections?: GraphNodeReply | null // 23-Dec: node's own connections are shown: its numbers are theirs, not the chain's
+  action?: ReactNode // 24-Dec: Show connections / Back to chain, as above the graph - at the top of the details
 }) {
   const { cards, total } = list
   // a band card picked: its own record (a visit, ticket, claim, shipment, plan ... carries its facts), else the key
@@ -317,13 +324,14 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
   const empty = !top && !facts.length && !plan.length && !node.bom_facts?.length && !node.text && !node.sub
   return (
     <>
-      <section aria-label={top ? 'Top card details' : 'Card details'}>
+      <section aria-label={top ? 'Top card details' : 'Card details'} data-ask-item={`${small(nameOf(node))} ${node.label}`}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-[10.5px] leading-none font-semibold tracking-[.07em] uppercase text-muted-foreground">
             <LookDot look={lookOf(node)} />
             {nameOf(node)}
           </span>
           {isFullChain(node) && <FullChainBadge />}
+          {action && <span className="ml-auto flex">{action}</span>}
         </div>
         <div className="mt-2.5 text-base leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{node.label}</div>
         {subOf(node) && <div className="mt-0.5 text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">{subOf(node)}</div>}
@@ -358,7 +366,8 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
             {/* 18-Dec owner: KPI tiles, not a table */}
             <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0">
               {facts.map((fact) => (
-                <li key={fact.label} className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-muted px-3 py-2">
+                <li key={fact.label} {...askAbout({ name: fact.label, value: fact.value })}
+                  className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-muted px-3 py-2">
                   <span className={CAPTION}>{fact.label}</span>
                   <b className="text-[13px] leading-snug font-semibold text-heading tabular-nums [overflow-wrap:anywhere]">{fact.value}</b>
                   {fact.source !== undefined && <SourceTag source={fact.source} />}
@@ -385,7 +394,7 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
               </thead>
               <tbody>
                 {plan.map((row) => (
-                  <tr key={row.label}>
+                  <tr key={row.label} {...askAbout({ name: row.label, value: `${row.actual} against a plan of ${row.planned}` })}>
                     <th scope="row" className="border-t border-border px-3 py-1.5 text-left font-medium text-muted-foreground">{row.label}</th>
                     <td className="border-t border-border px-3 py-1.5 text-right font-semibold text-heading tabular-nums">{row.planned}</td>
                     <td className="border-t border-border px-3 py-1.5 text-right font-semibold text-heading tabular-nums">{row.actual}</td>
@@ -400,7 +409,8 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
             <div className={cn(CAPTION, 'mb-1.5')}>Bill of materials</div>
             <dl className="m-0 grid grid-cols-2 gap-2">
               {node.bom_facts.map((fact) => (
-                <div key={fact.label} className="min-w-0 rounded-lg border border-border bg-muted px-3 py-2">
+                <div key={fact.label} {...askAbout({ name: fact.label, value: fact.value })}
+                  className="min-w-0 rounded-lg border border-border bg-muted px-3 py-2">
                   <dt className={CAPTION}>{fact.label}</dt>
                   <dd className="m-0 mt-0.5 text-[13px] font-semibold text-heading [overflow-wrap:anywhere]">{fact.value}</dd>
                 </div>
@@ -731,6 +741,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
    *  warranty claim is the end of the chain: its details only. The card stays selected while the step is read. */
   const goOn = (id: string) => {
     const card = cards.find((one) => one.id === id) ?? listCards.find((one) => one.id === id)
+    if (card) offerAsk(cardAsk(card)) // 24-Dec: also when a double-click / Enter goes straight inside
     const other = card ? null : acrossCards.find((one) => one.id === id)
     if (reply && !loading && other) {
       startFrom(other)
@@ -783,6 +794,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
    *  card) and its details are shown. A category: opened; a product of a band by category: its category opens. */
   const pickFound = (group: string, card: AcrossCard) => {
     const id = card.node.id
+    offerAsk(cardAsk(card.node))
     if (isCategoryCard(id)) {
       openCategory(card.node.key)
       return
@@ -795,6 +807,9 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   /** One click (a node, a list card, Space): select it and show its details - the path stays. */
   const clickCard = (id: string) => {
     if (!reply || quiet(id)) return
+    // 24-Dec: a question about it for the page assistant's text box (pageHelpClick.tsx; nothing while it is closed)
+    const about = id === top?.id ? top : [...cards, ...listCards, ...acrossCards].find((one) => one.id === id)
+    if (about) offerAsk(cardAsk(about))
     if (isCategoryCard(id)) {
       openCategory(acrossCards.find((one) => one.id === id)?.key ?? '')
       return
@@ -904,6 +919,36 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
       </Button>
     )
   ) : null
+  // 24-Dec (owner: "the user must click and move the mouse to the top, a little hard"): the same button near the card -
+  // beside it in the 3D picture ('card': Graph3D `beside`, only while it can be pressed) and at the top of its details
+  // ('panel'). The same condition, words and handlers as the button above; its name also says whose connections. The
+  // 2nd click of a double-click does nothing (the button changes under the mouse).
+  const once = (run: () => void) => (event: { detail: number }) => { if (event.detail < 2) run() }
+  const nearButton = (place: 'card' | 'panel') => {
+    if (!acrossButton || !acrossFor) return null
+    if (acrossShowing) {
+      return (
+        <Button type="button" variant="default" size="xs" onClick={once(closeAcross)} aria-pressed="true" data-near={place}
+          aria-label={`Back to chain: hide the connections of ${anchor?.label ?? acrossFor.label}`}
+          title="Back to chain: hide the connections, the chain's cards come back">
+          <X aria-hidden="true" />Back to chain
+        </Button>
+      )
+    }
+    const can = canDrillAcross(acrossFor)
+    if (place === 'card' && (loading || !can)) return null
+    return (
+      <Button type="button" variant="outline" size="xs" onClick={once(() => openAcross(acrossFor))} aria-pressed="false" data-near={place}
+        disabled={loading || !can} aria-label={`Show connections of ${acrossFor.label}`}
+        title={can ? `Show connections of ${acrossFor.label}: everything linked to it, around it`
+          : `No connections can be shown for ${acrossFor.label}`}>
+        <ArrowLeftRight aria-hidden="true" />Show connections
+      </Button>
+    )
+  }
+  const besideButton = nearButton('card')
+  // (beside the card the button is about: the one whose connections are shown, else the selected one)
+  const beside = besideButton ? { id: acrossShowing && anchor ? anchor.id : acrossFor?.id ?? '', content: besideButton } : null
 
   // 23-Dec (Vishnu: "where is that back button"): Back is always there, in full screen too - the connections close
   // first, then one step at a time; from the first card it goes to the Browse start page
@@ -1045,6 +1090,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                   <Graph3D data={drawn3d.data ?? graph} center={top.id} selected={selected3d} title={title} subtitle=""
                     onSelect={(id) => clickCard(acrossCardId(id))} onOpen={(id) => openCard(acrossCardId(id))} onNoWebGL={lost3d}
                     guided={!isDoc} across={drawn3d.across} onMore={showMoreAcross} onBack={closeCategory}
+                    panelRoom={panelHidden && window.innerWidth > PANEL_BESIDE ? PANEL_ROOM : 0} beside={beside}
                     height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
                 ) : (
                   <GraphChart data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
@@ -1062,7 +1108,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                 list={{ cards: isDoc ? cards : listCards, total: isDoc ? cards.length : listTotal, find: findText,
                   onFind: (text) => setFind({ key, text }), onMore: showMore, busy: listBusy, error: listError }}
                 selectedId={selectedId} onPick={clickCard} onOpen={openCard} onTop={() => setPicked(null)} across={acrossCard}
-                connections={acrossNode && selected.id === acrossNode.id ? acrossReply : null}
+                connections={acrossNode && selected.id === acrossNode.id ? acrossReply : null} action={nearButton('panel')}
                 extra={anchor ? (
                   <GraphAcross key={anchorKey} anchor={anchor} groups={acrossInfo?.groups ?? null} busy={acrossBusy} error={acrossError}
                     onMore={showMoreAcross} opening={opening} onAllCategories={closeCategory}

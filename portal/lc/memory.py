@@ -261,15 +261,31 @@ _COLUMN_LINE = re.compile(r"^- `([a-z][a-z0-9_]*)` [^:`]+: (.+)$")      # "- `lo
 FACT_CHARS = 300  # each column's meaning is cut to this length (tokens!)
 
 
-@functools.lru_cache(maxsize=4)
 def data_dictionary(path=None):
     """{table: {column: meaning}} of docs/data_dictionary.md (its "## table - ..." sections and "- `column` TYPE:
-    meaning" lines), read once per process. {} when the file cannot be read."""
-    path = Path(path) if path else Path(settings.BASE_DIR) / "docs" / DICTIONARY_FILE
+    meaning" lines), read once per process. {} when the file cannot be read.
+    24-Dec: plus the tables an admin APPROVED a note for (new_tables.py; a draft, rejected or removed note never) -
+    a table of the file keeps the file's meaning. With no approved note it is the file's own dictionary, as before."""
+    found = _file_dictionary(path)
+    if path is not None:
+        return found
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return {}
+        from .. import new_tables  # imported here: it imports this module
+        extra = new_tables.approved_dictionary()
+    except Exception:  # noqa: BLE001 - the app's own database cannot be read now: the file's dictionary alone
+        return found
+    if not extra:
+        return found
+    if _with_approved.get("parts") != (id(found), id(extra)):  # made once per change of the approved notes
+        _with_approved.update(parts=(id(found), id(extra)), kept=(found, extra), merged={**extra, **found})
+    return _with_approved["merged"]
+
+
+_with_approved = {}  # the file's dictionary + the approved notes' (data_dictionary)
+
+
+def parse_dictionary(lines):
+    """{table: {column: meaning}} of data-dictionary lines ("## table - ..." headings, "- `column` TYPE: meaning")."""
     found, table = {}, None
     for line in lines:
         if line.startswith("#"):
@@ -280,6 +296,17 @@ def data_dictionary(path=None):
         if column:
             found.setdefault(table, {})[column.group(1)] = column.group(2).strip()
     return found
+
+
+@functools.lru_cache(maxsize=4)
+def _file_dictionary(path=None):
+    """data_dictionary's file part, read once per process."""
+    path = Path(path) if path else Path(settings.BASE_DIR) / "docs" / DICTIONARY_FILE
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    return parse_dictionary(lines)
 
 
 # 14-Dec: the SIMULATED production records (ml/production_demo.py) have one-word columns that are everyday words

@@ -4,6 +4,7 @@
 import { useMemo, useState } from 'react'
 import type { RfqCostChart as Chart } from '../rfqCostTypes'
 import { NARROW, readColours } from './chartOption'
+import { rfqCostAsk } from './chartAsk'
 import EChart from './EChart'
 import './echartsRfqCost'
 import { rfqCostChartLabel, rfqCostClickKey, rfqCostOption } from './rfqCostOption'
@@ -18,7 +19,7 @@ export default function RfqCostChart({ chart, height = 220, onPick }: { chart: C
   const option = useMemo(() => rfqCostOption(chart, colours, narrow), [chart, colours, narrow])
   return (
     <div className="relative w-full min-w-0" role="img" aria-label={rfqCostChartLabel(chart)} data-rfq-cost-chart={chart.key}>
-      <EChart option={option} height={height} onWidth={setWidth}
+      <EChart option={option} height={height} onWidth={setWidth} onAsk={(click) => rfqCostAsk(chart, click)}
         onClick={(params) => { const key = rfqCostClickKey(chart, params); if (key) onPick?.(key) }} />
     </div>
   )

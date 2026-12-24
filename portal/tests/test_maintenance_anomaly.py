@@ -65,10 +65,11 @@ def test_the_original_runs_are_the_same_with_or_without_the_added_runs(sim, monk
     runs, readings, events = sim["runs"], sim["readings"], sim["events"]
     original = runs[runs["batch"] == "original"]
     assert len(original) == ORIGINAL_RUNS and original["run_id"].tolist() == [f"R{i:04d}" for i in range(1, 88)]
-    added = runs[runs["batch"] != "original"]
+    added = runs[runs["batch"].isin(["review_pool", "held_out"])]
     assert added["run_id"].tolist() == [f"R{i:04d}" for i in range(88, 88 + len(added))]
     assert added["scenario"].value_counts().to_dict() == {"bearing": 10, "normal": 4}
     monkeypatch.setattr(maintenance, "EXTRA_RUNS", ())
+    monkeypatch.setattr(maintenance, "_plan_fill_runs", lambda days, runs, busy, rng: runs.iloc[0:0])   # 24-Dec
     alone = maintenance.simulate(maintenance.production_days(_inputs())[1])
     assert len(alone["runs"]) == ORIGINAL_RUNS
     pd.testing.assert_frame_equal(alone["runs"], original.reset_index(drop=True))
@@ -90,7 +91,7 @@ def test_the_added_runs_are_on_free_slots_of_the_run_days(sim):
     runs = sim["runs"]
     days = maintenance.production_days(_inputs())[1]
     pairs = set(zip(days["product_code"], days["day"]))
-    added = runs[runs["batch"] != "original"]
+    added = runs[runs["batch"].isin(["review_pool", "held_out"])]
     assert set(zip(added["product_code"], added["run_start"].dt.date)) <= pairs
     assert not runs.duplicated(["machine_id", "run_start"]).any()
     assert set(added.loc[added["scenario"] == "bearing", "machine_id"]) == {"MC01", "MC02", "MC03", "MC04"}
@@ -100,7 +101,7 @@ def test_the_added_runs_are_on_free_slots_of_the_run_days(sim):
 def test_half_review_pool_half_held_out_and_the_pool_is_earlier(sim):
     runs = sim["runs"]
     for scenario, count in maintenance.EXTRA_RUNS:
-        mine = runs[(runs["batch"] != "original") & (runs["scenario"] == scenario)].sort_values("run_start")
+        mine = runs[runs["batch"].isin(["review_pool", "held_out"]) & (runs["scenario"] == scenario)].sort_values("run_start")
         assert mine["batch"].tolist() == ["review_pool"] * (count // 2) + ["held_out"] * (count - count // 2)
     held = maintenance.held_out_runs(runs)
     original = runs[runs["batch"] == "original"]
@@ -148,7 +149,7 @@ def test_the_random_forest_calls_the_held_out_bearing_readings_normal(base):
     held = scores[(scores["actual_failure_type"] == maintenance.BEARING) & (scores["in_test"] == "Y")]
     assert len(held) >= 25
     assert (held["predicted_failure_type"] == maintenance.NORMAL).mean() >= 0.8
-    assert "readings called 'No Failure'" in base[2][2]
+    assert "readings called 'No Failure'" in base[2][3]
 
 
 def test_the_isolation_forest_flags_most_held_out_bearing_readings(base):
@@ -160,7 +161,7 @@ def test_the_isolation_forest_flags_most_held_out_bearing_readings(base):
     assert chosen["normal_runs_alarmed"] <= 2 and chosen["false_alarm_pct"] < 10
     assert chosen["unusual_caught_pct"] == pytest.approx(
         round(100 * chosen["fault_readings_unusual"] / chosen["fault_readings"], 2))     # the 4 known faults only
-    assert "Isolation Forest" in base[2][3] and "false alarm" in base[2][3]
+    assert "Isolation Forest" in base[2][4] and "false alarm" in base[2][4]
 
 
 def test_the_isolation_forest_learns_only_normal_training_readings(sim, monkeypatch):

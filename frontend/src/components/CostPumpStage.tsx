@@ -13,9 +13,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { PumpLayout } from '../charts/pumpLayout'
 import type { CostPump, CostPumpPart } from '../costTypes'
+import { offerAsk } from '../pageHelpClick'
 import { Link, pumpPath } from '../router'
 import { DesignToolbar, MeshViewer, TARGET, ViewName, useDesignViews } from './CostDesignView'
-import { KindBadge, PATH_LINK, cameFrom, partColour } from './costPumpShared'
+import { KindBadge, PATH_LINK, cameFrom, partAsk, partColour } from './costPumpShared'
 import { PriceLabel, PriceNotes } from './costPrice'
 import { NOTE, num, paise } from './costShared'
 
@@ -92,7 +93,9 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
   const clear = () => setSeq(null)
   const pick = useCallback((next: number) => {
     setSeq((now) => (now === next ? null : next))
-  }, [])
+    const one = next === seq ? null : pump.parts.find((p) => p.seq === next)
+    if (one) offerAsk({ item: pump.name, ...partAsk(one) }) // the page assistant's text box
+  }, [seq, pump])
   // what a screen reader hears: the picked part, or that all are back
   const [last, setLast] = useState<number | null>(null)
   if (last !== seq) {

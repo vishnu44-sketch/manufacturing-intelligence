@@ -1,4 +1,4 @@
-// 09-Dec: the Cost Estimator (/cost, every user): the banner (18-Dec: no demo words anywhere), a STEP upload (the
+// 09-Dec: the Cost Estimator (/cost, every user): no demo words anywhere (18-Dec), a STEP upload (the
 // geometry read from it; a 503 = the STEP reader is off -> typed geometry; 22-Dec: step 1 is only the upload - no part
 // cards, search, badges or "Missing: ..." text), the estimate's breakdown (the plan's worked
 // example: 0.8 kg x INR 120 = 96; one operation, 60 min setup + 10 min run at INR 600/h, batch 20 -> 130; total 226,
@@ -186,12 +186,9 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(money(null)).toBe('-')
   })
 
-  it('shows the banner: what the page does, and that the costing rule can be adapted', async () => {
+  it('has no banner of its own: what the page is for is beside the page title (24-Dec, PageGuide.tsx)', async () => {
     await openPage()
-    const banner = screen.getByRole('note', { name: 'About this page' })
-    expect(banner).toHaveTextContent('Estimates manufacturing cost from a STEP file')
-    expect(banner).toHaveTextContent("adapted to the company's own")
-    expect(banner).not.toHaveTextContent(DEMO_WORDS)
+    expect(screen.queryByRole('note', { name: 'About this page' })).not.toBeInTheDocument()
   })
 
   it('no demo / simulated / synthetic word anywhere, with a STEP file uploaded and estimated (18-Dec owner rule)', async () => {

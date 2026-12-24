@@ -46,6 +46,8 @@ QUESTION_RULES = (
     "- The data can end before today: ask about periods the data has (up to the invoices' last day); never "
     "\"this month so far\" when the invoices end in an earlier month.\n"
     "- Never invent numbers, names or codes that are not in the facts. No SQL, no markdown, no numbering.\n"
+    # 24-Dec (18-Dec owner rule): the questions are shown on the Ask page - no data-source words in them
+    "- Never call any data simulated, demo, synthetic, sample, generated or real.\n"
 )
 
 FOLLOWUP_SYSTEM_PROMPT = (

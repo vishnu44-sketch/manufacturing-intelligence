@@ -633,7 +633,8 @@ describe('the Knowledge graph page is the guided chain (17-Dec)', () => {
     fireEvent.change(within(list()).getByRole('searchbox', { name: 'Find in this list' }), { target: { value: 'PO-TP-0019' } })
     await waitFor(() => expect(within(list()).getAllByRole('listitem').map((li) => li.textContent?.slice(0, 10))).toEqual(['PO-TP-0019']))
     expect(asked(fetch)).toContain(paged({ q: 'PO-TP-0019', limit: '25' }))
-    expect(within(list()).getByRole('status')).toHaveTextContent('Showing 1 of 1')
+    // ("Reading…" goes a moment after the cards came)
+    await waitFor(() => expect(within(list()).getByRole('status')).toHaveTextContent('Showing 1 of 1'))
     await waitFor(() => expect(nodeIds()).toContain(order(19).id))                // the found one is drawn too
 
     fireEvent.change(within(list()).getByRole('searchbox', { name: 'Find in this list' }), { target: { value: '' } })

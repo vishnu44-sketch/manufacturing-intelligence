@@ -116,11 +116,24 @@ def read_inputs(engine):
             JOIN dim_stock_movement_types m ON m.movement_type_id = sl.movement_type_id
             WHERE m.movement_type = 'Production' AND p.item_group = 'Finished goods' AND sl.quantity > 0
               AND sl.report_date <= CURDATE()"""),
+        # 24-Dec: when the production orders (ml/production_demo.py) keep a machine of maintenance.py busy; None
+        # before that generator was run
+        "machine_busy": read_machine_busy(engine),
     }
     if not inputs["materials"].empty:
         from ml.reorder_plan import material_type
         inputs["materials"]["material_type"] = inputs["materials"]["material_description"].map(material_type)
     return inputs
+
+
+def read_machine_busy(engine):
+    """The production operations on a machine (machine_id, busy_from, busy_to), None without sim_operation_logs."""
+    if db.read_frame(engine, "SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = :db "
+                             "AND TABLE_NAME = 'sim_operation_logs'", {"db": db.GOLD_DB}).empty:
+        return None
+    return db.read_frame(engine, "SELECT machine_id, setup_start AS busy_from, run_end AS busy_to "
+                                 "FROM sim_operation_logs WHERE machine_id IS NOT NULL "
+                                 "ORDER BY machine_id, setup_start, log_id")
 
 
 def run(dry_run=False, out=print, only=None, maintenance_reviews=None):

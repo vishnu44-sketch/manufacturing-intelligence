@@ -1,6 +1,7 @@
 from django.urls import path, re_path
 
 from . import api, catalog_api, cost_api, cost_pump_api, graph_trace_api, lifecycle_api, maintenance_api, page_chats_api, page_help_api, views
+from . import new_tables_api
 
 urlpatterns = [
     # the JSON API of the website (the React app in frontend/) - see api.py
@@ -42,6 +43,14 @@ urlpatterns = [
     path("api/users/<int:user_id>/active", api.user_active, name="api_user_active"),
     path("api/users/<int:user_id>/password", api.user_password, name="api_user_password"),
     path("api/audit", api.audit_log, name="api_audit"),  # who did what and when (staff, read-only)
+    # 24-Dec: New tables (staff, new_tables_api.py): ss_gold tables without a note -> an AI draft -> approve / reject
+    path("api/new-tables", new_tables_api.notes, name="api_new_tables"),
+    path("api/new-tables/check", new_tables_api.check, name="api_new_tables_check"),
+    path("api/new-tables/draft", new_tables_api.draft, name="api_new_tables_draft"),
+    path("api/new-tables/approve", new_tables_api.approve, name="api_new_tables_approve"),
+    path("api/new-tables/reject", new_tables_api.reject, name="api_new_tables_reject"),
+    path("api/new-tables/remove", new_tables_api.remove, name="api_new_tables_remove"),
+    path("api/new-tables/load", new_tables_api.load, name="api_new_tables_load"),
     path("api/graph/search", api.graph_search, name="api_graph_search"),  # the Knowledge graph (every user)
     path("api/graph/node", api.graph_node, name="api_graph_node"),
     path("api/graph/similar", api.graph_similar, name="api_graph_similar"),

@@ -115,7 +115,7 @@ def test_a_reply_with_sql_is_never_an_ml_question():
     ("ML_QUESTION: forecast", "ML question (sales forecast) - using the ML models"),
     ("ML_QUESTION: risk", "ML question (customers at risk) - using the ML models"),
     ("ML_QUESTION: reorder", "ML question (raw-material reorder plan) - using the ML models"),
-    ("ML_QUESTION: maintenance", "ML question (machine health, simulated data) - using the ML models"),
+    ("ML_QUESTION: maintenance", "ML question (machine health) - using the ML models"),
     ("ML_QUESTION", "ML question - using the ML models"),
     ("", "ML question - using the ML models"),
 ])

@@ -51,6 +51,14 @@ def qdrant_dir(tmp_path):
     store.close_clients()
 
 
+@pytest.fixture(autouse=True)
+def no_approved_table_notes(monkeypatch):
+    """24-Dec: ingest_docs also adds the approved table notes of the app's database (new_tables.py) - none in these
+    tests, which use no database (test_new_tables.py tests that part)."""
+    monkeypatch.setattr(ingest_docs, "approved_table_chunks", lambda: [])
+    monkeypatch.setattr(ingest_docs, "mark_table_notes_loaded", lambda stderr: None)
+
+
 @pytest.fixture
 def no_embed_env(monkeypatch):
     monkeypatch.delenv("EMBED_BATCH", raising=False)

@@ -810,7 +810,7 @@ Columns:
 ## sim_machines - SIMULATED machines of the Predictive Maintenance demo
 
 Table `sim_machines` (SIMULATED demo data, not real machines; made by `python manage.py run_ml`). Primary key: `machine_id`.
-What one row is: one fictional machine: MC01 CNC Lathe L-01, MC02 CNC Lathe L-02 (CNC lathes), MC03 Machining Centre VMC-03, MC04 Machining Centre VMC-04 (vertical machining centres). Every answer about machines says the data is simulated (business rule 'Machine health').
+What one row is: one fictional machine: MC01 CNC Lathe L-01, MC02 CNC Lathe L-02 (CNC lathes), MC03 Machining Centre VMC-03, MC04 Machining Centre VMC-04 (vertical machining centres). An answer about machines never calls the data simulated / demo (business rule 'Machine health'; 18-Dec owner rule).
 
 Columns:
 - `machine_id` VARCHAR(10) (primary key): Machine id, e.g. 'MC01'.
@@ -821,16 +821,16 @@ Columns:
 ## sim_production_runs - SIMULATED production runs: which machine made which product when
 
 Table `sim_production_runs` (SIMULATED demo data). Primary key: `run_id`.
-What one row is: one 8-hour run (06:00 or 14:00 start, local time) of one real finished good on one machine, dated on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01116, FG01656, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01116'. Since 15-Dec 14 runs are added after the 87 original runs (R0088 ... on the same run days, another machine or shift): 10 'bearing' runs (a fault the model was never taught) and 4 more 'normal' runs; per scenario the earlier half is the review pool (a technician reviews its alarms, no model trains on it), the later half is held out.
+What one row is: one 8-hour run (06:00 or 14:00 start, local time; some of the 24-Dec runs 22:00) of one real finished good on one machine, dated (all but some of the 24-Dec runs) on a day that product had a real 'Production' receipt in fact_stock_ledger. Products: FG01116, FG01656, FG00006 (product_code -> dim_products.product_code). Use it for 'what was machine MC02 producing', 'which machine made FG01116'. Since 15-Dec 14 runs are added after the original runs (one per product and receipt day; on the same run days, another machine or shift): 10 'bearing' runs (a fault the model was never taught) and 4 more 'normal' runs; per scenario the earlier half is the review pool (a technician reviews its alarms, no model trains on it), the later half is held out. Since 24-Dec more runs follow (ids after those) so that each machine has 1 - 2 runs in every 14-day block from 01-Apr-2024 (from its own first run to the last complete block; a lathe busy with production orders all 14 days has none), with the same mix of scenarios per machine; no model trains on them.
 
 Columns:
-- `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (the original runs in time order; the added runs R0088 ... after them, in time order among themselves).
+- `run_id` VARCHAR(10) (primary key): Run id, e.g. 'R0001' (the original runs in time order, then the 15-Dec runs, then the 24-Dec runs, each group in time order: the newest run is MAX(run_start), not MAX(run_id)).
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `product_code` VARCHAR(30): SAP item code of the real product made, e.g. 'FG01116' (-> dim_products.product_code).
 - `product_description` VARCHAR(255): Its description from dim_products.
 - `run_start` DATETIME: Start of the run.
 - `run_end` DATETIME: End of the run (run_start + 8 hours).
-- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear', 'heat_dissipation', 'power' or 'overstrain' (of the 87 original runs about 40 % normal, 15 % each fault), or 'bearing' (15-Dec: a spindle bearing fault the model was never taught, then a bearing service; only among the added runs).
+- `scenario` VARCHAR(20): What the simulation put in the run: 'normal', 'tool_wear', 'heat_dissipation', 'power' or 'overstrain' (of the original runs about 40 % normal, 15 % each fault), or 'bearing' (15-Dec: a spindle bearing fault the model was never taught, then a bearing service; only among the runs added since 15-Dec).
 - `simulated` CHAR(1): 'Y' always.
 
 ## sim_machine_readings - SIMULATED machine readings every 10 minutes (temperatures, speed, torque, tool wear)
@@ -858,7 +858,7 @@ Table `sim_machine_events` (SIMULATED demo data). Primary key: `event_id`.
 What one row is: one event of a run with a fault: 'Fault flagged' (operator alarm, at the fault), then 'Tool replacement' (tool wear), 'Cooling service' (heat dissipation), 'Drive service' (power), 'Feed reduction' (overstrain: tool replaced, feed rate cut) or 'Bearing service' (bearing fault: bearing replaced, re-lubricated) after the fault, with the readings back to normal. Normal runs have no events.
 
 Columns:
-- `event_id` INT (primary key): Event number (time order).
+- `event_id` INT (primary key): Event number (in time order within the original, the 15-Dec and the 24-Dec runs; order by event_time).
 - `run_id` VARCHAR(10): -> sim_production_runs.run_id.
 - `machine_id` VARCHAR(10): -> sim_machines.machine_id.
 - `event_time` DATETIME: When it happened.

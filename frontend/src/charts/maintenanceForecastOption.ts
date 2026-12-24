@@ -1,7 +1,8 @@
 // 22-Dec: the failure forecast of the Machines flow of Machine Maintenance (pure: no React, no ECharts import, so the tests
-// can check it): forecastOption draws the flagged-fault rate per quarter of the newer and the older machine of one
-// type (solid) and the trend ahead (dashed, the forecast quarters shaded) - one chart; a type with one usable machine
-// draws that one alone. Colours come from readColours (light / dark), never written here.
+// can check it): forecastOption draws the flagged-fault rate per 14 days (24-Dec; before: per quarter) of the newer and
+// the older machine of one type (solid; 14 days without a run are a gap, never 0 %) and the forecast (dashed, those
+// blocks shaded): the machine's one-year average, so it is a level line and does not start at the last point - one
+// chart; a type with one usable machine draws that one alone. Colours come from readColours (light / dark), never written here.
 import type { ForecastSeries } from '../maintenanceTypes'
 import type { EChartsCoreOption } from './echarts'
 import { type Colours, FONT, escapeHtml, fade } from './chartOption'
@@ -17,6 +18,20 @@ function tooltip(colours: Colours, formatter: (params: unknown) => string, trigg
     extraCssText: 'border-radius:10px;max-width:280px;white-space:normal;',
     formatter,
   }
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** '2026-10-12' -> '12-Oct'. */
+export function shortDay(iso: string | null | undefined): string {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso ?? '')
+  return m ? `${m[2]}-${MONTHS[Number(m[1]) - 1] ?? m[1]}` : iso || '-'
+}
+
+/** The days of a 14-day block: '12-Oct – 25-Oct', `year`: '21-Dec-2026 – 03-Jan-2027'. */
+export function blockText(block: { period: string; to: string }, year = false): string {
+  const day = (iso: string) => (year ? `${shortDay(iso)}-${iso.slice(0, 4)}` : shortDay(iso))
+  return `${day(block.period)} – ${day(block.to)}`
 }
 
 const axis = (colours: Colours) => ({
@@ -35,7 +50,7 @@ export function machineColour(index: number, colours: Colours): string {
   return index === 0 ? colours.series[0] : colours.series[4]
 }
 
-/** Every quarter on the axis: the history and forecast quarters of both machines, in order. */
+/** The first day of every 14-day block on the axis: the history and forecast blocks of both machines, in order. */
 export function forecastPeriods(series: ForecastSeries[]): string[] {
   const all = new Set<string>()
   for (const s of series) {
@@ -49,16 +64,15 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
   const periods = forecastPeriods(series)
   const firstAhead = series.flatMap((s) => s.forecast.map((f) => f.period)).sort()[0]
   const at = (period: string) => periods.indexOf(period)
+  const blocks = new Map(series.flatMap((s) => [...s.history, ...s.forecast]).map((b) => [b.period, b]))
   const lines = series.flatMap((s, i) => {
     const colour = machineColour(i, colours)
     const history: (number | null)[] = periods.map(() => null)
     for (const h of s.history) history[at(h.period)] = h.rate_pct
     const ahead: (number | null)[] = periods.map(() => null)
-    const last = [...s.history].reverse().find((h) => h.rate_pct !== null)
-    if (s.forecast.length && last) ahead[at(last.period)] = last.rate_pct // the dashed line starts at the last quarter
     for (const f of s.forecast) ahead[at(f.period)] = f.rate_pct
     return [
-      { name: s.label, type: 'line', data: history, connectNulls: true, symbol: 'circle', symbolSize: 6,
+      { name: s.label, type: 'line', data: history, connectNulls: false, symbol: 'circle', symbolSize: 6,
         itemStyle: { color: colour }, lineStyle: { width: 2, color: colour },
         ...(i === 0 && firstAhead ? {
           markArea: { silent: true, data: [[{ xAxis: firstAhead, name: 'Forecast', itemStyle: { color: fade(colours.muted, colours.dark ? 0.14 : 0.08) } }, { xAxis: periods[periods.length - 1] }]],
@@ -78,19 +92,24 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
       const list = (Array.isArray(params) ? params : [params]) as { axisValue?: string; seriesName?: string; value?: number | null; color?: string; seriesIndex?: number }[]
       const period = list[0]?.axisValue ?? ''
       const forecast = firstAhead !== undefined && period >= firstAhead
-      let html = `<b>${escapeHtml(period)}</b>${forecast ? ` <span style="color:${colours.muted}">(forecast)</span>` : ''}`
+      const block = blocks.get(period)
+      let html = `<b>${escapeHtml(block ? blockText(block, true) : period)}</b>${forecast ? ` <span style="color:${colours.muted}">(forecast)</span>` : ''}`
       for (const s of series) {
         const mine = list.filter((p) => p.seriesName === s.label && p.value !== null && p.value !== undefined)
         const past = mine.find((p) => (p.seriesIndex ?? 0) % 2 === 0)
         const ahead = mine.find((p) => (p.seriesIndex ?? 0) % 2 === 1)
         const p = forecast ? (ahead ?? past) : (past ?? ahead)
-        if (!p) continue
+        if (!p) {
+          html += `<div style="margin-top:3px;color:${colours.muted}">${escapeHtml(s.label)}: no run</div>`
+          continue
+        }
         html +=`<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><span style="width:8px;height:8px;border-radius:2px;background:${p.color}"></span>`
           + `<span>${escapeHtml(String(p.seriesName))}</span><b style="margin-left:auto;padding-left:12px">${num(p.value)}%</b></div>`
       }
       return html
     }),
-    xAxis: { type: 'category', data: periods, boundaryGap: false, ...axis(colours) },
+    xAxis: { type: 'category', data: periods, boundaryGap: false, ...axis(colours),
+      axisLabel: { ...axis(colours).axisLabel, formatter: shortDay } },
     yAxis: { ...valueAxis(colours, '', (v: number) => `${v}%`), min: 0 },
     series: lines,
   }
@@ -98,9 +117,9 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
 
 /** The sentence a screen reader gets for the forecast chart. */
 export function forecastLabel(series: ForecastSeries[]): string {
-  return 'Flagged-fault rate per quarter: ' + series.map((s) => {
+  return 'Flagged-fault rate per 14 days: ' + series.map((s) => {
     const last = [...s.history].reverse().find((h) => h.rate_pct !== null)
     const next = s.forecast[0]
-    return `${s.label} last ${num(last?.rate_pct)}%, next ${num(next?.rate_pct)}%`
+    return `${s.label} last ${num(last?.rate_pct)}%${last ? ` (${blockText(last)})` : ''}, next 14 days ${num(next?.rate_pct)}%`
   }).join('; ') + '.'
 }

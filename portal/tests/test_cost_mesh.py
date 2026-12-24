@@ -14,6 +14,7 @@ The STEP reader is always a fake here (never the real mi-cad). Run with:
 import datetime
 import importlib.util
 import json
+import re
 import threading
 from collections import Counter
 from pathlib import Path
@@ -344,3 +345,27 @@ def test_the_cad_service_builds_a_mesh_and_keeps_geometry_as_before(cad_server):
     bad = web.post(f"{url}/mesh", content=b"not a step", headers=headers)
     assert bad.status_code == 400 and len(built) == 1
     assert web.post(f"{url}/other", content=STEP_TEXT, headers=headers).status_code == 404
+
+
+# ---------- 24-Dec: the sizes on the 2D drawings (frontend/src/components/costDims.ts reads them from the SVG) ----------
+
+@pytest.mark.parametrize("record", cost_demo.part_records(), ids=lambda r: r["product_code"])
+def test_a_kept_drawing_holds_the_parts_own_size_on_the_right_axis_of_each_view(record):
+    """The page needs no new read for its sizes: each view is drawn in mm under one scale / translate, its box is the
+    part's L, W or H, and the picture's own margins lie outside that box."""
+    size = [record[key] for key in ("length_mm", "width_mm", "height_mm")]
+    kept = cost_kept.results()[record["product_code"]]
+    views = {view["key"]: view["svg"] for view in cost_drawing.clean_views(kept["views"])}
+    for key, (right, up) in {"front": (0, 2), "top": (0, 1), "side": (1, 2)}.items():
+        svg = views[key]
+        paths = re.findall(r'<path d="([^"]*)"', svg)
+        assert paths and not re.search(r"[^\d\s.,eE+\-ML]", "".join(paths)), "only straight strokes"
+        points = [tuple(map(float, point.split(","))) for path in paths for point in re.findall(r"[ML](\S+)", path)]
+        xs, ys = zip(*points)
+        assert (max(xs) - min(xs), max(ys) - min(ys)) == pytest.approx((size[right], size[up]), abs=0.05), key
+        width, height = map(float, re.search(r'<svg[^>]*?\swidth="([\d.]+)"\s+height="([\d.]+)"', svg).groups())
+        scale, flipped, x, y = map(float, re.search(
+            r'<g transform="scale\(([^,\s]+),\s*-([^)\s]+)\)\s*translate\(([^,\s]+),\s*([^)\s]+)\)"', svg).groups())
+        assert scale == flipped
+        assert ((min(xs) + x) * scale, -(max(ys) + y) * scale) == pytest.approx((30, 30), abs=0.1)
+        assert ((max(xs) + x) * scale, -(min(ys) + y) * scale) == pytest.approx((width - 30, height - 30), abs=0.1)

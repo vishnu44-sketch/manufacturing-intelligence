@@ -13,18 +13,22 @@ machines()     GET /api/maintenance/machines
             "machines": [machine], "forecast": forecast | None}
     machine = {"machine_id", "machine_name" ("Turning centre L-01"), "machine_type", "type_key", "runs",
                "flagged_runs", "flagged_readings", "first_run", "last_run", "age": "newer" | "older" | null,
-               "label" ("MC01 (newer)"), "categories": [category], "quarters": [quarter]}
-    quarter = {"period": "2025-Q1", "runs", "flagged_runs"} - 22-Dec (the page's sparkline per machine): the machine's
-              scored runs and flagged runs per quarter of their start, over every quarter from the first to the last
-              one of its TYPE (the same quarters for each machine of a type, a quarter without runs 0; at most
-              MAX_QUARTERS, the latest kept). Counted from the runs already read - no extra SQL.
+               "label" ("MC01 (newer)"), "categories": [category], "blocks": [run block]}
+    run block = {"period": "2026-10-12", "to": "2026-10-25", "runs", "flagged_runs"} - 24-Dec (the page's sparkline per
+              machine): the machine's scored runs and flagged runs per 14-day block of their start, over the same
+              HISTORY blocks as the forecast chart (a block without a run 0). Counted from the runs already read - no
+              extra SQL.
     category = {"key": "normal" | "tool_wear" | "heat_dissipation" | "power" | "overstrain", "failure_type", "name",
                 "runs", "readings"} - only the categories with runs: Normal first, then the fault types by runs, then
                 flagged readings (most first). Normal = a run where the model flags no reading; a fault type = a run
                 with at least one reading flagged as that type (one run can be in several fault types).
-    forecast = {"period": "quarter", "method", "horizon", "series": [{"machine_id", "label", "age",
-                "history": [{"period": "2025-Q1", "readings", "flagged", "rate_pct"}], "forecast": [{"period",
-                "rate_pct"}]}]} - only the machines with readings (one usable machine: its line alone); none: null.
+    forecast = {"period": "14 days", "method", "horizon", "as_of", "average_blocks", "series": [{"machine_id", "label",
+                "age", "history": [{"period": "2026-10-12", "to": "2026-10-25", "readings", "flagged", "rate_pct"}],
+                "forecast": [{"period", "to", "rate_pct"}]}]} - period / to: the first and last day of the 14-day block.
+                history: always the last HISTORY complete blocks, the same for every machine (a block without a
+                reading: readings 0 and rate_pct null - a gap, never 0 %); forecast: the HORIZON blocks after them, the
+                first one = "next 14 days". as_of: the day of the newest reading of any machine. Only the machines
+                with readings in the averaged blocks (one usable machine: its line alone); none: null.
 machine_runs(id, category, offset, limit)   GET /api/maintenance/machine/runs?id=MC03&category=power&offset=3&limit=5
     {"machine" (as above, without categories), "category", "runs": [run], "offset", "limit", "total", "error"}
     run = {"run_id", "run_start", "run_end", "readings", "flagged" (readings flagged as this category; 0 for Normal),
@@ -47,29 +51,41 @@ it): a turning centre prefers the components whose routing has a turning operati
 (no such component: every machined one). One is picked per run, stable (the run number modulo the candidates, sorted by
 code). No BOM (not loaded) or no machined component -> part null (the page shows "Part unavailable"); the finished
 product code stays in the reply, never the main label.
-Forecast: per quarter, the share of a machine's readings the model flags as any fault (%); a straight-line trend
-(least squares, numpy) over the quarters with readings, HORIZON quarters ahead of the type's last quarter with data,
-held to 0-100 %. One quarter only: a flat line.
+14-day blocks (24-Dec, owner: 14 days instead of quarters): fixed blocks of BLOCK_DAYS days counted from Monday
+01-Apr-2024 (BLOCK_START) - block 0 = 01-Apr to 14-Apr-2024, every block Monday to the second Sunday, across the
+year end, the same for every machine and never moving with today's date. ml/maintenance.py fills the same blocks. A
+block is complete when the data reaches its last day (as_of); the block still running is not in the history nor in
+the average - it is the first forecast block.
+Forecast (24-Dec): per block, the share of a machine's readings the model flags as any fault (%). The forecast is the
+machine's average of the last AVERAGE_BLOCKS complete blocks (26 = one year): all flagged readings / all readings,
+the same value for each block ahead. Why not the straight line of the quarters: a block holds only 1 or 2 runs (48 or
+96 readings), so its share jumps between 0 and about 15 % and a line follows the last jumps. Tried on the machine
+data (forecast of the next 4 blocks from each of 32 past blocks), the one-year average missed by 4.7 points on
+average, a line by 5.0 (one year) to 6.7 (6 blocks). Every reading counts the same, so one block moves the average
+little, a block without a run changes nothing and the result is always within 0-100 %. It says what is usual for the
+machine; it does not say when a fault comes.
 
 Errors as maintenance.py: MySQL down -> Unavailable (503); a value that cannot be a machine id / category / offset /
 limit -> BadRequest (400); a machine not in sim_machines (or of another type) -> NotFound (404); the tables not there
 yet -> ready false (machines) / NotFound (machine_runs).
 """
+import datetime
 import re
 import threading
 import time
-
-import numpy as np
 
 from . import graph_bom, maintenance
 from .maintenance import BadRequest, NotFound, Unavailable, is_turning, turning_name
 from .rag import warehouse
 
 __all__ = ("BadRequest", "NotFound", "Unavailable", "machines", "machine_runs", "runs", "run_detail", "clear_cache",
-           "part_for", "trend", "quarter_of", "run_quarters")
+           "part_for", "expected_rate", "block_of", "block_days", "last_complete", "run_blocks")
 
-HORIZON = 4                      # quarters ahead
-MAX_QUARTERS = 40                # the sparkline's quarters per machine (the latest kept)
+BLOCK_START = datetime.date(2024, 4, 1)   # a Monday; the same as ml/maintenance.py
+BLOCK_DAYS = 14
+HISTORY = 13                     # complete blocks shown (6 months)
+HORIZON = 4                      # blocks ahead (8 weeks)
+AVERAGE_BLOCKS = 26              # complete blocks the forecast averages (one year)
 CACHE_SECONDS = 120
 FIRST_RUNS, MAX_LIMIT, MAX_OFFSET = 3, 20, 100_000
 MAX_ROWS = 50_000
@@ -99,10 +115,11 @@ RUN_TYPES_SQL = (
     "WHERE (%s = '' OR r.machine_id = %s) "
     "GROUP BY r.machine_id, r.run_id, r.product_code, r.run_start, r.run_end, s.predicted_failure_type "
     "ORDER BY r.machine_id, r.run_start, r.run_id")
-QUARTERS_SQL = (
-    "SELECT machine_id, YEAR(reading_time) AS y, QUARTER(reading_time) AS q, COUNT(*) AS readings, "
+# per day, not per block: the blocks are worked out here, one rule for the readings and the runs
+DAYS_SQL = (
+    "SELECT machine_id, DATE(reading_time) AS day, COUNT(*) AS readings, "
     "COALESCE(SUM(predicted_failure_type <> %s), 0) AS flagged FROM ml_maintenance_scores "
-    "GROUP BY machine_id, YEAR(reading_time), QUARTER(reading_time) ORDER BY machine_id, y, q")
+    "GROUP BY machine_id, DATE(reading_time) ORDER BY machine_id, day")
 TURNED_SQL = (
     "SELECT DISTINCT r.item_code FROM sim_routings r JOIN sim_routing_operations o ON o.routing_id = r.routing_id "
     "WHERE LOWER(o.description) LIKE %s")
@@ -212,103 +229,90 @@ def _machine_rows():
     return machines
 
 
-def _quarter(y, q):
-    return f"{int(y)}-Q{int(q)}"
-
-
-def _next_quarters(y, q, n):
-    out = []
-    y, q = int(y), int(q)
-    for _ in range(n):
-        q += 1
-        if q > 4:
-            y, q = y + 1, 1
-        out.append((y, q))
-    return out
-
-
-def trend(rates, steps):
-    """A straight-line trend of `rates` (one per step 0, 1, ... with gaps allowed: [(step, rate)]) `steps` ahead of
-    the last step: [(step, rate)] held to 0-100. One point: flat. None: []."""
-    if not rates:
-        return []
-    last = max(step for step, _ in rates)
-    if len(rates) == 1:
-        level = rates[0][1]
-        fit = lambda x: level  # noqa: E731
-    else:
-        xs = np.array([step for step, _ in rates], dtype=float)
-        ys = np.array([rate for _, rate in rates], dtype=float)
-        slope, intercept = np.polyfit(xs, ys, 1)
-        fit = lambda x: slope * x + intercept  # noqa: E731
-    return [(last + k, round(float(min(100.0, max(0.0, fit(last + k)))), 2)) for k in range(1, steps + 1)]
-
-
-def _forecast(machines, quarters):
-    """The type's forecast (see the module text): only the machines with readings; none -> None."""
-    ids = {m["machine_id"]: m for m in machines}
-    by_machine = {}
-    for row in quarters:
-        if row["machine_id"] in ids:
-            by_machine.setdefault(row["machine_id"], []).append(row)
-    every = [(int(r["y"]), int(r["q"])) for rows in by_machine.values() for r in rows]
-    if not every:
+def _day(stamp):
+    """The date of a date / datetime or its text ('2026-03-11 06:00:00'); None without a date."""
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(stamp or ""))
+    if not match:
         return None
-    first, last = min(every), max(every)
-    step_of = lambda y, q: (y - first[0]) * 4 + (q - first[1])  # noqa: E731
-    ahead = _next_quarters(*last, HORIZON)
+    try:
+        return datetime.date(*(int(part) for part in match.groups()))
+    except ValueError:
+        return None
+
+
+def block_of(stamp):
+    """The number of the 14-day block a time is in (0 = the 14 days from BLOCK_START); None without a date."""
+    day = _day(stamp)
+    return None if day is None else (day - BLOCK_START).days // BLOCK_DAYS
+
+
+def block_days(block):
+    """{"period": first day, "to": last day} of a block, as text."""
+    first = BLOCK_START + datetime.timedelta(days=BLOCK_DAYS * block)
+    return {"period": first.isoformat(), "to": (first + datetime.timedelta(days=BLOCK_DAYS - 1)).isoformat()}
+
+
+def last_complete(as_of):
+    """The last block that is complete when the data goes up to `as_of` (its last day is reached)."""
+    return block_of(_day(as_of) + datetime.timedelta(days=1)) - 1
+
+
+def expected_rate(counts):
+    """The forecast (%) from [(readings, flagged)] of the averaged blocks: all flagged / all readings; None without a
+    reading."""
+    readings = sum(n for n, _ in counts)
+    return round(100.0 * sum(flagged for _, flagged in counts) / readings, 2) if readings else None
+
+
+def _forecast(machines, days, as_of):
+    """The type's forecast (see the module text) from the readings per day; as_of = the newest reading's day."""
+    if as_of is None:
+        return None
+    per = {m["machine_id"]: {} for m in machines}
+    for row in days:
+        blocks, at = per.get(row["machine_id"]), block_of(row["day"])
+        if blocks is None or at is None:
+            continue
+        hit = blocks.setdefault(at, [0, 0])
+        hit[0] += int(row["readings"] or 0)
+        hit[1] += int(row["flagged"] or 0)
+    last = last_complete(as_of)
     series = []
-    for machine_id, machine in ids.items():
-        rows = by_machine.get(machine_id)
-        if not rows:
+    for machine in machines:
+        blocks = per[machine["machine_id"]]
+        rate = expected_rate([blocks[b] for b in range(last - AVERAGE_BLOCKS + 1, last + 1) if b in blocks])
+        if rate is None:
             continue
         history = []
-        for r in rows:
-            readings, flagged = int(r["readings"] or 0), int(r["flagged"] or 0)
-            history.append({"period": _quarter(r["y"], r["q"]), "readings": readings, "flagged": flagged,
+        for b in range(last - HISTORY + 1, last + 1):
+            readings, flagged = blocks.get(b, (0, 0))
+            history.append({**block_days(b), "readings": readings, "flagged": flagged,
                             "rate_pct": round(100.0 * flagged / readings, 2) if readings else None})
-        points = [(step_of(int(r["y"]), int(r["q"])), h["rate_pct"]) for r, h in zip(rows, history)
-                  if h["rate_pct"] is not None]
-        # each machine's own trend, read at the common quarters ahead of the type's last quarter
-        fitted = dict(trend(points, step_of(*ahead[-1]) - max(p for p, _ in points))) if points else {}
-        forecast = [{"period": _quarter(y, q), "rate_pct": fitted.get(step_of(y, q))} for y, q in ahead] if fitted else []
-        series.append({"machine_id": machine_id, "label": machine["label"], "age": machine["age"],
-                       "history": history, "forecast": forecast})
+        series.append({"machine_id": machine["machine_id"], "label": machine["label"], "age": machine["age"],
+                       "history": history,
+                       "forecast": [{**block_days(last + k), "rate_pct": rate} for k in range(1, HORIZON + 1)]})
     if not series:
         return None
-    return {"period": "quarter", "method": "linear trend", "horizon": HORIZON, "series": series}
+    return {"period": f"{BLOCK_DAYS} days", "method": "average of the last year", "horizon": HORIZON,
+            "as_of": _day(as_of).isoformat(), "average_blocks": AVERAGE_BLOCKS, "series": series}
 
 
-def quarter_of(stamp):
-    """(year, quarter) of a run start - a datetime or its text ('2026-03-11 06:00:00'); None without a date."""
-    match = re.match(r"(\d{4})-(\d{2})", str(stamp or ""))
-    if not match or not 1 <= int(match.group(2)) <= 12:
-        return None
-    return int(match.group(1)), (int(match.group(2)) - 1) // 3 + 1
-
-
-def run_quarters(machines_of_type, runs):
-    """Set each machine's "quarters" (see the module text) from its scored runs (`runs`: _runs_of values)."""
+def run_blocks(machines_of_type, runs, as_of):
+    """Set each machine's "blocks" (see the module text) from its scored runs (`runs`: _runs_of values)."""
     per = {m["machine_id"]: {} for m in machines_of_type}
     for run in runs:
-        counts = per.get(run["machine_id"])
-        at = quarter_of(run["run_start"])
+        counts, at = per.get(run["machine_id"]), block_of(run["run_start"])
         if counts is None or at is None:
             continue
         hit = counts.setdefault(at, [0, 0])
         hit[0] += 1
         hit[1] += 1 if _flagged(run) else 0
-    every = [at for counts in per.values() for at in counts]
-    span = []
-    if every:
-        span = [min(every)]
-        while span[-1] < max(every):
-            span += _next_quarters(*span[-1], 1)
-        span = span[-MAX_QUARTERS:]
+    last = None if as_of is None else last_complete(as_of)
+    span = [] if last is None else range(last - HISTORY + 1, last + 1)
     for m in machines_of_type:
         counts = per[m["machine_id"]]
-        m["quarters"] = [{"period": _quarter(y, q), "runs": counts.get((y, q), [0, 0])[0],
-                          "flagged_runs": counts.get((y, q), [0, 0])[1]} for y, q in span]
+        m["blocks"] = [{**block_days(b), "runs": counts.get(b, (0, 0))[0], "flagged_runs": counts.get(b, (0, 0))[1]}
+                       for b in span]
 
 
 def _ready():
@@ -325,7 +329,8 @@ def machines():
     def make():
         rows = _machine_rows()
         runs = _runs_of(maintenance._rows(RUN_TYPES_SQL, ("", ""), MAX_ROWS))
-        quarters = maintenance._rows(QUARTERS_SQL, (maintenance.NORMAL,), 5000)
+        days = maintenance._rows(DAYS_SQL, (maintenance.NORMAL,), MAX_ROWS)
+        as_of = max((d for d in (_day(row["day"]) for row in days) if d), default=None)
         for m in rows:
             mine = [run for run in runs.values() if run["machine_id"] == m["machine_id"]]
             m["flagged_runs"] = sum(1 for run in mine if _flagged(run))
@@ -336,10 +341,10 @@ def machines():
             of_type = [m for m in rows if m["type_key"] == key]
             if not of_type:
                 continue
-            run_quarters(of_type, runs.values())
+            run_blocks(of_type, runs.values(), as_of)
             types.append({"key": key, "name": name, "runs": sum(m["runs"] for m in of_type),
                           "flagged_runs": sum(m["flagged_runs"] for m in of_type), "machines": of_type,
-                          "forecast": _forecast(of_type, quarters)})
+                          "forecast": _forecast(of_type, days, as_of)})
         return {"ready": bool(types), "types": types, "error": None}
     return _cached(("machines",), make)
 

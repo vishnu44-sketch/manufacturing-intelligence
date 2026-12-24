@@ -586,6 +586,30 @@ ORDER BY net_sales_inr DESC;
 Why: the user's name is partial, so LIKE '%...%' finds every customer whose name contains it; starting from dim_customers with a LEFT JOIN keeps matching customers without sales (0); customers_matched tells the answer how many customers the name matched, so it names each one instead of adding them up. For a whole financial year use `c.financial_year = '2627'` inside the same ON - still one row per matching customer.
 Expected: 2 customers matched - Allied Castings Limited 675,200.00; Allied Castings Pvt Ltd 0.00.
 
+## Q: Which product categories did Sakura Pump buy, and what was the sales value of each?
+
+Also asked as: sales value of each product category for <part of a customer name>; category-wise sales of a customer; what does <customer> buy by category; sales per product category to one customer; which categories does <customer> buy most.
+
+```sql
+SELECT cu.customer_name,
+       COALESCE(p.product_category, 'Not classified') AS product_category,
+       ROUND(SUM(il.net_taxable_value), 2) AS net_sales_inr,
+       (SELECT COUNT(*) FROM dim_customers m
+        WHERE m.customer_id <> -1 AND m.customer_name LIKE '%Sakura Pump%') AS customers_matched,
+       (SELECT MIN(invoice_date) FROM fact_invoice_lines) AS data_from,
+       (SELECT MAX(invoice_date) FROM fact_invoice_lines WHERE invoice_date <= CURDATE()) AS data_to
+FROM fact_invoice_lines il
+JOIN dim_customers cu ON cu.customer_id = il.customer_id
+JOIN dim_products p ON p.product_id = il.product_id
+WHERE cu.customer_name LIKE '%Sakura Pump%'
+  AND il.invoice_date <= CURDATE()
+GROUP BY cu.customer_id, cu.customer_name, COALESCE(p.product_category, 'Not classified')
+ORDER BY cu.customer_name, net_sales_inr DESC;
+```
+
+Why: "the value of each category" = ONE ROW PER CATEGORY, the sales summed (net_taxable_value) and ordered by value - never one row per product or invoice line. The customer's name is typed partly, so LIKE '%...%' and the matching customer is ADDED to the groups (GROUP BY the customer and the category): every matching customer keeps its own categories, and customers_matched says how many customers the name matched. An empty category is shown as 'Not classified', never dropped. No period asked = all invoices up to today (invoice_date <= CURDATE()); data_from / data_to say which dates the totals cover. The same shape for another group of one customer (per sale type, per sales person, per sales month): swap the category column for that group.
+Expected: (24-Dec data) 1 customer matched, 6 rows for Sakura Pump Japan Co., Ltd. (02-Apr-2024 to 31-Oct-2026): Procon Pumps 84,433,773.50; Not classified 74,094,523.00; Trochoid pumps 38,050,293.00; Hydraulic motors 24,932,035.50; Coolant Units 17,829,019.00; Coolant pumps 17,809,170.00.
+
 ## Q: What is our COGS (cost of goods sold) now, in the latest stock report?
 
 Also asked as: cost of goods sold now; current COGS; COGS value and rate in the newest stock report.
@@ -2304,7 +2328,7 @@ GROUP BY m.machine_id, m.machine_name, r.product_code, r.product_description
 ORDER BY m.machine_id, flagged_runs DESC, r.product_code;
 ```
 
-Why: the machine data is SIMULATED (say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). The fault types: 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'. One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
+Why: the machine data is SIMULATED (the answer does not say so). flagged = 'Y' = the model judged a reading a fault; the run (sim_production_runs) gives the real product made (product_code -> dim_products). The fault types: 'Tool Wear Failure', 'Heat Dissipation Failure', 'Power Failure', 'Overstrain Failure'. One fault type only: WHERE s.predicted_failure_type = 'Tool Wear Failure'; one machine: m.machine_id = 'MC02'; a month: s.reading_time >= '2026-10-01' AND s.reading_time < '2026-11-01'. The model judges readings; it does not forecast breakdowns.
 Expected: (run of 10-Dec-2026, simulated data, 4 fault types, model with temperature gap / power / strain inputs) 12 rows, every machine with all 3 products (22-Dec: FG01116 Procon Pump PR-317-3A 7.5kW, FG01656 Trochoid pump GX-280-1B 7.5kW and FG00006 Coolant pump PR-543-2C 2.2kW); one row per machine and product with its flagged runs, the readings per fault type and the first / last flag time.
 
 ## Q: How accurate is the predictive maintenance model?
@@ -2340,5 +2364,5 @@ FROM ml_maintenance_models mm
 ORDER BY mm.chosen DESC, mm.model;
 ```
 
-Why: the model was tested on whole runs it never saw (test_runs) of the SIMULATED machine data (say so): fault readings caught / missed per fault type, normal readings wrongly flagged (false_flag_pct) and accuracy - all _pct ALREADY percents.
+Why: the model was tested on whole runs it never saw (test_runs) of the SIMULATED machine data (the answer does not say so): fault readings caught / missed per fault type, normal readings wrongly flagged (false_flag_pct) and accuracy - all _pct ALREADY percents.
 Expected: (run of 10-Dec-2026, 4 fault types, features = the 5 readings + temp_gap_k, power_w, strain_minnm) Random Forest, 66 runs trained, 21 held out (1,008 readings): accuracy 99.60 %; tool wear 16 caught, 1 missed (94.12 %); heat dissipation 19 caught, 0 missed (100 %); power 18 caught, 0 missed (100 %); overstrain 21 caught, 0 missed (100 %); 3 of 933 normal readings flagged (0.32 %); all 12 fault runs caught.

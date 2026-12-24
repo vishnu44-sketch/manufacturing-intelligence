@@ -20,8 +20,9 @@ import {
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import type { LifecycleBasis, LifecycleNode, LifecycleStageKey } from '../lifecycleTypes'
+import { askAbout } from '../pageHelpClick'
 import { BasisBadge, CountUp, MissingNote, TinyVisual, statusWords } from './LifecycleParts'
-import { MAIN_KEYS, POST_KEYS, kpiText, plainText, shortLabel } from './lifecycleData'
+import { MAIN_KEYS, POST_KEYS, askName, kpiText, plainText, shortLabel } from './lifecycleData'
 
 type Labels = Partial<Record<LifecycleBasis, string>>
 
@@ -46,7 +47,7 @@ export function StageNode({ node, number, labels, onOpen, cardRef }: {
   const status = statusWords(node.status, node.status_text, node.alert)
   return (
     <button ref={cardRef} type="button" onClick={() => onOpen(node.key)} data-stage={node.key} data-stage-status={node.status}
-      data-availability={node.availability}
+      data-availability={node.availability} {...askAbout({ name: askName(node.title, plainText(kpi.label)), value: kpiText(kpi), missing })}
       title={`${node.title} - ${plainText(kpi.label)}: ${kpiText(kpi)}. ${status}`}
       className={cn(
         'lc-card flex h-full min-h-0 w-full min-w-0 flex-col gap-2 text-left text-foreground',

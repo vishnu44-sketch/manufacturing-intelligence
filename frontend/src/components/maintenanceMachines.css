@@ -2,6 +2,10 @@
    a manager: the health rings fill, the sparklines draw themselves, the gear turns and the
    spindle spins on hover. Only inside a `.mm-moves` box (the page sets it when wantsMotion()) and only when the
    device does not ask for reduced motion - otherwise everything is drawn at once and stays still. */
+/* needs care: a calm orange, not the red of an error (24-Dec) */
+:root { --mm-act: #D9622B; }
+:root[data-theme="dark"] { --mm-act: #FF9552; }
+
 /* 22-Dec (owner: no empty space under the cards): the two type cards of the Machines page are tall and reach near the
    bottom of the screen; 23-Dec: never taller than the screen below the page title and the "Machines" heading (about
    13rem), so their machine chips stay in view on a laptop (1366 x 768) without scrolling. One per row on narrow

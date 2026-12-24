@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LifecycleChart as Chart } from '../lifecycleTypes'
 import { NARROW, readColours } from './chartOption'
+import { lifecycleAsk } from './chartAsk'
 import EChart from './EChart'
 import './echartsLifecycle'
 import { type DrawnChart, lifecycleChartLabel, lifecycleOption } from './lifecycleOption'
@@ -31,7 +32,8 @@ export default function LifecycleChart({ chart, fallbackHeight = 240 }: { chart:
   }, [])
   return (
     <div ref={box} className="relative h-full min-h-[160px] w-full min-w-0" role="img" aria-label={lifecycleChartLabel(chart)} data-lifecycle-chart={chart.type}>
-      {option && <div className="absolute inset-0"><EChart option={option} height={height} onWidth={setWidth} /></div>}
+      {option && <div className="absolute inset-0"><EChart option={option} height={height} onWidth={setWidth}
+        onAsk={(click) => lifecycleAsk(chart as Chart, click)} /></div>}
     </div>
   )
 }

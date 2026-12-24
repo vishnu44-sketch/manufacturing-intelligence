@@ -702,7 +702,8 @@ describe('GraphPage 3D view', () => {
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     const graph = await into3d()
-    const moves = graph.cameraPosition.mock.calls.length
+    const moved = () => graph.cameraPosition.mock.calls.filter((call) => call[0] && call[2]).length // (not: asked where it is)
+    const moves = moved()
 
     graph.click(MOTOR.id)                                                       // one click: its details
     const panel = screen.getByRole('complementary', { name: 'Node details' })
@@ -713,7 +714,7 @@ describe('GraphPage 3D view', () => {
     graph.click(MOTOR.id)                                                       // the 2nd click, 150 ms later: in
     await waitFor(() => expect(graph.ids()).toEqual(MOTOR_ONLY))
     expect(graph.node(MOTOR.id)).toMatchObject({ fx: 0, fy: 0, fz: 0 })
-    expect(graph.cameraPosition.mock.calls.length).toBe(moves + 1)             // the camera turns to the new middle
+    expect(moved()).toBe(moves + 1)             // the camera turns to the new middle
     const path = screen.getByRole('navigation', { name: 'Path' })
     expect(within(path).getByText('Hydraulic motor HM-346-1B')).toHaveAttribute('aria-current', 'step')
 

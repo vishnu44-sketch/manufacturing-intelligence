@@ -6,6 +6,7 @@
 import { useMemo, useRef, useState } from 'react'
 import type { MaintenanceEvent, MaintenanceReading } from '../maintenanceTypes'
 import { NARROW, readColours } from './chartOption'
+import { readingAsk } from './chartAsk'
 import EChart from './EChart'
 import type { EChartsType } from './echarts'
 import './echartsMaintenance'
@@ -48,6 +49,7 @@ export default function MaintenanceChart({ chart, readings, events, selected, on
   return (
     <div className="relative w-full min-w-0" role="img" aria-label={readingChartLabel(chart, readings)} data-reading-chart={chart.kind}>
       <EChart option={option} height={height ?? (narrow ? 170 : 190)} onWidth={setWidth} onReady={ready}
+        onAsk={(click) => readingAsk(chart, readings, click)}
         onClick={(params) => {
           const index = (params as { dataIndex?: number }).dataIndex
           if (typeof index === 'number') pick.current.onPick(index)

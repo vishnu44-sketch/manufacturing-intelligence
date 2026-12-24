@@ -272,23 +272,31 @@ export interface MachineInfo {
   age: MachineAge | null // within its type, from the first run: the later one is the newer machine
   label: string // 'MC01 (newer)'
   categories?: MachineCategory[] // Normal first, then the fault types by runs (only those with runs)
-  quarters?: MachineQuarter[] // 22-Dec: per quarter of the type (the same quarters for each machine of a type)
+  blocks?: MachineBlock[] // 24-Dec: per 14 days, the last 6 months (the same blocks for every machine)
 }
 
-/** 22-Dec: a machine's scored runs and flagged runs in one quarter (the machine tile's sparkline). */
-export interface MachineQuarter { period: string; runs: number; flagged_runs: number }
+/** 24-Dec: a machine's scored runs and flagged runs in one 14-day block (the machine tile's sparkline). */
+export interface MachineBlock { period: string; to: string; runs: number; flagged_runs: number }
 
-export interface ForecastPeriod { period: string; readings: number; flagged: number; rate_pct: number | null }
+/** One 14-day block: its first and last day ('2026-10-12', '2026-10-25'); rate_pct null = no run in it (a gap). */
+export interface ForecastPeriod { period: string; to: string; readings: number; flagged: number; rate_pct: number | null }
 
 export interface ForecastSeries {
   machine_id: string
   label: string
   age: MachineAge | null
-  history: ForecastPeriod[] // per quarter: the share of readings the model flags (%)
-  forecast: { period: string; rate_pct: number | null }[] // the trend ahead
+  history: ForecastPeriod[] // per 14 days, 6 months: the share of readings the model flags (%)
+  forecast: { period: string; to: string; rate_pct: number | null }[] // the next 8 weeks: the machine's one-year average
 }
 
-export interface MachineForecast { period: 'quarter'; method: string; horizon: number; series: ForecastSeries[] }
+export interface MachineForecast {
+  period: '14 days'
+  method: string
+  horizon: number
+  as_of: string // the day of the newest reading of any machine
+  average_blocks: number // the forecast averages this many blocks (26 = one year)
+  series: ForecastSeries[]
+}
 
 export interface MachineTypeGroup {
   key: MachineTypeKey

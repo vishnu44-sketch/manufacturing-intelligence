@@ -7,6 +7,7 @@ import { ApiError, AuthError, api, query } from '../api'
 import { Link, useRouter } from '../router'
 import type { DocumentsData } from '../types'
 import { Loading, NoAccess } from './common'
+import NewTables from './NewTables'
 
 function kindChip(kind: string): string {
   return kind === 'example' ? 'ok' : kind === 'rule' ? 'skip' : 'info'
@@ -73,6 +74,9 @@ export default function DocumentsPage({ source, find, q }: { source: string; fin
           </div>
         )}
       </div>
+
+      {/* 24-Dec: tables of the company database without a note -> an AI draft -> approve / reject */}
+      <NewTables />
 
       {data.store_error ? (
         <div className="errbox">{data.store_error}</div>

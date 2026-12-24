@@ -92,7 +92,8 @@ is still read (the same card). An actual:<order_no> first step is that order as 
 A stage with no card is never an empty screen: the reply has reason {title, text} (numbers from the data) and no
 group. Each step must be a card of the band under the step before it (BadRequest, 400) and follow the fixed order
 (400); an unknown key is NotFound (404). Read-only fixed SQL with driver parameters (warehouse.run_select_params);
-the whole reply is kept CACHE_SECONDS per path.
+the whole reply is kept CACHE_SECONDS per path. 24-Dec: so are the checked steps of a path (_walk), so the reply of
+step N reads only its own step - the same reply, fewer reads.
 """
 import calendar
 import copy
@@ -468,9 +469,12 @@ def band_customers(ch, member=None):
     _need_rfqs()
     bom, ids = _bom_lines()
     kind, key = ch["filter"]
-    conds = [kg.NODE_FILTER[kind], "f.customer_id <> -1", "f.invoice_date <= CURDATE()",
-             f"f.customer_id IN (SELECT r.customer_id FROM sim_rfqs r WHERE {bom})"]
-    params = [key, *ids]
+    # 24-Dec: the customers with a BOM RFQ line as a joined list of their ids (DISTINCT, so no line is counted twice)
+    # in place of f.customer_id IN (SELECT ...): the same lines, but MySQL always reads that list once - with IN it
+    # sometimes looked the RFQs up again for every invoice line and the query ran into the 30 second limit
+    reach = f"JOIN (SELECT DISTINCT r.customer_id FROM sim_rfqs r WHERE {bom}) b ON b.customer_id = f.customer_id "
+    conds = [kg.NODE_FILTER[kind], "f.customer_id <> -1", "f.invoice_date <= CURDATE()"]
+    params = [*ids, key]
     if member is not None:
         conds.append("f.customer_id = %s")
         params.append(member)
@@ -478,7 +482,7 @@ def band_customers(ch, member=None):
     # 18-Dec: the customer's place and group as its own card shows them (knowledge_graph._info) - its facts
     rows = _rows(f"SELECT f.customer_id, cu.customer_name, {kg.STATE}, SUM(f.net_taxable_value), COUNT(*) OVER (), "
                  "MAX(CONCAT_WS(', ', cu.city, COALESCE(cu.state, cu.country))), MAX(cu.customer_group) "
-                 "FROM fact_invoice_lines f JOIN dim_customers cu ON cu.customer_id = f.customer_id "
+                 f"FROM fact_invoice_lines f JOIN dim_customers cu ON cu.customer_id = f.customer_id {reach}"
                  f"WHERE {' AND '.join(conds + more)} GROUP BY f.customer_id, cu.customer_name, {kg.STATE} "
                  "ORDER BY 4 DESC, 1 LIMIT %s OFFSET %s", [*params, *args, *_page(ch, member)], ch.limit)
     cards = []
@@ -1451,10 +1455,20 @@ def _link(stage, ch, prev, kind, key):
 
 
 def _walk(path, stages, limit):
-    """(the step nodes, the chain) - every step checked: 404 unknown, 400 not linked."""
+    """(the step nodes, the chain) - every step checked: 404 unknown, 400 not linked.
+    24-Dec: kept CACHE_SECONDS per path (kg._cached), so the reply of step N checks only its own step: the steps
+    before it were checked when their own reply was read (before, every step was read again on every click)."""
+    key = ("guided", "walk", tuple((kind, str(k)) for kind, k in path), limit)
+    nodes, values = copy.deepcopy(kg._cached(key, lambda: _walk_step(path, stages, limit)))
     ch = Chain(limit)
-    nodes = []
-    for i, ((kind, key), stage) in enumerate(zip(path, stages)):
+    ch.values = values
+    return nodes, ch
+
+
+def _walk_step(path, stages, limit):
+    """(the step nodes, the chain's values) of the path: the steps before the last from _walk, then the last one."""
+    nodes, ch = _walk(path[:-1], stages[:-1], limit) if len(path) > 1 else ([], Chain(limit))
+    for i, ((kind, key), stage) in list(enumerate(zip(path, stages)))[-1:]:
         known = _known(kind, key)  # 404 first, then the link (400)
         node = known if i == 0 else _link(stages[i - 1], ch, path[i - 1], kind, key)
         if kind in ("customer",) + FILTERS:
@@ -1493,7 +1507,7 @@ def _walk(path, stages, limit):
         elif kind == "shipment":
             ch.set(shipment=key)
         nodes.append(node)
-    return nodes, ch
+    return nodes, ch.values
 
 
 def _order_row(order_no, material):

@@ -31,6 +31,7 @@ import { Link, ML_DASHBOARD_PATH, useRouter } from '../router'
 import type { Me } from '../types'
 import { APP_NAME, APP_SUBTITLE, FOOTER_TEXT, tabTitle } from '../lib/brand'
 import BrandMark from './BrandMark'
+import PageGuide from './PageGuide' // 24-Dec: a page's one sentence and its "How to use" button
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import './shell.css'
 
@@ -304,8 +305,9 @@ export default function Shell({ me, title, active, onSignOut, header = true, chi
         <div className="mi-shell-main">
           {/* the page title (Home has none: its banner has the greeting and the clock; the Assistant has none either) */}
           {header && (
-            <div className="mi-shell-title">
+            <div className="mi-shell-title flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <h1 className="m-0 text-[20px] leading-tight font-semibold text-foreground">{title}</h1>
+              <PageGuide />
             </div>
           )}
           <div className="content">{children}</div>

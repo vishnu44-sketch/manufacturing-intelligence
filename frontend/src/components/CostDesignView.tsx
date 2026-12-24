@@ -12,7 +12,7 @@
 // focusable and at least 44 px high.
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
 import { Box, Download, RotateCcw, X } from 'lucide-react'
-import { type ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
@@ -20,7 +20,9 @@ import { AuthError, problemText } from '../api'
 import type { DesignView, MeshViewerHandle } from '../charts/MeshViewer'
 import { costApi } from '../costApi'
 import type { CostMesh, CostMeshReply, CostView } from '../costTypes'
-import { CAPTION, DetailsToggle, KpiTile, num } from './costShared'
+import { DimensionedView } from './CostDimView'
+import { type Size3, viewSizes } from './costDims'
+import { CAPTION, DetailsToggle, KpiTile, num, svgSource } from './costShared'
 import type { Subject } from './CostPartPicker'
 
 export const MeshViewer = lazy(() => import('../charts/MeshViewer'))
@@ -42,7 +44,7 @@ export function designSource(subject: Subject): { load: () => Promise<CostMeshRe
 const lower = (text: string) => text.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())
 
 /** The "View design" button and its popup (nothing when the subject has no STEP file). */
-export function DesignViewButton({ subject, views }: { subject: Subject; views: CostView[] }) {
+export function DesignViewButton({ subject, views, size }: { subject: Subject; views: CostView[]; size: Size3 | null }) {
   const [open, setOpen] = useState(false)
   const source = designSource(subject)
   if (!source) return null
@@ -52,7 +54,7 @@ export function DesignViewButton({ subject, views }: { subject: Subject; views: 
         data-design-open="">
         <Box aria-hidden="true" className="size-4" />View design
       </Button>
-      {open && <DesignPopup code={source.code} load={source.load} views={views} onClose={() => setOpen(false)} />}
+      {open && <DesignPopup code={source.code} load={source.load} views={views} size={size} onClose={() => setOpen(false)} />}
     </>
   )
 }
@@ -125,10 +127,11 @@ function DesignStage({ mesh, code, onError }: { mesh: CostMesh; code: string; on
 
 type Asked = { reply: CostMeshReply | null; reason: string }
 
-export function DesignPopup({ code, load, views, onClose }: {
+export function DesignPopup({ code, load, views, size, onClose }: {
   code: string
   load: () => Promise<CostMeshReply>
   views: CostView[]
+  size: Size3 | null // for the 2D drawing's sizes
   onClose: () => void
 }) {
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -153,6 +156,8 @@ export function DesignPopup({ code, load, views, onClose }: {
   const mesh = asked?.reply?.status === 'ok' && !drawFailed ? asked.reply.mesh : null
   const reason = drawFailed || asked?.reason || ''
   const faces = asked?.reply?.faces ?? null
+  const flat = asked != null && !mesh // the 2D drawing is shown
+  const sizes = useMemo(() => (flat ? viewSizes(views, size) : {}), [flat, views, size?.join()]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <AlertDialogPrimitive.Root open onOpenChange={(isOpen) => { if (!isOpen) onClose() }}>
@@ -207,13 +212,22 @@ export function DesignPopup({ code, load, views, onClose }: {
                   3D model unavailable{reason ? ` - ${lower(reason)}` : ''}. The 2D drawing is shown instead.
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {views.map((v) => (
+                  {views.map((v) => {
+                    const dims = sizes[v.key]
+                    return (
                     <figure key={v.key} className="m-0 flex min-w-0 flex-col gap-1" data-design-2d={v.key}>
                       <figcaption className={CAPTION}>{v.label}</figcaption>
-                      <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(v.svg)}`} alt={`${v.label} view of ${code}`}
-                        draggable={false} className="block h-[180px] w-full rounded-lg border border-border bg-white object-contain p-2" />
+                      {dims ? (
+                        <div className="rounded-lg border border-border bg-white p-2">
+                          <DimensionedView svg={v.svg} label={v.label} code={code} dims={dims} maxHeight={162} />
+                        </div>
+                      ) : (
+                        <img src={svgSource(v.svg)} alt={`${v.label} view of ${code}`}
+                          draggable={false} className="block h-[180px] w-full rounded-lg border border-border bg-white object-contain p-2" />
+                      )}
                     </figure>
-                  ))}
+                    )
+                  })}
                 </div>
               </>
             ) : (

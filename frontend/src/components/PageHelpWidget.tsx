@@ -35,6 +35,13 @@
 //   - A chat of another page opened from History can be read here; its question box is replaced by "Open <page>" (there
 //     it goes on) and "New chat". So a question is only ever answered with the data of the page its chat is about.
 //   - The docked Chat tab (Data Catalog) has its own conversation, New chat and list, so neither button is shown there.
+// - 24-Dec owner ("when I click a number it should come into the chat box as a question"): while the robot's panel is open
+//   on one of the four pages of CLICK_PAGES, a click on a number, a card, a chart point or a graph card writes a question
+//   about it into the empty text box (pageHelpClick.tsx) - only written, never sent, and no AI call. The next click
+//   replaces it; text the user typed or changed stays. The focus stays on the page: the box lights up for a moment and a
+//   screen reader hears one short line. Such a question names its page, so it goes when another page of the app opens
+//   (also when it was changed but still starts with that page's name); typed text stays, as before. No question while
+//   History, or a chat of another page, is shown.
 // - 19-Dec owner ("when I gave full screen that bot going hide - don't hide, stay on that page only"): the browser's
 //   full screen shows only the full-screen element and what is inside it, so in full screen the button and the panel
 //   are drawn INSIDE that element (a portal; 'fullscreenchange', also the older webkit name), and inside a page's own
@@ -60,6 +67,7 @@ import { cn } from '@/lib/utils'
 import { ApiError, AuthError, StreamUnavailable } from '../api'
 import { type PageHelpConversation, type PageHelpMessage, EMPTY_CONVERSATION, usePageHelpQuestion, usePageHelpStore } from '../pageHelp'
 import { type PageHelpAskReply, type PageHelpContext, type PageHelpRecords, type PageHelpPage, type PageHelpStreamEvent, type PageHelpTurn, askStream, pageHelpApi } from '../pageHelpApi'
+import { type AskAbout, CLICK_PAGES, questionFor, useAskClicks } from '../pageHelpClick'
 import { type PageChatDetail, conversationPage, newChatKey, pageKeyOf, pageName, pageOfTitle, pagePath } from '../pageHelpChats'
 import { Link } from '../router'
 import { ModelPicker, useModelChoice } from './AskThread'
@@ -76,6 +84,8 @@ export const BUTTON_NAME = 'Ask about this page'
 export const CHIPS_WAIT_MS = 800
 /** How much of an answer the suggest call gets (a data answer: its start is enough). */
 const SUGGEST_ANSWER_CHARS = 400
+/** How long the text box is lit after a click on the page wrote a question into it. */
+const LIT_MS = 1200
 
 let lastId = 0
 /** A new message id (unique in this tab, also after a reload: it starts from the time). */
@@ -574,6 +584,36 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
     if (focusInside.current) (open ? box.current ?? backButton.current ?? elsewhereButton() : button.current)?.focus()
   }, [host, open])
 
+  // 24-Dec: a click on the page writes a question (see the file note), shown whole: the box gets up to 5 lines for it.
+  // written: the question in the box came from a click - the page it names, and whether the user changed it since
+  const written = useRef<{ key: string; name: string; changed: boolean } | null>(null)
+  const [lit, setLit] = useState<{ n: number; said: string } | null>(null) // the box lights up; what a screen reader hears
+  const [glow, setGlow] = useState(false)
+  function writeQuestion(about: AskAbout) {
+    if (text.trim() && (!written.current || written.current.changed)) return // the user's own words stay
+    const { page: p, context: c } = latest.current
+    const question = questionFor(p, c, about, Math.min(me.max_question_chars, 400))
+    if (!question) return
+    written.current = { key: pageKey, name: pageName(p, c.title), changed: false }
+    setText(question)
+    setLit((now) => ({ n: (now?.n ?? 0) + 1, said: `A question about ${about.name || about.at || about.card || 'this'} is in the chat box.` }))
+  }
+  useAskClicks(open && !hidden && robot && !!slot && !showHistory && !elsewhere && CLICK_PAGES.has(page), root, writeQuestion)
+  useEffect(() => {
+    if (!lit) return
+    setGlow(true)
+    const wait = window.setTimeout(() => setGlow(false), LIT_MS)
+    return () => window.clearTimeout(wait)
+  }, [lit])
+  // another page of the app: a question naming the page before does not stay
+  useLayoutEffect(() => {
+    const was = written.current
+    if (!was || was.key === pageKey) return
+    written.current = null
+    setLit(null)
+    setText((now) => (!was.changed || now.startsWith(was.name) ? '' : now))
+  }, [pageKey])
+
   if (!store || !slot || hidden) return null
   const { setOpen } = store
   const { setConversation, setBusy } = slot
@@ -838,9 +878,14 @@ export default function PageHelpWidget({ me, title, hidden = false }: { me: Me; 
               </div>
             ) : <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); void ask(text) }}>
               <div className="flex min-w-0 flex-1 flex-col">
-                <Textarea ref={box} rows={2} maxLength={max} aria-label="Your question about this page"
-                  placeholder="Ask about this page…" value={text} className="min-h-0 text-[13px]!"
-                  onChange={(e) => setText(e.target.value.slice(0, max))} onKeyDown={onBoxKey} />
+                <Textarea ref={box} rows={written.current ? Math.min(5, Math.max(2, Math.ceil(text.length / 40))) : 2} maxLength={max} aria-label="Your question about this page"
+                  placeholder="Ask about this page…" value={text} data-lit={glow ? '' : undefined}
+                  className={cn('min-h-0 text-[13px]!', glow && 'border-primary! ring-3 ring-primary/30')}
+                  onChange={(e) => {
+                    if (written.current) written.current.changed = true
+                    setText(e.target.value.slice(0, max))
+                  }} onKeyDown={onBoxKey} />
+                <span role="status" className="sr-only" data-help-said="">{lit?.said ?? ''}</span>
                 {near && <span className="self-end pt-0.5 text-[10.5px] text-muted-foreground" data-count="">{text.length}/{max}</span>}
               </div>
               {dock && modelChoice.models && <ModelPicker choice={modelChoice} big={false} />}

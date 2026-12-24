@@ -434,7 +434,7 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(pills()).toHaveLength(2)                                             // the rotor's and the seal's links
     act(() => graph.hover(null))
     act(() => graph.click(PUMP.id))
-    fireEvent.click(await screen.findByRole('button', { name: /Show connections/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
     await waitFor(() => expect(graph.ids()).toContain(SAKURA.id))
     act(() => graph.hover(PUMP.id))
     expect(pills()).toHaveLength(0)

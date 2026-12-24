@@ -79,10 +79,10 @@ def test_a_line_chart_over_several_periods_is_one_row_per_period_with_0_for_no_s
     assert "A bar, pie or KPI of one period, or a line chart of several periods, stays as asked." in prompt
 
 
-def test_the_sql_rules_are_numbered_1_to_17_and_17_is_the_last():
+def test_the_sql_rules_are_numbered_1_to_18_and_18_is_the_last():  # 24-Dec: + rule 18 (one row per group asked for)
     rules = agent.SQL_SYSTEM_PROMPT.split("Rules for the SQL:\n", 1)[1]
     numbers = [int(n) for n in re.findall(r"^(\d+)\. ", rules, re.M)]
-    assert numbers == list(range(1, 18))
+    assert numbers == list(range(1, 19))
 
 
 def test_the_rewrite_keeps_the_number_of_periods_and_the_customer_of_a_chart_follow_up():

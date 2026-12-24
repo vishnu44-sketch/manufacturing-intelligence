@@ -111,6 +111,25 @@ the held-out readings: per fault type caught / missed / recall %, normal reading
   ml_maintenance_models row, chosen 'N'; its learned cause names readings the base model calls 'No Failure'
   (named_fault). A 'false_alarm' review adds its readings to the Isolation Forest's normal readings. Reviews on
   held-out runs are not learned (the test stays fair).
+
+24-Dec - filled blocks (owner: the page shows 14-day steps, so every step needs a run):
+- After the runs above (which stay exactly the same: own random numbers FILL_SEED, run, reading and event ids after
+  theirs) _plan_fill_runs adds runs (batch 'filled') until each machine has 1 or 2 runs (drawn, FILL_TWO_SHARE) in
+  every 14-day block. The blocks are fixed: BLOCK_DAYS days each, counted from Monday 01-Apr-2024 (BLOCK_START);
+  portal/maintenance_machines.py uses the same ones. Filled are the complete blocks from the machine's OWN first run
+  (so the newer machine of a type stays the newer one) up to the last run of the data - never a run after it.
+- Day and shift: a free 8-hour slot of the machine, Monday - Saturday, at best on a day without another run of it:
+  first the production receipt days of the 3 products in that block, else another working day with the product whose
+  turn it is (the least made on that machine); 06:00 or 14:00, and only when no such day has one of them free the
+  night shift at 22:00.
+- Busy times (inputs['machine_busy'], sim_operation_logs of ml/production_demo.py when it was run): the production
+  orders keep MC01 / MC02 busy on most day shifts, and a run never overlaps one of them (rule 4 of production_demo's
+  verify). A block in which such a machine has no free 8 hours stays without a run - said in the summary.
+- Scenarios: each machine deals its new runs the scenarios of its own runs above, shuffled again each time they are
+  used up - so its share and kinds of faults stay as they were.
+- No model learns from the filled runs and they are not part of the held-out test (in_test 'N'), so the model, alarm
+  level and threshold rows and every score of the earlier readings do not change; the summary says how the Random
+  Forest does on them (runs it never saw).
 """
 import math
 from collections import Counter
@@ -171,6 +190,12 @@ REPEAT_NEEDED = 3                                  # an alarm = this many unusua
 ALARM_LEVELS = (("Very sensitive", 95.0), ("Sensitive", 97.5), ("Balanced", 99.0), ("Strict", 99.5),
                 ("Very strict", 99.9))             # percentiles of the training-normal anomaly scores
 CHOSEN_LEVEL = "Balanced"
+# 24-Dec: the 14-day blocks and the runs that fill them (module text)
+BLOCK_START = pd.Timestamp("2024-04-01")           # a Monday; portal/maintenance_machines.py has the same blocks
+BLOCK_DAYS = 14
+FILL_SEED = SEED + 2                               # the filled runs' own random numbers (every earlier run stays)
+FILL_TWO_SHARE = 0.5                               # the share of blocks with 2 runs, the others 1
+NIGHT_SHIFT = 22                                   # only for a filled run without a free day shift
 MIN_CAUSE_READINGS = 8                             # a confirmed cause with this many readings is learned
 FEATURE_LABELS = {"air_temp_k": "Air temperature", "process_temp_k": "Process temperature",
                   "rotational_speed_rpm": "Speed", "torque_nm": "Torque", "tool_wear_min": "Tool wear",
@@ -187,13 +212,14 @@ MACHINES_TABLE = MlTable("sim_machines", (
 
 RUNS_TABLE = MlTable("sim_production_runs", (
     "SIMULATED production runs (demo data): one row per 8-hour run of one product on one machine, dated on a day "
-    "the product had a real Production receipt in fact_stock_ledger. product_code -> dim_products.product_code. "
+    "the product had a real Production receipt in fact_stock_ledger (24-Dec: the runs that fill the 14-day blocks may "
+    "be on another working day). product_code -> dim_products.product_code. "
     "Made by ml/run_ml.py (ml/maintenance.py)."), [
-    ("run_id", "VARCHAR(10) NOT NULL", "Run id, e.g. 'R0001' (in time order)."),
+    ("run_id", "VARCHAR(10) NOT NULL", "Run id, e.g. 'R0001' (in time order within the original, the 15-Dec and the 24-Dec runs)."),
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id: the machine of the run."),
     ("product_code", "VARCHAR(30) NOT NULL", "SAP item code of the real finished good made, e.g. 'FG01116' (-> dim_products.product_code)."),
     ("product_description", "VARCHAR(255)", "Its item description from dim_products, e.g. 'Procon Pump PR-317-3A 7.5kW (415V 50Hz)'."),
-    ("run_start", "DATETIME NOT NULL", "Start of the run (local time; 06:00 or 14:00)."),
+    ("run_start", "DATETIME NOT NULL", "Start of the run (local time; 06:00 or 14:00, 24-Dec: some at 22:00)."),
     ("run_end", "DATETIME NOT NULL", "End of the run (run_start + 8 hours)."),
     ("scenario", "VARCHAR(20) NOT NULL", "What the simulation put in the run: 'normal', 'tool_wear' (a tool wear fault, then a tool replacement), 'heat_dissipation' (a heat dissipation fault, then a cooling service), 'power' (a power fault, then a drive service), 'overstrain' (an overstrain fault, then a feed reduction) or, 15-Dec, 'bearing' (a spindle bearing fault the model was never taught, then a bearing service; runs R0088 ... added after the original runs)."),
     ("simulated", "CHAR(1) NOT NULL", "'Y' = simulated demo data, always."),
@@ -219,7 +245,7 @@ READINGS_TABLE = MlTable("sim_machine_readings", (
 EVENTS_TABLE = MlTable("sim_machine_events", (
     "SIMULATED machine events (demo data): an operator's fault alarm and the service that fixed it, per run. "
     "Made by ml/run_ml.py (ml/maintenance.py)."), [
-    ("event_id", "INT NOT NULL", "Event number, 1 ... (in time order)."),
+    ("event_id", "INT NOT NULL", "Event number, 1 ... (in time order within the original, the 15-Dec and the 24-Dec runs)."),
     ("run_id", "VARCHAR(10) NOT NULL", "-> sim_production_runs.run_id."),
     ("machine_id", "VARCHAR(10) NOT NULL", "-> sim_machines.machine_id."),
     ("event_time", "DATETIME NOT NULL", "When it happened (local time)."),
@@ -686,6 +712,87 @@ def _plan_extra_runs(days, runs, rng):
     return extra
 
 
+def block_of(when):
+    """The number of the 14-day block a time is in (0 = the 14 days from BLOCK_START)."""
+    return (pd.Timestamp(when) - BLOCK_START).days // BLOCK_DAYS
+
+
+def _spans(busy, runs):
+    """{machine_id: [(start, end)]} of the production operations (busy: machine_id, busy_from, busy_to) and runs."""
+    spans = {m[0]: [] for m in MACHINES}
+    for frame, start, end in ((busy, "busy_from", "busy_to"), (runs, "run_start", "run_end")):
+        if frame is None or not len(frame):
+            continue
+        for machine, a, b in zip(frame["machine_id"], pd.to_datetime(frame[start]), pd.to_datetime(frame[end])):
+            spans.setdefault(machine, []).append((a, b))
+    return spans
+
+
+def fill_blocks(runs):
+    """{machine_id: range of block numbers} to fill: from the block of the machine's first run to the last block
+    that is complete on the day of the last run of the data."""
+    first = runs.groupby("machine_id")["run_start"].min()
+    last_day = runs["run_start"].max().normalize()
+    complete = block_of(last_day + pd.Timedelta(days=1))          # the blocks before this one are complete
+    return {m: range(block_of(first[m]), complete) for m in sorted(first.index)}
+
+
+def _plan_fill_runs(days, runs, busy, rng):
+    """24-Dec: the runs that fill the 14-day blocks (module text), ids after the runs so far, in time order."""
+    receipts = {}
+    for p in days.itertuples():
+        receipts.setdefault(pd.Timestamp(p.day), []).append(p.product_code)
+    names = dict(zip(days["product_code"], days["product_description"]))
+    last_end = runs["run_end"].max()
+    length = pd.Timedelta(hours=RUN_HOURS)
+    spans = _spans(busy, runs)
+    rows = []
+    for machine, blocks in fill_blocks(runs).items():
+        mine = runs[runs["machine_id"] == machine]
+        first_run = mine["run_start"].min()
+        made = Counter({code: 0 for code in names})
+        made.update(mine["product_code"])
+        have = Counter(block_of(t) for t in mine["run_start"])
+        planned = []
+        for block in blocks:
+            wanted = 2 if rng.random() < FILL_TWO_SHARE else 1
+            start = BLOCK_START + pd.Timedelta(days=BLOCK_DAYS * block)
+            near = [s for s in spans[machine] if s[0] < start + pd.Timedelta(days=BLOCK_DAYS + 1) and s[1] > start]
+            used = {t.normalize() for t in mine["run_start"] if block_of(t) == block}
+            workdays = [d for d in pd.date_range(start, periods=BLOCK_DAYS) if d.weekday() < 6]
+            for _ in range(wanted - have[block]):
+                slots = []
+                for d in rng.permutation(np.array(workdays, dtype=object)):
+                    for hour in (*(int(h) for h in rng.permutation(SHIFT_STARTS)), NIGHT_SHIFT):
+                        a = d + pd.Timedelta(hours=hour)
+                        if a >= first_run and a + length <= last_end and not any(
+                                x < a + length and a < y for x, y in near):
+                            slots.append((d in used, d not in receipts, hour == NIGHT_SHIFT, len(slots), d, a))
+                if not slots:
+                    break                                         # the machine is busy all 14 days
+                *_, d, a = min(slots, key=lambda s: s[:4])
+                code = min(receipts.get(d) or names, key=lambda c: (made[c], c))
+                made[code] += 1
+                used.add(d)
+                near.append((a, a + length))
+                planned.append({"machine_id": machine, "product_code": code, "product_description": names[code],
+                                "run_start": a, "run_end": a + length})
+        planned.sort(key=lambda r: r["run_start"])
+        deck = []
+        for row in planned:
+            if not deck:                                          # the machine's own mix, shuffled again
+                deck = [str(s) for s in rng.permutation(mine["scenario"].to_numpy(dtype=object))]
+            row["scenario"] = deck.pop()
+        rows += planned
+    columns = ["machine_id", "product_code", "product_description", "run_start", "run_end", "scenario"]
+    fill = pd.DataFrame(rows, columns=columns).sort_values(["run_start", "machine_id"]).reset_index(drop=True)
+    fill.insert(0, "run_id", [f"R{len(runs) + i + 1:04d}" for i in range(len(fill))])
+    fill["simulated"], fill["overload"], fill["batch"] = "Y", False, "filled"
+    power_runs = np.flatnonzero(fill["scenario"].to_numpy() == "power")
+    fill.loc[power_runs[::2], "overload"] = True
+    return fill
+
+
 def _simulate_runs(runs, rng):
     readings, events = [], []
     for run in runs.itertuples():
@@ -697,12 +804,14 @@ def _simulate_runs(runs, rng):
     return pd.concat(readings, ignore_index=True), events.sort_values(["event_time", "run_id"]).reset_index(drop=True)
 
 
-def simulate(days):
+def simulate(days, busy=None):
     """The simulated tables {machines, runs, readings, events} (DataFrames) for the run days of production_days -
     the same every time for the same days (SEED). 15-Dec: the added runs (EXTRA_RUNS, own seed EXTRA_SEED) come
     after the original runs - their ids, readings and events follow the original ones, which do not change.
-    runs has 2 columns that are not table columns: overload (power runs) and batch ('original', 'review_pool' or
-    'held_out')."""
+    24-Dec: the runs that fill the 14-day blocks (own seed FILL_SEED) come after both, clear of busy (the production
+    operations per machine: machine_id, busy_from, busy_to).
+    runs has 2 columns that are not table columns: overload (power runs) and batch ('original', 'review_pool',
+    'held_out' or 'filled')."""
     rng = np.random.default_rng(SEED)
     machines = pd.DataFrame(MACHINES, columns=["machine_id", "machine_name", "machine_type"]).assign(simulated="Y")
     if days.empty:
@@ -726,10 +835,66 @@ def simulate(days):
         readings = pd.concat([readings, extra_readings], ignore_index=True)
     else:
         extra_events = events.iloc[0:0]
-    readings.insert(0, "reading_id", np.arange(1, len(readings) + 1))
     events = pd.concat([events, extra_events], ignore_index=True)
+    rng_fill = np.random.default_rng(FILL_SEED)     # 24-Dec: the filled runs (every run so far stays the same)
+    fill = _plan_fill_runs(days, runs, busy, rng_fill)
+    if len(fill):
+        fill_readings, fill_events = _simulate_runs(fill, rng_fill)
+        runs = pd.concat([runs, fill[runs.columns]], ignore_index=True)
+        readings = pd.concat([readings, fill_readings], ignore_index=True)
+        events = pd.concat([events, fill_events], ignore_index=True)
+    readings.insert(0, "reading_id", np.arange(1, len(readings) + 1))
     events.insert(0, "event_id", np.arange(1, len(events) + 1))
     return {"machines": machines, "runs": runs, "readings": readings, "events": events}
+
+
+def empty_blocks(runs):
+    """[(machine_id, block)] of the blocks to fill (fill_blocks) that have no run, by the runs of simulate."""
+    before = runs[runs["batch"] != "filled"]
+    if before.empty:
+        return []
+    have = set(zip(runs["machine_id"], (block_of(t) for t in runs["run_start"])))
+    return [(m, b) for m, blocks in fill_blocks(before).items() for b in blocks if (m, b) not in have]
+
+
+def _verify_filled(runs, busy):
+    """The 24-Dec checks of verify: the filled runs follow the others, on working days inside the data's period and
+    the machine's own, clear of every other run and production operation; a block is empty only when it is full."""
+    problems = []
+    before, fill = runs[runs["batch"] != "filled"], runs[runs["batch"] == "filled"]
+    if before.empty:
+        return problems
+    if fill["run_id"].tolist() != [f"R{len(before) + i + 1:04d}" for i in range(len(fill))] \
+            or not fill["run_start"].is_monotonic_increasing:
+        problems.append("the filled runs do not follow the other runs in time order")
+    if len(fill):
+        first = before.groupby("machine_id")["run_start"].min()
+        if (fill["run_start"].to_numpy() < first.loc[fill["machine_id"]].to_numpy()).any() \
+                or fill["run_end"].max() > before["run_end"].max():
+            problems.append("a filled run is before its machine's first run or after the data's last run")
+        if (fill["run_start"].dt.weekday == 6).any() or \
+                not set(fill["run_start"].dt.hour) <= {*SHIFT_STARTS, NIGHT_SHIFT}:
+            problems.append("a filled run is on a Sunday or starts outside the shifts")
+        if fill.groupby(["machine_id", fill["run_start"].map(block_of)]).size().max() > 2:
+            problems.append("a block got more than 2 filled runs")
+    spans = _spans(busy, None)
+    length = pd.Timedelta(hours=RUN_HOURS)
+    for machine, mine in runs.sort_values("run_start").groupby("machine_id"):
+        starts, ends = list(mine["run_start"]), list(mine["run_end"])
+        if any(b > a for b, a in zip(ends, starts[1:])):
+            problems.append(f"{machine} has two runs at the same time")
+        for a, b in zip(fill.loc[fill["machine_id"] == machine, "run_start"], fill.loc[fill["machine_id"] == machine, "run_end"]):
+            if any(x < b and a < y for x, y in spans[machine]):
+                problems.append(f"a filled run of {machine} overlaps a production operation")
+                break
+    for machine, block in empty_blocks(runs):
+        start = BLOCK_START + pd.Timedelta(days=BLOCK_DAYS * block)
+        slots = [d + pd.Timedelta(hours=h) for d in pd.date_range(start, periods=BLOCK_DAYS) if d.weekday() < 6
+                 for h in (*SHIFT_STARTS, NIGHT_SHIFT)]
+        if any(not any(x < a + length and a < y for x, y in spans[machine]) for a in slots
+               if a >= before.loc[before["machine_id"] == machine, "run_start"].min()):
+            problems.append(f"{machine} has no run in the 14 days from {start.date()} although it has a free slot")
+    return problems
 
 
 def _verify_added(runs, readings, days):
@@ -737,7 +902,7 @@ def _verify_added(runs, readings, days):
     problems = []
     if "batch" in runs and len(runs):
         original = runs[runs["batch"] == "original"]
-        added = runs[runs["batch"] != "original"]
+        added = runs[~runs["batch"].isin(["original", "filled"])]
         n = len(original)
         if original["run_id"].tolist() != [f"R{i + 1:04d}" for i in range(n)] or not original["run_start"].is_monotonic_increasing:
             problems.append("the original runs are not R0001 ... in time order")
@@ -773,10 +938,11 @@ def _verify_added(runs, readings, days):
     return problems
 
 
-def verify(sim, product_codes, days=None):
+def verify(sim, product_codes, days=None, busy=None):
     """The dataset checks of the plan; returns the problems found ([] = all fine). 15-Dec: with days (production_days)
     also: one original run per product and day, the added runs after them on those product days, and every reading
-    of an added fault ('Bearing Fault') keeps clear of all 4 rules with the margins of the module text."""
+    of an added fault ('Bearing Fault') keeps clear of all 4 rules with the margins of the module text. 24-Dec: the
+    runs that fill the 14-day blocks (_verify_filled)."""
     problems = []
     runs, readings, events = sim["runs"], sim["readings"], sim["events"]
     machines = set(sim["machines"]["machine_id"])
@@ -813,6 +979,8 @@ def verify(sim, product_codes, days=None):
             if (broken & ~labelled).any():
                 problems.append(f"a reading breaks the '{failure}' rule without that label")
     problems += _verify_added(runs, readings, days)
+    if "batch" in runs and len(runs):
+        problems += _verify_filled(runs, busy)
     by_run_readings = dict(tuple(readings.groupby("run_id"))) if len(events) else {}
     for event in events.itertuples():
         run_readings = by_run_readings.get(event.run_id, readings.iloc[0:0])
@@ -1132,7 +1300,7 @@ def trained_on(inputs, data_to, rows):
     codes = ", ".join(dict.fromkeys(row["product_code"] for row in rows))
     first, last = min(row["reading_time"] for row in rows), max(row["reading_time"] for row in rows)
     fallback = production_days(inputs)[2]
-    days = "on evenly spread working days" if fallback else "on their production days"
+    days = "on evenly spread working days" if fallback else "on their production days and other working days"
     unknown = {row["run_id"] for row in rows if row["actual_failure_type"] in UNKNOWN_FAILURE_OF.values()}
     return (f"SIMULATED: {len(runs)} runs ({len(rows):,} readings) of {len({r['machine_id'] for r in rows})} machines "
             f"making {codes} {days} {day_text(first)} - {day_text(last)}; {len(held_out)} runs held out"
@@ -1149,8 +1317,9 @@ def run(inputs, data_to, run_at, save_csv):
     if products.empty:
         return {t: [] for t in TABLES}, (metric, None), ["none of the products " + ", ".join(PRODUCT_CODES)
                                                          + " is in dim_products - nothing simulated"]
-    sim = simulate(days)
-    problems = verify(sim, set(products["product_code"]), days)
+    busy = inputs.get("machine_busy")
+    sim = simulate(days, busy)
+    problems = verify(sim, set(products["product_code"]), days, busy)
     if problems:
         raise ValueError("The simulated maintenance data failed its checks: " + "; ".join(problems))
     runs, readings = sim["runs"], sim["readings"]
@@ -1187,7 +1356,7 @@ def run(inputs, data_to, run_at, save_csv):
                MACHINES_TABLE: _records(sim["machines"], MACHINES_TABLE), RUNS_TABLE: _records(runs, RUNS_TABLE),
                READINGS_TABLE: _records(readings, READINGS_TABLE), EVENTS_TABLE: _records(sim["events"], EVENTS_TABLE)}
     counts = runs["scenario"].value_counts()
-    added = runs[runs["batch"] != "original"]
+    added = runs[~runs["batch"].isin(["original", "filled"])]
     summary = [
         f"SIMULATED: {len(sim['machines'])} machines, {len(runs)} runs ({_period(sim)}; "
         + ", ".join(f"{s.replace('_', ' ')} {counts.get(s, 0)}" for s in (*SCENARIOS, *UNKNOWN_FAILURE_OF))
@@ -1198,6 +1367,7 @@ def run(inputs, data_to, run_at, save_csv):
         f"({', '.join(f'{n} {s}' for s, n in added['scenario'].value_counts(sort=False).items())}; "
         f"{int((added['batch'] == 'review_pool').sum())} review pool, {int((added['batch'] == 'held_out').sum())} "
         "held out)",
+        _fill_summary(runs, readings, predicted),
         f"{MODEL_NAME} on {len(original) - len(test_ids)} runs, {len(test_ids)} whole runs held out "
         f"({result['test_readings']} readings): accuracy {result['accuracy_pct']} %, "
         + ", ".join(f"{key.replace('_', ' ')} {result[f'{key}_caught']}/{result[f'{key}_readings']} caught"
@@ -1207,6 +1377,23 @@ def run(inputs, data_to, run_at, save_csv):
         *_anomaly_summary(readings, predicted, in_test, facts, reviews_row),
     ]
     return results, (metric, result["fault_recall_pct"]), summary
+
+
+def _fill_summary(runs, readings, predicted):
+    """The summary line of the 24-Dec runs: how full the 14-day blocks are and the Random Forest on these runs."""
+    filled = runs[runs["batch"] == "filled"]
+    empty = empty_blocks(runs)
+    blocks = sum(len(b) for b in fill_blocks(runs[runs["batch"] != "filled"]).values())
+    rows = readings["run_id"].isin(filled["run_id"]).to_numpy() & (readings["failure_type"] != BEARING).to_numpy()
+    r = evaluate(readings["failure_type"].to_numpy()[rows], predicted[rows])
+    line = (f"24-Dec: {len(filled)} runs fill the 14-day blocks from {day_text(BLOCK_START)}: {blocks - len(empty)} of "
+            f"{blocks} complete machine blocks have a run")
+    if empty:
+        line += (" (busy with production orders all 14 days: " + ", ".join(
+            f"{m} from {day_text(BLOCK_START + pd.Timedelta(days=BLOCK_DAYS * b))}" for m, b in empty) + ")")
+    return line + (f"; no model learned from them - {MODEL_NAME} on their {r['test_readings']:,} readings (without "
+                   f"'{BEARING}'): fault recall {r['fault_recall_pct']} %, normal readings flagged "
+                   f"{r['false_flags']}/{r['normal_readings']} ({r['false_flag_pct']} %)")
 
 
 def _anomaly_summary(readings, predicted, in_test, facts, reviews_row):

@@ -1,7 +1,7 @@
 // 22-Dec: the replies of the Machines flow of Machine Maintenance (GET /api/maintenance/machines and
 // /api/maintenance/machine/runs?id=..&category=..&offset=..&limit=..) and the overview the page reads first.
 import type {
-  ForecastSeries, MachineCategory, MachineInfo, MachineQuarter, MachineRun, MachineRunsReply, MachinesReply, MaintenanceOverview,
+  ForecastSeries, MachineBlock, MachineCategory, MachineInfo, MachineRun, MachineRunsReply, MachinesReply, MaintenanceOverview,
 } from '../maintenanceTypes'
 
 export const MACHINES_OVERVIEW: MaintenanceOverview = {
@@ -23,20 +23,25 @@ const cat = (key: MachineCategory['key'], failure: string, name: string, runs: n
 export const NORMAL_MC03 = cat('normal', 'No Failure', 'Normal', 2, 96)
 export const POWER_MC03 = cat('power', 'Power Failure', 'Power', 9, 31)
 
-/** 22-Dec: a machine's runs and flagged runs per quarter (the tile's sparkline): 2026-Q1 .. 2026-Q4. */
-const quarters = (runs: number[], flagged: number[]): MachineQuarter[] =>
-  runs.map((n, i) => ({ period: `2026-Q${i + 1}`, runs: n, flagged_runs: flagged[i] }))
+// 24-Dec: 14-day blocks, their first and last day; the history ends with DAYS[3], the forecast crosses the year end
+const DAYS: [string, string][] = [['2026-10-12', '2026-10-25'], ['2026-10-26', '2026-11-08'], ['2026-11-09', '2026-11-22'],
+  ['2026-11-23', '2026-12-06'], ['2026-12-07', '2026-12-20'], ['2026-12-21', '2027-01-03']]
+const day = (i: number) => ({ period: DAYS[i][0], to: DAYS[i][1] })
 
-const QUARTERS: Record<string, MachineQuarter[]> = {
-  MC01: quarters([6, 6, 7, 6], [2, 3, 4, 2]), MC02: quarters([7, 7, 7, 6], [5, 3, 4, 2]),
-  MC03: quarters([5, 6, 5, 5], [3, 4, 5, 0]), MC04: quarters([6, 6, 7, 6], [2, 3, 4, 4]),
+/** A machine's runs and flagged runs per 14 days (the tile's sparkline). */
+const blocks = (runs: number[], flagged: number[]): MachineBlock[] =>
+  runs.map((n, i) => ({ ...day(i), runs: n, flagged_runs: flagged[i] }))
+
+const BLOCKS: Record<string, MachineBlock[]> = {
+  MC01: blocks([1, 2, 1, 2], [0, 1, 1, 0]), MC02: blocks([2, 2, 1, 1], [2, 1, 0, 1]),
+  MC03: blocks([1, 2, 2, 1], [1, 2, 1, 0]), MC04: blocks([2, 1, 2, 1], [1, 0, 1, 1]),
 }
 
 const machine = (id: string, name: string, type: 'turning' | 'machining', runs: number, flagged: number,
   age: 'newer' | 'older', categories: MachineCategory[]): MachineInfo => ({
   machine_id: id, machine_name: name, machine_type: type === 'turning' ? 'Turning centre' : 'Vertical machining centre',
   type_key: type, runs, flagged_runs: flagged, flagged_readings: flagged * 3, first_run: '2024-05-13T06:00:00',
-  last_run: '2026-08-26T14:00:00', age, label: `${id} (${age})`, categories, quarters: QUARTERS[id],
+  last_run: '2026-08-26T14:00:00', age, label: `${id} (${age})`, categories, blocks: BLOCKS[id],
 })
 
 export const MC01 = machine('MC01', 'Turning centre L-01', 'turning', 25, 11, 'newer', [
@@ -51,22 +56,22 @@ export const MC03 = machine('MC03', 'Machining Centre VMC-03', 'machining', 21, 
 ])
 export const MC04 = machine('MC04', 'Machining Centre VMC-04', 'machining', 25, 13, 'newer', [cat('normal', 'No Failure', 'Normal', 12, 576)])
 
-const series = (id: string, label: string, age: 'newer' | 'older', rates: number[], ahead: number[]): ForecastSeries => ({
+const series = (id: string, label: string, age: 'newer' | 'older', rates: (number | null)[], ahead: number): ForecastSeries => ({
   machine_id: id, label, age,
-  history: rates.map((rate, i) => ({ period: `2026-Q${i + 2}`, readings: 100, flagged: rate, rate_pct: rate })),
-  forecast: ahead.map((rate, i) => ({ period: `2027-Q${i + 1}`, rate_pct: rate })),
+  history: rates.map((rate, i) => ({ ...day(i), readings: rate === null ? 0 : 48, flagged: rate ?? 0, rate_pct: rate })),
+  forecast: [4, 5].map((i) => ({ ...day(i), rate_pct: ahead })),
 })
 
 export const MACHINES: MachinesReply = {
   ready: true,
   types: [
     { key: 'turning', name: 'Turning centre', runs: 52, flagged_runs: 25, machines: [MC01, MC02],
-      forecast: { period: 'quarter', method: 'linear trend', horizon: 2, series: [
-        series('MC01', 'MC01 (newer)', 'newer', [2.1, 0], [4.7, 4.5]), series('MC02', 'MC02 (older)', 'older', [4.9, 0], [2.7, 2.2])] } },
+      forecast: { period: '14 days', method: 'average of the last year', horizon: 2, as_of: '2026-12-06', average_blocks: 26, series: [
+        series('MC01', 'MC01 (newer)', 'newer', [2.1, 0, 8.3, 4.2], 4.7), series('MC02', 'MC02 (older)', 'older', [4.9, null, 0, 6.3], 2.7)] } },
     { key: 'machining', name: 'Machining Centre', runs: 46, flagged_runs: 25, machines: [MC03, MC04],
-      // only MC03 has readings per quarter: its line alone
-      forecast: { period: 'quarter', method: 'linear trend', horizon: 2, series: [
-        series('MC03', 'MC03 (older)', 'older', [3, 6, 9], [12, 15])] } },
+      // only MC03 has readings: its line alone
+      forecast: { period: '14 days', method: 'average of the last year', horizon: 2, as_of: '2026-12-06', average_blocks: 26, series: [
+        series('MC03', 'MC03 (older)', 'older', [3, 6, 9, 0], 12)] } },
   ],
   error: null,
 }
@@ -84,7 +89,7 @@ export const POWER_RUNS: MachineRun[] = [
 ]
 
 const page = (category: MachineCategory, runs: MachineRun[], offset: number, limit: number): MachineRunsReply => ({
-  machine: { ...MC03, categories: undefined, quarters: undefined }, category, runs: runs.slice(offset, offset + limit), offset, limit,
+  machine: { ...MC03, categories: undefined, blocks: undefined }, category, runs: runs.slice(offset, offset + limit), offset, limit,
   total: runs.length, error: null,
 })
 

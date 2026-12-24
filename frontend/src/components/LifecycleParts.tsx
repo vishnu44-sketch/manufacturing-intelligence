@@ -12,6 +12,7 @@ import { useEffect, useId, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { wantsMotion } from '../charts/chartOption'
 import type { LifecycleAlert, LifecycleBasis, LifecycleKpi, LifecycleMissing, LifecycleStatus, LifecycleVisual } from '../lifecycleTypes'
+import { askAbout } from '../pageHelpClick'
 import { useDetails } from './lifecycleDetails'
 import { BASIS_HINT, BASIS_LABEL, NO_DATA, countText, kpiText, plainText, statusLabel, unitText } from './lifecycleData'
 
@@ -136,7 +137,8 @@ export function KpiTile({ kpi, labels }: { kpi: LifecycleKpi; labels?: Partial<R
   const { shown } = useDetails()
   const label = plainText(kpi.label)
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/40 px-3 py-2" data-kpi={kpi.key}>
+    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/40 px-3 py-2" data-kpi={kpi.key}
+      {...askAbout({ name: label, value: kpiText(kpi), missing })}>
       <span className="truncate text-[11.5px] font-medium text-muted-foreground" title={label}>{label}</span>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className={cn('min-w-0 truncate font-semibold text-heading', missing ? 'text-[14px] text-muted-foreground' : 'text-[19px] leading-tight')}

@@ -94,10 +94,11 @@ def test_runs_are_on_the_production_days_with_a_reading_every_10_minutes(result)
     assert {(r.product_code, r.run_start.date()) for r in original.itertuples()} == days  # one run per product and day
     assert len(original) == len(days) == 87 and original["run_id"].tolist() == [f"R{i:04d}" for i in range(1, 88)]
     assert original["run_start"].is_monotonic_increasing                                # in time order
-    assert runs["run_id"].tolist()[87:] == [f"R{i:04d}" for i in range(88, len(runs) + 1)] and len(runs) == 101
-    assert {(r.product_code, r.run_start.date()) for r in runs.iloc[87:].itertuples()} <= days
+    assert runs["run_id"].tolist()[87:] == [f"R{i:04d}" for i in range(88, len(runs) + 1)]
+    assert {(r.product_code, r.run_start.date()) for r in runs.iloc[87:101].itertuples()} <= days
+    assert len(runs) > 101                       # 24-Dec: then the runs that fill the 14-day blocks (their own tests below)
     assert (runs["run_end"] - runs["run_start"] == pd.Timedelta(hours=8)).all()
-    assert set(runs["run_start"].dt.hour) <= {6, 14} and (runs["simulated"] == "Y").all()
+    assert set(runs.iloc[:101]["run_start"].dt.hour) <= {6, 14} and (runs["simulated"] == "Y").all()
     assert not runs.duplicated(["machine_id", "run_start"]).any()                          # a machine runs once at a time
     assert (readings.groupby("run_id").size() == 48).all()
     steps = readings.sort_values(["run_id", "reading_time"]).groupby("run_id")["reading_time"].diff().dropna()
@@ -174,7 +175,7 @@ def test_the_fault_patterns_and_the_value_ranges(result):
     assert set(readings["failure_type"]) == {maintenance.NORMAL, maintenance.TOOL_WEAR, maintenance.HEAT,
                                              maintenance.POWER, maintenance.OVERSTRAIN}
     assert ((readings["target"] == 1) == ~normal).all()
-    added = everything[everything["reading_id"] > 87 * 48]              # 15-Dec: + the never-taught bearing fault
+    added = everything[everything["reading_id"].between(87 * 48 + 1, 101 * 48)]              # 15-Dec: + the never-taught bearing fault
     assert set(added["failure_type"]) == {maintenance.NORMAL, maintenance.BEARING}
     assert added["process_temp_k"].between(304, 319).all() and added["air_temp_k"].between(295, 305).all()
 
@@ -244,6 +245,113 @@ def test_verify_finds_a_broken_dataset():
     assert "a reading breaks the 'Power Failure' rule without that label" in problems
     assert "a 'Overstrain Failure' reading does not break its rule" in problems
     assert maintenance.verify(sim, {"FG01116"}) == ["a run has a product code that is not in dim_products"]
+
+
+# ---------- 24-Dec: the runs that fill the 14-day blocks ----------
+
+@pytest.fixture(scope="module")
+def filled():
+    """(days, busy, sim): MC01 with a production order on every day shift, and all day long in block 20."""
+    days = maintenance.production_days(_inputs())[1]
+    busy = [{"machine_id": "MC01", "busy_from": d + pd.Timedelta(hours=6), "busy_to": d + pd.Timedelta(hours=22)}
+            for d in pd.date_range("2024-04-01", "2026-10-31")]
+    start = maintenance.BLOCK_START + pd.Timedelta(days=20 * 14)
+    busy.append({"machine_id": "MC01", "busy_from": start, "busy_to": start + pd.Timedelta(days=14)})
+    runs = maintenance.simulate(days)["runs"]                    # production never overlaps a run already there
+    mine = runs[(runs["machine_id"] == "MC01") & (runs["batch"] != "filled")]
+    busy = pd.DataFrame([b for b in busy if not ((mine["run_start"] < b["busy_to"]) & (mine["run_end"] > b["busy_from"])).any()])
+    return days, busy, maintenance.simulate(days, busy)
+
+
+def test_the_14_day_blocks():
+    assert maintenance.BLOCK_START.weekday() == 0
+    assert [maintenance.block_of(t) for t in ("2024-04-01 00:00", "2024-04-14 23:50", "2024-04-15 00:00")] == [0, 0, 1]
+    assert maintenance.block_of("2026-10-25 23:59") == 66 and maintenance.block_of("2026-10-26") == 67
+
+
+def test_every_complete_block_of_every_machine_has_a_run():
+    days = maintenance.production_days(_inputs())[1]
+    sim = maintenance.simulate(days)
+    runs = sim["runs"]
+    before, fill = runs[runs["batch"] != "filled"], runs[runs["batch"] == "filled"]
+    assert maintenance.empty_blocks(runs) == [] and maintenance.verify(sim, set(maintenance.PRODUCT_CODES), days) == []
+    counts = runs.assign(block=runs["run_start"].map(maintenance.block_of)).groupby(["machine_id", "block"]).size()
+    blocks = maintenance.fill_blocks(before)
+    last = maintenance.block_of(before["run_start"].max())
+    for machine, wanted in blocks.items():
+        assert wanted[0] == maintenance.block_of(before.loc[before["machine_id"] == machine, "run_start"].min())
+        assert last - 1 <= wanted[-1] <= last                       # up to the last complete block
+        mine = counts.loc[machine]
+        assert set(wanted) <= set(mine.index) and mine.loc[list(wanted)].isin([1, 2]).mean() > 0.95
+        assert 1.2 < mine.loc[list(wanted)].mean() < 1.8            # usually 1 or 2
+    # the newer machine stays the newer one, nothing after the data's last run, no Sunday, day shifts when free
+    assert (before.groupby("machine_id")["run_start"].min() == runs.groupby("machine_id")["run_start"].min()).all()
+    assert fill["run_end"].max() <= before["run_end"].max()
+    assert (fill["run_start"].dt.weekday < 6).all() and set(fill["run_start"].dt.hour) <= {6, 14}
+    assert set(fill["product_code"]) == set(maintenance.PRODUCT_CODES)
+
+
+def test_the_filled_runs_keep_every_earlier_run_reading_and_event(filled, monkeypatch):
+    days, busy, sim = filled
+    monkeypatch.setattr(maintenance, "_plan_fill_runs", lambda days, runs, busy, rng: runs.iloc[0:0])
+    alone = maintenance.simulate(days, busy)
+    assert set(alone["runs"]["batch"]) == {"original", "review_pool", "held_out"} and len(alone["runs"]) == 101
+    for name in ("runs", "readings", "events"):
+        assert len(sim[name]) > len(alone[name])
+        pd.testing.assert_frame_equal(alone[name], sim[name].iloc[:len(alone[name])].reset_index(drop=True))
+    assert maintenance.held_out_runs(sim["runs"]) == maintenance.held_out_runs(alone["runs"])
+
+
+def test_the_filled_runs_are_the_same_twice(filled):
+    days, busy, sim = filled
+    again = maintenance.simulate(days, busy)
+    for name in sim:
+        pd.testing.assert_frame_equal(sim[name], again[name])
+
+
+def test_a_filled_run_never_overlaps_a_run_or_a_production_order(filled):
+    days, busy, sim = filled
+    runs = sim["runs"]
+    for _, mine in runs.sort_values("run_start").groupby("machine_id"):
+        assert (mine["run_start"].iloc[1:].to_numpy() >= mine["run_end"].iloc[:-1].to_numpy()).all()
+    fill = runs[(runs["batch"] == "filled") & (runs["machine_id"] == "MC01")]
+    for r in fill.itertuples():
+        assert not ((busy["busy_from"] < r.run_end) & (busy["busy_to"] > r.run_start)).any()
+    assert (fill["run_start"].dt.hour == maintenance.NIGHT_SHIFT).mean() > 0.9   # only the night was free
+    assert ("MC01", 20) in maintenance.empty_blocks(runs) or \
+        20 in set(runs.loc[(runs["machine_id"] == "MC01") & (runs["batch"] != "filled"), "run_start"].map(maintenance.block_of))
+    assert maintenance.verify(sim, set(maintenance.PRODUCT_CODES), days, busy) == []
+
+
+def test_a_machine_keeps_its_mix_of_faults(filled):
+    runs = filled[2]["runs"]
+    fill = runs["batch"] == "filled"
+    old = pd.crosstab(runs.loc[~fill, "machine_id"], runs.loc[~fill, "scenario"], normalize="index")
+    new = pd.crosstab(runs.loc[fill, "machine_id"], runs.loc[fill, "scenario"], normalize="index")
+    assert (old - new.reindex(columns=old.columns, fill_value=0)).abs().max().max() < 0.13
+    assert (new["normal"] < 0.7).all() and (new["normal"] > 0.15).all()
+
+
+def test_verify_finds_a_bad_filled_run(filled):
+    days, busy, sim = filled
+    codes = set(maintenance.PRODUCT_CODES)
+    fill = sim["runs"].index[sim["runs"]["batch"] == "filled"]
+
+    def problems(change):
+        broken = {k: v.copy() for k, v in sim.items()}
+        change(broken["runs"])
+        return " | ".join(maintenance.verify(broken, codes, days, busy))
+
+    def move(runs, start):
+        runs.loc[fill[0], ["run_start", "run_end"]] = [start, start + pd.Timedelta(hours=8)]
+    assert "on a Sunday" in problems(lambda r: move(r, pd.Timestamp("2025-03-02 06:00")))
+    assert "after the data's last run" in problems(lambda r: move(r, pd.Timestamp("2027-01-04 06:00")))
+    def onto_an_order(runs):
+        runs.loc[fill[0], "machine_id"] = "MC01"
+        move(runs, pd.Timestamp("2025-03-05 06:00"))
+    assert "MC01 overlaps a production operation" in problems(onto_an_order)
+    without = sim["runs"][sim["runs"]["batch"] != "filled"]
+    assert any("although it has a free slot" in p for p in maintenance._verify_filled(without, busy))
 
 
 # ---------- the model ----------
@@ -352,7 +460,7 @@ def test_the_model_row_and_the_run_log_metric(result):
     assert row["accuracy_pct"] > 90 and row["false_flag_pct"] < 5 and row["fault_recall_pct"] > 60
     assert metric == "fault recall % (held-out runs)" and value == row["fault_recall_pct"]
     assert 0 < row["fault_runs_caught"] <= row["fault_runs"]
-    assert "SIMULATED" in summary[0] and "held out" in summary[1]
+    assert "SIMULATED" in summary[0] and "fill the 14-day blocks" in summary[1] and "held out" in summary[2]
     assert saved == ["maintenance_readings.csv", "maintenance_model.csv"]
     for table in maintenance.TABLES:
         rows = tables[table.name]
@@ -361,8 +469,9 @@ def test_the_model_row_and_the_run_log_metric(result):
 
 def test_trained_on_says_simulated_and_the_held_out_runs(result):
     text = maintenance.trained_on(_inputs(), None, result[0]["ml_maintenance_scores"])
-    assert text.startswith("SIMULATED: 101 runs (4,848 readings) of 4 machines making FG01116, FG01656, FG00006")
-    assert text.endswith("; 10 with a never-taught Bearing Fault")
+    n = len(result[0]["sim_production_runs"])
+    assert text.startswith(f"SIMULATED: {n} runs ({n * 48:,} readings) of 4 machines making FG01116, FG01656, FG00006")
+    assert text.endswith(" with a never-taught Bearing Fault")
     assert "production days" in text and "runs held out" in text and len(text) <= 255
     assert maintenance.trained_on(_inputs(), None, []) is None
 
@@ -494,7 +603,7 @@ def test_the_overview(client, user, mysql_copy, result):
     flagged = scores[(scores["machine_id"] == "MC01") & (scores["flagged"] == "Y")]["run_id"].nunique()
     assert first["flagged_runs"] == flagged
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", first["last_run_end"])
-    assert sum(m["runs"] for m in body["machines"]) == len(runs) == 101                  # 87 + the 15-Dec runs
+    assert sum(m["runs"] for m in body["machines"]) == len(runs)
     assert body["products"][0] == {"product_code": "FG01116", "product_description": "Procon Pump PR-317-3A 7.5kW (415V 50Hz)",
                                    "runs": int((runs["product_code"] == "FG01116").sum())}
     model, row = body["model"], result[0]["ml_maintenance_models"][0]
@@ -545,11 +654,13 @@ def test_the_runs_and_their_filters(client, user, mysql_copy, result):
     fake = mysql_copy()
     client.force_login(user)
     body = api_get(client, "api_maintenance_runs").json()
-    assert body["error"] is None and len(body["runs"]) == 101                         # 87 + the 15-Dec runs
+    assert body["error"] is None and len(body["runs"]) == len(result[0]["sim_production_runs"])
+    assert [r["run_start"] for r in body["runs"]] == sorted(r["run_start"] for r in body["runs"])
     first = body["runs"][0]
     assert set(first) == RUN_KEYS and first["run_id"] == "R0001" and first["readings"] == 48
     assert re.fullmatch(r"2024-04-02T(06|14):00:00", first["run_start"]) and isinstance(first["in_test"], bool)
-    scores = _frames(result[0])["ml_maintenance_scores"]
+    frames = _frames(result[0])
+    scores = frames["ml_maintenance_scores"]
     for run in body["runs"]:
         mine = scores[scores["run_id"] == run["run_id"]]
         assert run["flagged_readings"] == int((mine["flagged"] == "Y").sum())
@@ -559,7 +670,7 @@ def test_the_runs_and_their_filters(client, user, mysql_copy, result):
                                         for t in pages.FAILURE_TYPES if t in by_type]
         assert sum(t["readings"] for t in run["flagged_types"]) == run["flagged_readings"]
         assert run["max_fault_probability"] == pytest.approx(mine["fault_probability"].max())
-        anomaly = _frames(result[0])["ml_maintenance_anomaly_scores"]
+        anomaly = frames["ml_maintenance_anomaly_scores"]
         anomaly = anomaly[anomaly["run_id"] == run["run_id"]]
         assert run["unusual_readings"] == int((anomaly["unusual"] == "Y").sum())
         assert run["unknown_problem_readings"] == int((anomaly["status"] == "Unknown problem").sum())
@@ -666,12 +777,16 @@ def test_the_backup_ml_schema_names_the_sim_tables_only_when_picked(monkeypatch)
     assert "sim_production_runs: sim_production_runs_key" in machines
 
 
-def test_the_answer_of_a_maintenance_query_says_simulated():
+def test_the_answer_of_a_maintenance_query_gets_the_model_note_and_no_simulated_caveat():
+    """24-Dec (18-Dec owner rule): the answer step is no longer told to say the machine data is simulated."""
     from portal.rag import agent
     result = agent.AskResult(text="q")
     result.sql = "SELECT machine_id FROM ml_maintenance_scores WHERE flagged = 'Y'"
     result.columns, result.rows = ["machine_id"], [["MC02"]]
-    assert "Simulated data: " + agent.SIMULATED_NOTE in " ".join(map(str, agent.explain_values(result, 10).values()))
+    values = " ".join(map(str, agent.explain_values(result, 10).values()))
+    assert "Machine health: " + agent.MACHINE_HEALTH_NOTE in values and "Wording: " + agent.RECORD_WORDS_NOTE in values
+    assert "say so" not in values and "SIMULATED" not in values and "Simulated data" not in values
     result.sql = "SELECT 1 FROM fact_invoice_lines"
-    assert "Simulated data" not in " ".join(map(str, agent.explain_values(result, 10).values()))
+    values = " ".join(map(str, agent.explain_values(result, 10).values()))
+    assert "Machine health:" not in values and "Wording:" not in values
     assert agent.ml_question_topic("ML_QUESTION: maintenance") == "maintenance"

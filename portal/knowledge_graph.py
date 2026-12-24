@@ -53,6 +53,8 @@ node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours 
                           its categories: [{key, label, products, amount ...}] - ALL the products of the group by
                           category, the biggest first (they add up to the group's total and net sales); band=product
                           + category (+ offset): the products of one of them; a product a search finds has its category
+                          24-Dec: a Show connections reply is kept CONNECTIONS_SECONDS (5 minutes) per card, period,
+                          limit, group, page and category - the same for every user; a search (q) is read every time
 similar(customer, fy, limit) the customers who buy the most of the same products
 browse_types(fy)          09-Dec: the Browse start page - for each list (customers, products, categories, sales
                           people, states, sale types) how many have sales in the period and their net sales
@@ -220,6 +222,7 @@ CONNECTIONS = {**LINKS,
                "sale_type": [("BUYS_AS", "customer", False), ("HANDLED_BY", "sales_person", True), ("BOUGHT", "product", True),
                              ("IN_STATE", "state", True)]}
 CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
+CONNECTIONS_SECONDS = 300  # 24-Dec: a Show connections reply is kept this long (opening the same card again is instant)
 CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
 # what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
 FIND_IN = {"customer": ("cu.customer_name", "cu.customer_code"), "product": ("p.product_description", "p.product_code"),
@@ -343,15 +346,17 @@ def _prune(now):
             del _cache[key]
 
 
-def _cached(key, make):
+def _cached(key, make, seconds=None):
     """make() once per key and day for CACHE_SECONDS (the FY dates, the small totals, the document links).
-    19-Dec: a new data load (check_data_version) clears it; expired entries are removed on a store."""
+    19-Dec: a new data load (check_data_version) clears it; expired entries are removed on a store.
+    24-Dec: seconds = a shorter life for this read (never longer than CACHE_SECONDS)."""
     check_data_version()
     full = (datetime.date.today(), *key)
     now = time.monotonic()
+    life = CACHE_SECONDS if seconds is None else min(seconds, CACHE_SECONDS)
     with _cache_lock:
         hit = _cache.get(full)
-    if hit and now - hit[0] < CACHE_SECONDS:
+    if hit and now - hit[0] < life:
         return hit[1]
     value = make()
     with _cache_lock:
@@ -575,7 +580,8 @@ def _totals(kind, key, fy, linked=LINKS):
     unknowns = [o for o in neighbours if o in UNKNOWN]
     sums = [f"SUM(CASE WHEN {UNKNOWN[o][0]} THEN f.net_taxable_value ELSE 0 END)" for o in unknowns]
     sql = (f"SELECT SUM(f.net_taxable_value), SUM(f.net_quantity), {INVOICES}, COUNT(*), MIN(f.invoice_date), "
-           f"MAX(f.invoice_date), {', '.join(counts + sums)} FROM {FACTS}{join} WHERE {NODE_FILTER[kind]}{where}")
+           f"MAX(f.invoice_date), {', '.join(counts + sums)} FROM {_facts(NODE_FILTER[kind], *counts)}{join} "
+           f"WHERE {NODE_FILTER[kind]}{where}")  # 24-Dec: only the tables it uses (_facts) - the same lines
     row = _rows(sql, [key, *params])[0]
     amount, qty, invoices, lines, first, last = row[:6]
     found = {other: int(row[6 + i] or 0) for i, other in enumerate(neighbours)}
@@ -595,7 +601,8 @@ def _links(kind, key, fy, limit, linked=LINKS):
         parts.append(
             f"(SELECT '{edge}' AS edge, '{other}' AS other, {group_key} AS k, {label} AS label, "
             f"{sub or chr(39) * 2} AS sub, SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, "
-            f"{INVOICES} AS invoices FROM {FACTS}{join} WHERE {NODE_FILTER[kind]} AND {keep}{where} "
+            f"{INVOICES} AS invoices FROM {_facts(NODE_FILTER[kind], *grouped)}{join} "
+            f"WHERE {NODE_FILTER[kind]} AND {keep}{where} "
             f"GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label, k LIMIT %s)")
         args += [key, *params, limit]
     outs = {edge + other: out for edge, other, out in linked[kind]}
@@ -619,7 +626,8 @@ def _links_page(kind, key, fy, links, limit, offset=0, q="", category=""):
         parts.append(
             f"(SELECT '{edge}' AS link, '{other}' AS other, {group_key} AS k, {label} AS label, "
             f"{sub or chr(39) * 2} AS sub, SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, "
-            f"{INVOICES} AS invoices, COUNT(*) OVER () AS found FROM {FACTS}{join} "
+            f"{INVOICES} AS invoices, COUNT(*) OVER () AS found "
+            f"FROM {_facts(NODE_FILTER[kind], *grouped, found, inside)}{join} "
             f"WHERE {NODE_FILTER[kind]} AND {keep}{found}{inside}{where} "
             f"GROUP BY {', '.join(grouped)} ORDER BY amount DESC, label, k LIMIT %s OFFSET %s)")
         args += [key, *like, *([category] if category else []), *params, limit, offset]
@@ -636,7 +644,7 @@ def _product_categories(kind, key, fy):
     join, where, params = _period_sql(fy)
     rows = _rows(f"SELECT {CATEGORY} AS category, COUNT(DISTINCT f.product_id) AS products, "
                  f"SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) AS quantity, {INVOICES} AS invoices "
-                 f"FROM {FACTS}{join} WHERE {NODE_FILTER[kind]} AND {GROUP['product'][3]}{where} "
+                 f"FROM {_facts(CATEGORY, NODE_FILTER[kind])}{join} WHERE {NODE_FILTER[kind]} AND {GROUP['product'][3]}{where} "
                  f"GROUP BY {CATEGORY} ORDER BY amount DESC, category", [key, *params])
     return [{"key": name, "label": name, "products": int(products), "amount": round(_num(amount), 2),
              "amount_text": indian(amount), "quantity": _num(quantity), "quantity_text": quantity_text(quantity),
@@ -662,7 +670,7 @@ def _small_totals(fy):
         for kind in ("category", "state", "sales_person", "sale_type"):
             group_key, _, _, keep = GROUP[kind]
             parts.append(f"(SELECT '{kind}' AS kind, {group_key} AS k, SUM(f.net_taxable_value) AS amount "
-                         f"FROM {FACTS}{join} WHERE {keep}{where} GROUP BY {group_key})")
+                         f"FROM {_facts(group_key)}{join} WHERE {keep}{where} GROUP BY {group_key})")
             args += params
         return {(kind, str(k)): _num(amount) for kind, k, amount in _rows(" UNION ALL ".join(parts), args, 5000)}
     return _cached(("small", fy), make)
@@ -1260,7 +1268,8 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     group (or of band), groups[].total = how many match in all. A page / search reply has the bare node (no
     totals) and only the groups with a card - total 0 for a page past the end. 23-Dec: a products group with more
     than CATEGORY_FROM products has its categories (_product_categories; a BOM card's: _group_by_category) when there
-    are 2 or more; category (with that group's band): only the products of that one."""
+    are 2 or more; category (with that group's band): only the products of that one.
+    24-Dec: kept CONNECTIONS_SECONDS (not a search with q)."""
     fy, limit, offset, q = parse_fy(fy), parse_limit(limit), parse_offset(offset), parse_find(q)
     band = str(band or "").strip()
     if offset and not band:
@@ -1268,6 +1277,17 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     category = str(category or "").strip()
     if len(category) > MAX_SEARCH_CHARS:
         raise BadRequest(f"The category is too long (at most {MAX_SEARCH_CHARS} characters).")
+    if q:  # a typed text: read every time (too many different texts to keep)
+        return _connections_reply(kind, key, fy, limit, band, offset, q, category)
+    # 24-Dec: the reply is the same for every user, so it is kept CONNECTIONS_SECONDS per card, period, limit, group,
+    # page and category (in _cache: at most CACHE_MAX entries, cleared by a new data load); a refused call is not kept
+    kept = ("connections", kind, str(key or "").strip(), fy, limit, band, offset, category)
+    return copy.deepcopy(_cached(kept, lambda: _connections_reply(kind, key, fy, limit, band, offset, q, category),
+                                 CONNECTIONS_SECONDS))
+
+
+def _connections_reply(kind, key, fy, limit, band, offset, q, category):
+    """_connections' reply, read from the data (its values already parsed)."""
     if category and (not band or kind in LINKS and (band != "product" or not _by_category(kind))):
         raise BadRequest("category goes with the band of the products of a card, when they are in more than one category.")
     if kind not in LINKS:  # a document page, or a BOM / lifecycle card: its few groups are read whole, then cut
@@ -1598,7 +1618,8 @@ JOINS = (("cu", "JOIN dim_customers cu ON cu.customer_id = f.customer_id"),
 
 def _facts(*pieces):
     """The lines and only the dimension tables the SQL pieces use (FACTS without the joins not needed: every id of
-    a line is in its table, so the same lines are kept - a list reads ~30% faster)."""
+    a line is in its table, so the same lines are kept - a list reads ~30% faster). 24-Dec: also the totals, links
+    and categories of a card and the small totals (the ids are NOT NULL foreign keys of fact_invoice_lines)."""
     used = " ".join(pieces)
     return " ".join(["fact_invoice_lines f", *(join for alias, join in JOINS if re.search(rf"\b{alias}\.", used))])
 

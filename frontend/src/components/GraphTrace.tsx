@@ -25,6 +25,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { usePageHelpContext, usePageHelpHost } from '../pageHelp'
+import { askAbout, offerAsk, small } from '../pageHelpClick'
 import { traceApi } from '../traceApi'
 import type { TraceDirection, TraceExpand, TraceNode, TraceRankItem, TraceRankReply, TraceReply } from '../traceTypes'
 import { Loading } from './common'
@@ -81,15 +82,19 @@ function TypeChip({ type, name }: { type: string; name: string }) {
 }
 
 /** A record's facts as KPI tiles (18-Dec owner: tiles, not a table). */
+/** 24-Dec: a record's kind and name, for a question to the page assistant (pageHelpClick.tsx). */
+const recordName = (node: TraceNode) => `${small(plain(node.type_name))} ${plain(node.label)}`
+
 function Facts({ node }: { node: TraceNode | null }) {
   const facts = factsOf(node)
   if (!facts.length) return null
   return (
-    <section aria-label="Facts" className="mt-3.5">
+    <section aria-label="Facts" className="mt-3.5" data-ask-item={recordName(node!)}>
       <div className={cn(CAPTION, 'mb-1.5')}>Facts</div>
       <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0">
         {facts.map((fact) => (
-          <li key={fact.label} className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-muted px-3 py-2">
+          <li key={fact.label} {...askAbout({ name: fact.label, value: String(fact.value) })}
+            className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-muted px-3 py-2">
             <span className={CAPTION}>{fact.label}</span>
             <b className="text-[13px] leading-snug font-semibold text-heading tabular-nums [overflow-wrap:anywhere]">{fact.value}</b>
           </li>
@@ -572,7 +577,7 @@ function TracePanel({ reply, layout, selection, pages, open, moreBusy, moreError
           <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border p-0">
             {items.map((one) => (
               <HopRow key={one.id} node={one} active={selection.kind === 'item' && selection.id === one.id}
-                onPick={() => onSelect({ kind: 'item', hop: hop.hop, id: one.id })}
+                onPick={() => { onSelect({ kind: 'item', hop: hop.hop, id: one.id }); offerAsk({ item: '', card: `the ${recordName(one)}` }) }}
                 onTrace={canTrace(one.type) && one.id !== reply.start.id ? () => onTrace(one.id) : null} />
             ))}
           </ul>
@@ -692,6 +697,7 @@ function TraceView({ address, onAddress, onTrace }: { address: TraceAddress;
     const hop = card ? reply?.hops.find((one) => one.hop === card.hop) : undefined
     if (!card) return
     setSelection(selectionOf(card))
+    if (card.kind !== 'more') offerAsk({ item: '', card: `the ${card.node ? recordName(card.node) : `step ${plain(card.label)}`}` })
     if (card.kind === 'group' && hop && !card.open && hop.count > 0) toggle(card.hop, true)
     if (card.kind === 'more' && layout && !layout.capped[card.hop]) readMore(card.hop)
   }

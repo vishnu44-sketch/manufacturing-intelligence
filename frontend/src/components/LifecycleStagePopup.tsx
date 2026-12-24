@@ -25,6 +25,7 @@ import type {
   LifecycleStatement,
 } from '../lifecycleTypes'
 import { usePageHelpHost } from '../pageHelp'
+import { askAbout } from '../pageHelpClick'
 import { FallbackNote } from './LifecycleFallback'
 import { BasisBadge, CAPTION, KpiTile, MissingNote, NOTE, StatusChip, chartBases } from './LifecycleParts'
 import { CustomerMlLaunch } from './LifecycleCustomerMl'
@@ -103,7 +104,8 @@ export function MlBlock({ ml, labels }: { ml: LifecycleMl; labels?: Labels }) {
       {!!ml.values?.length && (
         <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5">
           {ml.values.slice(0, 3).map((v) => (
-            <span key={v.key} className="inline-flex min-w-0 items-center gap-1 text-[11.5px]">
+            <span key={v.key} className="inline-flex min-w-0 items-center gap-1 text-[11.5px]"
+              {...askAbout({ name: `${plainText(ml.title)}, ${plainText(v.label)}`, value: kpiText(v) })}>
               <span className="text-muted-foreground">{plainText(v.label)}</span><b className="font-semibold text-heading">{kpiText(v)}</b>
               <BasisBadge basis={v.basis} labels={labels} />
             </span>
@@ -170,7 +172,8 @@ export function ChartFacts({ chart, labels }: { chart: LifecycleChart; labels?: 
       {chart.type === 'funnel' && !!chart.losses.length && (
         <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground" data-chart-losses="">
           {chart.losses.map((l) => (
-            <span key={`${l.after}-${l.label}`} className="inline-flex items-center gap-1">
+            <span key={`${l.after}-${l.label}`} className="inline-flex items-center gap-1"
+              {...askAbout({ name: plainText(l.label), value: l.value == null ? '' : l.value.toLocaleString('en-IN') })}>
               {l.label}: <b className="font-semibold text-destructive">{kpiText({ value: l.value, text: l.value == null ? '' : l.value.toLocaleString('en-IN'), basis: l.basis })}</b>
               <BasisBadge basis={l.basis} labels={labels} />
             </span>
@@ -179,9 +182,9 @@ export function ChartFacts({ chart, labels }: { chart: LifecycleChart; labels?: 
       )}
       {chart.type === 'composition' && (
         <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground" data-chart-totals="">
-          <span>Total cost: <b className="font-semibold text-foreground">{chart.total == null ? 'No verified data' : `INR ${chart.total.toLocaleString('en-IN')}`}</b></span>
-          <span>Quoted price: <b className="font-semibold text-foreground">{chart.price == null ? 'No verified data' : `INR ${chart.price.toLocaleString('en-IN')}`}</b></span>
-          <span>Margin: <b className="font-semibold text-foreground">{chart.margin_pct == null ? 'No verified data' : `${chart.margin_pct.toLocaleString('en-IN', { maximumFractionDigits: 1 })} %`}</b></span>
+          <span {...askAbout({ name: 'Total cost', value: chart.total == null ? '' : `INR ${chart.total.toLocaleString('en-IN')}` })}>Total cost: <b className="font-semibold text-foreground">{chart.total == null ? 'No verified data' : `INR ${chart.total.toLocaleString('en-IN')}`}</b></span>
+          <span {...askAbout({ name: 'Quoted price', value: chart.price == null ? '' : `INR ${chart.price.toLocaleString('en-IN')}` })}>Quoted price: <b className="font-semibold text-foreground">{chart.price == null ? 'No verified data' : `INR ${chart.price.toLocaleString('en-IN')}`}</b></span>
+          <span {...askAbout({ name: 'Margin', value: chart.margin_pct == null ? '' : `${chart.margin_pct.toLocaleString('en-IN', { maximumFractionDigits: 1 })} %` })}>Margin: <b className="font-semibold text-foreground">{chart.margin_pct == null ? 'No verified data' : `${chart.margin_pct.toLocaleString('en-IN', { maximumFractionDigits: 1 })} %`}</b></span>
           {/* 19-Dec (from the removed Analytics cost card): the planned cost of the same orders, actual against it */}
           {chart.plan_total !== undefined && (
             <span data-chart-plan="">Planned cost: <b className="font-semibold text-foreground">{chart.plan_total == null ? 'No verified data' : `INR ${chart.plan_total.toLocaleString('en-IN')}`}</b>

@@ -7,6 +7,7 @@ import { ArrowRight, ClipboardCheck, Radar, Rocket } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import type { LifecycleAction, LifecycleBasis, LifecycleEvidence, LifecycleOverview, LifecycleSignal, LifecycleStageKey } from '../lifecycleTypes'
+import { askAbout } from '../pageHelpClick'
 import { BasisBadge, CAPTION, NOTE, StatusChip } from './LifecycleParts'
 import { STAGE_TITLE, kpiText, plainText } from './lifecycleData'
 
@@ -26,7 +27,8 @@ function Area({ id, icon, title, children, className }: { id: string; icon: Reac
 function Evidence({ item, labels, onOpen }: { item: LifecycleEvidence; labels?: Labels; onOpen: (stage: LifecycleStageKey) => void }) {
   return (
     <li className="min-w-0">
-      <button type="button" className={cn(ITEM, 'flex flex-col gap-0.5 px-1.5 py-1')} onClick={() => onOpen(item.stage)} data-evidence={item.key}>
+      <button type="button" className={cn(ITEM, 'flex flex-col gap-0.5 px-1.5 py-1')} onClick={() => onOpen(item.stage)} data-evidence={item.key}
+        {...askAbout({ name: plainText(item.label), value: kpiText(item), missing: item.value == null || item.basis === 'missing' })}>
         <span className="truncate text-[11px] leading-tight text-muted-foreground" title={plainText(item.label)}>{plainText(item.label)}</span>
         <span className="flex min-w-0 items-center gap-1">
           <span className="min-w-0 truncate text-[13.5px] font-semibold text-heading">{kpiText(item)}</span>
@@ -40,7 +42,7 @@ function Evidence({ item, labels, onOpen }: { item: LifecycleEvidence; labels?: 
 function Signal({ signal, labels, onOpen }: { signal: LifecycleSignal; labels?: Labels; onOpen: (stage: LifecycleStageKey) => void }) {
   return (
     <button type="button" className={cn(ITEM, 'flex flex-col gap-1 border border-border px-2.5 py-2', signal.severity === 'act' ? 'bg-danger-soft/60' : 'bg-warning-soft/60')}
-      onClick={() => onOpen(signal.stage)} data-signal={signal.kind}>
+      onClick={() => onOpen(signal.stage)} data-signal={signal.kind} {...askAbout({ text: plainText(signal.headline) })}>
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <StatusChip status={signal.severity} />
         <span className="text-[11px] font-medium text-muted-foreground">{STAGE_TITLE[signal.stage] ?? signal.stage}</span>
@@ -57,7 +59,8 @@ function Action({ action, labels, onAction }: { action: LifecycleAction; labels?
   const evidence = action.evidence?.[0]
   return (
     <li className="min-w-0">
-      <button type="button" className={cn(ITEM, 'flex gap-2 px-1.5 py-1.5')} onClick={() => onAction(action)} data-action={action.rank}>
+      <button type="button" className={cn(ITEM, 'flex gap-2 px-1.5 py-1.5')} onClick={() => onAction(action)} data-action={action.rank}
+        {...askAbout({ text: plainText(action.text) })}>
         <span className="mt-px inline-flex size-5 flex-none items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">{action.rank}</span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="line-clamp-2 text-[12.5px] leading-snug font-semibold text-heading" title={plainText(action.text)}>{plainText(action.text)}</span>

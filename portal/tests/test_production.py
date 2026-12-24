@@ -606,16 +606,19 @@ def test_the_chat_knows_the_tables_the_page_reads():
     assert set(agent.PRODUCTION_TABLES) == set(production.PRODUCTION_TABLES) and agent.PRODUCTION_HUB in agent.MAIN_TABLES
 
 
-def test_the_answer_of_a_production_query_says_simulated():
+def test_the_answer_of_a_production_query_gets_no_simulated_caveat():
+    """24-Dec (18-Dec owner rule): the answer step is no longer told to say the production records are simulated;
+    it is told not to (RECORD_WORDS_NOTE). The machine health note goes only with the machine tables."""
     from portal.rag import agent
     result = agent.AskResult(text="q")
     result.sql = "SELECT order_no, scrap_qty FROM sim_production_orders"
     result.columns, result.rows = ["order_no", "scrap_qty"], [["PO-TP-0001", 1]]
     values = " ".join(map(str, agent.explain_values(result, 10).values()))
-    assert agent.PRODUCTION_SIMULATED_NOTE in values and agent.SIMULATED_NOTE not in values
+    assert agent.RECORD_WORDS_NOTE in values and agent.MACHINE_HEALTH_NOTE not in values
+    assert "say so" not in values and "SIMULATED" not in values and "not real production data" not in values
     result.sql = "SELECT machine_id FROM ml_maintenance_scores"
     values = " ".join(map(str, agent.explain_values(result, 10).values()))
-    assert agent.SIMULATED_NOTE in values and agent.PRODUCTION_SIMULATED_NOTE not in values
+    assert agent.MACHINE_HEALTH_NOTE in values and agent.RECORD_WORDS_NOTE in values
 
 
 def test_the_docs_describe_every_production_table():

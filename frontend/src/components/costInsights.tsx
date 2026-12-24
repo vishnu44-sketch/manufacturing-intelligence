@@ -20,10 +20,13 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
+import { askAbout } from '../pageHelpClick'
 import { costApi } from '../costApi'
 import type { CostDrawing, CostGeometry, CostOperationsReply, CostPart, CostPartOperation, CostView } from '../costTypes'
-import { CAPTION, type CostChartSpec, ChartCard, DetailsToggle, KpiTile, Section, TILE_GRID, num } from './costShared'
+import { CAPTION, type CostChartSpec, ChartCard, DetailsToggle, KpiTile, NOTE, Section, TILE_GRID, num, svgSource } from './costShared'
 import { DesignViewButton } from './CostDesignView'
+import { DimensionedView } from './CostDimView'
+import { type Size3, type ViewDims, dimsInWords, sizeOf, viewSizes } from './costDims'
 import { type Subject, geometryOf, partOf } from './CostPartPicker'
 
 export const TOP_PARTS = 3
@@ -96,6 +99,7 @@ export function PartOperations({ operations }: { operations: CostPartOperation[]
       <ol className="m-0 flex list-none flex-wrap items-stretch gap-2 p-0" aria-label="Operations in shop order">
         {operations.map((op, i) => (
           <li key={op.key} data-operation-step={op.key}
+            {...askAbout(op.run_min != null ? { name: `${op.name} run time`, value: `${minutes(op.run_min)} per part (${op.machine})` } : { card: `the operation ${op.name}`, value: op.machine })}
             className="flex min-w-[120px] flex-col gap-0.5 rounded-lg border border-border border-l-4 border-l-primary bg-muted px-2.5 py-1.5">
             <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-heading">
               <span aria-hidden="true" className="flex size-4.5 flex-none items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground tabular-nums">{i + 1}</span>
@@ -168,7 +172,7 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
   const bars = partsPerOperationChart(data)
   return (
     <Section id="operations" icon={Cog} title={title} note={note}>
-      <div className={TILE_GRID}>
+      <div className={TILE_GRID} data-ask-item="">
         <KpiTile label="Parts with operations" value={`${num(s.with_operations, 0)} / ${num(s.parts, 0)}`}
           sub={`${num(s.from_routing, 0)} timed in the shop`} missing={s.parts ? undefined : 'no part is set up for costing yet'} />
         <KpiTile label="Operation kinds" value={num(s.by_operation.length, 0)}
@@ -178,7 +182,7 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
           sub={busiest ? `${busiest.name} · ${busiest.machine}, average per part` : undefined}
           missing={busiest ? undefined : 'no operation is timed yet'} />
       </div>
-      <div className="grid grid-cols-1 gap-3 @min-[900px]:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @min-[900px]:grid-cols-2" data-ask-item="">
         <ChartCard title="Parts per operation" chart={bars} missing="no part has an operation yet"
           height={Math.max(160, (bars?.type === 'bars' ? bars.categories.length : 1) * 26 + 40)}
           onPick={(key) => { setOnly(key === only ? '' : key); setMore(false) }}
@@ -195,7 +199,8 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
       )}
       <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0" aria-label="Parts and their operations">
         {shown.map((row) => (
-          <li key={row.product_code} data-operations-part={row.product_code} data-chosen={row.product_code === chosen ? '' : undefined}
+          <li key={row.product_code} {...askAbout({ item: '', card: `the operations of ${row.product_code} ${row.description}`, value: row.operations.map((op) => op.name).join(', ') })}
+            data-operations-part={row.product_code} data-chosen={row.product_code === chosen ? '' : undefined}
             className={cn('flex w-full min-w-0 flex-col gap-1.5 rounded-lg border border-border border-l-4 bg-card px-3 py-2',
               row.product_code === chosen ? 'border-l-primary bg-primary-soft/40' : 'border-l-border')}>
             <span className="flex flex-wrap items-baseline gap-x-2">
@@ -225,16 +230,18 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
 
 // ------------------------------------------------------------------------------------------------ the drawing
 
-export const svgSource = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-
-function ViewCard({ view, code, big, onToggle }: { view: CostView; code: string; big: boolean; onToggle: () => void }) {
+function ViewCard({ view, code, dims, big, onToggle }: {
+  view: CostView; code: string; dims?: ViewDims; big: boolean; onToggle: () => void
+}) {
   return (
     <figure className={cn('m-0 flex min-w-0 flex-col gap-1', big && 'col-span-full')} data-view={view.key}>
       <figcaption className={CAPTION}>{view.label}</figcaption>
-      <button type="button" onClick={onToggle} aria-pressed={big} aria-label={`${view.label} view${big ? ' (smaller)' : ' (larger)'}`}
+      <button type="button" onClick={onToggle} aria-pressed={big} aria-label={`${view.label} view${dims ? `, ${dimsInWords(dims)}` : ''}${big ? ' (smaller)' : ' (larger)'}`}
         className="flex cursor-zoom-in items-center justify-center rounded-lg border border-border bg-white p-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
-        <img src={svgSource(view.svg)} alt={`${view.label} view of ${code}`} draggable={false}
-          className={cn('block w-full object-contain', big ? 'max-h-[420px]' : 'h-[150px]')} />
+        {dims ? <DimensionedView svg={view.svg} label={view.label} code={code} dims={dims} maxHeight={big ? 420 : 150} shrink={big} /> : (
+          <img src={svgSource(view.svg)} alt={`${view.label} view of ${code}`} draggable={false}
+            className={cn('block w-full object-contain', big ? 'max-h-[420px]' : 'h-[150px]')} />
+        )}
       </button>
     </figure>
   )
@@ -263,24 +270,30 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
     : askFor == null ? (subject.kind === 'step' ? 'the STEP reader gives no 2D views yet' : 'a STEP file is needed for the 2D view')
       : asked?.error || reply?.reason || ''
   const views = reply?.status === 'ok' ? reply.views : []
+  // the sizes of what is drawn: the upload's, else the SAP item's own
+  const size = sizeOf(own ? subject.geometry : part?.geometry)
   const code = part?.product_code ?? (subject.kind === 'step' ? subject.fileName : 'the part')
   return (
-    <DrawingBox views={views} code={code} loading={loading} reason={reason}>
-      {!loading && <DesignViewButton subject={subject} views={views} />}
+    <DrawingBox views={views} code={code} loading={loading} reason={reason} size={size}>
+      {!loading && <DesignViewButton subject={subject} views={views} size={size} />}
     </DrawingBox>
   )
 }
 
-/** The 2D drawing's box: the views (a click makes one larger) or the reason, and what goes under them. */
-export function DrawingBox({ views, code, loading, reason, children }: {
-  views: CostView[]; code: string; loading: boolean; reason: string; children?: ReactNode
+/** The 2D drawing's box: the views (a click makes one larger) or the reason, and what goes under them. 24-Dec: the front,
+ *  top and side views show their overall sizes when size (L x W x H, mm) is known; whole = a whole pump, its size in whole
+ *  mm as its title says it. */
+export function DrawingBox({ views, code, loading, reason, size, whole = false, children }: {
+  views: CostView[]; code: string; loading: boolean; reason: string; size: Size3 | null; whole?: boolean; children?: ReactNode
 }) {
   const [big, setBig] = useState('')
+  const sizes = useMemo(() => viewSizes(views, size, { whole, places: whole ? 0 : 1 }), [views, size?.join(), whole]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3" data-part-drawing={views.length ? 'ok' : loading ? 'loading' : 'unavailable'}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <PenTool aria-hidden="true" className="size-4 text-primary" />
         <span className="text-[13px] font-semibold text-heading">2D drawing</span>
+        {Object.keys(sizes).length > 0 && <span className={NOTE} data-dims-note="">Overall sizes in mm</span>}
         <DetailsToggle what="the 2D drawing"
           text="Front, top and side views projected from the STEP file; grey dashed lines are hidden edges. Click a view to enlarge it." />
       </div>
@@ -289,7 +302,7 @@ export function DrawingBox({ views, code, loading, reason, children }: {
       ) : views.length ? (
         <div className="grid grid-cols-2 gap-3 @min-[720px]:grid-cols-4">
           {views.map((view) => (
-            <ViewCard key={view.key} view={view} code={code} big={big === view.key} onToggle={() => setBig(big === view.key ? '' : view.key)} />
+            <ViewCard key={view.key} view={view} code={code} dims={sizes[view.key]} big={big === view.key} onToggle={() => setBig(big === view.key ? '' : view.key)} />
           ))}
         </div>
       ) : (

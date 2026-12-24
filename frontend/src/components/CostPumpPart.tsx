@@ -13,6 +13,7 @@ import type { CostOptions, CostPump, CostPumpChoice, CostPumpPart, CostPumpPartR
 import { DesignPopup } from './CostDesignView'
 import { Breakdown, materialText } from './CostEstimatePanel'
 import { GeometryTiles } from './CostPartPicker'
+import { sizeOf } from './costDims'
 import { DrawingBox, PartOperations } from './costInsights'
 import { KindBadge, MakeOrBuy, NumberField, itemText } from './costPumpShared'
 import { PoleChoice, PriceUnderField } from './costPrice'
@@ -80,13 +81,14 @@ export default function CostPumpPartPage({ pump, part, onReply }: {
       <Section id="pump-part" icon={Shapes} title={row.name} note={row.item ? itemText(row.item) : 'No item chosen'}
         aside={<span className="flex items-center gap-2"><KindBadge part={row} />
           <span className="text-[13px] font-semibold text-heading tabular-nums">× {num(row.quantity, 0)} per pump</span></span>}>
-        <DrawingBox views={reply.drawing.views} code={row.name} loading={false} reason={reply.drawing.reason}>
+        <DrawingBox views={reply.drawing.views} code={row.name} loading={false} reason={reply.drawing.reason} size={sizeOf(row.geometry)}>
           <Button type="button" variant="outline" className="h-11 gap-2 self-start" onClick={() => setDesign(true)} data-design-open="">
             <Box aria-hidden="true" className="size-4" />View in 3D
           </Button>
         </DrawingBox>
         {design && (
-          <DesignPopup code={row.name} load={() => costApi.pumpPartMesh(pumpId, seq)} views={reply.drawing.views} onClose={() => setDesign(false)} />
+          <DesignPopup code={row.name} load={() => costApi.pumpPartMesh(pumpId, seq)} views={reply.drawing.views}
+            size={sizeOf(row.geometry)} onClose={() => setDesign(false)} />
         )}
         <GeometryTiles geometry={row.geometry} />
       </Section>

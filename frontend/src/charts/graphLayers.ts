@@ -223,6 +223,7 @@ const ROW_GAP = 8 // px between two rows of one layer ...
 const LAYER_GAP = 26 // ... and between two layers
 const MORE_GAP = 12 // px more between the rows each time a card still covers another
 const TRIES = 6
+const LABEL_TALL = 32 // px: a label under its disc, with the gap above it
 
 /** The px at the left of the drawing kept for the layers' captions. */
 export function captionWidth(width: number): number {
@@ -239,9 +240,10 @@ interface Row {
 
 /** The places of the first picture (a drawing width x height px; 1 px is `unit` graph units at the camera's first
  *  distance, fov its view angle): the layers' cards in rows across the drawing (the captions' column kept free at
- *  the left), the node in the middle in the middle of its layer's first row and at the graph's centre. */
+ *  the left), the node in the middle in the middle of its layer's first row and at the graph's centre. least (24-Dec):
+ *  the drawing may get this narrow (the details panel opens) - no more cards in a row than fit there side by side. */
 export function layerPlan(layers: BomLayers, rooms: Map<string, LayerRoom>, center: string | null,
-  view: { width: number; height: number; unit: number; fov?: number }): LayerPlan {
+  view: { width: number; height: number; unit: number; fov?: number; least?: number }): LayerPlan {
   const { width, height, unit } = view
   const focal = height / (2 * Math.tan(((view.fov || 50) * Math.PI) / 360)) // px per graph unit at a distance of 1
   const distance = unit * focal // the camera's, in the first picture
@@ -251,6 +253,7 @@ export function layerPlan(layers: BomLayers, rooms: Map<string, LayerRoom>, cent
   const left = -width / 2 + LAYER_PAD + capW + 8
   const right = width / 2 - LAYER_PAD
   const wide = Math.max(1, right - left)
+  const rowWide = Math.max(1, Math.min(wide, wide - (width - (view.least ?? width))))
   const mid = (left + right) / 2
   const roomOf = (id: string) => rooms.get(id) ?? { side: 10, up: 10, down: 10 }
   const across = (id: string) => 2 * roomOf(id).side + GAP_X
@@ -260,12 +263,12 @@ export function layerPlan(layers: BomLayers, rooms: Map<string, LayerRoom>, cent
   let widest = 0
   layers.layers.forEach((layer, index) => {
     const ids = center && layer.ids.includes(center) ? [center, ...layer.ids.filter((id) => id !== center)] : [...layer.ids]
-    const count = Math.max(1, Math.ceil(ids.reduce((sum, id) => sum + across(id), 0) / wide))
+    const count = Math.max(1, Math.ceil(ids.reduce((sum, id) => sum + across(id), 0) / rowWide))
     const most = Math.ceil(ids.length / count)
     for (let at = 0; at < ids.length;) {
       const row: string[] = []
       let taken = 0
-      while (at < ids.length && row.length < most && (!row.length || taken + across(ids[at]) <= wide)) {
+      while (at < ids.length && row.length < most && (!row.length || taken + across(ids[at]) <= rowWide)) {
         taken += across(ids[at])
         row.push(ids[at++])
       }
@@ -287,7 +290,11 @@ export function layerPlan(layers: BomLayers, rooms: Map<string, LayerRoom>, cent
   // graph for the camera tilted down: x exact on the screen, the row flat (one y) - the gaps grow until the
   // tilted picture has no card over another
   let made: { spots: Map<string, LayerSpot>; deltas: number[]; tall: number } | null = null
-  for (let attempt = 0, gap = 0; attempt < TRIES; attempt++, gap += MORE_GAP) {
+  // (24-Dec, least: the camera steps back when the drawing gets that narrow - the gaps shrink then, a label does not: so
+  // much more room between the rows, when the drawing is tall enough for it)
+  const spare = LABEL_TALL * Math.max(0, width / Math.max(1, view.least ?? width) - 1)
+  const needs = rows.reduce((sum, row, i) => sum + row.up + row.down + (i ? (row.layer === rows[i - 1].layer ? ROW_GAP : LAYER_GAP) + spare : 0), 0)
+  for (let attempt = 0, gap = needs <= height - 2 * LAYER_PAD ? spare : 0; attempt < TRIES; attempt++, gap += MORE_GAP) {
     const ys: number[] = []
     let cursor = 0
     rows.forEach((row, i) => {

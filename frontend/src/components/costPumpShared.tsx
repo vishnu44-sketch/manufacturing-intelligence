@@ -6,9 +6,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { CostPump, CostPumpItem, CostPumpPart } from '../costTypes'
+import { small } from '../pageHelpClick'
 import { Link, pumpPath, useRouter } from '../router'
 import { cn } from '@/lib/utils'
-import { LABEL, WARN_BOX, num } from './costShared'
+import { LABEL, WARN_BOX, num, paise } from './costShared'
 
 // ------------------------------------------------------------------------------------------------ Back and the path
 
@@ -97,6 +98,12 @@ export function NumberField({ label, value, hint, whole, found, least = 0, onSav
 export const itemText = (item: Pick<CostPumpItem, 'code' | 'name'>) => [item.code, item.name].filter(Boolean).join(' · ')
 
 export const kindOf = (part: CostPumpPart) => (part.make_or_buy === 'make' ? 'Make' : part.make_or_buy === 'buy' ? 'Buy' : 'Make or Buy?')
+
+/** 24-Dec: a part's card, and its pick on the 3D model, for a question to the page assistant (pageHelpClick.tsx). */
+export const partAsk = (part: CostPumpPart) => ({
+  card: `the part ${part.name}`,
+  value: `${num(part.quantity, 0)} in one pump, ${small(kindOf(part))}, ${part.unit_cost == null ? 'not costed yet' : paise(part.line_cost)}`,
+})
 
 export function KindBadge({ part }: { part: CostPumpPart }) {
   return <Badge variant={part.make_or_buy === 'make' ? 'info' : part.make_or_buy === 'buy' ? 'secondary' : 'warning'}>{kindOf(part)}</Badge>

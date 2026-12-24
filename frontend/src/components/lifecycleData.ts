@@ -282,6 +282,13 @@ export const SHORT_LABEL: Record<string, string> = {
   accepted_claims: 'Claims', traced: 'Traced', claim_cost: 'Claim cost',
 }
 
+/** 24-Dec: a stage card's number by its whole name for a question: "RFQ" + "Win rate" -> "RFQ win rate"; a label that
+ *  names the stage already stays. */
+export function askName(stage: string, label: string): string {
+  const own = stage.toLowerCase().replace(/s$/, '')
+  return label.toLowerCase().includes(own) ? label : `${stage} ${/^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label}`
+}
+
 export function shortLabel(kpi: { key: string; label: string }): string {
   if (SHORT_LABEL[kpi.key]) return SHORT_LABEL[kpi.key]
   const words = plainText(kpi.label).split(/\s+/).filter(Boolean)

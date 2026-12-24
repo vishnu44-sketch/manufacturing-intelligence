@@ -353,6 +353,7 @@ describe('Machine Maintenance: the reading selector', () => {
     fireEvent.change(slider, { target: { value: '4' } })
     expect(result()).toHaveTextContent('Consistent with normal operation')
     expect(actual()).toHaveTextContent('Missed - the model did not flag this fault')
+    expect(actual()?.querySelector('[data-verdict="missed"]')).toHaveClass('text-warning') // 24-Dec: not the red of an error
     fireEvent.change(slider, { target: { value: '5' } })
     expect(result()).toHaveTextContent('Possible heat dissipation issue')
     expect(actual()).toHaveTextContent('False alarm - flagged, but the machine was normal')
