@@ -1,5 +1,5 @@
 // 22-Dec: the failure forecast of the Machines flow of Machine Maintenance (pure: no React, no ECharts import, so the tests
-// can check it): forecastOption draws the flagged-fault rate per 14 days (24-Dec; before: per quarter) of the newer and
+// can check it): forecastOption draws the share of runs flagged per 14 days (24-Dec: the machine card's counting, runs not readings) of the newer and
 // the older machine of one type (solid; 14 days without a run are a gap, never 0 %) and the forecast (dashed, those
 // blocks shaded): the machine's one-year average, so it is a level line and does not start at the last point - one
 // chart; a type with one usable machine draws that one alone. Colours come from readColours (light / dark), never written here.
@@ -93,7 +93,7 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
       const period = list[0]?.axisValue ?? ''
       const forecast = firstAhead !== undefined && period >= firstAhead
       const block = blocks.get(period)
-      let html = `<b>${escapeHtml(block ? blockText(block, true) : period)}</b>${forecast ? ` <span style="color:${colours.muted}">(forecast)</span>` : ''}`
+      let html = `<div>Share of runs flagged</div><b>${escapeHtml(block ? blockText(block, true) : period)}</b>${forecast ? ` <span style="color:${colours.muted}">(forecast)</span>` : ''}`
       for (const s of series) {
         const mine = list.filter((p) => p.seriesName === s.label && p.value !== null && p.value !== undefined)
         const past = mine.find((p) => (p.seriesIndex ?? 0) % 2 === 0)
@@ -103,8 +103,10 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
           html += `<div style="margin-top:3px;color:${colours.muted}">${escapeHtml(s.label)}: no run</div>`
           continue
         }
+        const h = forecast ? undefined : s.history.find((b) => b.period === period)
         html +=`<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><span style="width:8px;height:8px;border-radius:2px;background:${p.color}"></span>`
           + `<span>${escapeHtml(String(p.seriesName))}</span><b style="margin-left:auto;padding-left:12px">${num(p.value)}%</b></div>`
+        if (h?.runs) html += `<div style="color:${colours.muted};text-align:right">${h.flagged_runs} of ${h.runs} ${h.runs === 1 ? 'run' : 'runs'} flagged</div>`
       }
       return html
     }),
@@ -117,7 +119,7 @@ export function forecastOption({ series, colours }: { series: ForecastSeries[]; 
 
 /** The sentence a screen reader gets for the forecast chart. */
 export function forecastLabel(series: ForecastSeries[]): string {
-  return 'Flagged-fault rate per 14 days: ' + series.map((s) => {
+  return 'Share of runs flagged per 14 days: ' + series.map((s) => {
     const last = [...s.history].reverse().find((h) => h.rate_pct !== null)
     const next = s.forecast[0]
     return `${s.label} last ${num(last?.rate_pct)}%${last ? ` (${blockText(last)})` : ''}, next 14 days ${num(next?.rate_pct)}%`

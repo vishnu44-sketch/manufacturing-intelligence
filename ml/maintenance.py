@@ -126,10 +126,36 @@ the held-out readings: per fault type caught / missed / recall %, normal reading
   orders keep MC01 / MC02 busy on most day shifts, and a run never overlaps one of them (rule 4 of production_demo's
   verify). A block in which such a machine has no free 8 hours stays without a run - said in the summary.
 - Scenarios: each machine deals its new runs the scenarios of its own runs above, shuffled again each time they are
-  used up - so its share and kinds of faults stay as they were.
+  used up - so its kinds of faults stay as they were; how MANY of them are fault runs follows the machine's age
+  (next note).
 - No model learns from the filled runs and they are not part of the held-out test (in_test 'N'), so the model, alarm
   level and threshold rows and every score of the earlier readings do not change; the summary says how the Random
   Forest does on them (runs it never saw).
+
+24-Dec - the older machine of a type has more fault runs than the newer one (owner: as in a real plant):
+- Why: the scenarios were spread evenly by chance, so the page (portal/maintenance_machines.py, newer vs older) showed
+  the NEWER machine with more flagged runs than the older one (turning centres MC01 older 42 of 91 runs, MC02 newer
+  52 of 88; machining centres MC04 older 50 of 96, MC03 newer 54 of 95).
+- Older / newer (machine_ages) is decided as the page does: within a machine type the machine whose first run is
+  later is the newer one (a tie: the higher machine id), every other one older; a type with one machine has no age
+  and keeps the dealt scenarios. The first runs are those of the original runs, which do not move.
+- Only the FILLED runs change (_age_scenarios, own random numbers AGE_SEED, so the filled runs keep their days,
+  shifts and products): the share of a machine's filled runs with a fault follows AGE_FAULT_SHARE - a straight line
+  from the data's first run day to its last: older 0.54 -> 0.80, newer 0.22 -> 0.40 (wear grows slowly with age: a
+  mild drift up, no jump; the older machine is ahead from the start because it was not new on the first day).
+  The original and the 15-Dec runs stay as they were (about half of them fault runs on every machine), so over
+  all its runs the model flags a little over half of the older machine's runs (MC01 47 of 91, MC04 52 of 96) and
+  about a third of the newer one's (MC02 31 of 88, MC03 33 of 95); in the last year 62 % / 54 % against 29 % / 36 %.
+  (A bearing run counts as a fault run here, but the Random Forest - never taught it - flags few of them.)
+  In time order, per AGE_CHUNK (6) runs: the faults wanted = the sum of the runs' shares (the rest is carried to
+  the next chunk), on runs drawn within the chunk; such a run keeps the fault it was dealt or, dealt 'normal',
+  takes the next of the machine's own fault kinds (each kind of its runs above once, shuffled again when used up -
+  so every fault type, the never-taught bearing fault included, keeps enough runs on every machine); every other
+  filled run is 'normal'.
+- verify: of two machines of a type the older has the higher share of fault runs, over all runs and over the last
+  AGE_YEAR_BLOCKS (26) complete 14-day blocks (the page's forecast year) - checked when both have AGE_MIN_RUNS runs.
+- As before no model learns from the filled runs: the model, alarm level and threshold rows and every score of the
+  earlier readings are the same as before this change.
 """
 import math
 from collections import Counter
@@ -196,6 +222,13 @@ BLOCK_DAYS = 14
 FILL_SEED = SEED + 2                               # the filled runs' own random numbers (every earlier run stays)
 FILL_TWO_SHARE = 0.5                               # the share of blocks with 2 runs, the others 1
 NIGHT_SHIFT = 22                                   # only for a filled run without a free day shift
+# 24-Dec: the older machine of a type has more fault runs (module text): the share of FILLED runs with a fault at the
+# data's first run day -> at its last
+AGE_SEED = SEED + 3                                # own random numbers (the filled runs' days and shifts stay)
+AGE_FAULT_SHARE = {"older": (0.54, 0.80), "newer": (0.22, 0.40)}
+AGE_CHUNK = 6                                      # filled runs (in time order) the wanted faults are counted over
+AGE_YEAR_BLOCKS = 26                               # the page's forecast year (portal/maintenance_machines.py)
+AGE_MIN_RUNS = 40                                  # verify compares older / newer from this many runs each
 MIN_CAUSE_READINGS = 8                             # a confirmed cause with this many readings is learned
 FEATURE_LABELS = {"air_temp_k": "Air temperature", "process_temp_k": "Process temperature",
                   "rotational_speed_rpm": "Speed", "torque_nm": "Torque", "tool_wear_min": "Tool wear",
@@ -737,8 +770,58 @@ def fill_blocks(runs):
     return {m: range(block_of(first[m]), complete) for m in sorted(first.index)}
 
 
+def machine_ages(runs):
+    """{machine_id: 'older' | 'newer'} as the page decides it (portal/maintenance_machines.py): within a machine type
+    the machine whose first run is the latest is the newer one (a tie: the higher id), the others older; a machine
+    without a run and a type with one machine with runs are left out."""
+    first = runs.groupby("machine_id")["run_start"].min()
+    ages = {}
+    for kind in dict.fromkeys(m[2] for m in MACHINES):
+        order = sorted((first[m[0]], m[0]) for m in MACHINES if m[2] == kind and m[0] in first.index)
+        if len(order) >= 2:
+            ages.update({machine: "older" for _, machine in order})
+            ages[order[-1][1]] = "newer"
+    return ages
+
+
+def _age_scenarios(planned, own, share, first_day, last_day, rng):
+    """24-Dec (module text): how many of a machine's filled runs (planned: in time order, each with the scenario it
+    was dealt) are fault runs follows its age - share = (at first_day, at last_day), a straight line between them.
+    own = the scenarios of the machine's runs so far (its fault kinds)."""
+    kinds = np.array(sorted({s for s in own if s != "normal"}), dtype=object)   # each of its fault kinds once
+    if not len(kinds):
+        return
+    span = max((last_day - first_day).days, 1)
+    deck, carry = [], 0.0
+    for at in range(0, len(planned), AGE_CHUNK):
+        chunk = planned[at:at + AGE_CHUNK]
+        wanted = carry + sum(share[0] + (share[1] - share[0]) * (row["run_start"].normalize() - first_day).days / span
+                             for row in chunk)
+        faults = max(0, min(len(chunk), int(wanted)))
+        carry = wanted - faults
+        hit = {int(i) for i in rng.permutation(len(chunk))[:faults]}
+        for i, row in enumerate(chunk):
+            if i not in hit:
+                row["scenario"] = "normal"
+            elif row["scenario"] == "normal":
+                if not deck:                                      # the machine's own fault kinds, shuffled again
+                    deck = [str(s) for s in rng.permutation(kinds)]
+                row["scenario"] = deck.pop()
+
+
+def fault_share(runs, machine, blocks=None):
+    """The share of a machine's runs with a fault scenario; blocks = (first, last): only the runs in those blocks."""
+    mine = runs[runs["machine_id"] == machine]
+    if blocks is not None:
+        at = mine["run_start"].map(block_of)
+        mine = mine[(at >= blocks[0]) & (at <= blocks[1])]
+    return float((mine["scenario"] != "normal").mean()) if len(mine) else 0.0
+
+
 def _plan_fill_runs(days, runs, busy, rng):
     """24-Dec: the runs that fill the 14-day blocks (module text), ids after the runs so far, in time order."""
+    ages, rng_age = machine_ages(runs), np.random.default_rng(AGE_SEED)
+    first_day, last_day = runs["run_start"].min().normalize(), runs["run_start"].max().normalize()
     receipts = {}
     for p in days.itertuples():
         receipts.setdefault(pd.Timestamp(p.day), []).append(p.product_code)
@@ -783,6 +866,9 @@ def _plan_fill_runs(days, runs, busy, rng):
             if not deck:                                          # the machine's own mix, shuffled again
                 deck = [str(s) for s in rng.permutation(mine["scenario"].to_numpy(dtype=object))]
             row["scenario"] = deck.pop()
+        if machine in ages:                                       # 24-Dec: the older machine has more fault runs
+            _age_scenarios(planned, list(mine["scenario"]), AGE_FAULT_SHARE[ages[machine]], first_day, last_day,
+                           rng_age)
         rows += planned
     columns = ["machine_id", "product_code", "product_description", "run_start", "run_end", "scenario"]
     fill = pd.DataFrame(rows, columns=columns).sort_values(["run_start", "machine_id"]).reset_index(drop=True)
@@ -887,6 +973,18 @@ def _verify_filled(runs, busy):
             if any(x < b and a < y for x, y in spans[machine]):
                 problems.append(f"a filled run of {machine} overlaps a production operation")
                 break
+    if len(fill):                                                 # 24-Dec: older machine, more fault runs
+        ages, counts = machine_ages(before), runs.groupby("machine_id").size()
+        last = block_of(before["run_start"].max().normalize() + pd.Timedelta(days=1)) - 1
+        for newer in (m for m, age in ages.items() if age == "newer"):
+            kind = next(m[2] for m in MACHINES if m[0] == newer)
+            for older in (m[0] for m in MACHINES if m[2] == kind and ages.get(m[0]) == "older"):
+                if min(counts.get(older, 0), counts.get(newer, 0)) < AGE_MIN_RUNS:
+                    continue
+                for blocks, text in ((None, "over all runs"), ((last - AGE_YEAR_BLOCKS + 1, last), "in the last year")):
+                    if fault_share(runs, older, blocks) <= fault_share(runs, newer, blocks):
+                        problems.append(f"the older {older} has no higher share of fault runs than the newer "
+                                        f"{newer} {text}")
     for machine, block in empty_blocks(runs):
         start = BLOCK_START + pd.Timedelta(days=BLOCK_DAYS * block)
         slots = [d + pd.Timedelta(hours=h) for d in pd.date_range(start, periods=BLOCK_DAYS) if d.weekday() < 6

@@ -1,8 +1,9 @@
 """24-Dec: the Knowledge graph answers a click faster with the SAME reply - what was added for it:
 - warehouse.one_connection(): the reads of one graph reply share one read-only connection, each read still set
   READ ONLY and time-limited first;
-- Show connections (knowledge_graph._connections) is kept CONNECTIONS_SECONDS per card, period, limit, group, page
-  and category (hit, expiry, bound, key separation, a refused call and a typed search never kept);
+- Show connections (knowledge_graph._connections) is kept per card, period, limit, group, page, category and
+  typed text (hit, no time limit, bound, key separation, a refused call never kept) - the long-lived cache
+  itself is tested in test_graph_kept.py;
 - the guided chain (graph_guided._walk) keeps the steps it checked, so step N reads only its own step;
 - the totals / links / categories of a card and the small totals join only the tables they use (the same lines).
 MySQL is faked (test_knowledge_graph / test_graph_connections / test_graph_guided's fakes); the last test reads the
@@ -122,7 +123,7 @@ def test_a_graph_reply_reads_inside_one_block(signed_in, mysql, monkeypatch):  #
     assert inside and all(inside) and not warehouse._shared.on
 
 
-# ------------------------------------------------------------------ _cached with a shorter life
+# ------------------------------------------------------------------ _cached has no time limit
 @pytest.fixture
 def clock(monkeypatch):
     kg.clear_cache()
@@ -132,19 +133,15 @@ def clock(monkeypatch):
     kg.clear_cache()
 
 
-def test_a_shorter_life_ends_sooner_and_is_never_longer_than_the_cache(clock):
+def test_a_kept_value_has_no_time_limit(clock):
     reads = []
 
-    def read(key, seconds):
-        return kg._cached(key, lambda: reads.append(key) or len(reads), seconds)
-    assert read(("short",), 300) == 1 and read(("long",), None) == 2
-    clock["now"] += 299
-    assert read(("short",), 300) == 1 and read(("long",), None) == 2 and len(reads) == 2      # both kept
-    clock["now"] += 2
-    assert read(("short",), 300) == 3 and read(("long",), None) == 2                          # only the short one read again
-    assert read(("never longer",), 10 * kg.CACHE_SECONDS) == 4
-    clock["now"] += kg.CACHE_SECONDS + 1
-    assert read(("never longer",), 10 * kg.CACHE_SECONDS) == 5
+    def read(key):
+        return kg._cached(key, lambda: reads.append(key) or len(reads))
+    assert read(("one",)) == 1 and read(("two",)) == 2
+    clock["now"] += 30 * 24 * 3600                                       # a month later: still kept
+    assert read(("one",)) == 1 and read(("two",)) == 2 and len(reads) == 2
+    assert not hasattr(kg, "CACHE_SECONDS") and not hasattr(kg, "CONNECTIONS_SECONDS")
 
 
 # ------------------------------------------------------------------ Show connections is kept
@@ -152,11 +149,8 @@ def test_the_same_connections_again_read_nothing_and_give_the_same_reply(signed_
     first = connections(signed_in).json()
     calls = len(mysql.calls)
     assert calls and connections(signed_in).json() == first and len(mysql.calls) == calls
-    clock["now"] += kg.CONNECTIONS_SECONDS - 1
+    clock["now"] += 7 * 24 * 3600                                        # no time limit: kept until a restart
     assert connections(signed_in).json() == first and len(mysql.calls) == calls
-    clock["now"] += 2                                                    # past its life: read again, the same reply
-    assert connections(signed_in).json() == first and len(mysql.calls) > calls
-    calls = len(mysql.calls)
     kg.clear_cache()                                                     # a new data load / a test: forgotten
     assert connections(signed_in).json() == first and len(mysql.calls) > calls
 
@@ -204,11 +198,14 @@ def test_a_kept_reply_cannot_be_changed_by_who_reads_it(mysql):  # noqa: F811
     assert again["node"]["label"] == "Hydraulic motor HM-346-1B" and again["neighbours"]
 
 
-def test_a_typed_search_and_a_refused_call_are_never_kept(signed_in, mysql):  # noqa: F811
-    for _ in range(2):
-        calls = len(mysql.calls)
-        assert connections(signed_in, q="buyer 3").status_code == 200
-        assert len(mysql.calls) > calls                                  # read every time
+def test_a_typed_search_is_kept_per_text_and_a_refused_call_never(signed_in, mysql):  # noqa: F811
+    calls = len(mysql.calls)
+    first = connections(signed_in, q="buyer 3")
+    assert first.status_code == 200 and len(mysql.calls) > calls
+    calls = len(mysql.calls)
+    assert connections(signed_in, q="buyer 3").json() == first.json() and len(mysql.calls) == calls   # the same text
+    assert connections(signed_in, q="buyer 1").status_code == 200 and len(mysql.calls) > calls        # another text
+    assert sum(1 for key in kg._cache if key[1] == "connections find") == 2
     assert connections(signed_in, band="nothing").status_code == 400
     assert connections(signed_in, kind="customer", key="999999").status_code == 404
     assert connections(signed_in, band="nothing").status_code == 400     # still refused
@@ -216,17 +213,13 @@ def test_a_typed_search_and_a_refused_call_are_never_kept(signed_in, mysql):  # 
 
 
 def test_the_kept_replies_are_bounded(mysql, clock, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(kg, "CACHE_PRUNE_AT", 3)
     monkeypatch.setattr(kg, "CACHE_MAX", 6)
     for offset in range(0, 40):
         clock["now"] += 1
         kg.node("product", "45", connections=True, band="customer", offset=offset)
-    assert len(kg._cache) <= 6                                           # the oldest went first
+    assert len(kg._cache) == 6                                           # the least recently used went first
     kept = sorted(key[7] for key in kg._cache if key[1] == "connections")
     assert kept and kept[-1] == 39 and kept[0] > 30
-    clock["now"] += kg.CACHE_SECONDS + 1
-    kg.node("product", "45", connections=True, band="customer", offset=0)
-    assert [key[7] for key in kg._cache if key[1] == "connections"] == [0]   # the expired ones are removed
 
 
 # ------------------------------------------------------------------ the guided chain keeps the steps it checked

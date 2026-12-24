@@ -573,8 +573,8 @@ describe('Machines flow: the forecast of the machine type', () => {
     openApp('/maintenance?type=turning')
     const panel = await screen.findByRole('region', { name: 'Failure forecast' })
     expect(within(panel).getByRole('heading', { name: 'Turning centre · Failure forecast: newer vs older' })).toBeInTheDocument()
-    expect(panel.querySelector('[data-forecast-tile="MC01"]')).toHaveTextContent('MC01 (newer) · Next 14 days4.7%07-Dec – 20-Dec')
-    expect(panel.querySelector('[data-forecast-tile="MC02"]')).toHaveTextContent('MC02 (older) · Next 14 days2.7%07-Dec – 20-Dec')
+    expect(panel.querySelector('[data-forecast-tile="MC01"]')).toHaveTextContent('MC01 (newer) · Next 14 days4.7%of runs flagged · 07-Dec – 20-Dec')
+    expect(panel.querySelector('[data-forecast-tile="MC02"]')).toHaveTextContent('MC02 (older) · Next 14 days2.7%of runs flagged · 07-Dec – 20-Dec')
     let option: Option | undefined
     await waitFor(() => {
       option = charts.filter((c) => !c.disposed && c.option).reverse().find((c) => c.dom.closest('[data-forecast-chart="forecast"]'))?.option as Option
@@ -590,9 +590,11 @@ describe('Machines flow: the forecast of the machine type', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(toggle)
     expect(screen.getByRole('button', { name: 'Hide details' })).toHaveAttribute('aria-pressed', 'true')
-    expect(within(panel).getByRole('note')).toHaveTextContent('Share of readings flagged as a fault, per 14 days.')
+    expect(within(panel).getByRole('note')).toHaveTextContent('Share of runs flagged, per 14 days.')
+    expect(within(panel).getByRole('note')).toHaveTextContent('Same count as the machine card: flagged runs out of all runs.')
+    expect(panel).not.toHaveTextContent(/flagged readings|readings flagged/i)
     expect(within(panel).getByRole('note')).toHaveTextContent('Readings up to 06-Dec-2026.')
-    expect(panel).toHaveTextContent('Flagged readings per 14 days (%)')
+    expect(panel).toHaveTextContent('Runs flagged per 14 days (%)')
     expect(panel).not.toHaveTextContent(/quarter|trend|demo|simulat|synthetic/i)
     fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
     await waitFor(() => expect(within(panel).queryByRole('note')).toBeNull())
@@ -606,7 +608,7 @@ describe('Machines flow: the forecast of the machine type', () => {
     const panel = await screen.findByRole('region', { name: 'Failure forecast' })
     expect(within(panel).getByRole('heading', { name: 'Machining Centre · Failure forecast' })).toBeInTheDocument()
     expect(panel.querySelectorAll('[data-forecast-tile]')).toHaveLength(1)
-    expect(panel.querySelector('[data-forecast-tile="MC03"]')).toHaveTextContent('MC03 (older) · Next 14 days12%07-Dec – 20-Dec')
+    expect(panel.querySelector('[data-forecast-tile="MC03"]')).toHaveTextContent('MC03 (older) · Next 14 days12%of runs flagged · 07-Dec – 20-Dec')
     expect(screen.getByRole('button', { name: 'Show details' })).toBeInTheDocument()
   })
 
@@ -623,12 +625,15 @@ describe('Machines flow: the forecast of the machine type', () => {
     const gap = tip('2026-10-26', [{ seriesName: 'MC01 (newer)', seriesIndex: 0, value: 0 }, { seriesName: 'MC02 (older)', seriesIndex: 2, value: null }])
     expect(gap).toContain('26-Oct-2026 – 08-Nov-2026')
     expect(gap).toContain('MC02 (older): no run')
+    expect(gap).toContain('Share of runs flagged')
+    expect(gap).toContain('0 of 2 runs flagged') // MC01 in that block: the card's counting
     const ahead = tip('2026-12-21', [{ seriesName: 'MC01 (newer)', seriesIndex: 1, value: 4.7 }, { seriesName: 'MC02 (older)', seriesIndex: 3, value: 2.7 }])
     expect(ahead).toContain('21-Dec-2026 – 03-Jan-2027')
     expect(ahead).toContain('(forecast)')
-    expect(forecastLabel(turning)).toBe('Flagged-fault rate per 14 days: MC01 (newer) last 4.2% (23-Nov – 06-Dec), next 14 days 4.7%; '
+    expect(ahead).not.toMatch(/\d of \d runs? flagged/)
+    expect(forecastLabel(turning)).toBe('Share of runs flagged per 14 days: MC01 (newer) last 4.2% (23-Nov – 06-Dec), next 14 days 4.7%; '
       + 'MC02 (older) last 6.3% (23-Nov – 06-Dec), next 14 days 2.7%.')
-    expect(machinesSummary(MACHINES)[1]).toBe('Turning centre MC02 (older), flagged readings per 14 days: 6.3% in 23-Nov – 06-Dec, '
+    expect(machinesSummary(MACHINES)[1]).toBe('Turning centre MC02 (older), share of runs flagged per 14 days: 6.3% (1 of 2 runs) in 23-Nov – 06-Dec, '
       + 'usual level next 14 days (07-Dec – 20-Dec) 2.7% (average of the last year, not the day of a fault)')
     expect(option.legend.data.map((d: Option) => d.name)).toEqual(['MC01 (newer)', 'MC02 (older)'])
   })

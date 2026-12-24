@@ -92,7 +92,7 @@ is still read (the same card). An actual:<order_no> first step is that order as 
 A stage with no card is never an empty screen: the reply has reason {title, text} (numbers from the data) and no
 group. Each step must be a card of the band under the step before it (BadRequest, 400) and follow the fixed order
 (400); an unknown key is NotFound (404). Read-only fixed SQL with driver parameters (warehouse.run_select_params);
-the whole reply is kept CACHE_SECONDS per path. 24-Dec: so are the checked steps of a path (_walk), so the reply of
+the whole reply is kept (kg._cached) per path. 24-Dec: so are the checked steps of a path (_walk), so the reply of
 step N reads only its own step - the same reply, fewer reads.
 """
 import calendar
@@ -283,7 +283,7 @@ def bom_product_ids():
 
 
 def bom_categories():
-    """[(category, products)] of the finished products the simulated BOM covers (kept CACHE_SECONDS)."""
+    """[(category, products)] of the finished products the simulated BOM covers (kept (kg._cached))."""
     def make():
         ix = graph_bom.index()
         codes = sorted(code for code in ix["product_of_code"] if ix["children"].get(code))
@@ -551,7 +551,10 @@ def _as_of():
     try:
         newest = kg._cached(("guided", "as_of"), lambda: _rows(
             "SELECT MAX(f.invoice_date) FROM fact_invoice_lines f WHERE f.invoice_date <= CURDATE()", [], 1)[0][0])
-    except Exception:  # a fake warehouse without the table, MySQL down: the PC's date
+    except warehouse.WarehouseUnavailable:  # MySQL down for this read: the PC's date, and the reply is not kept
+        kg.not_kept()
+        return today
+    except Exception:  # a fake warehouse without the table: the PC's date
         return today
     newest = _as_date(newest)
     return min(today, newest) if newest else today
@@ -1456,7 +1459,7 @@ def _link(stage, ch, prev, kind, key):
 
 def _walk(path, stages, limit):
     """(the step nodes, the chain) - every step checked: 404 unknown, 400 not linked.
-    24-Dec: kept CACHE_SECONDS per path (kg._cached), so the reply of step N checks only its own step: the steps
+    24-Dec: kept (kg._cached) per path (kg._cached), so the reply of step N checks only its own step: the steps
     before it were checked when their own reply was read (before, every step was read again on every click)."""
     key = ("guided", "walk", tuple((kind, str(k)) for kind, k in path), limit)
     nodes, values = copy.deepcopy(kg._cached(key, lambda: _walk_step(path, stages, limit)))
@@ -1727,7 +1730,7 @@ def lifecycle(steps, limit=None, offset=None, q=None):
     stages, next_band, reason, top_facts}: the last step as the top card and ONLY the band of the next stage (one
     group), or no group and a reason; a visit / ticket / claim: its details only. offset / limit / q page and filter
     the NEXT band only (q: in the card's key or label; the group's total counts every matching card); the steps are
-    always checked against the whole band. Kept CACHE_SECONDS per (path, offset, limit, q)."""
+    always checked against the whole band. Kept (kg._cached) per (path, offset, limit, q)."""
     path, stages = parse(steps)
     limit = kg.parse_limit(limit)
     offset = kg.parse_offset(offset)

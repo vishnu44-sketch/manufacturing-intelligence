@@ -1,7 +1,9 @@
 // 24-Dec: "New tables" - a card of the Documents page (staff). A table that is new in the company database has no
 // note, so the Assistant does not know what it holds. Here an admin checks for such tables, lets the AI write a first
 // note from the table's columns and first rows, corrects it in the text box and approves or rejects it. Only an
-// approved note reaches the Assistant; it can be removed again. (portal/new_tables.py)
+// approved note reaches the Assistant; it can be removed again. A table the admin does not want a note for is hidden
+// from the list ("Hide", or "Hide all"); "Hidden tables" shows them with "Unhide". Hiding changes nothing for the
+// Assistant. "Reject" is only in the note's text box: it throws the draft out. (portal/new_tables.py)
 import { useEffect, useState } from 'react'
 import { ApiError, AuthError } from '../api'
 import { type NewTable, type NewTablesCheck, type TableNote, type TableNotes, newTablesApi } from '../newTablesApi'
@@ -24,6 +26,8 @@ export default function NewTables() {
   const [message, setMessage] = useState('')
   const [open, setOpen] = useState<{ table: string; text: string; hint: string } | null>(null)
   const [asking, setAsking] = useState('')      // the approved table whose "Remove" waits for a yes
+  const [askingAll, setAskingAll] = useState(false)   // "Hide all" waits for a yes
+  const [showHidden, setShowHidden] = useState(false)
 
   const loadNotes = () => newTablesApi.notes().then(setNotes)
 
@@ -72,6 +76,21 @@ export default function NewTables() {
     return reply.message
   })
 
+  const hide = (table: string) => run(`hide:${table}`, async () => {
+    const reply = await newTablesApi.hide(table)
+    if (open?.table === table) setOpen(null)
+    return reply.message
+  })
+
+  const hideAll = () => found && run('hide-all', async () => {
+    setAskingAll(false)
+    const reply = await newTablesApi.hideAll(found.tables.map((item) => item.table))
+    if (open && reply.hidden.includes(open.table)) setOpen(null)
+    return reply.message
+  })
+
+  const unhide = (table: string) => run(`unhide:${table}`, async () => (await newTablesApi.unhide(table)).message)
+
   const remove = (table: string) => run(`remove:${table}`, async () => {
     setAsking('')
     return (await newTablesApi.remove(table)).message
@@ -85,6 +104,7 @@ export default function NewTables() {
   }
 
   const drafting = busy.startsWith('draft:') ? busy.slice(6) : ''
+  const hidden = found?.hidden ?? []
 
   return (
     <div className="card">
@@ -131,11 +151,38 @@ export default function NewTables() {
       {found && (
         <div className="mt-4">
           {found.tables.length === 0 ? (
-            <div className="mut" role="status">No new tables. The Assistant has a note for all {found.table_count} tables.</div>
+            <div className="mut" role="status">
+              {hidden.length > 0
+                ? 'No new tables to look at.'
+                : `No new tables. The Assistant has a note for all ${found.table_count} tables.`}
+            </div>
           ) : (
             <>
-              <div className="h2">
-                {found.tables.length === 1 ? '1 table has no note' : `${found.tables.length} tables have no note`}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="h2 mb-0!">
+                  {found.tables.length === 1 ? '1 table has no note' : `${found.tables.length} tables have no note`}
+                </div>
+                <span className="ml-auto flex flex-wrap items-center gap-2">
+                  {askingAll ? (
+                    <>
+                      <span className="mut">
+                        Hide {found.tables.length === 1 ? 'this table' : `all ${found.tables.length} tables`} from
+                        this list? You can show them again under "Hidden tables".
+                      </span>
+                      <button type="button" className="btn secondary small" disabled={!!busy} onClick={hideAll}>
+                        Yes, hide all
+                      </button>
+                      <button type="button" className="btn secondary small" onClick={() => setAskingAll(false)}>Keep</button>
+                    </>
+                  ) : (
+                    <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => setAskingAll(true)}>
+                      Hide all
+                    </button>
+                  )}
+                </span>
+              </div>
+              <div className="mut mt-1 mb-2.5">
+                Hide a table you do not want a note for. It only leaves this list - nothing changes for the Assistant.
               </div>
               <div className="doc-list">
                 {found.tables.map((item) => (
@@ -144,27 +191,50 @@ export default function NewTables() {
                     <span className="mut">{item.columns} columns</span>
                     {item.status && <span className={`chip ${statusChip(item.status)}`}>{item.status.toUpperCase()}</span>}
                     {item.status && item.by && <span className="mut">by {item.by}, {item.at}</span>}
-                    {item.can_add ? (
-                      <span className="ml-auto flex flex-wrap gap-2">
-                        {item.status === 'draft' && (
-                          <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => openDraft(item)}>
-                            Open draft
-                          </button>
-                        )}
+                    {!item.can_add && <span className="mut">{item.why_not}</span>}
+                    <span className="ml-auto flex flex-wrap gap-2">
+                      {item.can_add && item.status === 'draft' && (
+                        <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => openDraft(item)}>
+                          Open draft
+                        </button>
+                      )}
+                      {item.can_add && (
                         <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => write(item.table)}>
                           {drafting === item.table ? 'Writing…' : 'Write a note'}
                         </button>
-                        {item.status !== 'rejected' && (
-                          <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => reject(item.table)}>
-                            Reject
-                          </button>
-                        )}
-                      </span>
-                    ) : <span className="mut">{item.why_not}</span>}
+                      )}
+                      <button type="button" className="btn secondary small" disabled={!!busy}
+                              aria-label={`Hide ${item.table}`} onClick={() => hide(item.table)}>
+                        Hide
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>
             </>
+          )}
+          {hidden.length > 0 && (
+            <div className="mt-2.5">
+              <button type="button" className="link-btn" aria-expanded={showHidden}
+                      onClick={() => setShowHidden(!showHidden)}>
+                Hidden tables ({hidden.length})
+              </button>
+              {showHidden && (
+                <div className="doc-list mt-1.5">
+                  {hidden.map((item) => (
+                    <div className="doc-piece flex flex-wrap items-center gap-2.5" key={item.table}>
+                      <code>{item.table}</code>
+                      <span className="mut">{item.columns} columns</span>
+                      {item.at && <span className="mut">hidden by {item.by || '-'}, {item.at}</span>}
+                      <button type="button" className="btn secondary small ml-auto" disabled={!!busy}
+                              aria-label={`Unhide ${item.table}`} onClick={() => unhide(item.table)}>
+                        Unhide
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {found.gone.length > 0 && (
             <div className="errbox mt-3">

@@ -116,8 +116,12 @@ added to the running website's container, and if it is stopped the website keeps
 
 `ingest_docs` prints the chunks per file, `Vector DB: Qdrant - http://qdrant:6333`,
 `Embedding: BAAI/bge-base-en-v1.5, 8 texts per batch, 2 threads`, then `embedded 8 / 201` ...
-`embedded 201 / 201`, `Stored 201 chunks in Qdrant - http://qdrant:6333 (collection mi_docs) in ... s` and
-`Peak memory: ... MB`. Every vector is made before the old collection is replaced: a run that fails while
+`embedded 201 / 201`, `Done: 201 new, 0 changed, 0 removed, 0 unchanged - 201 chunks in Qdrant -
+http://qdrant:6333 (collection mi_docs) in ... s` and `Peak memory: ... MB`. From 24-Dec a later run does only
+what changed: it embeds and writes the new and the changed notes, deletes the ones that are gone and leaves the
+rest alone (nothing changed = done in seconds, the search model is not loaded); the first run after this update
+does every note once. `ingest_docs --full` embeds everything and writes the whole collection again, as before.
+Every needed vector is made before anything is written or deleted: a run that fails while
 embedding prints a `CommandError: Embedding failed after ... The old collection was kept.` line and the chat
 keeps working on the old notes. Even lighter (slower): add `-e EMBED_BATCH=4 -e EMBED_THREADS=1` after `--rm`.
 (`docker compose exec mi-web python manage.py ingest_docs` also works, but runs inside the website's container.)
@@ -330,6 +334,9 @@ again; the second makes one maintenance work order per fault again, a few second
     docker compose --profile load run --rm --entrypoint python loader ml/order_to_sale_demo.py --work-orders-only
 
 then `docker compose exec mi-web python manage.py ingest_docs` and `docker compose restart mi-web mi-mcp`.
+24-Dec (later the same day): the older machine of each type (MC01, MC04) now has more fault runs than the newer one
+(MC02, MC03) - only the runs of the 14-day blocks changed, the models are the same. After pulling and building run
+the same two commands in the same order, then `ingest_docs` and the restart as above.
 
 Production records (14-Dec, stage 2 of the production digital thread, `docs_design/production_thread_data_model.md`):
 `ml/production_demo.py` makes SIMULATED production records of every TP trochoid pump of the BOM demo that has real

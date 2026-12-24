@@ -2,13 +2,17 @@
 
 The same rules as api.py (api.api_view: 401 without a sign-in, 403 for a person who is not an administrator, a CSRF
 token on every POST, 405 for another method, JSON errors, never an HTML page). The work and the reply shapes are in
-new_tables.py. Every draft, approval, rejection and removal is one line of the audit log (the table's name only).
+new_tables.py. Every draft, approval, rejection, removal, hide and unhide is one line of the audit log (the table's
+name only; "Hide all" writes one line per table).
 
 GET  /api/new-tables                  the approved notes, the drafts, the notes still leaving (no read of ss_gold)
-GET  /api/new-tables/check            the ss_gold tables the Assistant has no note for
+GET  /api/new-tables/check            the ss_gold tables the Assistant has no note for (+ the hidden ones, apart)
 POST /api/new-tables/draft   {table}        the AI writes a draft from the columns and the first rows (ONE AI call)
 POST /api/new-tables/approve {table, note}  save the note and load it into the Assistant's notes
-POST /api/new-tables/reject  {table}        no note for this table
+POST /api/new-tables/reject  {table}        no note for this table (its draft is thrown out)
+POST /api/new-tables/hide    {table}        take the table out of the "no note" list (nothing else changes)
+POST /api/new-tables/hide-all {tables: [..]} the same for every listed table
+POST /api/new-tables/unhide  {table}        list it again
 POST /api/new-tables/remove  {table}        an approved note leaves the Assistant's notes
 POST /api/new-tables/load    {table}        try the notes-store step of an approval / a removal again
 
@@ -26,6 +30,7 @@ log = logging.getLogger(__name__)
 
 UNEXPECTED = "That did not work - please try again."
 SEND_TABLE = 'Send the table as a JSON object: {"table": "..."}.'
+SEND_TABLES = 'Send the tables as a JSON object: {"tables": ["...", "..."]}.'
 
 
 def _answer(make):
@@ -97,6 +102,46 @@ def reject(request):
     def make():
         reply = new_tables.reject(data["table"], request.user)
         audit.record(request, "table_note_rejected", data["table"])
+        return reply
+    return _answer(make)
+
+
+@api_view(["POST"], staff_only=True)
+def hide(request):
+    data, error = _posted(request)
+    if error:
+        return error
+
+    def make():
+        reply = new_tables.hide(data["table"], request.user)
+        audit.record(request, "table_hidden", reply["table"])
+        return reply
+    return _answer(make)
+
+
+@api_view(["POST"], staff_only=True)
+def hide_all(request):
+    data = _body(request)
+    if data is None or not isinstance(data.get("tables"), list):
+        return _error(400, SEND_TABLES)
+
+    def make():
+        reply = new_tables.hide_all(data["tables"], request.user)
+        for table in reply["hidden"]:
+            audit.record(request, "table_hidden", table, all=True)
+        return reply
+    return _answer(make)
+
+
+@api_view(["POST"], staff_only=True)
+def unhide(request):
+    data, error = _posted(request)
+    if error:
+        return error
+
+    def make():
+        reply = new_tables.unhide(data["table"], request.user)
+        audit.record(request, "table_unhidden", reply["table"])
         return reply
     return _answer(make)
 

@@ -251,6 +251,9 @@ class AuditLog(models.Model):
         ("table_note_approved", "New tables: note approved"),
         ("table_note_rejected", "New tables: table rejected"),
         ("table_note_removed", "New tables: note removed"),
+        # hidden = only out of the admin's "no note" list; nothing changes for the Assistant
+        ("table_hidden", "New tables: table hidden from the list"),
+        ("table_unhidden", "New tables: table shown in the list again"),
     ]
     USER_AGENT_CHARS = 200
 
@@ -727,15 +730,22 @@ class TableNote(models.Model):
     loaded into the Assistant's notes (Qdrant, kind 'table'), read as a part of the data dictionary and added again
     by `manage.py ingest_docs`. A draft, a rejected or a removed note counts nowhere. Never written into docs/*.md.
     in_notes = its piece is in the Assistant's notes now (False after an approval Qdrant could not take - "Load now"
-    tries again; True on a removed note = it still has to be taken out)."""
+    tries again; True on a removed note = it still has to be taken out).
+    hidden = the admin took the table out of the "no note" list (Hide). Only that list reads it: the status, the note
+    and what the Assistant knows stay as they are. A table nobody looked at is hidden as a row with status NONE."""
     DRAFT, APPROVED, REJECTED, REMOVED = "draft", "approved", "rejected", "removed"
-    STATUSES = [(DRAFT, "Draft"), (APPROVED, "Approved"), (REJECTED, "Rejected"), (REMOVED, "Removed")]
+    NONE = ""   # no draft, no decision: the row only remembers that the table is (or was) hidden
+    STATUSES = [(DRAFT, "Draft"), (APPROVED, "Approved"), (REJECTED, "Rejected"), (REMOVED, "Removed"),
+                (NONE, "Not looked at")]
     MAX_NOTE_CHARS = 8000
 
     table_name = models.CharField(max_length=64, unique=True)     # exactly as in ss_gold's information_schema
     note = models.TextField(blank=True)                           # "## table - what one row is" + the column lines
-    status = models.CharField(max_length=10, choices=STATUSES, default=DRAFT)
+    status = models.CharField(max_length=10, choices=STATUSES, default=DRAFT, blank=True)
     in_notes = models.BooleanField(default=False)
+    hidden = models.BooleanField(default=False)                   # not shown in the admin's "no note" list
+    hidden_by_name = models.CharField(max_length=150, blank=True)
+    hidden_at = models.DateTimeField(null=True, blank=True)
     written_by_ai = models.BooleanField(default=False)            # the draft came from the AI (else typed / the blank form)
     drafted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name="+")

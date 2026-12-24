@@ -1,12 +1,20 @@
 """python manage.py ingest_docs
 
-Reads docs/*.md, cuts them into chunks (one per '## ' heading, LangChain's MarkdownHeaderTextSplitter),
-turns every chunk into a vector (LangChain's FastEmbedEmbeddings) and rebuilds the vector store: the
-Qdrant server at QDRANT_URL (collection store.COLLECTION). Run it again after every docs change.
+Reads docs/*.md, cuts them into chunks (one per '## ' heading, LangChain's MarkdownHeaderTextSplitter) and
+brings the vector store in line with them: the Qdrant server at QDRANT_URL (collection store.COLLECTION).
+Run it again after every docs change.
+
+Only what changed is done (lc.vectorstore.sync): every stored chunk keeps a fingerprint of its text, details
+and embedding model; a run embeds and writes only the new and the changed chunks, deletes the ones that are
+gone and leaves the rest alone. Nothing changed = nothing embedded (the model is not even loaded). No
+collection yet, or another embedding model = everything is built. The first run after this was added does
+every chunk once (the older points have no fingerprint).
+
+    python manage.py ingest_docs --full     embed everything, drop the collection and write it again
 
 Light on memory and CPU: EMBED_BATCH chunks per model run (default 8) on EMBED_THREADS threads (default 2),
-with a progress line per batch and the peak memory at the end (Linux / Docker). Every vector is made
-before the old collection is dropped, so a run that fails while embedding keeps the old collection.
+with a progress line per batch and the peak memory at the end (Linux / Docker). Every needed vector is made
+before anything is written, deleted or dropped, so a run that fails while embedding keeps the old collection.
 """
 import time
 from collections import Counter
@@ -16,7 +24,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from portal.lc import embeddings
 from portal.lc.docs import load_docs
-from portal.lc.vectorstore import WrongCollection, rebuild
+from portal.lc.vectorstore import WrongCollection, rebuild, sync
 from portal.rag import store
 from portal.rag.store import VectorStoreUnavailable, describe
 
@@ -24,10 +32,19 @@ from portal.rag.store import VectorStoreUnavailable, describe
 def failure_text(exc, done, total):
     """A clear message for a run that broke: what broke, and whether the old collection is still there."""
     what = ("out of memory" if isinstance(exc, MemoryError) else f"{type(exc).__name__}: {exc}").strip()
+    if total is None:  # it broke before the work was known: nothing was embedded or written yet
+        return f"Reading the collection from the vector DB failed ({what}). Nothing was changed."
     if done < total:
         return (f"Embedding failed after {done} / {total} chunks ({what}). The old collection was kept. "
                 "Try a smaller EMBED_BATCH or run it at a quiet time.")
     return f"Writing the collection to the vector DB failed ({what}). Run ingest_docs again."
+
+
+def changes_text(counts):
+    """sync()'s counts in plain words: '2 new, 1 changed, 0 removed, 198 unchanged' (+ why all was rebuilt)."""
+    text = (f"{counts['new']} new, {counts['changed']} changed, {counts['removed']} removed, "
+            f"{counts['unchanged']} unchanged")
+    return f"{text} (everything is built: {counts['full']})" if counts["full"] else text
 
 
 def approved_table_chunks():
@@ -55,7 +72,12 @@ def mark_table_notes_loaded(stderr):
 
 
 class Command(BaseCommand):
-    help = "Rebuild the vector store (Qdrant server, QDRANT_URL in .env) from docs/*.md"
+    help = ("Update the vector store (Qdrant server, QDRANT_URL in .env) from docs/*.md: only the new and the "
+            "changed chunks are embedded")
+
+    def add_arguments(self, parser):
+        parser.add_argument("--full", action="store_true",
+                            help="embed every chunk, drop the collection and write it again")
 
     def handle(self, *args, **options):
         started = time.perf_counter()
@@ -76,22 +98,36 @@ class Command(BaseCommand):
         self.stdout.write(f"Embedding: {embeddings.describe_settings()}")
         self.stdout.flush()
         done = [0]
+        to_embed = [len(chunks) if options["full"] else None]  # None until sync() knows what changed
 
         def progress(count, total):
             done[0] = count
             self.stdout.write(f"  embedded {count} / {total}")
             self.stdout.flush()  # seen at once in `docker compose exec` / logs
 
+        def plan(counts):
+            to_embed[0] = counts  # sync() may still raise its 'embed' (a collection of another vector size)
+            self.stdout.write(f"To do: {changes_text(counts)}")
+            self.stdout.flush()
+
         try:
-            stored = rebuild(chunks, progress=progress)  # first run downloads the model once
+            if options["full"]:
+                counts = {"total": rebuild(chunks, progress=progress)}  # first run downloads the model once
+            else:
+                counts = sync(chunks, progress=progress, plan=plan)
         except (VectorStoreUnavailable, WrongCollection) as exc:  # e.g. the Qdrant server is not running
             raise CommandError(str(exc)) from None
         except Exception as exc:  # e.g. MemoryError while embedding: a clear message, never a silent stop
-            raise CommandError(failure_text(exc, done[0], len(chunks))) from exc
+            total = to_embed[0]["embed"] if isinstance(to_embed[0], dict) else to_embed[0]
+            raise CommandError(failure_text(exc, done[0], total)) from exc
         seconds = time.perf_counter() - started
         mark_table_notes_loaded(self.stderr)
-        self.stdout.write(self.style.SUCCESS(
-            f"Stored {stored} chunks in {describe()} (collection {store.COLLECTION}) in {seconds:.1f} s"))
+        where = f"{describe()} (collection {store.COLLECTION}) in {seconds:.1f} s"
+        if options["full"]:
+            self.stdout.write(self.style.SUCCESS(f"Stored {counts['total']} chunks in {where}"))
+        else:
+            self.stdout.write(self.style.SUCCESS(
+                f"Done: {changes_text(counts)} - {counts['total']} chunks in {where}"))
         peak = embeddings.peak_memory_mb()
         if peak is not None:
             self.stdout.write(f"Peak memory: {peak} MB")

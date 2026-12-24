@@ -323,13 +323,83 @@ def test_a_filled_run_never_overlaps_a_run_or_a_production_order(filled):
     assert maintenance.verify(sim, set(maintenance.PRODUCT_CODES), days, busy) == []
 
 
-def test_a_machine_keeps_its_mix_of_faults(filled):
+def test_a_machine_keeps_its_kinds_of_faults(filled):
     runs = filled[2]["runs"]
     fill = runs["batch"] == "filled"
-    old = pd.crosstab(runs.loc[~fill, "machine_id"], runs.loc[~fill, "scenario"], normalize="index")
-    new = pd.crosstab(runs.loc[fill, "machine_id"], runs.loc[fill, "scenario"], normalize="index")
-    assert (old - new.reindex(columns=old.columns, fill_value=0)).abs().max().max() < 0.13
-    assert (new["normal"] < 0.7).all() and (new["normal"] > 0.15).all()
+    old = pd.crosstab(runs.loc[~fill, "machine_id"], runs.loc[~fill, "scenario"])
+    new = pd.crosstab(runs.loc[fill, "machine_id"], runs.loc[fill, "scenario"])
+    assert set(new.columns) == set(old.columns) and (new >= 2).all().all()      # every kind on every machine
+    share = new.div(new.sum(axis=1), axis=0)
+    assert (share["normal"] < 0.85).all() and (share["normal"] > 0.15).all()
+
+
+# ---------- 24-Dec: the older machine of a type has more fault runs than the newer one ----------
+
+def test_the_older_machine_is_the_one_with_the_earlier_first_run():
+    runs = pd.DataFrame({"machine_id": ["MC01", "MC02", "MC02", "MC03", "MC04"],
+                         "run_start": pd.to_datetime(["2024-05-01", "2024-04-01", "2024-09-01", "2024-06-01",
+                                                      "2024-06-01"])})
+    assert maintenance.machine_ages(runs) == {"MC01": "newer", "MC02": "older", "MC03": "older", "MC04": "newer"}
+    assert maintenance.machine_ages(runs[runs["machine_id"] != "MC04"]) == {"MC01": "newer", "MC02": "older"}
+    sim = maintenance.simulate(maintenance.production_days(_inputs())[1])["runs"]
+    before = sim[sim["batch"] != "filled"]
+    assert maintenance.machine_ages(sim) == maintenance.machine_ages(before)   # the filled runs change no age
+    assert sorted(maintenance.machine_ages(sim).values()) == ["newer", "newer", "older", "older"]
+
+
+def test_the_older_machine_has_more_fault_runs_all_time_and_in_the_last_year():
+    days = maintenance.production_days(_inputs())[1]
+    sim = maintenance.simulate(days)
+    runs = sim["runs"]
+    ages = maintenance.machine_ages(runs)
+    last = maintenance.block_of(runs["run_start"].max().normalize() + pd.Timedelta(days=1)) - 1
+    year = (last - maintenance.AGE_YEAR_BLOCKS + 1, last)
+    for kind in ("CNC lathe", "Vertical machining centre"):
+        pair = {ages[m[0]]: m[0] for m in maintenance.MACHINES if m[2] == kind}
+        older, newer = pair["older"], pair["newer"]
+        assert 0.5 < maintenance.fault_share(runs, older) < 0.75 and 0.25 < maintenance.fault_share(runs, newer) < 0.5
+        assert maintenance.fault_share(runs, older) - maintenance.fault_share(runs, newer) > 0.12
+        assert maintenance.fault_share(runs, older, year) - maintenance.fault_share(runs, newer, year) > 0.12
+        fill = runs[(runs["batch"] == "filled") & (runs["machine_id"] == older)].sort_values("run_start")
+        fault = (fill["scenario"] != "normal").to_numpy()
+        half = len(fault) // 2
+        assert fault[half:].mean() > fault[:half].mean() > 0.4                  # a mild drift up, no jump
+    for machine, mine in runs.groupby("machine_id"):                            # every fault kind stays
+        assert (mine["scenario"].value_counts().reindex([*maintenance.FAILURE_OF, "bearing"]).fillna(0) >= 4).all()
+    assert maintenance.verify(sim, set(maintenance.PRODUCT_CODES), days) == []
+
+
+def test_verify_finds_an_older_machine_with_fewer_fault_runs():
+    days = maintenance.production_days(_inputs())[1]
+    sim = maintenance.simulate(days)
+    runs = sim["runs"].copy()
+    older = next(m for m, age in maintenance.machine_ages(runs).items() if age == "older")
+    runs.loc[(runs["machine_id"] == older) & (runs["batch"] == "filled"), "scenario"] = "normal"
+    problems = " | ".join(maintenance._verify_filled(runs, None))
+    assert f"the older {older} has no higher share of fault runs" in problems
+    assert "over all runs" in problems and "in the last year" in problems
+
+
+def test_age_scenarios_follow_the_share_and_keep_the_dealt_faults():
+    import numpy as np
+    first, last = pd.Timestamp("2024-04-01"), pd.Timestamp("2026-04-01")
+    def planned():
+        return [{"run_start": first + pd.Timedelta(days=7 * i, hours=6), "scenario": ("power", "normal")[i % 2]}
+                for i in range(100)]
+    own = ["normal"] * 5 + ["power", "tool_wear", "bearing", "power"]
+    low, high, again = planned(), planned(), planned()
+    maintenance._age_scenarios(low, own, (0.2, 0.2), first, last, np.random.default_rng(1))
+    maintenance._age_scenarios(high, own, (0.3, 0.9), first, last, np.random.default_rng(1))
+    maintenance._age_scenarios(again, own, (0.3, 0.9), first, last, np.random.default_rng(1))
+    faults = lambda rows: [r["scenario"] != "normal" for r in rows]              # noqa: E731
+    assert 19 <= sum(faults(low)) <= 20 and high == again
+    assert 55 <= sum(faults(high)) <= 60 and sum(faults(high)[50:]) > sum(faults(high)[:50]) + 8
+    assert {r["scenario"] for r in high} == {"normal", "power", "tool_wear", "bearing"}
+    kept = [r for r, before in zip(high, planned()) if before["scenario"] == "power" and r["scenario"] != "normal"]
+    assert kept and all(r["scenario"] == "power" for r in kept)                 # a dealt fault keeps its kind
+    untouched = planned()
+    maintenance._age_scenarios(untouched, ["normal"], (0.5, 0.5), first, last, np.random.default_rng(1))
+    assert untouched == planned()                                               # no fault kind of its own: as dealt
 
 
 def test_verify_finds_a_bad_filled_run(filled):

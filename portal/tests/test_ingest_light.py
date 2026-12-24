@@ -169,7 +169,7 @@ def test_the_pdf_rebuild_embeds_per_batch_and_keeps_the_old_collection_on_failur
     assert store._client(qdrant_dir).count(pdfs.COLLECTION, exact=True).count == counts["chunks"]
 
 
-# ---------- the commands ----------
+# ---------- the commands (--full = the rebuild; the default, only what changed: test_ingest_incremental.py) ----------
 
 def fake_rebuild(fail=None, stored=33):
     """A rebuild that reports two batches (16, then all 33) and then returns or raises `fail`."""
@@ -187,7 +187,7 @@ def fake_rebuild(fail=None, stored=33):
 def test_ingest_docs_prints_settings_progress_and_peak_memory(monkeypatch, capsys, no_embed_env):
     monkeypatch.setattr(ingest_docs, "rebuild", fake_rebuild())
     monkeypatch.setattr(embeddings, "peak_memory_mb", lambda: 512)
-    call_command("ingest_docs")
+    call_command("ingest_docs", "--full")
     out = capsys.readouterr().out
     assert f"Embedding: {embeddings.model_name()}, 8 texts per batch, 2 threads" in out
     assert "  embedded 16 / 33\n" in out and "  embedded 33 / 33\n" in out
@@ -197,14 +197,14 @@ def test_ingest_docs_prints_settings_progress_and_peak_memory(monkeypatch, capsy
 def test_ingest_docs_prints_no_peak_memory_where_it_is_unknown(monkeypatch, capsys):
     monkeypatch.setattr(ingest_docs, "rebuild", fake_rebuild())
     monkeypatch.setattr(embeddings, "peak_memory_mb", lambda: None)
-    call_command("ingest_docs")
+    call_command("ingest_docs", "--full")
     assert "Peak memory" not in capsys.readouterr().out
 
 
 def test_ingest_docs_out_of_memory_while_embedding_is_a_clear_error(monkeypatch):
     monkeypatch.setattr(ingest_docs, "rebuild", fake_rebuild(fail=MemoryError()))
     with pytest.raises(CommandError) as raised:
-        call_command("ingest_docs")
+        call_command("ingest_docs", "--full")
     text = str(raised.value)
     assert text.startswith("Embedding failed after 16 / ") and "(out of memory)" in text
     assert "The old collection was kept" in text and "EMBED_BATCH" in text
@@ -214,10 +214,10 @@ def test_ingest_docs_failure_after_embedding_says_writing_failed(monkeypatch):
     monkeypatch.setattr(ingest_docs, "rebuild", fake_rebuild(fail=RuntimeError("disk full"), stored=None))
     monkeypatch.setattr(ingest_docs, "load_docs", lambda folder: CHUNKS * 7)  # 35 chunks, 33 reported
     with pytest.raises(CommandError, match="Embedding failed after 33 / 35"):
-        call_command("ingest_docs")
+        call_command("ingest_docs", "--full")
     monkeypatch.setattr(ingest_docs, "load_docs", lambda folder: (CHUNKS * 7)[:33])
     with pytest.raises(CommandError, match=r"Writing the collection to the vector DB failed \(RuntimeError: disk full\)"):
-        call_command("ingest_docs")
+        call_command("ingest_docs", "--full")
 
 
 def test_ingest_pdfs_prints_progress_and_turns_memory_errors_into_a_clear_error(monkeypatch, capsys):

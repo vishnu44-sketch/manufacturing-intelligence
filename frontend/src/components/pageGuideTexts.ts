@@ -67,7 +67,7 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
       'Click *Turning centre* or *Machining Centre* to see its machines.',
       'Click a machine to see its normal runs and its faults.',
       'Click a fault, then a run, to see the readings and charts.',
-      'On the page of a machine type, *Failure forecast* shows the last 6 months in 14-day steps, the next 14 days and up to 8 weeks ahead.',
+      'On the page of a machine type, *Failure forecast* shows the share of runs flagged: the last 6 months in 14-day steps, the next 14 days and up to 8 weeks ahead.',
       'Press *Back* to go one step back.',
     ],
     labels: {

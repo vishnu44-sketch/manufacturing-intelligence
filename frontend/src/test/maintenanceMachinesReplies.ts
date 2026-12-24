@@ -58,7 +58,7 @@ export const MC04 = machine('MC04', 'Machining Centre VMC-04', 'machining', 25, 
 
 const series = (id: string, label: string, age: 'newer' | 'older', rates: (number | null)[], ahead: number): ForecastSeries => ({
   machine_id: id, label, age,
-  history: rates.map((rate, i) => ({ ...day(i), readings: rate === null ? 0 : 48, flagged: rate ?? 0, rate_pct: rate })),
+  history: rates.map((rate, i) => ({ ...day(i), runs: rate === null ? 0 : 2, flagged_runs: rate ? 1 : 0, rate_pct: rate })),
   forecast: [4, 5].map((i) => ({ ...day(i), rate_pct: ahead })),
 })
 
@@ -69,7 +69,7 @@ export const MACHINES: MachinesReply = {
       forecast: { period: '14 days', method: 'average of the last year', horizon: 2, as_of: '2026-12-06', average_blocks: 26, series: [
         series('MC01', 'MC01 (newer)', 'newer', [2.1, 0, 8.3, 4.2], 4.7), series('MC02', 'MC02 (older)', 'older', [4.9, null, 0, 6.3], 2.7)] } },
     { key: 'machining', name: 'Machining Centre', runs: 46, flagged_runs: 25, machines: [MC03, MC04],
-      // only MC03 has readings: its line alone
+      // only MC03 has runs: its line alone
       forecast: { period: '14 days', method: 'average of the last year', horizon: 2, as_of: '2026-12-06', average_blocks: 26, series: [
         series('MC03', 'MC03 (older)', 'older', [3, 6, 9, 0], 12)] } },
   ],

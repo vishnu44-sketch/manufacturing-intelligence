@@ -373,31 +373,32 @@ function ForecastPanel({ group }: { group: MachineTypeGroup }) {
   const title = series.length > 1 ? 'Failure forecast: newer vs older' : 'Failure forecast'
   return (
     <Panel title={`${group.name} · ${title}`} label="Failure forecast">
-      {!series.length ? <Empty>Data unavailable: no readings per 14 days yet.</Empty> : (
+      {!series.length ? <Empty>Data unavailable: no runs per 14 days yet.</Empty> : (
         <>
           <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @min-[560px]:grid-cols-2" aria-label="Next 14 days">
             {series.map((s, i) => (
               <li key={s.machine_id} className={TILE} data-forecast-tile={s.machine_id}
-                {...askAbout({ name: `Usual share of flagged readings for the next 14 days of ${s.label}`, value: pct(s.forecast[0]?.rate_pct) })}>
+                {...askAbout({ name: `Usual share of flagged runs for the next 14 days of ${s.label}`, value: pct(s.forecast[0]?.rate_pct) })}>
                 <span className={cn(CAPTION, 'flex items-center gap-1.5')}>
                   <span aria-hidden="true" className="size-2 rounded-full" style={{ background: machineColour(i, colours) }} />
                   {s.label} · Next 14 days
                 </span>
                 <span className="mt-1 text-[22px] leading-tight font-semibold text-heading tabular-nums">{pct(s.forecast[0]?.rate_pct)}</span>
-                {s.forecast[0] && <span className="block text-[11.5px] text-muted-foreground tabular-nums">{blockText(s.forecast[0])}</span>}
+                <span className="block text-[11.5px] text-muted-foreground tabular-nums">of runs flagged{s.forecast[0] ? ` · ${blockText(s.forecast[0])}` : ''}</span>
               </li>
             ))}
           </ul>
           <ChartWithNote name="forecast" lines={[
-            'Share of readings flagged as a fault, per 14 days. No point = no run in those days.',
+            'Share of runs flagged, per 14 days. No point = no run in those days.',
+            'Same count as the machine card: flagged runs out of all runs.',
             'A machine has only a few runs in 14 days, so its line jumps.',
             "Dashed: the machine's average of the last year, its usual level - not the day a fault comes.",
             ...(series.length > 1 ? ['Higher dashed line = the machine that needs care first.'] : []),
             ...(group.forecast?.as_of ? [`Readings up to ${dayOf(group.forecast.as_of)}.`] : []),
-          ]} title="Flagged readings per 14 days (%)">
+          ]} title="Runs flagged per 14 days (%)">
             <Suspense fallback={<Skeleton className="h-[240px] w-full rounded-lg" />}>
               <ForecastChart name="forecast" make={make} height={240} label={forecastLabel(series)}
-                onAsk={(click) => forecastAsk('Flagged readings per 14 days', series, click)} />
+                onAsk={(click) => forecastAsk('Runs flagged per 14 days', series, click)} />
             </Suspense>
           </ChartWithNote>
         </>
@@ -715,7 +716,7 @@ export function machinesSummary(reply: MachinesReply | null): string[] {
   return reply.types.flatMap((g) => (g.forecast?.series ?? []).map((s) => {
     const last = [...s.history].reverse().find((h) => h.rate_pct !== null)
     const next = s.forecast[0]
-    return `${g.name} ${s.label}, flagged readings per 14 days: ${last ? `${pct(last.rate_pct)} in ${blockText(last)}, ` : ''}`
+    return `${g.name} ${s.label}, share of runs flagged per 14 days: ${last ? `${pct(last.rate_pct)} (${last.flagged_runs} of ${last.runs} runs) in ${blockText(last)}, ` : ''}`
       + `usual level next 14 days${next ? ` (${blockText(next)})` : ''} ${pct(next?.rate_pct)} (average of the last year, not the day of a fault)`
   }))
 }

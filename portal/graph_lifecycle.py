@@ -5,7 +5,7 @@ serial -> service ticket -> warranty claim -> the suspected BOM item, every step
 Vishnu: "customer is there, then RFQ, then sales person and product category and names, BOM, raw, pre-plan, actual
 plan and shipment, warranty and service information ... the same for all". The sales graph (knowledge_graph.py)
 knows the real invoice lines and graph_bom.py the simulated BOM; this module reads the SIMULATED lifecycle records
-(read-only, fixed SQL with driver parameters, kept CACHE_SECONDS like the rest of the graph) and gives
+(read-only, fixed SQL with driver parameters, kept (kg._cached) like the rest of the graph) and gives
 knowledge_graph.drill() its cards, bands and facts. The path rules and the reply live in knowledge_graph.py.
 
 Cards (all simulated records, labelled so):
@@ -198,7 +198,7 @@ def _cached(key, make):
 
 # ------------------------------------------------------------------ is it generated?
 def tables():
-    """The lifecycle tables this login can see (frozenset), kept CACHE_SECONDS. MySQL down raises as usual."""
+    """The lifecycle tables this login can see (frozenset), kept (kg._cached). MySQL down raises as usual."""
     def make():
         rows = _rows(TABLES_SQL, [warehouse.database_name(), *TABLES], 100)
         return frozenset(str(row[0]).lower() for row in rows)
@@ -219,7 +219,7 @@ def clean_key(kind, value):
 
 
 def record(kind, key):
-    """{column: value} of one lifecycle record, or None (kept CACHE_SECONDS)."""
+    """{column: value} of one lifecycle record, or None (kept (kg._cached))."""
     def make():
         rows = _cards(kind, [], [], 1, member=key)
         return rows[0] if rows else None
@@ -679,7 +679,7 @@ def _band_cards(band, top_id, sc, limit):
 def bands(path, run_start, top_id, limit):
     """(neighbours, edges, groups, notes) of the lifecycle bands the top card offers within the path - a band with
     no card is left out; a band whose tables are missing is left out and named in one note. Each group carries
-    band = its edge, band_name, simulated: true; every edge simulated: true. Kept CACHE_SECONDS."""
+    band = its edge, band_name, simulated: true; every edge simulated: true. Kept (kg._cached)."""
     key = ("bands", tuple((kind, str(k)) for kind, k in path), run_start, limit, top_id)
     return _cached(key, lambda: _bands(path, run_start, top_id, limit))
 
@@ -780,7 +780,7 @@ def _holds(band, sc, kind, key):
 # ------------------------------------------------------------------ the facts of a customer / product / sales person
 def sales_facts(path, run_start):
     """[{label, value, source}] of the lifecycle within the path, for a customer / product / sales person top card
-    ([] for other types or when nothing is generated). Kept CACHE_SECONDS."""
+    ([] for other types or when nothing is generated). Kept (kg._cached)."""
     if path[-1][0] not in FACT_TYPES:
         return []
     key = ("facts", tuple((kind, str(k)) for kind, k in path), run_start)

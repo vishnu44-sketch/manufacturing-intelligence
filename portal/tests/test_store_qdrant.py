@@ -86,6 +86,7 @@ def test_rebuild_stores_the_vector_of_embed_text_and_the_details_twice(fake_embe
         assert point.vector == pytest.approx(VECTORS[chunk["embed_text"]])  # cosine: Qdrant keeps it normalised
         assert point.payload == {"id": chunk["id"], "text": chunk["text"], "source": chunk["source"],
                                  "heading": chunk["heading"], "kind": chunk["kind"],
+                                 "fingerprint": vectorstore.fingerprint(chunk),  # 24-Dec: for ingest_docs (sync)
                                  "metadata": {k: chunk[k] for k in ("id", "source", "heading", "kind")}}
 
 

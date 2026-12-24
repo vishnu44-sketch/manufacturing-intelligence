@@ -1,5 +1,6 @@
 // New tables (a card of the Documents page): nothing new / the list / the AI writing / the draft in the text box /
-// approve, reject / the approved notes with Remove / a note that is saved but not loaded yet, with "Load now".
+// approve, reject / the approved notes with Remove / a note that is saved but not loaded yet, with "Load now" /
+// Hide, Hide all (after a yes) and the "Hidden tables" list with Unhide.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { NewTablesCheck, TableNote, TableNotes } from '../newTablesApi'
@@ -10,7 +11,7 @@ import NewTables from './NewTables'
 const NOTE = '## fact_dispatch_plans - one planned dispatch\n\nOne row per plan.\n- `plan_id` BIGINT: to confirm'
 const EMPTY: TableNotes = { approved: [], drafts: [], leaving: [] }
 const FOUND: NewTablesCheck = {
-  table_count: 70, gone: [],
+  table_count: 70, gone: [], hidden: [],
   tables: [
     { table: 'Odd-Name', columns: 1, can_add: false, status: '', note: '', by: '', at: '',
       why_not: 'Its name has capital letters or special characters, so a note cannot be added for it here.' },
@@ -48,7 +49,62 @@ describe('NewTables', () => {
     expect(screen.getByText('REJECTED')).toBeInTheDocument()
     expect(screen.getByText('by boss, 24 Dec 2026 10:15 AM')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Write a note' })).toHaveLength(2)   // not for the odd name
-    expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(1)         // not for the rejected one
+    expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument()   // only where a draft is reviewed
+    expect(screen.getAllByRole('button', { name: /^Hide (?!all)/ })).toHaveLength(3)        // every row, the odd name too
+    expect(screen.getByRole('button', { name: 'Hide all' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Hidden tables/ })).not.toBeInTheDocument()   // none hidden
+  })
+
+  it('hides one table, and it is under "Hidden tables" with Unhide', async () => {
+    let hidden = false
+    const mine = { ...FOUND.tables[1], by: 'boss', at: '24 Dec 2026 11:00 AM' }
+    const fetch = page({
+      '/api/new-tables/check': () => ({
+        body: hidden ? { ...FOUND, tables: [FOUND.tables[0], FOUND.tables[2]], hidden: [mine] } : FOUND }),
+      '/api/new-tables/hide': () => { hidden = true; return { body: { table: mine.table, message: 'Hidden from this list. You can show it again under "Hidden tables".' } } },
+      '/api/new-tables/unhide': () => { hidden = false; return { body: { table: mine.table, message: 'The table is in the list again.' } } },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for new tables' }))
+    await screen.findByText('3 tables have no note')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide fact_dispatch_plans' }))
+
+    expect(await screen.findByText('2 tables have no note')).toBeInTheDocument()     // not listed, not counted
+    expect(callsTo(fetch, '/api/new-tables/hide')).toEqual([{ table: 'fact_dispatch_plans' }])
+    expect(screen.getByText(/Hidden from this list/)).toBeInTheDocument()
+    expect(screen.queryByText('4 columns')).not.toBeInTheDocument()                  // the hidden list is closed
+    fireEvent.click(screen.getByRole('button', { name: 'Hidden tables (1)' }))
+    expect(screen.getByText('hidden by boss, 24 Dec 2026 11:00 AM')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unhide fact_dispatch_plans' }))
+
+    expect(await screen.findByText('3 tables have no note')).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/new-tables/unhide')).toEqual([{ table: 'fact_dispatch_plans' }])
+    expect(screen.queryByRole('button', { name: /Hidden tables/ })).not.toBeInTheDocument()
+  })
+
+  it('hides the whole list only after a yes', async () => {
+    let hidden = false
+    const fetch = page({
+      '/api/new-tables/check': () => ({ body: hidden ? { ...FOUND, tables: [], hidden: FOUND.tables } : FOUND }),
+      '/api/new-tables/hide-all': () => { hidden = true; return { body: { hidden: FOUND.tables.map((t) => t.table), message: '3 tables hidden from this list. You can show them again under "Hidden tables".' } } },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for new tables' }))
+    await screen.findByText('3 tables have no note')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide all' }))
+    expect(screen.getByText(/Hide all 3 tables from\s+this list\?/)).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/new-tables/hide-all')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }))                     // no: nothing is sent
+    expect(callsTo(fetch, '/api/new-tables/hide-all')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, hide all' }))
+
+    expect(await screen.findByText('No new tables to look at.')).toBeInTheDocument()
+    expect(callsTo(fetch, '/api/new-tables/hide-all')).toEqual([{ tables: ['Odd-Name', 'fact_dispatch_plans', 'fact_old'] }])
+    expect(screen.getByText(/3 tables hidden from this list/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Hidden tables (3)' }))
+    expect(screen.getAllByRole('button', { name: /^Unhide / })).toHaveLength(3)
   })
 
   it('shows the AI draft in a text box, and Approve sends the corrected note', async () => {
@@ -98,17 +154,21 @@ describe('NewTables', () => {
     expect(screen.getByLabelText('Note for fact_dispatch_plans')).toBeInTheDocument()   // the text is still there
   })
 
-  it('rejects a table', async () => {
+  it('rejects a draft that is being reviewed', async () => {
     const fetch = page({
       '/api/new-tables/check': { body: FOUND },
+      '/api/new-tables/draft': { body: { note: DRAFT, ai: true, message: 'Check every line before you approve.' } },
       '/api/new-tables/reject': { body: { message: 'Rejected. The Assistant gets no note for this table.' } },
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Check for new tables' }))
     await screen.findByText('3 tables have no note')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Write a note' })[0])
+    await screen.findByLabelText('Note for fact_dispatch_plans')
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
 
     expect(await screen.findByText('Rejected. The Assistant gets no note for this table.')).toBeInTheDocument()
     expect(callsTo(fetch, '/api/new-tables/reject')).toEqual([{ table: 'fact_dispatch_plans' }])
+    expect(screen.queryByLabelText('Note for fact_dispatch_plans')).not.toBeInTheDocument()
   })
 
   it('opens a kept draft without asking the AI', async () => {
@@ -165,9 +225,12 @@ describe('NewTables', () => {
   })
 
   it('uses no data-source words', async () => {
-    page({ '/api/new-tables': { body: { approved: [APPROVED], drafts: [], leaving: [] } }, '/api/new-tables/check': { body: FOUND } })
+    page({ '/api/new-tables': { body: { approved: [APPROVED], drafts: [], leaving: [] } },
+           '/api/new-tables/check': { body: { ...FOUND, hidden: [{ ...FOUND.tables[2], table: 'fact_older' }] } } })
     fireEvent.click(await screen.findByRole('button', { name: 'Check for new tables' }))
     await screen.findByText('3 tables have no note')
+    fireEvent.click(screen.getByRole('button', { name: 'Hidden tables (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hide all' }))
     expect(document.body.textContent ?? '').not.toMatch(/demo|simulated|synthetic|sample|generated|real data/i)
   })
 })

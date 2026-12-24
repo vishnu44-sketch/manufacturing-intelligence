@@ -4,8 +4,9 @@ replaces the Turning centre section (its tests moved here, generalised to both m
 - the types: Turning centre (MC01 / MC02, renamed from the CNC lathes) and Machining Centre (MC03 / MC04), each with
   its machines' runs and flagged runs, newer / older from the first run within the type
 - the categories of a machine: Normal first (runs with nothing flagged), then the fault types with runs, by runs
-- the forecast per type (24-Dec): per 14-day block the flagged-reading rate, the last 13 complete blocks and 4 ahead
-  (the average of the last 26); a block without a run is a gap, the unfinished block is not history
+- the forecast per type (24-Dec): per 14-day block the share of flagged runs (the cards' counting, not readings), the
+  last 13 complete blocks and 4 ahead (the average of the last 26); a block without a run is a gap, the unfinished
+  block is not history
 - one machine's runs of one category: failure types ranked by flagged readings then probability, Normal by the most
   recent run; a page at a time (offset / limit); the part each run made (a machined component of the product's BOM,
   stable per run; a turning centre prefers turned parts, a machining centre the others)
@@ -146,11 +147,21 @@ def test_the_categories_of_a_machine(copy, result):  # noqa: F811
 
 
 def _by_block(result, machine_id):  # noqa: F811
-    """{block: (readings, flagged)} of a machine, by hand from its scores."""
-    mine = _scores(result, machine_id)
-    block = mine["reading_time"].map(lambda t: (_stamp(t).date() - datetime.date(2024, 4, 1)).days // 14)
-    flagged = mine["predicted_failure_type"] != "No Failure"
-    return {b: (int((block == b).sum()), int(flagged[block == b].sum())) for b in set(block)}
+    """{block: (runs, flagged runs)} of a machine, by hand: a run in the block of its start, flagged with one flagged
+    reading."""
+    runs = _frames(result[0])["sim_production_runs"]
+    mine = runs[runs["machine_id"] == machine_id]
+    scores = _scores(result, machine_id)
+    scored = set(scores["run_id"])
+    flagged = set(scores.loc[scores["predicted_failure_type"] != "No Failure", "run_id"])
+    out = {}
+    for run_id, start in zip(mine["run_id"], mine["run_start"]):
+        if run_id not in scored:
+            continue
+        hit = out.setdefault((_stamp(start).date() - datetime.date(2024, 4, 1)).days // 14, [0, 0])
+        hit[0] += 1
+        hit[1] += run_id in flagged
+    return {b: tuple(v) for b, v in out.items()}
 
 
 def test_the_forecast_per_type(copy, result):  # noqa: F811
@@ -167,18 +178,27 @@ def test_the_forecast_per_type(copy, result):  # noqa: F811
             wanted = list(range(last - 12, last + 1))
             assert [(h["period"], h["to"]) for h in series["history"]] == \
                 [tuple(machines.block_days(b).values()) for b in wanted]
-            assert [(h["readings"], h["flagged"]) for h in series["history"]] == [blocks.get(b, (0, 0)) for b in wanted]
+            assert all(set(h) == {"period", "to", "runs", "flagged_runs", "rate_pct"} for h in series["history"])
+            assert [(h["runs"], h["flagged_runs"]) for h in series["history"]] == [blocks.get(b, (0, 0)) for b in wanted]
             assert datetime.date.fromisoformat(series["history"][-1]["to"]) <= as_of     # complete blocks only
             assert [f["period"] for f in series["forecast"]] == [machines.block_days(last + k)["period"] for k in (1, 2, 3, 4)]
             year = [blocks[b] for b in range(last - 25, last + 1) if b in blocks]
             rate = round(100 * sum(f for _, f in year) / sum(n for n, _ in year), 2)
-            assert {f["rate_pct"] for f in series["forecast"]} == {rate} and 0 < rate < 25
+            assert {f["rate_pct"] for f in series["forecast"]} == {rate} and 0 <= rate <= 100
 
 
-def _type_forecast(rows, as_of):
-    """_forecast of one machine MC01 from [(day, readings, flagged)]."""
-    days = [{"machine_id": "MC01", "day": d, "readings": n, "flagged": f} for d, n, f in rows]
-    return machines._forecast([{"machine_id": "MC01", "label": "MC01", "age": None}], days, as_of)
+def _run(machine_id, start, flagged_readings=0):
+    """A scored run as _runs_of gives it: 48 readings, `flagged_readings` of them a fault."""
+    types = {"No Failure": 48 - flagged_readings}
+    if flagged_readings:
+        types["Power Failure"] = flagged_readings
+    return {"machine_id": machine_id, "run_start": start, "types": types}
+
+
+def _type_forecast(rows, as_of, machine_id="MC01"):
+    """_forecast of one machine from its runs [(start, flagged readings)]."""
+    runs = [_run(machine_id, start, flagged) for start, flagged in rows]
+    return machines._forecast([{"machine_id": machine_id, "label": machine_id, "age": None}], runs, as_of)
 
 
 def test_the_block_borders_and_the_year_end():
@@ -199,31 +219,56 @@ def test_the_same_blocks_as_the_generator():
 
 
 def test_a_block_without_a_run_is_a_gap_and_the_unfinished_one_is_not_history():
-    reply = _type_forecast([("2026-09-15", 48, 6), ("2026-10-13", 48, 0), ("2026-10-26", 48, 48)], "2026-10-26")
+    reply = _type_forecast([("2026-09-15 06:00:00", 6), ("2026-09-16 06:00:00", 0), ("2026-10-13 06:00:00", 0),
+                            ("2026-10-26 06:00:00", 48)], "2026-10-26")
     (series,) = reply["series"]
     by_day = {h["period"]: h for h in series["history"]}
     assert len(by_day) == 13 and series["history"][-1]["period"] == "2026-10-12"
+    assert by_day["2026-09-14"] == {"period": "2026-09-14", "to": "2026-09-27", "runs": 2, "flagged_runs": 1,
+                                    "rate_pct": 50.0}                                   # 1 of its 2 runs flagged
     assert by_day["2026-10-12"]["rate_pct"] == 0.0                                      # a run without a flag: 0 %
-    assert by_day["2026-09-28"] == {"period": "2026-09-28", "to": "2026-10-11", "readings": 0, "flagged": 0,
+    assert by_day["2026-09-28"] == {"period": "2026-09-28", "to": "2026-10-11", "runs": 0, "flagged_runs": 0,
                                     "rate_pct": None}                                   # no run: a gap
-    # the one day of the unfinished block (all flagged) is neither history nor averaged; that block comes next
-    assert series["forecast"][0] == {"period": "2026-10-26", "to": "2026-11-08", "rate_pct": 6.25}
+    # the run of the unfinished block (flagged) is neither history nor averaged; that block comes next
+    assert series["forecast"][0] == {"period": "2026-10-26", "to": "2026-11-08", "rate_pct": 33.33}
     assert [f["to"] for f in series["forecast"]][-1] == "2026-12-20"
 
 
 def test_the_average_of_the_last_year():
     assert machines.expected_rate([]) is None and machines.expected_rate([(0, 0)]) is None
-    assert machines.expected_rate([(48, 0), (96, 12)]) == 8.33          # every reading counts the same
-    assert machines.expected_rate([(48, 48)] * 3) == 100.0 and machines.expected_rate([(48, 0)]) == 0.0
-    # one extreme block of 26 moves it by at most its share of the readings
-    calm = [(48, 3)] * 25
-    assert machines.expected_rate(calm + [(48, 48)]) - machines.expected_rate(calm + [(48, 3)]) < 4
-    # older than 26 blocks: not counted; only such readings: no forecast
-    old = ("2025-10-20", 48, 48)
+    assert machines.expected_rate([(1, 0), (2, 1)]) == 33.33            # every run counts the same
+    assert machines.expected_rate([(2, 2)] * 3) == 100.0 and machines.expected_rate([(1, 0)]) == 0.0
+    # one extreme block of 26 moves it by at most its share of the runs
+    calm = [(2, 0)] * 25
+    assert machines.expected_rate(calm + [(2, 2)]) - machines.expected_rate(calm + [(2, 0)]) < 4
+    # older than 26 blocks: not counted; only such runs: no forecast
+    old = ("2025-10-20 06:00:00", 48)
     assert machines.last_complete("2026-10-25") - machines.block_of(old[0]) == 26
-    reply = _type_forecast([old, ("2026-10-13", 48, 3)], "2026-10-25")
-    assert reply["series"][0]["forecast"][0]["rate_pct"] == 6.25
+    reply = _type_forecast([old, ("2026-10-13 06:00:00", 3), ("2026-10-14 06:00:00", 0)], "2026-10-25")
+    assert reply["series"][0]["forecast"][0]["rate_pct"] == 50.0
     assert _type_forecast([old], "2026-10-25") is None
+
+
+def test_the_forecast_counts_runs_like_the_card_not_readings():
+    """24-Dec: a machine with more flagged runs has the higher forecast, however few readings each run flags."""
+    many = [(f"2026-10-{day:02d} 06:00:00", 1) for day in (12, 13, 14)] + [("2026-10-15 06:00:00", 0)]
+    few = [("2026-10-12 06:00:00", 40)] + [(f"2026-10-{day:02d} 06:00:00", 0) for day in (13, 14, 15)]
+    a = _type_forecast(many, "2026-10-25", "MC01")["series"][0]       # 3 of 4 runs flagged, 3 flagged readings
+    b = _type_forecast(few, "2026-10-25", "MC02")["series"][0]        # 1 of 4 runs flagged, 40 flagged readings
+    assert a["forecast"][0]["rate_pct"] == 75.0 and b["forecast"][0]["rate_pct"] == 25.0
+    assert (a["history"][-1]["runs"], a["history"][-1]["flagged_runs"]) == (4, 3)
+
+
+def test_the_forecast_agrees_with_the_blocks(copy):
+    """The chart's history and the sparkline's blocks are the same runs and flagged runs."""
+    copy()
+    for kind in machines.machines()["types"]:
+        by_id = {m["machine_id"]: m for m in kind["machines"]}
+        for series in kind["forecast"]["series"]:
+            assert [(h["period"], h["to"], h["runs"], h["flagged_runs"]) for h in series["history"]] == \
+                [(b["period"], b["to"], b["runs"], b["flagged_runs"]) for b in by_id[series["machine_id"]]["blocks"]]
+            for h in series["history"]:
+                assert h["rate_pct"] == (round(100.0 * h["flagged_runs"] / h["runs"], 2) if h["runs"] else None)
 
 
 def test_one_usable_machine_has_its_forecast_alone(copy, result):  # noqa: F811

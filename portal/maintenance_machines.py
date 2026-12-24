@@ -23,12 +23,13 @@ machines()     GET /api/maintenance/machines
                 flagged readings (most first). Normal = a run where the model flags no reading; a fault type = a run
                 with at least one reading flagged as that type (one run can be in several fault types).
     forecast = {"period": "14 days", "method", "horizon", "as_of", "average_blocks", "series": [{"machine_id", "label",
-                "age", "history": [{"period": "2026-10-12", "to": "2026-10-25", "readings", "flagged", "rate_pct"}],
+                "age", "history": [{"period": "2026-10-12", "to": "2026-10-25", "runs", "flagged_runs", "rate_pct"}],
                 "forecast": [{"period", "to", "rate_pct"}]}]} - period / to: the first and last day of the 14-day block.
-                history: always the last HISTORY complete blocks, the same for every machine (a block without a
-                reading: readings 0 and rate_pct null - a gap, never 0 %); forecast: the HORIZON blocks after them, the
-                first one = "next 14 days". as_of: the day of the newest reading of any machine. Only the machines
-                with readings in the averaged blocks (one usable machine: its line alone); none: null.
+                history: always the last HISTORY complete blocks, the same for every machine and the same counts as
+                the machine's "blocks" (a block without a run: runs 0 and rate_pct null - a gap, never 0 %);
+                forecast: the HORIZON blocks after them, the first one = "next 14 days". as_of: the day of the newest
+                reading of any machine. Only the machines with scored runs in the averaged blocks (one usable
+                machine: its line alone); none: null.
 machine_runs(id, category, offset, limit)   GET /api/maintenance/machine/runs?id=MC03&category=power&offset=3&limit=5
     {"machine" (as above, without categories), "category", "runs": [run], "offset", "limit", "total", "error"}
     run = {"run_id", "run_start", "run_end", "readings", "flagged" (readings flagged as this category; 0 for Normal),
@@ -56,14 +57,14 @@ product code stays in the reply, never the main label.
 year end, the same for every machine and never moving with today's date. ml/maintenance.py fills the same blocks. A
 block is complete when the data reaches its last day (as_of); the block still running is not in the history nor in
 the average - it is the first forecast block.
-Forecast (24-Dec): per block, the share of a machine's readings the model flags as any fault (%). The forecast is the
-machine's average of the last AVERAGE_BLOCKS complete blocks (26 = one year): all flagged readings / all readings,
-the same value for each block ahead. Why not the straight line of the quarters: a block holds only 1 or 2 runs (48 or
-96 readings), so its share jumps between 0 and about 15 % and a line follows the last jumps. Tried on the machine
-data (forecast of the next 4 blocks from each of 32 past blocks), the one-year average missed by 4.7 points on
-average, a line by 5.0 (one year) to 6.7 (6 blocks). Every reading counts the same, so one block moves the average
-little, a block without a run changes nothing and the result is always within 0-100 %. It says what is usual for the
-machine; it does not say when a fault comes.
+Forecast (24-Dec, the same counting as the machine cards): per block, the share of a machine's scored runs that are
+flagged (%) - a flagged run = a run with at least one reading the model flags as any fault, the "flagged_runs" of the
+card; a run is in the block of its start. The forecast is the machine's average of the last AVERAGE_BLOCKS complete
+blocks (26 = one year): all flagged runs / all runs, the same value for each block ahead. Before (until 24-Dec) it
+was the share of flagged READINGS, which could rank two machines the other way round than their cards. Why an average
+and not a straight line: a block holds only 1 or 2 runs, so its share is 0, 50 or 100 % and a line would follow the
+last jumps. Every run counts the same, so one block moves the average little, a block without a run changes nothing
+and the result is always within 0-100 %. It says what is usual for the machine; it does not say when a fault comes.
 
 Errors as maintenance.py: MySQL down -> Unavailable (503); a value that cannot be a machine id / category / offset /
 limit -> BadRequest (400); a machine not in sim_machines (or of another type) -> NotFound (404); the tables not there
@@ -115,11 +116,8 @@ RUN_TYPES_SQL = (
     "WHERE (%s = '' OR r.machine_id = %s) "
     "GROUP BY r.machine_id, r.run_id, r.product_code, r.run_start, r.run_end, s.predicted_failure_type "
     "ORDER BY r.machine_id, r.run_start, r.run_id")
-# per day, not per block: the blocks are worked out here, one rule for the readings and the runs
-DAYS_SQL = (
-    "SELECT machine_id, DATE(reading_time) AS day, COUNT(*) AS readings, "
-    "COALESCE(SUM(predicted_failure_type <> %s), 0) AS flagged FROM ml_maintenance_scores "
-    "GROUP BY machine_id, DATE(reading_time) ORDER BY machine_id, day")
+# the newest reading of any machine: the day the data goes up to (as_of)
+AS_OF_SQL = "SELECT MAX(reading_time) AS as_of FROM ml_maintenance_scores"
 TURNED_SQL = (
     "SELECT DISTINCT r.item_code FROM sim_routings r JOIN sim_routing_operations o ON o.routing_id = r.routing_id "
     "WHERE LOWER(o.description) LIKE %s")
@@ -258,24 +256,31 @@ def last_complete(as_of):
 
 
 def expected_rate(counts):
-    """The forecast (%) from [(readings, flagged)] of the averaged blocks: all flagged / all readings; None without a
-    reading."""
-    readings = sum(n for n, _ in counts)
-    return round(100.0 * sum(flagged for _, flagged in counts) / readings, 2) if readings else None
+    """The forecast (%) from [(runs, flagged runs)] of the averaged blocks: all flagged runs / all runs; None without
+    a run."""
+    runs = sum(n for n, _ in counts)
+    return round(100.0 * sum(flagged for _, flagged in counts) / runs, 2) if runs else None
 
 
-def _forecast(machines, days, as_of):
-    """The type's forecast (see the module text) from the readings per day; as_of = the newest reading's day."""
+def _run_counts(machines, runs):
+    """{machine_id: {block: [runs, flagged runs]}} of the scored runs (`runs`: _runs_of values), a run in the block
+    of its start - the one counting of the sparkline and the forecast."""
+    per = {m["machine_id"]: {} for m in machines}
+    for run in runs:
+        counts, at = per.get(run["machine_id"]), block_of(run["run_start"])
+        if counts is None or at is None:
+            continue
+        hit = counts.setdefault(at, [0, 0])
+        hit[0] += 1
+        hit[1] += 1 if _flagged(run) else 0
+    return per
+
+
+def _forecast(machines, runs, as_of):
+    """The type's forecast (see the module text) from the scored runs; as_of = the newest reading's day."""
     if as_of is None:
         return None
-    per = {m["machine_id"]: {} for m in machines}
-    for row in days:
-        blocks, at = per.get(row["machine_id"]), block_of(row["day"])
-        if blocks is None or at is None:
-            continue
-        hit = blocks.setdefault(at, [0, 0])
-        hit[0] += int(row["readings"] or 0)
-        hit[1] += int(row["flagged"] or 0)
+    per = _run_counts(machines, runs)
     last = last_complete(as_of)
     series = []
     for machine in machines:
@@ -285,9 +290,9 @@ def _forecast(machines, days, as_of):
             continue
         history = []
         for b in range(last - HISTORY + 1, last + 1):
-            readings, flagged = blocks.get(b, (0, 0))
-            history.append({**block_days(b), "readings": readings, "flagged": flagged,
-                            "rate_pct": round(100.0 * flagged / readings, 2) if readings else None})
+            count, flagged = blocks.get(b, (0, 0))
+            history.append({**block_days(b), "runs": count, "flagged_runs": flagged,
+                            "rate_pct": round(100.0 * flagged / count, 2) if count else None})
         series.append({"machine_id": machine["machine_id"], "label": machine["label"], "age": machine["age"],
                        "history": history,
                        "forecast": [{**block_days(last + k), "rate_pct": rate} for k in range(1, HORIZON + 1)]})
@@ -299,14 +304,7 @@ def _forecast(machines, days, as_of):
 
 def run_blocks(machines_of_type, runs, as_of):
     """Set each machine's "blocks" (see the module text) from its scored runs (`runs`: _runs_of values)."""
-    per = {m["machine_id"]: {} for m in machines_of_type}
-    for run in runs:
-        counts, at = per.get(run["machine_id"]), block_of(run["run_start"])
-        if counts is None or at is None:
-            continue
-        hit = counts.setdefault(at, [0, 0])
-        hit[0] += 1
-        hit[1] += 1 if _flagged(run) else 0
+    per = _run_counts(machines_of_type, runs)
     last = None if as_of is None else last_complete(as_of)
     span = [] if last is None else range(last - HISTORY + 1, last + 1)
     for m in machines_of_type:
@@ -329,8 +327,7 @@ def machines():
     def make():
         rows = _machine_rows()
         runs = _runs_of(maintenance._rows(RUN_TYPES_SQL, ("", ""), MAX_ROWS))
-        days = maintenance._rows(DAYS_SQL, (maintenance.NORMAL,), MAX_ROWS)
-        as_of = max((d for d in (_day(row["day"]) for row in days) if d), default=None)
+        as_of = max((d for d in (_day(row["as_of"]) for row in maintenance._rows(AS_OF_SQL)) if d), default=None)
         for m in rows:
             mine = [run for run in runs.values() if run["machine_id"] == m["machine_id"]]
             m["flagged_runs"] = sum(1 for run in mine if _flagged(run))
@@ -344,7 +341,7 @@ def machines():
             run_blocks(of_type, runs.values(), as_of)
             types.append({"key": key, "name": name, "runs": sum(m["runs"] for m in of_type),
                           "flagged_runs": sum(m["flagged_runs"] for m in of_type), "machines": of_type,
-                          "forecast": _forecast(of_type, days, as_of)})
+                          "forecast": _forecast(of_type, runs.values(), as_of)})
         return {"ready": bool(types), "types": types, "error": None}
     return _cached(("machines",), make)
 

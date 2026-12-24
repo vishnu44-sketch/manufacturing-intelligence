@@ -53,8 +53,8 @@ node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours 
                           its categories: [{key, label, products, amount ...}] - ALL the products of the group by
                           category, the biggest first (they add up to the group's total and net sales); band=product
                           + category (+ offset): the products of one of them; a product a search finds has its category
-                          24-Dec: a Show connections reply is kept CONNECTIONS_SECONDS (5 minutes) per card, period,
-                          limit, group, page and category - the same for every user; a search (q) is read every time
+                          24-Dec: a Show connections reply is kept (_cached) per card, period, limit, group, page,
+                          category and typed text - the same for every user
 similar(customer, fy, limit) the customers who buy the most of the same products
 browse_types(fy)          09-Dec: the Browse start page - for each list (customers, products, categories, sales
                           people, states, sale types) how many have sales in the period and their net sales
@@ -62,7 +62,7 @@ browse(type, fy, q, parent, offset, limit)  09-Dec: one page of such a list, the
                           people who do not remember a name: an optional name filter (q), opened within a node
                           (parent: a category's products, a sales person's customers ...) with the pair's sales;
                           items with no sales line in the period are left out. A whole list is one grouped
-                          query, kept CACHE_SECONDS; a filtered one (q / parent) one grouped query a page.
+                          query, kept (_cached); a filtered one (q / parent) one grouped query a page.
                           10-Dec: steps = the list within a whole path (below), every step a filter.
 drill(steps, fy, limit)   10-Dec: THE PATH AS A FILTER (lineage drill-down; the page's tree uses it for every step).
                           Vishnu: "opening a card forgets the path - Customer A -> Rekha shows ALL of Rekha's
@@ -93,19 +93,26 @@ drill(steps, fy, limit)   10-Dec: THE PATH AS A FILTER (lineage drill-down; the 
                           SQL: one totals query and one bands query (a derived table per type, each its own ORDER
                           BY / LIMIT) on fact_invoice_lines + the dims, every key a driver parameter; FY aware;
                           the Unknown (-1) rows stay in the totals with the usual note, never a card; the reply is
-                          kept CACHE_SECONDS per (path, FY, limit).
+                          kept (_cached) per (path, FY, limit).
+24-Dec, the cache (_cached): every reply above (search, node, similar, browse, drill) and the small reads they are
+built from are kept with no time limit - until the app restarts, a new data load is seen (check_data_version, also
+MySQL's new day) or clear_cache(); the day is in every key; at most CACHE_MAX entries / CACHE_MAX_BYTES, the least
+recently used go first; an error reply (400 / 404 / 503) is never kept; the caller gets its own copy of a reply.
 """
+import collections
 import datetime
 import decimal
 import difflib
 import logging
+import pickle
 import re
+import sys
 import threading
 import copy
 import time
 
 from . import graph_bom, graph_lifecycle
-from .rag import warehouse
+from .rag import agent, warehouse
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +132,6 @@ MAX_LIMIT = 50
 SIMILAR_LIMIT = 10
 MAX_SIMILAR = 25
 CANDIDATES = 200         # customers looked at for similar()
-CACHE_SECONDS = 600      # the FY dates, the small totals and the document links are kept 10 minutes
 MYSQL_DOWN = "The SS Manufacturing data (MySQL) cannot be read right now - please try again in a minute."
 
 # the smarter search box (no AI): type words, and close spellings of the names
@@ -222,7 +228,6 @@ CONNECTIONS = {**LINKS,
                "sale_type": [("BUYS_AS", "customer", False), ("HANDLED_BY", "sales_person", True), ("BOUGHT", "product", True),
                              ("IN_STATE", "state", True)]}
 CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
-CONNECTIONS_SECONDS = 300  # 24-Dec: a Show connections reply is kept this long (opening the same card again is instant)
 CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
 # what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
 FIND_IN = {"customer": ("cu.customer_name", "cu.customer_code"), "product": ("p.product_description", "p.product_code"),
@@ -282,29 +287,37 @@ def escape_like(text):
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-_cache = {}
+# 24-Dec (owner: "once a graph answer is built it stays fast until the app restarts"): what the graph read is kept
+# with NO time limit - the warehouse only changes when the loader / the data commands run, and then (a) the data
+# check below clears everything within DATA_CHECK_SECONDS and (b) the app is restarted anyway. Memory is bounded: the
+# least recently used entry goes first past CACHE_MAX entries or CACHE_MAX_BYTES (the pickled size of the entries -
+# the Python objects take a few times that). A key starts with the day (_days), so nothing is served across midnight.
+# One store for this module, graph_lifecycle, graph_guided and graph_trace (all through _cached).
+CACHE_MAX = 2000                      # entries at most (whole replies and the small reads they are built from)
+CACHE_MAX_BYTES = 64 * 1024 * 1024    # ... and their pickled size at most; one value bigger than this is never kept
+_cache = collections.OrderedDict()    # (day, *key) -> (size, value), the least recently used first
 _cache_lock = threading.Lock()
-# 19-Dec (audit): an expired entry is removed when a value is stored (before, every key of every day stayed in memory
-# for the life of the process); never more than CACHE_MAX entries (the oldest go first)
-CACHE_PRUNE_AT = 200     # entries before the expired ones are looked for on a store
-CACHE_MAX = 2000         # entries at most
+_kept = {"bytes": 0, "epoch": 0, "day": None}   # epoch grows on every clear_cache() (the caller holds _cache_lock)
+_soft = threading.local()
 
 # 19-Dec: the data loads run in OTHER processes (the loader, the ml/ generators: each DROPs and re-CREATEs its tables),
 # so the kept graph replies (this module, graph_lifecycle, graph_guided, graph_trace - all in _cache - and the BOM
-# index of graph_bom) would show the old data for up to CACHE_SECONDS. At most once a DATA_CHECK_SECONDS, _cached()
+# index of graph_bom) would show the old data until a restart. At most once a DATA_CHECK_SECONDS, _cached()
 # reads a cheap version of ss_gold with fixed SQL (the read-only login may read information_schema): the number of
 # tables and their newest CREATE_TIME (from the data dictionary - always current) and UPDATE_TIME (a cached statistic,
-# it may lag; a change only clears once more). When it changed since the last check, every graph cache is cleared.
+# it may lag; a change only clears once more) and, 24-Dec, MySQL's own day (CURDATE(): the replies stop at "today",
+# so MySQL's midnight clears them too). When it changed since the last check, every graph cache is cleared.
 # None / 0 = no check (the tests switch it off in conftest.py; test_graph_trace.py tests it).
 DATA_CHECK_SECONDS = 60
-DATA_VERSION_SQL = ("SELECT COUNT(*), MAX(create_time), MAX(update_time) FROM information_schema.tables "
+DATA_VERSION_SQL = ("SELECT COUNT(*), MAX(create_time), MAX(update_time), CURDATE() FROM information_schema.tables "
                     "WHERE table_schema = %s")
 _data = {"checked": None, "version": None, "generation": 0}
 _data_lock = threading.Lock()
 
 
 def data_version():
-    """(tables, newest CREATE_TIME, newest UPDATE_TIME) of ss_gold as text, or None when it cannot be read now."""
+    """(tables, newest CREATE_TIME, newest UPDATE_TIME, MySQL's day) of ss_gold as text, or None when it cannot be
+    read now."""
     try:
         rows = warehouse.run_select_params(DATA_VERSION_SQL, [warehouse.database_name()], 1)["rows"]
     except Exception as exc:  # MySQL down, a fake warehouse in a test: no check now (the next one in a minute)
@@ -337,39 +350,89 @@ def check_data_version(now=None):
     return generation
 
 
-def _prune(now):
-    """Remove the expired entries, then the oldest past CACHE_MAX (the caller holds _cache_lock)."""
-    for key in [k for k, (at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
-        del _cache[key]
-    if len(_cache) > CACHE_MAX:
-        for key in sorted(_cache, key=lambda k: _cache[k][0])[:len(_cache) - CACHE_MAX]:
-            del _cache[key]
+def _days():
+    """The day of a kept value: the PC's and the app's (agent.today - they differ for some hours when the server's
+    clock is not in the app's time zone). A new day is a new key, so "up to today" is never yesterday's."""
+    return datetime.date.today(), agent.today()
 
 
-def _cached(key, make, seconds=None):
-    """make() once per key and day for CACHE_SECONDS (the FY dates, the small totals, the document links).
-    19-Dec: a new data load (check_data_version) clears it; expired entries are removed on a store.
-    24-Dec: seconds = a shorter life for this read (never longer than CACHE_SECONDS)."""
+def _size(full, value):
+    """About how many bytes an entry takes (its pickled size; what cannot be pickled: the size of the object)."""
+    try:
+        return len(pickle.dumps((full, value), pickle.HIGHEST_PROTOCOL))
+    except Exception:  # a value pickle cannot write: still counted, roughly
+        return sys.getsizeof(value)
+
+
+def not_kept():
+    """Called where a read failed and the reply goes on without it (MySQL down for one small read): the values being
+    made in this thread now are given back but not kept, so the gap is not served until a restart."""
+    _soft.count = getattr(_soft, "count", 0) + 1
+
+
+def _cached(key, make):
+    """make() once per key and day, kept until the app restarts, a new data load (check_data_version) or
+    clear_cache() - 24-Dec: no time limit; the least recently used go first past CACHE_MAX / CACHE_MAX_BYTES.
+    Nothing is kept when make() raises (a refused call, an unknown node, MySQL down), when a read inside it called
+    not_kept(), or when the cache was cleared while make() ran (it may have read the old data)."""
     check_data_version()
-    full = (datetime.date.today(), *key)
-    now = time.monotonic()
-    life = CACHE_SECONDS if seconds is None else min(seconds, CACHE_SECONDS)
+    day = _days()
+    full = (day, *key)
     with _cache_lock:
         hit = _cache.get(full)
-    if hit and now - hit[0] < life:
-        return hit[1]
+        if hit is not None:
+            _cache.move_to_end(full)
+            return hit[1]
+        epoch = _kept["epoch"]
+    soft = getattr(_soft, "count", 0)
     value = make()
+    if getattr(_soft, "count", 0) != soft:
+        return value
+    size = _size(full, value)
+    if size > CACHE_MAX_BYTES:
+        return value
     with _cache_lock:
-        _cache[full] = (now, value)
-        if len(_cache) > CACHE_PRUNE_AT:
-            _prune(now)
+        if _kept["epoch"] != epoch:
+            return value
+        if _kept["day"] != day:  # the first store of a new day: yesterday's entries can never be asked for again
+            for old in [k for k in _cache if k[0] != day]:
+                _kept["bytes"] -= _cache.pop(old)[0]
+            _kept["day"] = day
+        if full in _cache:
+            _kept["bytes"] -= _cache.pop(full)[0]
+        _cache[full] = (size, value)
+        _kept["bytes"] += size
+        while len(_cache) > CACHE_MAX or _kept["bytes"] > CACHE_MAX_BYTES:
+            _kept["bytes"] -= _cache.popitem(last=False)[1][0]
     return value
+
+
+def _kept_reply(key, make):
+    """A whole reply through _cached; the caller gets its own copy, so changing it never changes the kept one."""
+    return copy.deepcopy(_cached(key, make))
+
+
+def _raw(value):
+    """A request value as a part of a key: None stays None, a list of values a tuple of texts, anything else text."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        return tuple(_raw(v) for v in value)
+    return str(value)
+
+
+def forget(match):
+    """Forget the kept entries whose key (day, *key) match(key) says yes to (graph_trace.clear_cache)."""
+    with _cache_lock:
+        for key in [k for k in _cache if match(k)]:
+            _kept["bytes"] -= _cache.pop(key)[0]
 
 
 def clear_cache():
     """Forget the kept values (tests; a new data load shows at once)."""
     with _cache_lock:
         _cache.clear()
+        _kept.update(bytes=0, day=None, epoch=_kept["epoch"] + 1)
 
 
 def clear_all_caches():
@@ -798,7 +861,7 @@ def _page(key):
 # ------------------------------------------------------------------ the search box: names, type words, close spellings
 def _names():
     """{"entries": {type: [entry]}, "words": {(type, field): {word: [position]}}}: every customer, product,
-    category, sales person and state, read once and kept CACHE_SECONDS. An entry is {key, label, sub, find}: find
+    category, sales person and state, read once and kept (_cached). An entry is {key, label, sub, find}: find
     is the lower-case text a type word filters on (a customer's name, city and state; a product's description,
     code and category). The words are those of the label ("label") and of find ("find"), for close spellings."""
     def make():
@@ -841,7 +904,7 @@ def _words(text):
 def _sales():
     """{(type, key): net sales} of every customer, product, category, state and sales person in all the data up to
     today (the same sums as the graph: SUM(net_taxable_value), credit notes are negative already, never after
-    today), kept CACHE_SECONDS - the ranking of a type word."""
+    today), kept (_cached) - the ranking of a type word."""
     def make():
         join, where, params = _period_sql("")
         parts, args = [], []
@@ -1035,6 +1098,12 @@ def _bom_type_search(text, kind, item_types, words, plural, offset=0, size=TOP_L
 
 # ------------------------------------------------------------------ the three calls of the API
 def search(q, types="", offset=None, limit=None):
+    """_search_reply()'s reply (below), kept per request (_kept_reply: until a new data load or a restart)."""
+    return _kept_reply(("search", _raw(q), _raw(types), _raw(offset), _raw(limit)),
+                       lambda: _search_reply(q, types, offset, limit))
+
+
+def _search_reply(q, types="", offset=None, limit=None):
     """{q, results: [node, ...], match, match_type, note, fuzzy, total}: what the search box shows - 0 AI tokens.
     1. a type word ('customers', 'sales people', 'states'): the top 10 of that type by net sales;
     2. a type word and text ('customer tamil', 'customers in haryana', 'sales person rekha'): that type filtered
@@ -1190,9 +1259,9 @@ def node(kind, key, fy="", limit=DEFAULT_LIMIT, connections=False, band="", offs
     fy = parse_fy(fy)
     limit = parse_limit(limit)
     key = parse_key(kind, key)
-    if kind == "document":
-        return _document_reply(key, fy)
-    return _sales_node(kind, key, fy, limit, LINKS)
+    return _kept_reply(("node", kind, str(key), fy, limit),
+                       lambda: _document_reply(key, fy) if kind == "document"
+                       else _sales_node(kind, key, fy, limit, LINKS))
 
 
 def _sales_node(kind, key, fy, limit, linked):
@@ -1269,7 +1338,7 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     totals) and only the groups with a card - total 0 for a page past the end. 23-Dec: a products group with more
     than CATEGORY_FROM products has its categories (_product_categories; a BOM card's: _group_by_category) when there
     are 2 or more; category (with that group's band): only the products of that one.
-    24-Dec: kept CONNECTIONS_SECONDS (not a search with q)."""
+    24-Dec: kept (_cached), a search with q too."""
     fy, limit, offset, q = parse_fy(fy), parse_limit(limit), parse_offset(offset), parse_find(q)
     band = str(band or "").strip()
     if offset and not band:
@@ -1277,13 +1346,12 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     category = str(category or "").strip()
     if len(category) > MAX_SEARCH_CHARS:
         raise BadRequest(f"The category is too long (at most {MAX_SEARCH_CHARS} characters).")
-    if q:  # a typed text: read every time (too many different texts to keep)
-        return _connections_reply(kind, key, fy, limit, band, offset, q, category)
-    # 24-Dec: the reply is the same for every user, so it is kept CONNECTIONS_SECONDS per card, period, limit, group,
-    # page and category (in _cache: at most CACHE_MAX entries, cleared by a new data load); a refused call is not kept
+    # 24-Dec: the reply is the same for every user, so it is kept (_cached: until a new data load or a restart) per
+    # card, period, limit, group, page, category and - under its own name - typed text; a refused call is not kept
     kept = ("connections", kind, str(key or "").strip(), fy, limit, band, offset, category)
-    return copy.deepcopy(_cached(kept, lambda: _connections_reply(kind, key, fy, limit, band, offset, q, category),
-                                 CONNECTIONS_SECONDS))
+    if q:
+        kept = ("connections find", *kept[1:], q)
+    return _kept_reply(kept, lambda: _connections_reply(kind, key, fy, limit, band, offset, q, category))
 
 
 def _connections_reply(kind, key, fy, limit, band, offset, q, category):
@@ -1456,6 +1524,12 @@ def _document_reply(key, fy):
 
 
 def similar(customer_id, fy="", limit=SIMILAR_LIMIT):
+    """_similar_reply()'s reply (below), kept per request (_kept_reply: until a new data load or a restart)."""
+    return _kept_reply(("similar", _raw(customer_id), _raw(fy), _raw(limit)),
+                       lambda: _similar_reply(customer_id, fy, limit))
+
+
+def _similar_reply(customer_id, fy="", limit=SIMILAR_LIMIT):
     """{customer, period, products, similar: [...], edges}: the customers who buy the most of the same products as
     this one in the period ("who buys like Aurora?"). shared = products both bought; score = shared / all the
     products either bought (1.0 = exactly the same products)."""
@@ -1589,7 +1663,7 @@ def browse_types(fy=""):
     customer, product, category, sales_person, state, sale_type. count = the nodes of that type with at least one
     sales line in the period (the same ones browse() lists); sales = their net sales. The Unknown (-1) customer,
     product and sales person are left out (their lines are not in that type's count or sales). One pass over the
-    lines, kept CACHE_SECONDS."""
+    lines, kept (_cached)."""
     fy = parse_fy(fy)
     when = period(fy)
 
@@ -1649,6 +1723,12 @@ def _browse_rows(kind, conditions, args, fy, page=None):
 
 
 def browse(kind, fy="", q="", parent="", offset=None, limit=None, steps=()):
+    """_browse_reply()'s reply (below), kept per request (_kept_reply: until a new data load or a restart)."""
+    return _kept_reply(("browse page", _raw(kind), _raw(fy), _raw(q), _raw(parent), _raw(offset), _raw(limit), _raw(list(steps or ()))),
+                       lambda: _browse_reply(kind, fy, q, parent, offset, limit, steps))
+
+
+def _browse_reply(kind, fy="", q="", parent="", offset=None, limit=None, steps=()):
     """{type, name, total, offset, limit, parent, period, items: [{id, type, label, sub, sales, sales_text,
     invoices}]}: one page of a type's list, the biggest by net sales in the period first (then the name, then the
     id, so the pages never repeat or skip an item). Only items with at least one sales line in the period are
@@ -1663,7 +1743,7 @@ def browse(kind, fy="", q="", parent="", offset=None, limit=None, steps=()):
     Rekha sold to A) - every step a filter (parse_path), the sales those of the combination; any type the path
     still offers (path_left) may be listed, one it already has or fixes is BadRequest; reply path = its steps.
     parent and steps together: BadRequest.
-    A whole list (no q, no parent) is read once - one grouped query - and kept CACHE_SECONDS, so its pages are
+    A whole list (no q, no parent) is read once - one grouped query - and kept (_cached), so its pages are
     instant; a filtered list is one grouped query a page (LIMIT / OFFSET, COUNT(*) OVER () for the total)."""
     kind = parse_type(kind, BROWSE_TYPES)
     fy = parse_fy(fy)
@@ -1795,7 +1875,7 @@ def path_left(kinds):
 
 
 def _step_info(kind, key):
-    """(label, sub) of one step, kept CACHE_SECONDS (a path asks for its first steps again on every step)."""
+    """(label, sub) of one step, kept (_cached) (a path asks for its first steps again on every step)."""
     return _cached(("info", kind, str(key)), lambda: _info(kind, key))
 
 
@@ -1828,6 +1908,12 @@ def _path_ask(nodes, left, end, when):
 
 
 def drill(steps, fy="", limit=DEFAULT_LIMIT, most=MAX_LIMIT):
+    """_drill_reply()'s reply (below), kept per request (_kept_reply: until a new data load or a restart)."""
+    return _kept_reply(("drill", _raw(steps), _raw(fy), _raw(limit), most),
+                       lambda: _drill_reply(steps, fy, limit, most))
+
+
+def _drill_reply(steps, fy="", limit=DEFAULT_LIMIT, most=MAX_LIMIT):
     """{node, path, period, neighbours, edges, groups, notes, state, left, fixed}: the last step of the path as
     the top card with the numbers of the WHOLE combination (net sales, quantity, invoices, lines, the dates of its
     lines; last_invoice = the last INVOICE line's date, not a credit note's), and under it one band per type still
@@ -1838,7 +1924,7 @@ def drill(steps, fy="", limit=DEFAULT_LIMIT, most=MAX_LIMIT):
     the period: "No sales for this combination"). The Unknown (-1) customer / product / sales person is never a
     card; its amount stays in the total with the usual note. A category or a product at the top of an open path
     keeps its PDF pages (COVERED_BY). A one-step path is the node on its own ("Open on its own"); a single document
-    step is node()'s page reply. Kept CACHE_SECONDS per (path, FY, limit).
+    step is node()'s page reply. Kept (_cached) per (path, FY, limit).
     17-Dec: the manufacturing drill (parse_drill, _bom_part): item / supplier steps and the simulated BOM bands
     (MADE_OF, USED_IN, SUPPLIED_BY, SUPPLIES, SHARES_PARTS) - see "the manufacturing drill" below. The reply also has
     bom_moves (the direction of each BOM move) and bom_left (the BOM bands with cards at the top card).

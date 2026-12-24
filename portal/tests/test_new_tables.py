@@ -140,11 +140,12 @@ def stored(path):
 @pytest.mark.parametrize("name, method", [
     ("api_new_tables", "get"), ("api_new_tables_check", "get"), ("api_new_tables_draft", "post"),
     ("api_new_tables_approve", "post"), ("api_new_tables_reject", "post"), ("api_new_tables_remove", "post"),
-    ("api_new_tables_load", "post")])
+    ("api_new_tables_load", "post"), ("api_new_tables_hide", "post"), ("api_new_tables_hide_all", "post"),
+    ("api_new_tables_unhide", "post")])
 def test_only_a_signed_in_administrator_reaches_it(client, user, mysql, monkeypatch, name, method):
     fake = use_fake_ai(monkeypatch, [DRAFT])
     send = (lambda: api_get(client, name)) if method == "get" else (
-        lambda: api_post(client, name, {"table": NEW, "note": DRAFT}))
+        lambda: api_post(client, name, {"table": NEW, "note": DRAFT, "tables": [NEW]}))
     assert send().status_code == 401
     client.force_login(user)
     response = send()
@@ -174,7 +175,7 @@ def test_the_check_lists_the_tables_without_a_note(boss, mysql):
     assert new == {"table": NEW, "columns": 4, "can_add": True, "why_not": "", "status": "", "note": "",
                    "by": "", "at": ""}
     assert reply["tables"][0]["can_add"] is False and "capital letters" in reply["tables"][0]["why_not"]
-    assert reply["gone"] == [] and reply["table_count"] == 4
+    assert reply["gone"] == [] and reply["hidden"] == [] and reply["table_count"] == 4
     assert mysql.asked == [(new_tables.TABLES_SQL, (warehouse.database_name(),))]   # one fixed read, no AI
 
 
@@ -199,7 +200,8 @@ def test_mysql_down_is_a_friendly_503(boss, mysql):
     "information_schema.tables", "mysql.user", "ss_gold.fact_dispatch_plans", "FACT_DISPATCH_PLANS", "%s", "",
     "x" * 65, "nosuch_table"])
 @pytest.mark.parametrize("action", ["api_new_tables_draft", "api_new_tables_approve", "api_new_tables_reject",
-                                    "api_new_tables_remove", "api_new_tables_load"])
+                                    "api_new_tables_remove", "api_new_tables_load", "api_new_tables_hide",
+                                    "api_new_tables_unhide"])
 def test_a_name_that_is_not_one_of_the_tables_is_refused(boss, mysql, monkeypatch, action, name):
     fake = use_fake_ai(monkeypatch, [DRAFT])
     response = api_post(boss, action, {"table": name, "note": DRAFT.replace(NEW, name)})
@@ -379,6 +381,160 @@ def test_reject_leaves_the_table_without_a_note(boss, staff, mysql, monkeypatch,
     assert api_post(boss, "api_new_tables_reject", {"table": NEW}).json()["detail"] == new_tables.APPROVED_ALREADY
 
 
+# ---------- hide / unhide: only the admin's list ----------
+
+def listed(client):
+    reply = api_get(client, "api_new_tables_check").json()
+    return [t["table"] for t in reply["tables"]], [t["table"] for t in reply["hidden"]]
+
+
+def test_a_rejected_table_is_still_listed_and_hide_takes_it_out(boss, mysql):
+    """What the owner saw: Reject is kept, but the table comes again with every check. Hide is what stops that."""
+    api_post(boss, "api_new_tables_reject", {"table": NEW})
+    assert listed(boss) == ([ODD, NEW], [])
+    assert api_post(boss, "api_new_tables_hide", {"table": NEW}).status_code == 200
+    assert listed(boss) == ([ODD], [NEW])
+    assert TableNote.objects.get().status == "rejected"      # the decision is kept as it was
+
+
+def test_hide_takes_a_table_out_of_the_list_and_it_stays_out(boss, staff, mysql, notes_store):
+    reply = api_post(boss, "api_new_tables_hide", {"table": NEW})
+
+    assert reply.status_code == 200 and reply.json() == {"table": NEW, "message": new_tables.HIDDEN}
+    row = TableNote.objects.get()
+    assert (row.table_name, row.hidden, row.status, row.note, row.in_notes) == (NEW, True, "", "", False)
+    assert row.hidden_by_name == "boss" and row.hidden_at is not None
+    for _ in range(2):                                        # every new check: not listed, not counted
+        checked = api_get(boss, "api_new_tables_check").json()
+        assert [t["table"] for t in checked["tables"]] == [ODD] and checked["table_count"] == 4
+        assert checked["hidden"] == [{"table": NEW, "columns": 4, "can_add": True, "why_not": "", "status": "",
+                                      "note": "", "by": "boss", "at": checked["hidden"][0]["at"]}]
+        assert checked["hidden"][0]["at"]
+    assert api_get(boss, "api_new_tables").json() == {"approved": [], "drafts": [], "leaving": []}
+    assert AuditLog.objects.filter(action="table_hidden", target=NEW).count() == 1
+    # nothing changed for the Assistant: the notes store as it was, no approved table, no AI call, no sample read
+    assert len(stored(notes_store)) == 2 and new_tables.approved_names() == frozenset()
+    assert not mysql.samples() and all(sql == new_tables.TABLES_SQL for sql, _ in mysql.asked)
+
+
+def test_a_table_with_an_odd_name_can_be_hidden_too(boss, mysql):
+    assert api_post(boss, "api_new_tables_hide", {"table": ODD}).status_code == 200
+    assert listed(boss) == ([NEW], [ODD])
+    assert all(sql == new_tables.TABLES_SQL for sql, _ in mysql.asked)   # the name was only compared
+
+
+def test_a_table_that_has_a_note_cannot_be_hidden(boss, mysql):
+    response = api_post(boss, "api_new_tables_hide", {"table": NOTED})
+    assert response.status_code == 400 and response.json()["detail"] == new_tables.HAS_NOTE
+    TableNote.objects.create(table_name=NEW, note=DRAFT, status="approved")
+    assert api_post(boss, "api_new_tables_hide", {"table": NEW}).json()["detail"] == new_tables.HAS_NOTE
+    assert not TableNote.objects.filter(hidden=True).exists()
+
+
+def test_unhide_lists_the_table_again(boss, mysql):
+    api_post(boss, "api_new_tables_hide", {"table": NEW})
+
+    reply = api_post(boss, "api_new_tables_unhide", {"table": NEW})
+
+    assert reply.status_code == 200 and reply.json() == {"table": NEW, "message": new_tables.UNHIDDEN}
+    checked = api_get(boss, "api_new_tables_check").json()
+    assert checked["hidden"] == [] and checked["tables"][1] == {
+        "table": NEW, "columns": 4, "can_add": True, "why_not": "", "status": "", "note": "", "by": "", "at": ""}
+    assert AuditLog.objects.filter(action="table_unhidden", target=NEW).count() == 1
+    response = api_post(boss, "api_new_tables_unhide", {"table": NEW})       # not hidden now
+    assert response.status_code == 404 and response.json()["detail"] == new_tables.NOT_HIDDEN
+    assert AuditLog.objects.filter(action="table_unhidden").count() == 1
+
+
+def test_hide_all_hides_the_listed_tables_and_only_those(boss, mysql, notes_store):
+    api_post(boss, "api_new_tables_hide", {"table": ODD})                     # hidden before: not hidden twice
+    AuditLog.objects.all().delete()
+
+    reply = api_post(boss, "api_new_tables_hide_all", {"tables": [NEW, ODD, NOTED, "nosuch_table", "x` --"]})
+
+    assert reply.status_code == 200 and reply.json() == {"hidden": [NEW], "message": new_tables.HIDDEN}
+    assert listed(boss) == ([], [ODD, NEW])
+    assert sorted(TableNote.objects.values_list("table_name", flat=True)) == [ODD, NEW]   # no row for the others
+    assert [a.target for a in AuditLog.objects.filter(action="table_hidden")] == [NEW]
+    assert len(stored(notes_store)) == 2 and all(sql == new_tables.TABLES_SQL for sql, _ in mysql.asked)
+    again = api_post(boss, "api_new_tables_hide_all", {"tables": [NEW, ODD]})  # nothing left to hide
+    assert again.status_code == 400 and again.json()["detail"] == new_tables.NOTHING_TO_HIDE
+
+
+def test_hide_all_of_the_whole_list(boss, mysql):
+    names, _ = listed(boss)
+    reply = api_post(boss, "api_new_tables_hide_all", {"tables": names}).json()
+    assert reply == {"hidden": sorted(names), "message": new_tables.HIDDEN_ALL.format(count=2)}
+    assert listed(boss) == ([], [ODD, NEW])
+    assert AuditLog.objects.filter(action="table_hidden").count() == 2      # one line per table
+
+
+@pytest.mark.parametrize("body", ["[]", "not json", "{}", '{"tables": "fact_dispatch_plans"}', '{"tables": [5]}',
+                                  '{"tables": [["fact_dispatch_plans"]]}'])
+def test_hide_all_needs_a_list_of_names(boss, mysql, body):
+    response = boss.post(reverse("api_new_tables_hide_all"), data=body, content_type="application/json")
+    assert response.status_code == 400 and not TableNote.objects.exists()
+
+
+def test_hide_with_mysql_down_is_a_friendly_503(boss, mysql):
+    mysql.error = warehouse.WarehouseUnavailable("Cannot connect to MySQL as reader: (2003) host 10.0.0.5")
+    for name, body in [("api_new_tables_hide", {"table": NEW}), ("api_new_tables_hide_all", {"tables": [NEW]})]:
+        response = api_post(boss, name, body)
+        assert response.status_code == 503 and response.json()["detail"] == new_tables.MYSQL_DOWN
+    assert not TableNote.objects.exists()
+
+
+def test_hiding_a_table_keeps_its_draft_and_unhide_brings_it_back(boss, mysql, monkeypatch):
+    use_fake_ai(monkeypatch, [DRAFT])
+    api_post(boss, "api_new_tables_draft", {"table": NEW})
+
+    api_post(boss, "api_new_tables_hide", {"table": NEW})
+
+    row = TableNote.objects.get()
+    assert row.hidden and row.status == "draft" and row.note == DRAFT
+    assert api_get(boss, "api_new_tables").json()["drafts"] == []           # not waiting for a decision any more
+    assert api_get(boss, "api_new_tables_check").json()["hidden"][0]["status"] == "draft"
+    api_post(boss, "api_new_tables_unhide", {"table": NEW})
+    assert [n["table"] for n in api_get(boss, "api_new_tables").json()["drafts"]] == [NEW]
+    assert api_get(boss, "api_new_tables_check").json()["tables"][1]["note"] == DRAFT
+
+
+def test_a_hidden_table_whose_note_is_approved_is_a_noted_table(boss, mysql, notes_store, monkeypatch):
+    monkeypatch.setattr(warehouse, "schema", lambda: SCHEMA)
+    api_post(boss, "api_new_tables_hide", {"table": NEW})
+    assert new_tables.approved_names() == frozenset() and NEW not in memory.data_dictionary()
+
+    reply = api_post(boss, "api_new_tables_approve", {"table": NEW, "note": DRAFT}).json()
+
+    assert reply["loaded"] is True and reply["note"]["status"] == "approved"
+    row = TableNote.objects.get()
+    assert row.status == "approved" and row.hidden is False and row.in_notes
+    assert "approved_table-fact_dispatch_plans" in stored(notes_store)
+    assert new_tables.approved_names() == {NEW} and NEW in memory.data_dictionary()
+    assert listed(boss) == ([ODD], [])                                      # neither new nor hidden
+    assert [n["table"] for n in api_get(boss, "api_new_tables").json()["approved"]] == [NEW]
+
+
+def test_hiding_changes_nothing_the_assistant_sees(boss, mysql, monkeypatch, notes_store):
+    """Hidden = out of the admin's list only: the schema of the SQL guard / the MCP, the dictionary, the picked
+    tables and the notes store are the same with a hidden table as without."""
+    monkeypatch.setattr(warehouse, "schema", lambda: SCHEMA)
+    before = (warehouse.allowed_tables(), warehouse.schema_text(), memory.data_dictionary(),
+              agent.schema_for_prompt(f"sales by customer and {NEW}", []), stored(notes_store))
+    names_before = agent._picked_tables(f"how many {NEW} rows by customer sales", [], set(SCHEMA))
+
+    api_post(boss, "api_new_tables_hide_all", {"tables": [NEW, ODD]})
+    new_tables.clear_cache()
+
+    assert TableNote.objects.filter(hidden=True).count() == 2
+    assert (warehouse.allowed_tables(), warehouse.schema_text(), memory.data_dictionary(),
+            agent.schema_for_prompt(f"sales by customer and {NEW}", []), stored(notes_store)) == before
+    assert agent._picked_tables(f"how many {NEW} rows by customer sales", [], set(SCHEMA)) == names_before
+    assert new_tables.approved_names() == frozenset() and new_tables.approved_chunks() == []
+    # a table that is in ss_gold can be queried as before, hidden or not
+    assert NEW in sql_guard.check_sql(f"SELECT COUNT(*) FROM {NEW}", warehouse.allowed_tables())
+
+
 def test_remove_takes_an_approved_note_out_again(boss, mysql, notes_store):
     api_post(boss, "api_new_tables_approve", {"table": NEW, "note": DRAFT})
     assert len(stored(notes_store)) == 3 and new_tables.approved_names() == {NEW}
@@ -523,7 +679,9 @@ def test_ingest_docs_adds_the_approved_notes_and_no_other(monkeypatch, capsys):
     TableNote.objects.create(table_name="fact_b", note="## fact_b - b\n\nrejected", status="rejected")
     TableNote.objects.create(table_name="fact_c", note="## fact_c - c\n\nremoved", status="removed", in_notes=True)
     built = []
-    monkeypatch.setattr(ingest_docs, "rebuild", lambda chunks, progress=None: built.extend(chunks) or len(chunks))
+    monkeypatch.setattr(ingest_docs, "sync", lambda chunks, progress=None, plan=None: built.extend(chunks) or {
+        "new": len(chunks), "changed": 0, "removed": 0, "unchanged": 0, "embed": len(chunks), "full": "",
+        "total": len(chunks)})
 
     call_command("ingest_docs")
 
@@ -542,5 +700,6 @@ def test_ingest_docs_stops_when_the_approved_notes_cannot_be_read(monkeypatch):
 
     monkeypatch.setattr(new_tables, "approved_chunks", lambda: (_ for _ in ()).throw(RuntimeError("no table")))
     monkeypatch.setattr(ingest_docs, "rebuild", lambda *a, **k: pytest.fail("nothing may be rebuilt"))
+    monkeypatch.setattr(ingest_docs, "sync", lambda *a, **k: pytest.fail("nothing may be changed"))
     with pytest.raises(CommandError, match="approved table notes could not be read"):
         call_command("ingest_docs")

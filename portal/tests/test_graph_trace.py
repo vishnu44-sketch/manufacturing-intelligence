@@ -653,6 +653,7 @@ def test_data_version_reads_information_schema_and_never_raises(monkeypatch):
     assert kg.data_version() == ("150", "2026-12-18 13:09:53", "None")
     assert seen == [(kg.DATA_VERSION_SQL, (warehouse.database_name(),))]
     assert "information_schema.tables" in kg.DATA_VERSION_SQL
+    assert "CURDATE()" in kg.DATA_VERSION_SQL                            # 24-Dec: MySQL's new day is a new version
 
     def down(*args, **kwargs):
         raise warehouse.WarehouseUnavailable("down")
@@ -660,16 +661,16 @@ def test_data_version_reads_information_schema_and_never_raises(monkeypatch):
     assert kg.data_version() is None
 
 
-def test_expired_cache_entries_are_removed(monkeypatch):
+def test_the_cache_keeps_the_newest_entries_with_no_time_limit(monkeypatch):
+    """24-Dec: no expiry any more (kept until a restart or a new data load); past CACHE_MAX the oldest go first."""
     kg.clear_cache()
     clock = {"now": 10_000.0}
     monkeypatch.setattr(kg.time, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(kg, "CACHE_PRUNE_AT", 3)
     for n in range(4):
         kg._cached(("old", n), lambda: n)
-    clock["now"] += kg.CACHE_SECONDS + 1
-    kg._cached(("new", 1), lambda: 1)                                   # a store past CACHE_PRUNE_AT prunes
-    assert [k[1:] for k in kg._cache] == [("new", 1)]
+    clock["now"] += 24 * 3600
+    kg._cached(("new", 1), lambda: 1)
+    assert [k[1:] for k in kg._cache] == [("old", 0), ("old", 1), ("old", 2), ("old", 3), ("new", 1)]
     monkeypatch.setattr(kg, "CACHE_MAX", 3)
     for n in range(6):
         clock["now"] += 1

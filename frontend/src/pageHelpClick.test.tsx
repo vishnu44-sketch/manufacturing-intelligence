@@ -199,7 +199,7 @@ describe('The words of a question', () => {
     expect(lifecycleAsk(trend as never, { index: 1, series: 0 })).toMatchObject({ chart: 'Win rate', at: 'Nov', value: expect.stringContaining('32.5') })
     expect(lifecycleAsk(trend as never, { index: 9, series: null })).toBeNull()
     const series = MACHINES.types[0].forecast!.series
-    expect(forecastAsk('Flagged readings per 14 days', series, { index: 0, series: null })?.value).toMatch(/%/)
+    expect(forecastAsk('Runs flagged per 14 days', series, { index: 0, series: null })?.value).toMatch(/%/)
     expect(readingAsk({ lines: [] } as never, [], { index: 0, series: 0 })).toBeNull()
   })
 })
@@ -225,7 +225,7 @@ describe('One question on each page', () => {
     expect(box().value).toMatch(/^Machine Maintenance, Turning centre.*: share of normal runs is \d+%\. What does this mean\?$/)
     await waitFor(() => expect(document.querySelector('[data-forecast-tile]')).not.toBeNull())
     click(document.querySelector('[data-forecast-tile]')!)
-    expect(box().value).toMatch(/usual share of flagged readings for the next 14 days of .* is .*%\. What does this mean\?$/)
+    expect(box().value).toMatch(/usual share of flagged runs for the next 14 days of .* is .*%\. What does this mean\?$/)
   })
 
   it('Cost Estimator: a part card', async () => {

@@ -1,5 +1,6 @@
 // 24-Dec: "New tables" on the Documents page (staff): the tables of the company database the Assistant has no note
-// for, the AI's draft note, approve / reject / remove (portal/new_tables_api.py). The shared request helper of api.ts
+// for, the AI's draft note, approve / reject / remove, and hide / unhide (a table the admin does not want in the
+// list - nothing changes for the Assistant) (portal/new_tables_api.py). The shared request helper of api.ts
 // does the cookies, the CSRF token and turns a 400 / 404 / 503 into an ApiError with the server's message.
 import { request } from './api'
 
@@ -26,12 +27,13 @@ export interface NewTable {
   why_not: string
   status: '' | 'draft' | 'rejected' | 'removed'
   note: string // the kept draft, when there is one
-  by: string
+  by: string   // in `hidden`: who hid it
   at: string
 }
 
 export interface NewTablesCheck {
-  tables: NewTable[]
+  tables: NewTable[]   // without a note and not hidden
+  hidden: NewTable[]   // without a note, hidden from the list by an admin
   gone: string[] // approved tables that are no longer in the database
   table_count: number
 }
@@ -44,6 +46,11 @@ export const newTablesApi = {
   approve: (table: string, note: string) =>
     request<{ note: TableNote; loaded: boolean; message: string }>('POST', '/api/new-tables/approve', { table, note }),
   reject: (table: string) => request<{ message: string }>('POST', '/api/new-tables/reject', { table }),
+  // only the list: nothing changes for the Assistant
+  hide: (table: string) => request<{ table: string; message: string }>('POST', '/api/new-tables/hide', { table }),
+  hideAll: (tables: string[]) =>
+    request<{ hidden: string[]; message: string }>('POST', '/api/new-tables/hide-all', { tables }),
+  unhide: (table: string) => request<{ table: string; message: string }>('POST', '/api/new-tables/unhide', { table }),
   remove: (table: string) =>
     request<{ note: TableNote; unloaded: boolean; message: string }>('POST', '/api/new-tables/remove', { table }),
   // try again: load an approved note, or take out a removed one

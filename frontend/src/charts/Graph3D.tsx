@@ -49,13 +49,17 @@
 // places, band by band (Products, then Sales people ...). They stand around the anchor (acrossLayout): each band a
 // block of cards (columns and rows, spaced by the real card width) with its heading ("Products · 25") above it, the
 // blocks stacked right of the anchor (and left of it when one side does not fit the drawing). Each band has one
-// thick "trunk" line in its colour from the anchor to a small junction dot just inside its block, and thin, faint
-// lines from there to each of its cards - a band of more than FEW_LINES cards only to the hovered and selected one (the junction is no card: never picked, not in the legend or the PNG's).
+// thick "trunk" line in its colour from the anchor to a junction on the edge of its block (the junction is no card:
+// never picked, not in the legend or the PNG's). (Until 24-Dec thin lines ran from there to each of its cards.)
 // While shown, the hidden cards stay where they were (held there, not drawn, never hovered or clicked, their links
 // and the captions not drawn either). Back to chain plays it in reverse: the connections fly back into the anchor,
 // then the hidden cards come out of it to exactly their places again. About a second each way; at once for people
 // who asked for less motion. The camera shows the anchor and its connections (Fit brings that picture back).
 // 23-Dec: each of these cards is a chip, and the drawing is as tall as they need (acrossLayout.ts): none covers another.
+// 24-Dec (owner: "I cannot see the bubbles clearly"): each band stands on its own PANEL - a soft box in the band's
+// colour with a strong edge on the anchor's side, its heading, cards and "+N more" tile inside. The band's trunk ends
+// on that edge and NO line runs from there to a card any more (they ran behind the cards of the same row). The chips
+// have a border in their colour, a soft shadow and bigger words; with room to spare the camera comes nearer (ZOOM_IN).
 // 24-Dec (owner: the details panel hid the graph's left and right): Show / Hide details, full screen and the window change
 // the drawing's size, never the chain's places: the camera moves (graphFit.ts) so that every card with its label is in the
 // drawing - one short move once the size stands still (SIZE_WAIT), at once for less motion. A view the user turned,
@@ -75,7 +79,7 @@ import LookDot from '../components/LookDot'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours, wantsMotion } from './chartOption'
 import {
-  type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
+  type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_IN, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
   wrapName,
 } from './acrossLayout'
 import { type Box, besidePlace } from './besideCard'
@@ -120,14 +124,11 @@ const SPREAD_BAND = 90 // ms: the most one band waits for the one before it (wit
 export const ACROSS_MS = SPREAD_MS + SPREAD_LATE // ms: the longest the cards take to come out to their places
 const ACROSS_SMALL = 0.3 // a card going into the anchor ends (and one coming out starts) this small
 const TRUNK_WIDTH = 1.3 // the width of a band's trunk (thicker than every other link)
-const BRANCH_WIDTH = 0.4 // the width of the line from a band's junction to one of its cards
-const JUNCTION_PX = 8 // px: a band's junction dot
+const JUNCTION_PX = 8 // px: a band's junction (the end of its trunk, on its panel's edge)
 /** The id start of a band's junction (a dot in the 3D drawing, no card: never picked, never in the legend). */
 export const JUNCTION = 'junction|'
 const MORE_WAIT = 300 // ms: the 2nd click of a double-click on the tile adds nothing more
-const FEW_LINES = 10 // a band with more cards draws no line to each of them: only to the hovered and the selected one
-const BRANCH_FAINT = 0.5 // how strong the line to a card of a smaller band is
-const HEAD_FONT = `700 ${11.5 * 2}px ${FONT}` // a band's heading (captionSprite, head)
+const HEAD_FONT = `700 ${12.5 * 2}px ${FONT}` // a band's heading (captionSprite, head)
 
 /** A band's heading width in px (as captionSprite draws it, head). */
 function headWidth(caption: string): number {
@@ -232,6 +233,8 @@ interface Node3D {
   card: CardSize
   junction?: string // 22-Dec: a band's junction (its heading): no card, never picked, not in nodes.current
   colour?: string // ... in its band's colour
+  // 24-Dec: the band's panel, in px: its size, where its middle is from the junction, the side its strong edge is on
+  panel?: { w: number; h: number; dx: number; dy: number; edge: 'left' | 'right' }
   more?: { group: string; count: number; back?: boolean } // 23-Dec: a band's "+N more" (back: "All categories") tile (kept with the junctions: no card either)
   x?: number
   y?: number
@@ -262,8 +265,7 @@ interface Link3D {
   target: string | Node3D
   edge: GraphEdge
   width: number
-  colour?: string // 22-Dec: a line of the connections (a band's trunk, or junction to card) - in the band's colour
-  quiet?: boolean // 23-Dec: a line of a big band: drawn only while its card is hovered or selected
+  colour?: string // 22-Dec: a line of the connections (a band's trunk) - in the band's colour
   trunk?: string // 22-Dec: a band's trunk (anchor to junction): the band's heading is its tooltip; no pill
 }
 
@@ -304,18 +306,39 @@ interface Move {
   glide?: boolean // 23-Dec: a card shown already that only moves over ("+5 more"): full size and strength all the way
 }
 
-/** 22-Dec: a band's junction dot - a small disc in the band's colour; never picked (another layer: no hover, no
- *  click, no drag). */
-function junctionSprite(colour: string): Sprite | null {
-  const made = drawing(32, 32)
+const PANEL_SCALE = 2 // a band's panel is drawn at twice its size
+const PANEL_EDGE = 4 // px: its strong edge, on the anchor's side
+
+/** 24-Dec: a band's panel - a rounded box in a light tint of the band's colour with a thin border and a strong edge in
+ *  that colour on the anchor's side (the band's trunk ends there); its heading, cards and tile stand on it. Drawn
+ *  under them, never picked (no hover, no click, no drag). */
+function panelSprite(panel: { w: number; h: number; edge: 'left' | 'right' }, colour: string, colours: Colours): Sprite | null {
+  const scale = PANEL_SCALE
+  const made = drawing(Math.max(1, Math.round(panel.w * scale)), Math.max(1, Math.round(panel.h * scale)))
   if (!made) return null
-  made.ctx.fillStyle = colour
-  made.ctx.beginPath()
-  made.ctx.arc(16, 16, 14, 0, Math.PI * 2)
-  made.ctx.fill()
-  const sprite = spriteOf(made.canvas, 2, false)
-  sprite.userData = { kind: 'junction', colour }
-  sprite.layers.set(1)
+  const { canvas, ctx } = made
+  const box = () => {
+    ctx.beginPath()
+    ctx.roundRect?.(scale / 2, scale / 2, canvas.width - scale, canvas.height - scale, 12 * scale)
+  }
+  box()
+  ctx.fillStyle = colours.box // (its tint over the drawing's own colour: the same with anything behind it)
+  ctx.fill()
+  ctx.fillStyle = fade(colour, colours.dark ? 0.17 : 0.09)
+  ctx.fill()
+  ctx.save()
+  box()
+  ctx.clip?.()
+  ctx.fillStyle = colour
+  ctx.fillRect(panel.edge === 'left' ? 0 : canvas.width - PANEL_EDGE * scale, 0, PANEL_EDGE * scale, canvas.height)
+  ctx.restore()
+  box()
+  ctx.strokeStyle = fade(colour, colours.dark ? 0.55 : 0.4)
+  ctx.lineWidth = scale
+  ctx.stroke()
+  const sprite = spriteOf(canvas, 0, false)
+  sprite.userData = { kind: 'panel', width: panel.w, height: panel.h, colour, edge: panel.edge }
+  sprite.raycast = () => {} // drawn, but the library's hover, click and drag never find it
   return sprite
 }
 
@@ -328,7 +351,7 @@ function moreSprite(more: { count: number; back?: boolean }, colour: string, col
   if (!made) return null
   const { canvas, ctx } = made
   const text = more.back ? '‹ All categories' : `+${more.count} more`
-  ctx.fillStyle = colours.box
+  ctx.fillStyle = colours.surface
   ctx.strokeStyle = colour
   ctx.lineWidth = 1.5 * scale
   ctx.setLineDash?.([5 * scale, 4 * scale])
@@ -482,8 +505,11 @@ function cardSprite(name: string, fact: string, short: boolean, colours: Colours
 }
 
 const CHIP_SCALE = 3 // a chip is drawn at three times its size: sharp also when zoomed in
-const CHIP_DISC = 26 // px: its disc
-const CHIP_PAD = 7 // px: around the disc and the words
+const CHIP_DISC = 28 // px: its disc
+const CHIP_PAD = 8 // px: around the disc and the words
+const CHIP_SHADE = 3 // px kept free under the box (2 at its sides, 1 above): its soft shadow
+const CHIP_NAME_FONT = `600 ${12.5 * CHIP_SCALE}px ${FONT}`
+const CHIP_FACT_FONT = `500 ${11 * CHIP_SCALE}px ${FONT}`
 
 /** 23-Dec: the numbers of a chip, the longest first (the first that fits is shown): a category card's products and
  *  their net sales; any other card's amount with its invoices, or its second line. */
@@ -500,25 +526,37 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
   const made = drawing(size.w * scale, size.h * scale)
   if (!made) return null
   const { canvas, ctx } = made
-  const at = 2 * CHIP_PAD + CHIP_DISC // where the words start
-  const room = (size.w - at - CHIP_PAD) * scale
+  const at = 2 + 2 * CHIP_PAD + CHIP_DISC // where the words start
+  const room = (size.w - at - CHIP_PAD - 2) * scale
   const fits = (text: string) => ctx.measureText(text).width <= room
-  const line = chosen ? 2.5 : 1
+  // 24-Dec: a white box with a border in its own colour and a soft shadow under it: clear on its band's panel
+  const line = chosen ? 2.5 : 1.25
+  const colour = LOOK_COLOURS[lookOf(node)]
+  const box = () => {
+    ctx.beginPath()
+    ctx.roundRect?.((2 + line / 2) * scale, (1 + line / 2) * scale, (size.w - 4 - line) * scale, (size.h - 1 - CHIP_SHADE - line) * scale, 9 * scale)
+  }
+  const mid = (size.h - CHIP_SHADE + 1) / 2 // the box's middle line
+  ctx.save()
+  ctx.shadowColor = colours.dark ? 'rgba(0,0,0,.55)' : 'rgba(23,32,51,.22)'
+  ctx.shadowBlur = 3 * scale
+  ctx.shadowOffsetY = 1.5 * scale
   ctx.fillStyle = colours.surface
-  ctx.strokeStyle = chosen ? colours.ink : colours.line
-  ctx.lineWidth = line * scale
-  ctx.beginPath()
-  ctx.roundRect?.((line / 2) * scale, (line / 2) * scale, (size.w - line) * scale, (size.h - line) * scale, 9 * scale)
+  box()
   ctx.fill()
+  ctx.restore()
+  ctx.strokeStyle = chosen ? colours.ink : fade(colour, colours.dark ? 0.75 : 0.6)
+  ctx.lineWidth = line * scale
+  box()
   ctx.stroke()
-  ctx.fillStyle = LOOK_COLOURS[lookOf(node)]
+  ctx.fillStyle = colour
   ctx.beginPath()
-  ctx.arc((CHIP_PAD + CHIP_DISC / 2) * scale, (size.h / 2) * scale, (CHIP_DISC / 2) * scale, 0, Math.PI * 2)
+  ctx.arc((2 + CHIP_PAD + CHIP_DISC / 2) * scale, mid * scale, (CHIP_DISC / 2) * scale, 0, Math.PI * 2)
   ctx.fill()
   if (typeof Path2D !== 'undefined') {
     const icon = (CHIP_DISC * 0.54 * scale) / ICON_BOX
     ctx.save()
-    ctx.translate((CHIP_PAD + CHIP_DISC / 2) * scale - (ICON_BOX * icon) / 2, (size.h / 2) * scale - (ICON_BOX * icon) / 2)
+    ctx.translate((2 + CHIP_PAD + CHIP_DISC / 2) * scale - (ICON_BOX * icon) / 2, mid * scale - (ICON_BOX * icon) / 2)
     ctx.scale(icon, icon)
     ctx.fillStyle = ICON_WHITE
     ctx.fill(new Path2D(LOOK_ICONS[lookOf(node)]))
@@ -526,18 +564,18 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
   }
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
-  ctx.font = `600 ${12 * scale}px ${FONT}`
+  ctx.font = CHIP_NAME_FONT
   const name = wrapName(node.label, fits)
-  ctx.font = `400 ${10.5 * scale}px ${FONT}`
+  ctx.font = CHIP_FACT_FONT
   const facts = chipFacts(node)
   const fact = facts.find(fits) ?? wrapName(facts[facts.length - 1] ?? '', fits, 1)[0] ?? ''
   const rows = [...name, ...(fact ? [fact] : [])]
-  const pitch = 14.5
+  const pitch = 15
   rows.forEach((text, i) => {
     const small = i >= name.length
-    ctx.font = small ? `400 ${10.5 * scale}px ${FONT}` : `600 ${12 * scale}px ${FONT}`
-    ctx.fillStyle = small ? colours.muted : colours.ink
-    ctx.fillText(text, at * scale, (size.h / 2 + (i - (rows.length - 1) / 2) * pitch) * scale)
+    ctx.font = small ? CHIP_FACT_FONT : CHIP_NAME_FONT
+    ctx.fillStyle = small ? colours.muted : colours.head
+    ctx.fillText(text, at * scale, (mid + (i - (rows.length - 1) / 2) * pitch) * scale)
   })
   const sprite = spriteOf(canvas, 3, false)
   sprite.userData = { kind: 'chip', width: size.w, height: size.h, text: `${name.join(' ')}\n${fact}`, name: node.label, fact, chosen,
@@ -1094,12 +1132,34 @@ export default function Graph3D({
     const look = looks.current.get(item.id)
     popLook(group, look?.size ?? 1, look?.opacity ?? 1)
   }, [sizeSprite])
+  /** 24-Dec: draws a band's panel (again: another size, another theme) in its junction's group, its place from there. */
+  const paintPanel = useCallback((item: Node3D, group: Group) => {
+    if (item.more || !item.panel) return
+    const colour = item.colour ?? tint.current.muted
+    const key = [item.panel.w, item.panel.h, item.panel.edge, colour, tint.current.dark].join('|')
+    let sprite = (group.children as Sprite[]).find((one) => one.userData.kind === 'panel')
+    if (sprite && sprite.userData.key !== key) {
+      drop(group, sprite)
+      sprite = undefined
+    }
+    if (!sprite) {
+      sprite = panelSprite(item.panel, colour, tint.current) ?? undefined
+      if (!sprite) return
+      sprite.userData.key = key
+      group.add(sprite)
+    }
+    sizeSprite(sprite, true)
+    sprite.position.set(item.panel.dx * plan.current.unit, item.panel.dy * plan.current.unit, 0)
+    const look = looks.current.get(item.id)
+    popLook(group, look?.size ?? 1, look?.opacity ?? 1)
+  }, [sizeSprite])
   const paintTiles = useCallback(() => {
     for (const item of junctions.current.values()) {
       const group = dots.current.get(item.id)
-      if (group) paintMore(item, group)
+      if (group && !item.more) paintPanel(item, group)
+      else if (group) paintMore(item, group)
     }
-  }, [paintMore])
+  }, [paintMore, paintPanel])
 
   /** Frees everything drawn for one node. */
   const dropMarks = useCallback((made: Marks) => {
@@ -1160,19 +1220,11 @@ export default function Graph3D({
     }
   }, [pxScale])
 
-  /** 23-Dec: is this link drawn now? Not one of a hidden card; one of a big band only to the hovered or selected card. */
+  /** 23-Dec: is this link drawn now? Not one of a card hidden while the connections are shown. */
   const linkShown = useCallback((link: Link3D) => {
-    const { hidden, hovered, selected: chosen } = view.current
-    const [from, to] = [endId(link.source), endId(link.target)]
-    return !hidden.has(from) && !hidden.has(to) && (!link.quiet || to === hovered || to === chosen)
+    const { hidden } = view.current
+    return !hidden.has(endId(link.source)) && !hidden.has(endId(link.target))
   }, [])
-  /** ... and drawn again after another card was hovered or selected (only when such a band is shown). */
-  const showLinks = useCallback(() => {
-    const made = graph.current
-    if (!made || !links.current.some((link) => link.quiet)) return
-    made.linkVisibility((l) => linkShown(l as Link3D))
-    engineOf(made)?.resetCountdown() // the library places the lines while its engine runs
-  }, [linkShown])
 
   /** 17-Dec: the layers' captions of a BOM graph as the view is now: made (again when `fresh`: new layers, another
    *  theme) in their own group in the scene, each the same size on the screen. A graph without layers has none
@@ -1431,7 +1483,7 @@ export default function Graph3D({
       .nodeThreeObject((n) => {
         const item = n as Node3D
         if (item.junction !== undefined) {
-          // 22-Dec: a band's junction: only its dot (never picked), in the look its move has now
+          // 22-Dec: a band's junction (24-Dec: its band's panel, never picked), in the look its move has now
           const group = new Group()
           group.renderOrder = 20
           if (item.more) { // 23-Dec: a band's "+N more" tile (a click: onNodeClick)
@@ -1439,14 +1491,8 @@ export default function Graph3D({
             paintMore(item, group)
             return group
           }
-          const dot = junctionSprite(item.colour ?? tint.current.muted)
-          if (dot) {
-            dot.scale.set(item.r * 2, item.r * 2, 1)
-            group.add(dot)
-          }
           dots.current.set(item.id, group)
-          const look = looks.current.get(item.id)
-          popLook(group, look?.size ?? 1, look?.opacity ?? 1)
+          paintPanel(item, group)
           return group
         }
         const before = marks.current.get(item.id)
@@ -1507,7 +1553,6 @@ export default function Graph3D({
           if (id && found) mark(id, found)
         }
         showPills() // the hovered node's links are named
-        if (before !== view.current.hovered) showLinks()
       })
       .onNodeDrag(() => {
         if (glide.current.frame) stopGlide() // a ball dragged during Fit's move: the hand wins
@@ -1629,7 +1674,7 @@ export default function Graph3D({
       if (global.scene === scene) delete global.scene // the library leaves its scene on window
       el.replaceChildren()
     }
-  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, linkShown, showLinks, stopSizing])
+  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, paintPanel, linkShown, stopSizing])
 
   /** 24-Dec: puts the camera there (ms: in one smooth move) and keeps where it was put. */
   const putCamera = useCallback((to: CameraView, ms: number) => {
@@ -1917,7 +1962,6 @@ export default function Graph3D({
     const junctionsNext = new Map<string, Node3D>()
     const junctionMoves: Move[] = []
     const bandOf = new Map<string, string>() // a card across: its band's junction
-    const bandSize = new Map<string, number>() // a junction: how many cards its band has
     const delays = new Map<string, number>() // a card across: when it comes out (ms), band by band
     const headsBefore = JSON.stringify(heads.current)
     let anchorAt: Spot = { ...MIDDLE }
@@ -1964,12 +2008,15 @@ export default function Graph3D({
         const from = before && posOf(before)
         const item: Node3D = before ?? { id, node: { ...first.node, id, label: caption }, r: (JUNCTION_PX / 2) * unit, card: { w: 0, h: 0 } }
         const to = world(spot)
-        Object.assign(item, { junction: caption, colour }, to, { fx: to.x, fy: to.y, fz: to.z })
+        // 24-Dec: the band's panel, from the junction on its edge (the edge on the anchor's side is the strong one)
+        const { left, right, top, bottom } = spot.panel
+        const panel = { w: right - left, h: top - bottom, dx: (left + right) / 2 - spot.x, dy: (top + bottom) / 2 - spot.y,
+          edge: spot.x < 0 ? 'right' as const : 'left' as const }
+        Object.assign(item, { junction: caption, colour, panel }, to, { fx: to.x, fy: to.y, fz: to.z })
         if (!from) junctionMoves.push({ item, from: { ...anchorAt }, to, delay: starts[spot.band] ?? 0, ms: SPREAD_MS * 0.7, pin: true })
         else if (grows) junctionMoves.push({ item, from, to, delay: 0, ms: SPREAD_MS, pin: true, glide: true })
         junctionsNext.set(id, item)
         for (const card of group.ids) bandOf.set(card, id)
-        bandSize.set(id, group.ids.length)
         // 23-Dec: the band's tiles: "All categories" before its cards, "+N more" after the last one
         const name = group.key ?? group.title
         const tiles = [...(group.back ? [{ tile: backId(group), more: { group: name, count: 0, back: true } }] : []),
@@ -1999,7 +2046,8 @@ export default function Graph3D({
       }
       // the camera straight in front of them, as far as the first picture's (1 px = unit), further when too big
       const box = laidOut.box
-      const back = Math.max(1, laidOut.scale) // (a little to the right of them: room for the zoom buttons)
+      // (24-Dec: with room to spare a little nearer - the cards bigger, never past 1 / ZOOM_IN)
+      const back = Math.max(ZOOM_IN, laidOut.scale) // (a little to the right of them: room for the zoom buttons)
       const target = world({ x: (box.left + box.right + ZOOM_ROOM * back) / 2, y: (box.top + box.bottom) / 2 })
       acrossView = { camera: { x: target.x, y: target.y, z: target.z + distance * back }, target }
     } else heads.current = []
@@ -2047,8 +2095,8 @@ export default function Graph3D({
     byId.current = new Map(data.nodes.map((node) => [node.id, node]))
     const biggestEdge = Math.max(0, ...data.edges.filter((e) => MONEY_EDGES.has(e.type)).map((e) => Math.abs(e.amount ?? 0)))
     // a link with an amount is a thin line, a little wider for more; a document or "buys like" link the thinnest
-    // (22-Dec: the connections - a thick trunk in its band's colour from the anchor to each band's junction, a thin
-    // straight line from there to each card of the band, keeping the link's own data: its tooltip and pill)
+    // (22-Dec: the connections - a thick trunk in its band's colour from the anchor to each band's junction, on the edge
+    // of the band's panel; 24-Dec: no line from there to the band's cards - they ran behind the cards of their row)
     const drawn: Link3D[] = [...junctionsNext.values()].filter((item) => !item.more).map((item) => ({ source: anchorId as string, target: item.id,
       edge: { id: `${item.id}|trunk`, source: anchorId as string, target: item.id, type: 'other' }, width: TRUNK_WIDTH,
       colour: item.colour, trunk: item.junction }))
@@ -2057,11 +2105,8 @@ export default function Graph3D({
       const width = MONEY_EDGES.has(edge.type) ? EDGE_MIN + edgeWidth(edge, biggestEdge) * EDGE : 0
       const other = anchorId && edge.id.startsWith(ACROSS_EDGE)
         ? (edge.source === anchorId ? edge.target : edge.target === anchorId ? edge.source : '') : ''
-      const junction = other ? bandOf.get(other) : undefined
-      const strong = junction ? junctionsNext.get(junction)?.colour : undefined
-      const quiet = junction ? (bandSize.get(junction) ?? 0) > FEW_LINES : false
-      if (junction && strong) drawn.push({ source: junction, target: other, edge, width: BRANCH_WIDTH, quiet, colour: quiet ? strong : fade(strong, BRANCH_FAINT) })
-      else drawn.push({ source: edge.source, target: edge.target, edge, width })
+      if (other && bandOf.has(other)) continue
+      drawn.push({ source: edge.source, target: edge.target, edge, width })
     }
     links.current = drawn
     if (view.current.hovered && (!next.has(view.current.hovered) || hidden.has(view.current.hovered))) view.current.hovered = null
@@ -2138,8 +2183,7 @@ export default function Graph3D({
     view.current.selected = selected
     markAll()
     showPills() // the selected node's links are named
-    showLinks()
-  }, [selected, markAll, showPills, showLinks])
+  }, [selected, markAll, showPills])
 
   // another theme: the scene's background, the links' colour and strength, and every disc, card, ring and pill
   // painted again in the new colours. The data is not given again: the layout does not run, the balls and the

@@ -59,12 +59,17 @@ export const FIT_PAD = 24 // px kept free around the nodes and their cards, in t
 export const ZOOM_ROOM = 28 // px more on the right: the zoom buttons stand there
 const ACROSS_COL_GAP = 12 // px between two cards side by side
 const ACROSS_ROW_GAP = 8 // px between two rows of cards
-const ACROSS_BLOCK_GAP = 18 // px between two bands, one above the other
+/** 24-Dec: each band stands on its own panel (a soft box in the band's colour, drawn by Graph3D): this far around
+ *  its heading and cards. The band's one line from the anchor ends on the panel's edge - no line runs to a card. */
+export const PANEL_PAD = 10
+const ACROSS_BLOCK_GAP = 2 * PANEL_PAD + 10 // px between two bands, one above the other (10 px between their panels)
 export const ACROSS_HEAD = 20 // px: a band's heading line, above its cards
-const ACROSS_TRUNK = 48 // px between the anchor (its disc or card) and the bands: the trunks run there
-const ACROSS_JOIN = 14 // px between a band's junction and its block
+const ACROSS_TRUNK = 60 // px between the anchor (its disc or card) and the bands: the trunks run there
+const ACROSS_JOIN = PANEL_PAD // px between a band's junction and its block: the junction is on its panel's edge
 /** The chips' sizes, the one with the longest names first. */
-export const CHIPS = [{ w: 208, h: 52 }, { w: 176, h: 52 }]
+export const CHIPS = [{ w: 216, h: 56 }, { w: 184, h: 56 }]
+/** 24-Dec: with room to spare the camera comes this much nearer at most: the cards up to 1 / ZOOM_IN times as big. */
+export const ZOOM_IN = 0.8
 export const MORE_SIZE = { w: 92, h: 34 } // px: the tiles
 export const BACK_SIZE = { w: 128, h: 34 }
 const TALL = 1000 // px: the drawing on the page grows up to this for its cards in full size ...
@@ -79,12 +84,13 @@ export interface AcrossCard {
 }
 
 /** Where the cards across go, in px from the anchor's middle (y up): each card's middle, each band's heading (its
- *  left end, its line's middle) and junction, the box around all of them with the anchor, and how much too big that
+ *  left end, its line's middle) and junction (24-Dec: on the edge of the band's panel that faces the anchor, at half
+ *  its height - with that panel's box), the box around all of them with the anchor, and how much too big that
  *  box is for the drawing (scale <= 1: it fits). */
 export interface AcrossPlan {
   spots: Map<string, { x: number; y: number }>
   heads: { caption: string; x: number; y: number; width: number; band: number }[]
-  junctions: { x: number; y: number; band: number }[]
+  junctions: { x: number; y: number; band: number; panel: { left: number; right: number; top: number; bottom: number } }[]
   box: { left: number; right: number; top: number; bottom: number }
   scale: number
 }
@@ -97,7 +103,8 @@ export interface AcrossPlan {
  *  columns tried, the layout that fits (one side first), else the one that is the least too big. Each band's
  *  junction sits ACROSS_JOIN px inside of its block, at the middle of its rows: the trunks (anchor to junction) stay
  *  between the anchor and the blocks, and a band's lines (junction to card) only in its own block. 23-Dec: a band
- *  with more has its tile (moreId, its size in cards too) after its last card. */
+ *  with more has its tile (moreId, its size in cards too) after its last card. 24-Dec: a tile stands at the left of its
+ *  place (right after the card before it, not in the middle of an empty place); the junction is on the panel's edge. */
 export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossCard>, anchor: Room,
   view: { width: number; height: number }, headWidth: (caption: string) => number): AcrossPlan {
   const bands = groups.filter((group) => group.ids.length > 0).map((group, band) => {
@@ -138,12 +145,15 @@ export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossC
         const firstRow = y - ACROSS_HEAD - up
         plan.heads.push({ caption: block.band.caption, x: left, y: y - ACROSS_HEAD / 2, width: block.band.head, band: block.band.band })
         block.band.ids.forEach((id, i) => {
-          plan.spots.set(id, { x: left + block.band.w / 2 + (i % block.cols) * block.pitch, y: firstRow - Math.floor(i / block.cols) * rowH })
+          const tile = id.startsWith(MORE) || id.startsWith(BACK)
+          const wide = tile ? Math.min(cards.get(id)?.w ?? block.band.w, block.band.w) : block.band.w // (a tile is narrower than a card)
+          plan.spots.set(id, { x: left + wide / 2 + (i % block.cols) * block.pitch, y: firstRow - Math.floor(i / block.cols) * rowH })
         })
-        plan.junctions.push({ x: sign * (inner - ACROSS_JOIN), y: firstRow - ((block.rows - 1) / 2) * rowH, band: block.band.band })
+        const panel = { left: left - PANEL_PAD, right: left + block.width + PANEL_PAD, top: y + PANEL_PAD, bottom: y - block.height - PANEL_PAD }
+        plan.junctions.push({ x: sign * (inner - ACROSS_JOIN), y: y - block.height / 2, band: block.band.band, panel })
         const box = plan.box
-        plan.box = { left: Math.min(box.left, left), right: Math.max(box.right, left + block.width),
-          top: Math.max(box.top, y), bottom: Math.min(box.bottom, y - block.height) }
+        plan.box = { left: Math.min(box.left, panel.left), right: Math.max(box.right, panel.right),
+          top: Math.max(box.top, panel.top), bottom: Math.min(box.bottom, panel.bottom) }
         y -= block.height + ACROSS_BLOCK_GAP
       }
     })

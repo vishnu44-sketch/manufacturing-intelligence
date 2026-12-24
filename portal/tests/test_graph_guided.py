@@ -633,7 +633,7 @@ def test_the_keys_are_only_parameters_and_the_reply_is_kept(wh):
     assert sql and not any(key in s for s in sql for key in ("RFQ-0001", "PO-1-SH", "SHP-1", "FG00010", "RM0002"))
     wh.calls.clear()
     graph_guided.lifecycle(CHAIN)
-    assert wh.calls == []                                               # kept CACHE_SECONDS
+    assert wh.calls == []                                               # kept (kg._cached)
 
 
 # ------------------------------------------------------------------ CHANGE 2: only what reaches a BOM

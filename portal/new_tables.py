@@ -24,8 +24,21 @@ The rows read for a draft: SAMPLE_ROWS, each value cut to VALUE_CHARS.
 The AI: ONE call per draft through the model chain (agent._ask_models, as graph_explain.py). When no model answers
 the admin still gets a blank note with the columns to fill in by hand.
 
-check()                    {tables: [{table, columns, can_add, why_not, status, note, by, at}], gone: [names]}
-notes()                    {approved: [note], drafts: [note], leaving: [note]}   (the app's own database only)
+Hide (24-Dec): the admin takes a table he does not want a note for out of the "no note" list - one table, or the
+whole list. It is remembered in the app's database (TableNote.hidden), so the next check does not list or count it;
+"Hidden tables" shows it with Unhide. Hiding is ONLY about that list: it reads and writes nothing in the notes store
+and changes nothing the Assistant sees or may query (only the status 'approved' counts there, as before). Approving
+a note for a hidden table makes it a noted table like any other.
+Reject is for a draft that is being reviewed (the draft is thrown out; the table stays in the list, marked rejected).
+
+check()                    {tables: [item], hidden: [item], gone: [names], table_count}
+                           item = {table, columns, can_add, why_not, status, note, by, at}
+                           tables = without a note and not hidden; hidden: by / at = who hid it and when
+notes()                    {approved: [note], drafts: [note], leaving: [note]}   (the app's own database only;
+                           the draft of a hidden table is not in drafts)
+hide(table, user)          {table, message}
+hide_all(tables, user)     {hidden: [names], message}   the listed tables that are in the "no note" list now
+unhide(table, user)        {table, message}
 draft(table, user)         {note, ai, message}
 approve(table, text, user) {note, loaded, message}
 reject(table, user)        {message}
@@ -85,6 +98,13 @@ NOT_UNLOADED = ("The note is removed here, but it is still in the Assistant's no
                 "Press \"Try again\" to take it out.")
 REJECTED = "Rejected. The Assistant gets no note for this table."
 NOTHING_TO_LOAD = "There is nothing to load for this table."
+HIDDEN = "Hidden from this list. You can show it again under \"Hidden tables\"."
+HIDDEN_ALL = "{count} tables hidden from this list. You can show them again under \"Hidden tables\"."
+NOTHING_TO_HIDE = "There is no table to hide. Press \"Check for new tables\" again."
+UNHIDDEN = "The table is in the list again."
+NOT_HIDDEN = "This table is not hidden."
+SEND_TABLES = "Send the tables to hide as a list of names."
+MOST_TABLES = 2000        # names taken by one "Hide all"
 STORE_DOWN = "The notes store did not answer."
 
 TABLE_NOTE_SYSTEM_PROMPT = (
@@ -316,27 +336,32 @@ def notes():
     """What the app's own database holds - no read of ss_gold, no AI call."""
     rows = list(TableNote.objects.all())
     return {"approved": [_note(r) for r in rows if r.status == TableNote.APPROVED],
-            "drafts": [_note(r) for r in rows if r.status == TableNote.DRAFT],
+            "drafts": [_note(r) for r in rows if r.status == TableNote.DRAFT and not r.hidden],
             # removed, but Qdrant could not be reached then: still in the Assistant's notes
             "leaving": [_note(r) for r in rows if r.status != TableNote.APPROVED and r.in_notes]}
 
 
 def check():
-    """The ss_gold tables without a note, A to Z, each with its last draft / rejection (status '' = never looked at),
-    and `gone`: approved tables that are no longer in ss_gold."""
+    """The ss_gold tables without a note, A to Z, each with its last draft / rejection (status '' = never looked at);
+    `hidden`: those of them the admin hid (not in `tables`); `gone`: approved tables that are no longer in ss_gold."""
     tables = warehouse_tables()
     noted = docs_tables()
     kept = {row.table_name: row for row in TableNote.objects.all()}
     approved = {name for name, row in kept.items() if row.status == TableNote.APPROVED}
-    found = []
+    found, hidden = [], []
     for table in sorted(set(tables) - noted - approved):
         row = kept.get(table)
         usable = bool(NAME.match(table))
-        found.append({"table": table, "columns": tables[table], "can_add": usable,
-                      "why_not": "" if usable else NAME_NOT_HANDLED,
-                      "status": row.status if row else "", "note": row.note if row and row.status == "draft" else "",
-                      "by": _note(row)["by"] if row else "", "at": _note(row)["at"] if row else ""})
-    return {"tables": found, "gone": sorted(approved - set(tables)), "table_count": len(tables)}
+        looked_at = bool(row and row.status)
+        item = {"table": table, "columns": tables[table], "can_add": usable,
+                "why_not": "" if usable else NAME_NOT_HANDLED,
+                "status": row.status if row else "", "note": row.note if row and row.status == "draft" else "",
+                "by": _note(row)["by"] if looked_at else "", "at": _note(row)["at"] if looked_at else ""}
+        if row and row.hidden:
+            hidden.append({**item, "by": row.hidden_by_name, "at": _when(row.hidden_at)})
+        else:
+            found.append(item)
+    return {"tables": found, "hidden": hidden, "gone": sorted(approved - set(tables)), "table_count": len(tables)}
 
 
 # ------------------------------------------------------------------ the draft
@@ -483,6 +508,7 @@ def approve(table, text, user=None):
     row.note, row.status = text, TableNote.APPROVED
     row.decided_by, row.decided_by_name, row.decided_at = user, _name(user), timezone.now()
     row.in_notes = False
+    row.hidden = False   # a table with an approved note is a noted table, whatever the list said before
     row.save()
     clear_cache()
     why = _load(row)
@@ -494,7 +520,8 @@ def approve(table, text, user=None):
 
 
 def reject(table, user=None):
-    """The table gets no note. (It is listed again by the next check, marked as rejected.)"""
+    """The table gets no note: its draft is thrown out. (It is listed again by the next check, marked as rejected;
+    hide() takes it out of the list.)"""
     if not isinstance(table, str) or not NAME.match(table):
         raise BadRequest(BAD_NAME)
     row = _row_for(table)
@@ -507,6 +534,61 @@ def reject(table, user=None):
     row.decided_by, row.decided_by_name, row.decided_at = user, _name(user), timezone.now()
     row.save()
     return {"message": REJECTED}
+
+
+# ------------------------------------------------------------------ hide / unhide (the admin's list only)
+def _without_note():
+    """({table: its row or None} of the ss_gold tables without a note now, hidden or not)."""
+    kept = {row.table_name: row for row in TableNote.objects.all()}
+    names = set(warehouse_tables()) - docs_tables()
+    return {name: kept.get(name) for name in names
+            if not (kept.get(name) and kept[name].status == TableNote.APPROVED)}
+
+
+def _hide(table, row, user):
+    row = row or TableNote(table_name=table, status=TableNote.NONE)
+    row.hidden, row.hidden_by_name, row.hidden_at = True, _name(user), timezone.now()
+    row.save()
+
+
+def hide(table, user=None):
+    """Take one table out of the "no note" list (any of its tables, also one whose name the notes cannot hold).
+    The name is only compared with ss_gold's own list - it is never a part of a SQL text. The row's status and
+    note stay; the notes store is not touched."""
+    if not isinstance(table, str) or not table or len(table) > 64:
+        raise BadRequest(BAD_NAME)
+    listed = _without_note()
+    if table not in listed:
+        if table in warehouse_tables():
+            raise BadRequest(HAS_NOTE)
+        raise NotFound(NO_TABLE) if NAME.match(table) else BadRequest(BAD_NAME)
+    _hide(table, listed[table], user)
+    return {"table": table, "message": HIDDEN}
+
+
+def hide_all(tables, user=None):
+    """Hide the tables the admin's list showed (the names it sends), each only when it is in the "no note" list
+    now and not hidden yet; any other name is left out."""
+    if (not isinstance(tables, list) or len(tables) > MOST_TABLES
+            or any(not isinstance(name, str) for name in tables)):
+        raise BadRequest(SEND_TABLES)
+    listed = _without_note()
+    names = sorted(name for name in set(tables) if name in listed and not (listed[name] and listed[name].hidden))
+    if not names:
+        raise BadRequest(NOTHING_TO_HIDE)
+    for name in names:
+        _hide(name, listed[name], user)
+    return {"hidden": names, "message": HIDDEN if len(names) == 1 else HIDDEN_ALL.format(count=len(names))}
+
+
+def unhide(table, user=None):
+    """The table is listed again by the next check (no read of ss_gold: the table may be gone by now)."""
+    row = _row_for(table) if isinstance(table, str) and 0 < len(table) <= 64 else None
+    if row is None or not row.hidden:
+        raise NotFound(NOT_HIDDEN)
+    row.hidden, row.hidden_by_name, row.hidden_at = False, "", None
+    row.save()
+    return {"table": table, "message": UNHIDDEN}
 
 
 def remove(table, user=None):

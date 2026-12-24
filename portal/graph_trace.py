@@ -1,7 +1,7 @@
 """19-Dec: the TRACE of the digital thread (owner's traceability plan, step 2) - from one record backward to where it
 came from, or forward to where it went, hop by hop, with the path it followed. Read-only fixed SQL with driver
 parameters (warehouse.run_select_params), no AI call, nothing written; replies kept like the rest of the graph
-(knowledge_graph._cached: CACHE_SECONDS, cleared after a data load). Design note: docs_design/graph_trace.md.
+(knowledge_graph._cached: until a restart, cleared after a data load). Design note: docs_design/graph_trace.md.
 
 The chain (the records are made by ml/production_demo.py, supply_demo.py, order_to_sale_demo.py, lifecycle_demo.py):
     supplier (sim_suppliers; sim_material_lots.supplier_id) -> material lot (sim_material_lots; its goods receipts
@@ -526,7 +526,7 @@ RECORDS = {
 
 
 def record(kind, key):
-    """(row dict, node) of the start, NotFound when there is no such record (kept CACHE_SECONDS)."""
+    """(row dict, node) of the start, NotFound when there is no such record (kept (kg._cached))."""
     def make():
         sql, names, _ = RECORDS[kind]
         rows = _rows(sql, [key], 1)
@@ -1042,7 +1042,7 @@ def _summary(p, hops):
 
 
 def trace(start, direction, hop=None, offset=None, limit=None, date_from=None, date_to=None):
-    """The trace reply (the module docstring). Kept CACHE_SECONDS per (start, direction, hop, offset, limit,
+    """The trace reply (the module docstring). Kept (kg._cached) per (start, direction, hop, offset, limit,
     period)."""
     kind, key = parse_start(start)
     direction = parse_direction(direction)
@@ -1189,7 +1189,7 @@ def _item_suppliers(codes):
 
 
 def rank(kind, measure, date_from=None, date_to=None, offset=None, limit=None):
-    """The ranking reply (the module docstring). Kept CACHE_SECONDS per (kind, measure, period, offset, limit)."""
+    """The ranking reply (the module docstring). Kept (kg._cached) per (kind, measure, period, offset, limit)."""
     kind = parse_choice(kind, RANK_KINDS, "kind")
     measure = parse_choice(measure, MEASURES, "measure")
     first, last = parse_period(date_from, date_to)
@@ -1279,7 +1279,7 @@ def _found_node(kind, key, a, b):
 
 
 def find(q, limit=None):
-    """The ids that start with q (the module docstring). Kept CACHE_SECONDS per (type, text, limit)."""
+    """The ids that start with q (the module docstring). Kept (kg._cached) per (type, text, limit)."""
     text = re.sub(r"\s+", " ", str(q or "")).strip()
     only = ""
     head, colon, rest = text.partition(":")
@@ -1319,6 +1319,4 @@ def _find(text, kinds, limit, reply):
 # ------------------------------------------------------------------ the cache
 def clear_cache():
     """Forget the kept trace replies (tests; knowledge_graph.clear_cache() forgets them too)."""
-    with kg._cache_lock:
-        for key in [k for k in kg._cache if len(k) > 1 and k[1] == "trace"]:
-            del kg._cache[key]
+    kg.forget(lambda key: len(key) > 1 and key[1] == "trace")

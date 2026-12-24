@@ -278,14 +278,15 @@ export interface MachineInfo {
 /** 24-Dec: a machine's scored runs and flagged runs in one 14-day block (the machine tile's sparkline). */
 export interface MachineBlock { period: string; to: string; runs: number; flagged_runs: number }
 
-/** One 14-day block: its first and last day ('2026-10-12', '2026-10-25'); rate_pct null = no run in it (a gap). */
-export interface ForecastPeriod { period: string; to: string; readings: number; flagged: number; rate_pct: number | null }
+/** One 14-day block: its first and last day ('2026-10-12', '2026-10-25'), the machine's scored runs and flagged runs
+ *  in it (the machine card's counting) and their share; rate_pct null = no run in it (a gap). */
+export interface ForecastPeriod { period: string; to: string; runs: number; flagged_runs: number; rate_pct: number | null }
 
 export interface ForecastSeries {
   machine_id: string
   label: string
   age: MachineAge | null
-  history: ForecastPeriod[] // per 14 days, 6 months: the share of readings the model flags (%)
+  history: ForecastPeriod[] // per 14 days, 6 months: the share of runs that are flagged (%)
   forecast: { period: string; to: string; rate_pct: number | null }[] // the next 8 weeks: the machine's one-year average
 }
 
@@ -304,7 +305,7 @@ export interface MachineTypeGroup {
   runs: number
   flagged_runs: number
   machines: MachineInfo[]
-  forecast: MachineForecast | null // only the machines with readings; null: none
+  forecast: MachineForecast | null // only the machines with runs; null: none
 }
 
 /** GET /api/maintenance/machines */

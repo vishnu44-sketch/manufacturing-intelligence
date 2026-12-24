@@ -65,11 +65,11 @@ function PumpTiles({ pump }: { pump: CostPump }) {
       <KpiTile label="Weight" value={t.weight_kg == null ? undefined : `${num(t.weight_kg, 2)} kg`}
         sub={t.weight_known < t.parts ? `of ${num(t.weight_known, 0)} of ${num(t.parts, 0)} parts` : 'all parts'}
         missing={t.weight_kg == null ? 'no part has a material yet' : undefined} />
-      <KpiTile label={t.complete ? 'Cost per pump' : 'Cost per pump so far'} strong data-pump-total={t.complete ? 'complete' : 'incomplete'}
+      <KpiTile label={t.complete ? 'Estimated cost per pump' : 'Estimated cost per pump so far'} strong data-pump-total={t.complete ? 'complete' : 'incomplete'}
         value={t.per_pump == null ? undefined : paise(t.per_pump)}
         sub={partly || `made ${paise(made)} · bought ${paise(t.bought)}`}
         missing={t.per_pump == null ? 'no part has a cost yet' : undefined} />
-      <KpiTile label={`Cost for ${plural(pump.batch_qty, 'pump')}${t.complete ? '' : ' so far'}`} strong
+      <KpiTile label={`Estimated cost for ${plural(pump.batch_qty, 'pump')}${t.complete ? '' : ' so far'}`} strong
         value={t.batch_total == null ? undefined : paise(t.batch_total)} sub={partly || 'one batch'}
         missing={t.batch_total == null ? 'no part has a cost yet' : undefined} />
     </div>

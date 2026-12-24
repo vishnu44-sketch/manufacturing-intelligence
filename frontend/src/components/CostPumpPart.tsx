@@ -165,7 +165,7 @@ export default function CostPumpPartPage({ pump, part, onReply }: {
         </div>
       </Section>
 
-      <Section id="pump-part-cost" icon={Calculator} title={bought ? 'Bought part' : 'Cost'}
+      <Section id="pump-part-cost" icon={Calculator} title={bought ? 'Bought part' : 'Estimated cost'}
         note={`${num(reply.pump.batch_qty, 0)} pumps × ${num(row.quantity, 0)} per pump = a batch of ${num(row.batch, 0)}`}>
         {row.unit_cost == null && !made ? (
           <MissingBox title="Not costed yet - this part still needs" missing={row.needs} />

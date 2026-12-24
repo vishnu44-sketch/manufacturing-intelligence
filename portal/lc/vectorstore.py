@@ -4,15 +4,20 @@ It uses our own collection (QDRANT_COLLECTION in .env, mi_docs) and never the ma
 The notes' details (heading, kind, source) are read from the 'metadata' field that rebuild() writes for
 LangChain; the note text from 'text'. The Qdrant connection itself is rag/store.py.
 
-rebuild(chunks)   drop the collection and fill it again from docs.load_docs() (used by manage.py ingest_docs);
+sync(chunks)      bring the collection in line with docs.load_docs() (manage.py ingest_docs): only the new and
+                  the changed chunks are embedded and written, the ones that are gone are deleted, the rest is
+                  left alone (each point keeps a 'fingerprint' of its chunk to tell)
+rebuild(chunks)   drop the collection and fill it again (manage.py ingest_docs --full, and the first build);
                   every vector is made first (in small batches), so a failed run keeps the old collection
 search(question)  the notes closest to the question - list of {text, source, heading, kind, score} -
                   used by the agent, the Documents page and the MCP server
 """
+import hashlib
+import json
 import time
 
 from ..rag import store
-from .embeddings import embed_in_batches, get_embeddings
+from .embeddings import embed_in_batches, get_embeddings, model_name
 
 MAIN_PROJECT_COLLECTION = "nop_docs"  # the company project's index on the same Qdrant: never used here
 WRONG_COLLECTION = ("QDRANT_COLLECTION is nop_docs - the main project's index. This copy must use its own "
@@ -44,8 +49,14 @@ def rebuild(chunks, path=None, progress=None):
 
     name = collection_name()
     vectors = embed_in_batches(get_embeddings(), [c.get("embed_text", c["text"]) for c in chunks], progress)
+    return _replace(store._client(path), name, path, chunks, vectors)
+
+
+def _replace(client, name, path, chunks, vectors):
+    """Drop the collection, create it again (cosine) and write every chunk with its ready vector."""
+    from qdrant_client import models
+
     points = _points(chunks, vectors)
-    client = store._client(path)
     with store._qdrant_errors():
         if client.collection_exists(name):
             client.delete_collection(name)
@@ -58,13 +69,96 @@ def rebuild(chunks, path=None, progress=None):
         return client.count(name, exact=True).count
 
 
+def fingerprint(chunk):
+    """A chunk's fingerprint (sha256): everything its point is made from - the embedding model's name, the text
+    that is embedded, and the stored id, text, source, heading and kind. A different fingerprint = the point
+    must be made again (sync); it is kept in the point's payload."""
+    parts = [model_name(), chunk.get("embed_text", chunk["text"]), chunk["id"], chunk["text"], chunk["source"],
+             chunk["heading"], chunk["kind"]]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _stored_fingerprints(client, name):
+    """{point id: fingerprint or None} of every point in the collection (no vectors, no texts are read);
+    None when the collection does not exist."""
+    if not client.collection_exists(name):
+        return None
+    stored, offset = {}, None
+    while True:
+        points, offset = client.scroll(name, limit=256, offset=offset, with_payload=["fingerprint"],
+                                       with_vectors=False)
+        stored.update((str(p.id), (p.payload or {}).get("fingerprint")) for p in points)
+        if offset is None:
+            return stored
+
+
+def _vector_size(client, name):
+    """The vector size the collection was created with (None when it cannot be told)."""
+    return getattr(client.get_collection(name).config.params.vectors, "size", None)
+
+
+def sync(chunks, path=None, progress=None, plan=None):
+    """Bring the collection in line with chunks, changing as little as possible. By point id + fingerprint:
+    the same -> left alone; a new id -> embedded and added; another fingerprint (or none: a point written
+    before fingerprints were kept) -> embedded and replaced; a point no chunk wants any more -> deleted.
+    No collection yet, or one made for another vector size (another model) -> the full rebuild().
+    Every needed vector is made BEFORE anything is written or deleted, so a run that fails while embedding
+    leaves the collection as it was; when nothing is new or changed the model is not even loaded.
+    plan(counts) is called once the work is known (before embedding), progress(done, total) after every batch.
+    Returns counts: {new, changed, removed, unchanged, embed (vectors to make), full ('' or why everything
+    was rebuilt), total (chunks in the collection afterwards)}."""
+    from qdrant_client import models
+
+    name = collection_name()
+    client = store._client(path)
+    with store._qdrant_errors():
+        stored = _stored_fingerprints(client, name)
+    counts = {"new": len(chunks), "changed": 0, "removed": 0, "unchanged": 0, "embed": len(chunks), "full": ""}
+    if stored is None:
+        counts["full"] = "there was no collection yet"
+        if plan:
+            plan(counts)
+        return dict(counts, total=rebuild(chunks, path=path, progress=progress))
+
+    wanted = {store.point_id(c["id"]): c for c in chunks}
+    new = [c for pid, c in wanted.items() if pid not in stored]
+    changed = [c for pid, c in wanted.items() if pid in stored and stored[pid] != fingerprint(c)]
+    rest = [c for pid, c in wanted.items() if pid in stored and stored[pid] == fingerprint(c)]
+    removed = [pid for pid in stored if pid not in wanted]
+    todo = new + changed
+    counts.update(new=len(new), changed=len(changed), removed=len(removed), unchanged=len(rest), embed=len(todo))
+    if plan:
+        plan(counts)
+    vectors = []
+    if todo:
+        vectors = embed_in_batches(get_embeddings(), [c.get("embed_text", c["text"]) for c in todo], progress)
+        with store._qdrant_errors():
+            size = _vector_size(client, name)
+        if size is not None and size != len(vectors[0]):  # the collection was made for another model
+            counts.update(embed=len(wanted), full="the collection was made for another vector size")
+            vectors += embed_in_batches(
+                get_embeddings(), [c.get("embed_text", c["text"]) for c in rest],
+                progress and (lambda done, total: progress(len(todo) + done, len(wanted))))
+            return dict(counts, total=_replace(client, name, path, todo + rest, vectors))
+    points = _points(todo, vectors)
+    with store._qdrant_errors():
+        for start in range(0, len(points), store.QDRANT_BATCH):
+            client.upsert(name, points=points[start:start + store.QDRANT_BATCH], wait=True)
+        for start in range(0, len(removed), store.QDRANT_BATCH):
+            client.delete(name, points_selector=models.PointIdsList(
+                points=removed[start:start + store.QDRANT_BATCH]), wait=True)
+        return dict(counts, total=client.count(name, exact=True).count)
+
+
 def _points(chunks, vectors):
-    """The Qdrant points of chunks with their vectors (the payload rebuild() and add_chunks() store)."""
+    """The Qdrant points of chunks with their vectors (the payload rebuild(), sync() and add_chunks() store).
+    'fingerprint' is only for sync(); it is not under 'metadata', so a search never returns it."""
     from qdrant_client import models
 
     return [models.PointStruct(id=store.point_id(c["id"]), vector=vector,
                                payload={"id": c["id"], "text": c["text"], "source": c["source"],
                                         "heading": c["heading"], "kind": c["kind"],
+                                        "fingerprint": fingerprint(c),
                                         "metadata": {"id": c["id"], "source": c["source"],
                                                      "heading": c["heading"], "kind": c["kind"]}})
             for c, vector in zip(chunks, vectors)]

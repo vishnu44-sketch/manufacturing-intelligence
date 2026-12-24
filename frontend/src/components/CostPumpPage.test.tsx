@@ -106,14 +106,14 @@ describe('a whole pump', () => {
     fakeFetch(replies({ '/api/cost/pumps/5/prices': { body: WHOLE } }))
     renderAt('/cost/pump/5/parts', <App />)
     expect(await screen.findByText(/The total is not complete - 2 of 3 parts have no cost yet/)).toBeInTheDocument()
-    expect(tile('Cost per pump so far')).toHaveTextContent('INR 320.00')
-    expect(tile('Cost per pump so far')).toHaveTextContent('not complete: 1 of 3 parts costed')
+    expect(tile('Estimated cost per pump so far')).toHaveTextContent('INR 320.00')
+    expect(tile('Estimated cost per pump so far')).toHaveTextContent('not complete: 1 of 3 parts costed')
     const missing = screen.getByRole('list', { name: 'Parts without a cost' })
     expect(within(missing).getByRole('link', { name: 'Ball bearing' })).toHaveAttribute('href', '/cost/pump/5/parts/2')
     fireEvent.click(screen.getByRole('button', { name: /Use the market price for 1 bought part/ }))
-    await waitFor(() => expect(tile('Cost per pump')).toHaveTextContent('INR 1,200.00'))
-    expect(tile('Cost per pump')).toHaveTextContent('made INR 320.00 · bought INR 880.00')
-    expect(tile('Cost for 10 pumps')).toHaveTextContent('INR 12,000.00')
+    await waitFor(() => expect(tile('Estimated cost per pump')).toHaveTextContent('INR 1,200.00'))
+    expect(tile('Estimated cost per pump')).toHaveTextContent('made INR 320.00 · bought INR 880.00')
+    expect(tile('Estimated cost for 10 pumps')).toHaveTextContent('INR 12,000.00')
     expect(screen.queryByText(/not complete/)).toBeNull()
   })
 
@@ -132,7 +132,7 @@ describe('a whole pump', () => {
     fireEvent.change(field, { target: { value: '40' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(callsTo(fetch, '/api/cost/pumps/5')).toEqual([{ batch_qty: 40 }]))
-    await waitFor(() => expect(tile('Cost for 40 pumps so far')).toBeInTheDocument())
+    await waitFor(() => expect(tile('Estimated cost for 40 pumps so far')).toBeInTheDocument())
   })
 
   it('costs one made part, opens its 3D model and saves a choice at once', async () => {

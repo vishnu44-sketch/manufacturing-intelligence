@@ -421,6 +421,7 @@ def test_a_name_search_counts_its_matches_with_the_same_like_parameter(signed_in
     assert "COUNT(*)" in counted[0][0] and "LIKE %s" in counted[0][0]
     mysql.calls.clear()
     mysql.customers = 5
+    kg.clear_cache()                                                          # 24-Dec: a search is kept; new data
     body = get(signed_in, "api_graph_search", q="aur").json()
     assert body["total"] == 6 and body["note"] == "" and len(body["results"]) == 6
     assert not any("AS found" in sql for sql, _ in mysql.calls)               # all fit: no COUNT query at all
