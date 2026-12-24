@@ -8,8 +8,12 @@ python manage.py seed_cost_demo --no-item-check    fill without reading ss_gold 
 Safe to run again (idempotent): the same rows are updated, never doubled; a row someone entered for real
 (simulated=False) is never overwritten. 23-Dec: a stored STEP file that differs from the one in portal/cost_samples/ is
 replaced by it (the old copy goes), so the file and the stored geometry always belong together.
+23-Dec: the material rates are the researched market prices of portal/market_prices.json (cost_prices.py), one per grade
+and stock form, dated the day they were read; an older rate stays as history. A price file with an entry that has no
+source or a wrong number stops the command before anything is written.
 """
 import datetime
+import json
 from pathlib import Path
 
 from django.core.files import File
@@ -17,7 +21,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from portal import cost_demo, cost_kept
+from portal import cost_demo, cost_kept, cost_prices
 from portal.models import CadPart, CostOperation, CostRoute, MaterialRate
 
 SAMPLES = Path(__file__).resolve().parents[2] / "cost_samples"
@@ -41,6 +45,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         records = cost_demo.part_records()
+        wrong = cost_prices.check(json.loads(cost_prices.FILE.read_text(encoding="utf-8")))
+        if wrong:
+            raise CommandError(f"{cost_prices.FILE.name} can't be used - " + "; ".join(wrong[:10]))
         if options["no_item_check"]:
             items = {r["product_code"]: r["description"] for r in records}
         else:
@@ -54,18 +61,23 @@ class Command(BaseCommand):
             routes = self.seed_routes()
             parts, files = self.seed_parts(records, items, routes)
         self.stdout.write(f"Material rates: {rates}; routes: {len(routes)}; parts: {parts} "
-                          f"({files} STEP files stored). Every value is SIMULATED demo data.")
+                          f"({files} STEP files stored). Material rates are market prices read on "
+                          f"{cost_prices.read_on()}; every other value is SIMULATED demo data.")
 
     def seed_materials(self):
-        rate_date = datetime.date.fromisoformat(cost_demo.DEMO_RATE_DATE)
         count = 0
-        for grade, (description, density, inr_per_kg) in cost_demo.MATERIALS.items():
-            row = MaterialRate.objects.filter(grade=grade, rate_date=rate_date).first()
+        for grade, form, entry in cost_prices.materials():
+            if grade not in cost_demo.MATERIALS:        # no density known: it can't be used
+                self.stderr.write(f"{grade}: no density in cost_demo.MATERIALS - skipped.")
+                continue
+            description, density = cost_demo.MATERIALS[grade]
+            key = {"grade": grade, "form": form, "rate_date": datetime.date.fromisoformat(entry["read_on"])}
+            row = MaterialRate.objects.filter(**key).first()
             if row and not row.simulated:
                 continue
-            MaterialRate.objects.update_or_create(grade=grade, rate_date=rate_date, defaults={
-                "description": description, "density_g_cm3": density, "inr_per_kg": inr_per_kg,
-                "source": cost_demo.SIMULATED_RATE, "simulated": True})
+            MaterialRate.objects.update_or_create(**key, defaults={
+                "description": description, "density_g_cm3": density, "inr_per_kg": entry["typical"],
+                "source": cost_prices.source_text(entry), "simulated": True})
             count += 1
         return count
 

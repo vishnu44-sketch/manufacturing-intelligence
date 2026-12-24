@@ -9,10 +9,10 @@ import re
 import httpx
 import pytest
 from django.core.files.base import ContentFile
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_jobs, cost_links, cost_model
+from portal import cost, cost_demo, cost_jobs, cost_links, cost_model, cost_prices
 from portal.management.commands import seed_cost_demo
 from portal.models import CadPart, CostModelRun, CostOperation, CostRoute, MaterialRate
 
@@ -54,14 +54,19 @@ def test_seed_fills_simulated_records_and_is_idempotent():
     second = seed()
     assert "(13 STEP files stored)" in first and "(0 STEP files stored)" in second     # stored once
     assert all(part.step_file and part.step_file.storage.exists(part.step_file.name) for part in CadPart.objects.all())
-    assert MaterialRate.objects.count() == len(cost_demo.MATERIALS)
+    # 23-Dec: one market price per grade and stock form, with its source and the day it was read
+    assert sorted((r.grade, r.form, r.inr_per_kg) for r in MaterialRate.objects.all()) == [
+        ("ADC12", "casting", 350), ("EN8", "bar", 69), ("FC200", "casting", 80), ("SPCC", "plate", 65),
+        ("SUS304", "bar", 202), ("SUS304", "casting", 380), ("SUS304", "plate", 215)]
+    assert all(r.source.startswith("Market price: ") and r.rate_date.isoformat() == cost_prices.read_on()
+               for r in MaterialRate.objects.all())
     assert CostRoute.objects.count() == len(cost_demo.ROUTES) == 3
     assert CostOperation.objects.count() == 9
     assert CadPart.objects.count() == len(cost_demo.PARTS) == 13
     assert all(row.simulated for model in (MaterialRate, CostRoute, CadPart) for row in model.objects.all())
     assert not CadPart.objects.filter(engineering_confirmed=True).exists()
     fc200 = MaterialRate.objects.get(grade="FC200")
-    assert fc200.density_g_cm3 == 7.2 and "Simulated" in fc200.source
+    assert fc200.density_g_cm3 == 7.2
     shaft = CadPart.objects.get(product_code="RM0002")
     assert shaft.route.name.startswith("Shaft") and shaft.material_grade == "FC200"
     assert shaft.stock_weight_kg > shaft.finished_weight_kg > 0
@@ -86,7 +91,17 @@ def test_seed_never_overwrites_a_real_row():
     seed()
     MaterialRate.objects.filter(grade="SUS304").update(simulated=False, inr_per_kg=333)
     seed()
-    assert MaterialRate.objects.get(grade="SUS304").inr_per_kg == 333
+    assert set(MaterialRate.objects.filter(grade="SUS304").values_list("inr_per_kg", flat=True)) == {333}
+
+
+def test_a_price_file_with_an_entry_without_a_source_stops_the_seed(tmp_path, monkeypatch):
+    entries = json.loads(cost_prices.FILE.read_text(encoding="utf-8"))
+    entries[0]["sources"] = []
+    (tmp_path / "prices.json").write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setattr(cost_prices, "FILE", tmp_path / "prices.json")
+    with pytest.raises(CommandError, match="fc200_casting"):
+        seed()
+    assert not MaterialRate.objects.exists() and not CadPart.objects.exists()
 
 
 def test_seed_skips_codes_not_in_the_item_master(monkeypatch):
@@ -101,8 +116,8 @@ SMALL_VARIANTS = 6      # per shape kind: 13 catalog designs + 5 x 6 variants = 
 def test_the_cases_have_only_step_known_inputs_and_simulated_job_labels():
     seed()
     cases = cost_model.build_cases(SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
-    # (13 catalog + 30 variant designs) x 4 materials x 3 batch sizes - each design on its own family's route
-    assert len(cases) == 43 * 4 * 3 and cases["design"].nunique() == 43
+    # (13 catalog + 30 variant designs) x 5 materials x 3 batch sizes - each design on its own family's route
+    assert len(cases) == 43 * 5 * 3 and cases["design"].nunique() == 43
     inputs = set(cases.columns) - {"machining_per_part", "design", "catalog"}
     assert inputs == set(cost.GEOMETRY_FEATURES) | {"material", "route_category", "batch_qty"}
     assert not {c for c in cases.columns if "min" in c or "rate" in c}      # no route minutes, no hourly rates
@@ -150,7 +165,7 @@ def test_training_holds_out_whole_designs_and_saves_the_model(client, user):
     seed()
     run = cost_model.train(keep_back="RM0011", folds=4, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
     assert run is not None and CostModelRun.objects.get() == run
-    assert run.designs == 42 and run.cases == 42 * 4 * 3 and run.test_designs == 11
+    assert run.designs == 42 and run.cases == 42 * 5 * 3 and run.test_designs == 11
     assert run.mae_inr_per_part is not None and run.mae_inr_per_part >= 0
     assert run.metrics["schema"] == cost.MODEL_SCHEMA and run.metrics["simulated_labels"] is True
     assert run.metrics["kept_back_design"] == "RM0011" and "machining job records" in run.note.lower()
@@ -230,7 +245,7 @@ def test_the_cost_replies_show_no_demo_words(client, user, monkeypatch):
     run = cost_model.train(keep_back="", folds=3, batch_sizes=SMALL_BATCHES, variants_per_kind=SMALL_VARIANTS)
     run.note = "Trained on simulated job records. " + run.note      # an older stored note still says it
     run.save()
-    assert "Simulated" in MaterialRate.objects.first().source        # the data keeps its marking
+    assert "Simulated" in CostRoute.objects.first().source           # the data keeps its marking
     monkeypatch.setattr(cost_links, "links", lambda codes: {})      # no MySQL: every part says "no product link"
     client.force_login(user)
     options = client.get(reverse("api_cost_options")).json()
@@ -240,7 +255,7 @@ def test_the_cost_replies_show_no_demo_words(client, user, monkeypatch):
                            content_type="application/json").json()
     missing = client.post(reverse("api_cost_estimate"), data=json.dumps({
         "part_id": part.pk, "material_grade": "TI64", "batch_qty": 20}), content_type="application/json").json()
-    assert options["materials"][0]["source"].startswith("Reference rate")
+    assert options["materials"][0]["source"].startswith("Market price")
     assert estimate["ok"] and estimate["simulated"] is True and options["model"]["simulated_labels"] is True
     for reply in (options, parts, estimate, missing):
         shown = [text for text in _texts(reply) if DEMO_WORDS.search(text)]

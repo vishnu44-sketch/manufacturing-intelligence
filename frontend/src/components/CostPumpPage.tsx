@@ -1,8 +1,8 @@
 // 23-Dec (owner: "we manufacture the whole pump, so the collection of STEP files is the pump"): a whole pump on the Cost
 // Estimator, one page per step, each with its own address, a Back button and the path:
 //   /cost/pump/<id>             the pump: two big buttons, "Full pump" and "Parts"
-//   /cost/pump/<id>/full        front, top, side and 3D views, the 3D model with a colour per part, number of parts,
-//                               weight and cost
+//   /cost/pump/<id>/full        front, top, side and 3D views, the 3D model with its parts list (CostPumpStage.tsx), number
+//                               of parts, weight and cost
 //   /cost/pump/<id>/parts       a card per different part: picture, name, how often, Make / Buy, unit and line cost
 //   /cost/pump/<id>/parts/<n>   one part (CostPumpPart.tsx)
 // A pump is the person's own (GET /api/cost/pumps/<id>); the total is the sum of the parts' cost x quantity and says so
@@ -15,16 +15,18 @@ import { cn } from '@/lib/utils'
 import { ApiError, AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostDrawing, CostPump, CostPumpModel, CostPumpPart, CostPumpPartReply, CostPumpShort } from '../costTypes'
+import { pumpLayout } from '../charts/pumpLayout'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
-import { Link, pumpPath } from '../router'
+import { Link, pumpPath, useRouter } from '../router'
 import { runText } from './MlDashboard'
-import { DesignStage } from './CostDesignView'
 import CostPumpPartPage from './CostPumpPart'
+import { PartLinks, PumpStage } from './CostPumpStage'
 import { DrawingBox, svgSource } from './costInsights'
 import {
-  type Crumb, KindBadge, NotComplete, NumberField, PumpBar, cameFrom, itemText, kindOf, partColour, pumpMesh,
+  type Crumb, KindBadge, NotComplete, NumberField, PumpBar, cameFrom, itemText, kindOf,
 } from './costPumpShared'
+import { PriceLabel, PriceNotes, pricesLine } from './costPrice'
 import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise } from './costShared'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${num(n, 0)} ${n === 1 ? one : many}`
@@ -39,9 +41,11 @@ export function pumpHelpContext(pump: CostPump | null, view: string, part: CostP
     `${plural(pump.bodies, 'piece')} of ${plural(t.parts, 'different part')}`,
     `Cost of one pump: ${paise(t.per_pump)}${t.complete ? '' : ` - not complete, ${t.costed} of ${t.parts} parts costed`}`,
     `Made parts: material ${paise(t.material)}, machining ${paise(t.machining)}; bought parts ${paise(t.bought)}`,
+    ...(pricesLine(t.prices) ? [pricesLine(t.prices)] : []),
     ...(t.missing.length ? [`Not costed yet: ${t.missing.map((m) => `${m.name} (${m.needs.join(', ')})`).join('; ')}`] : []),
     ...(part ? [part, ...pump.parts.filter((p) => p !== part)] : pump.parts).slice(0, 15).map((p) =>
-      `${p.name} x${p.quantity}: ${kindOf(p)}${p.item ? `, item ${itemText(p.item)}` : ''}, unit ${paise(p.unit_cost)}, line ${paise(p.line_cost)}`),
+      `${p.name} x${p.quantity}: ${kindOf(p)}${p.item ? `, item ${itemText(p.item)}` : ''}, unit ${paise(p.unit_cost)}, line ${paise(p.line_cost)}`
+      + `${p.price ? `, ${p.make_or_buy === 'make' ? `material ${paise(p.price.inr)}/kg` : 'price'}: ${[p.price.label, ...p.price.notes].join(', ')}` : ''}`),
   ]
   return { title: 'Cost Estimator', selection, summary }
 }
@@ -70,9 +74,15 @@ function PumpTiles({ pump }: { pump: CostPump }) {
   )
 }
 
+/** "Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed". */
+function PricesLine({ pump }: { pump: CostPump }) {
+  const line = pricesLine(pump.totals.prices)
+  return line ? <p className={cn(NOTE, 'm-0')} data-prices-line="">{line}</p> : null
+}
+
 interface StepProps { pump: CostPump; onPump: (pump: CostPump) => void }
 
-/** The number of pumps made together, and "Use the recorded prices" for the bought parts without one. */
+/** The number of pumps made together, and "Use the market price" for the bought parts of an older pump. */
 function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -87,7 +97,7 @@ function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) 
       setBusy(false)
     }
   }
-  const n = pump.totals.recorded_prices
+  const n = pump.totals.prices?.offered ?? 0
   return (
     <div className="flex flex-col gap-3" aria-busy={busy || undefined}>
       <div className="flex flex-wrap items-end gap-3">
@@ -97,7 +107,7 @@ function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) 
         </div>
         {prices && n > 0 && (
           <Button type="button" variant="outline" disabled={busy} onClick={() => void run(costApi.pumpPrices(pump.id))} data-use-prices="">
-            <IndianRupee aria-hidden="true" />Use the recorded price for {plural(n, 'bought part')}
+            <IndianRupee aria-hidden="true" />Use the market price for {plural(n, 'bought part')}
           </Button>
         )}
       </div>
@@ -148,7 +158,7 @@ function FullPump({ pump, drawing, error }: { pump: CostPump; drawing: CostDrawi
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setReason(problemText(err, 'the 3D model can\'t be read right now')) })
     return () => { gone = true }
   }, [pump.id])
-  const built = useMemo(() => pumpMesh(model), [model])
+  const built = useMemo(() => pumpLayout(model), [model])
   return (
     <>
       <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !error} reason={error || drawing?.reason || ''} />
@@ -160,19 +170,9 @@ function FullPump({ pump, drawing, error }: { pump: CostPump; drawing: CostDrawi
           <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
             3D model unavailable - {reason.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}
           </div>
-        ) : built ? <DesignStage mesh={built.mesh} runs={built.runs} code={pump.name} onError={setReason} />
-          : <Skeleton className="h-[min(56vh,460px)] w-full rounded-xl" />}
-        <ul className="m-0 flex list-none flex-wrap gap-2 p-0" aria-label="The parts by colour">
-          {pump.parts.map((p) => (
-            <li key={p.seq}>
-              <Link to={pumpPath(pump.id, p.seq)} state={cameFrom()} data-legend={p.seq}
-                className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-[12.5px] text-foreground! no-underline! hover:border-primary focus-visible:outline-2 focus-visible:outline-ring">
-                <span aria-hidden="true" className="size-3 rounded-full" style={{ background: partColour(p.seq) }} />
-                {p.name}{p.quantity > 1 && <span className="text-muted-foreground tabular-nums">× {num(p.quantity, 0)}</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        ) : built ? <PumpStage pump={pump} layout={built} onError={setReason} />
+          : <Skeleton className="h-[min(60vh,520px)] w-full rounded-xl" />}
+        {reason && <PartLinks pump={pump} />}
         {pump.source === 'files' && (
           <p className={cn(NOTE, 'm-0')} data-side-by-side="">The parts lie side by side: separate part files do not say where each part sits in the pump.</p>
         )}
@@ -183,29 +183,39 @@ function FullPump({ pump, drawing, error }: { pump: CostPump; drawing: CostDrawi
 
 // ------------------------------------------------------------------------------------------------ the parts
 
+/** The whole card opens the part (the name's link covers it); the price's label lies above that link. */
 function PartCard({ pump, part, picture, reading }: { pump: CostPump; part: CostPumpPart; picture?: string; reading: boolean }) {
   return (
-    <li>
-      <Link to={pumpPath(pump.id, part.seq)} state={cameFrom()} data-pump-part={part.seq} data-costed={part.unit_cost != null ? '' : undefined}
-        className={cn(BIG_BUTTON, 'h-full p-3')}>
-        {picture ? <img src={svgSource(picture)} alt="" className={cn(PICTURE, 'h-[130px]')} />
-          : reading ? <Skeleton className="h-[130px] w-full rounded-lg" />
-            : <span className="flex h-[130px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">No picture</span>}
-        <span className="flex items-start gap-2">
-          <span className="min-w-0 flex-1 text-[14px] leading-snug font-semibold text-heading [overflow-wrap:anywhere]">{part.name}</span>
-          <span className="flex-none text-[13px] font-semibold text-heading tabular-nums" aria-label={`${part.quantity} per pump`}>× {num(part.quantity, 0)}</span>
-        </span>
-        <span className="min-h-[18px] text-xs text-muted-foreground [overflow-wrap:anywhere]">{part.item ? itemText(part.item) : 'No item chosen'}</span>
-        <span className="mt-auto flex items-end justify-between gap-2">
-          <KindBadge part={part} />
-          {part.unit_cost != null ? (
-            <span className="flex flex-col items-end tabular-nums">
-              <span className="text-xs text-muted-foreground">{paise(part.unit_cost)} each</span>
-              <span className="text-[14px] font-semibold text-heading">{paise(part.line_cost)}</span>
-            </span>
-          ) : <span className="text-right text-xs font-medium text-warning">Not costed yet</span>}
-        </span>
-      </Link>
+    <li className={cn(BIG_BUTTON, 'relative h-full p-3 has-[a[data-pump-part]:focus-visible]:outline-2 has-[a[data-pump-part]:focus-visible]:outline-ring')}>
+      {picture ? <img src={svgSource(picture)} alt="" className={cn(PICTURE, 'h-[130px]')} />
+        : reading ? <Skeleton className="h-[130px] w-full rounded-lg" />
+          : <span className="flex h-[130px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">No picture</span>}
+      <span className="flex items-start gap-2">
+        <Link to={pumpPath(pump.id, part.seq)} state={cameFrom()} data-pump-part={part.seq} data-costed={part.unit_cost != null ? '' : undefined}
+          className="min-w-0 flex-1 text-[14px] leading-snug font-semibold text-heading! no-underline! outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 after:rounded-xl">
+          {part.name}
+        </Link>
+        <span className="flex-none text-[13px] font-semibold text-heading tabular-nums" aria-label={`${part.quantity} per pump`}>× {num(part.quantity, 0)}</span>
+      </span>
+      <span className="min-h-[18px] text-xs text-muted-foreground [overflow-wrap:anywhere]">{part.item ? itemText(part.item) : 'No item chosen'}</span>
+      <span className="mt-auto flex items-end justify-between gap-2">
+        <KindBadge part={part} />
+        {part.unit_cost != null ? (
+          <span className="flex flex-col items-end tabular-nums">
+            <span className="text-xs text-muted-foreground">{paise(part.unit_cost)} each</span>
+            <span className="text-[14px] font-semibold text-heading">{paise(part.line_cost)}</span>
+          </span>
+        ) : <span className="text-right text-xs font-medium text-warning">Not costed yet</span>}
+      </span>
+      {part.price && (
+        <div className="flex flex-col gap-1 border-t border-border pt-2" data-card-price="">
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+            {part.make_or_buy === 'make' && <span className="tabular-nums">Material {paise(part.price.inr)}/kg</span>}
+            <PriceLabel price={part.price} what={part.name} />
+          </span>
+          <PriceNotes price={part.price} />
+        </div>
+      )}
     </li>
   )
 }
@@ -264,15 +274,19 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
   usePageHelpContext('cost', pumpHelpContext(pump, view === 'home' ? 'pump' : view === 'full' ? 'full pump' : view, part))
 
   const home = pumpPath(id)
+  // a part opened from the full pump goes back there; from anywhere else, to the parts
+  const { state } = useRouter()
+  const fromFull = (state as { pumpFrom?: unknown } | null)?.pumpFrom === pumpPath(id, 'full')
+  const above: Crumb = fromFull ? { label: 'Full pump', to: pumpPath(id, 'full') } : { label: 'Parts', to: pumpPath(id, 'parts') }
   const name = pump?.name ?? 'Pump'
   const top: Crumb[] = [{ label: 'Cost Estimator', to: '/cost' }]
   const crumbs: Record<typeof view, Crumb[]> = {
     home: [...top, { label: name }],
     full: [...top, { label: name, to: home }, { label: 'Full pump' }],
     parts: [...top, { label: name, to: home }, { label: 'Parts' }],
-    part: [...top, { label: name, to: home }, { label: 'Parts', to: pumpPath(id, 'parts') }, { label: part?.name ?? `Part ${seq}` }],
+    part: [...top, { label: name, to: home }, above, { label: part?.name ?? `Part ${seq}` }],
   }
-  const parent = view === 'home' ? '/cost' : view === 'part' ? pumpPath(id, 'parts') : home
+  const parent = view === 'home' ? '/cost' : view === 'part' ? above.to! : home
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-pump-page={view}>
       <PumpBar crumbs={crumbs[view]} parent={parent} />
@@ -297,6 +311,7 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
             : view === 'full' ? `${pump.name}${pump.size_mm.length ? ` · ${pump.size_mm.map((v) => num(v, 0)).join(' × ')} mm` : ''}`
               : 'Open a part to choose its item, material and route or its price'}>
           <PumpTiles pump={pump} />
+          <PricesLine pump={pump} />
           {view !== 'home' && <PumpInputs pump={pump} onPump={setPump} prices={view === 'parts'} />}
           {view === 'home' && <PumpHome pump={pump} drawing={drawing ?? (drawingError ? NO_DRAWING : null)} pictures={pictures} />}
           {view !== 'home' && <NotComplete pump={pump} />}
@@ -311,7 +326,7 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
 
 const NO_DRAWING: CostDrawing = { status: 'unavailable', from: null, reason: '', views: [] }
 
-// ------------------------------------------------------------------------------------------------ "Your pumps" (/cost)
+// ------------------------------------------------------------------------------------------------ "Your pumps" (/cost, by the Whole pump choice)
 
 /** The person's own pumps on the Cost Estimator page: open one again or delete it; nothing when there are none. */
 export function PumpList() {
@@ -334,12 +349,16 @@ export function PumpList() {
   }
   if (!list?.pumps.length) return null
   return (
-    <Section id="pumps" icon={Boxes} title="Your pumps" note={`Only you see them; the newest ${num(list.kept, 0)} are kept`}>
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3.5 py-3" data-your-pumps="">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h3 className="m-0 flex items-center gap-2 text-[13px] font-semibold text-heading"><Boxes aria-hidden="true" className="size-4 text-primary" />Your pumps</h3>
+        <span className={NOTE}>Only you see them; the newest {num(list.kept, 0)} are kept</span>
+      </div>
       {error && <ErrorBox>{error}</ErrorBox>}
       <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0" aria-label="Your pumps">
         {list.pumps.map((p) => (
           <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-border px-3 py-2" data-pump={p.id}>
-            <Link to={pumpPath(p.id)} state={cameFrom()} className="min-w-0 flex-1 text-[13.5px] font-semibold text-heading! no-underline! [overflow-wrap:anywhere] hover:underline!">{p.name}</Link>
+            <Link to={pumpPath(p.id)} state={cameFrom()} className="min-w-[160px] flex-1 text-[13.5px] font-semibold text-heading! no-underline! [overflow-wrap:anywhere] hover:underline!">{p.name}</Link>
             <span className={CAPTION}>{plural(p.parts, 'part')}</span>
             {p.created_at && <span className="text-xs text-muted-foreground">{runText(p.created_at)}</span>}
             {asking === p.id ? (
@@ -355,6 +374,6 @@ export function PumpList() {
           </li>
         ))}
       </ul>
-    </Section>
+    </div>
   )
 }

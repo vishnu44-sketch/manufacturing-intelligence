@@ -1,0 +1,1669 @@
+[
+ {
+  "key": "fc200_casting",
+  "name": "Grey cast iron casting",
+  "specification": "FC200 = FG200 / IS 210; rough (unmachined) finished casting, not pig iron",
+  "unit": "INR/kg",
+  "quantity": "per kg, small casting orders; pattern cost not included",
+  "low": 70,
+  "typical": 80.0,
+  "high": 115,
+  "gst_included": null,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 12 grey-iron / FG-grade casting listings; dropped one at Rs 300 (over 3x the rest) and two decorative items.",
+  "sources": [
+   {
+    "title": "IndiaMART: CI castings",
+    "url": "https://m.indiamart.com/impcat/ci-castings.html",
+    "price": "Rs 70-115/kg; FG200 listings Rs 70 and 78",
+    "note": "marketplace asking price - weaker source; GST not stated; page updated 23 Dec 2026",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Expert Market Research: grey cast iron price trend",
+    "url": "https://www.expertmarketresearch.com/price-forecast/grey-cast-iron-price-trends",
+    "price": "USD 0.73/kg, Q2 2026 (Q1: 0.68)",
+    "note": "market report; product form not stated; not converted to rupees; direction check only",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "adc12_ingot",
+  "name": "ADC12 aluminium alloy ingot",
+  "specification": "Secondary alloy ingot (input to a die caster), ex-works",
+  "unit": "INR/kg",
+  "quantity": "per kg, tonne lots",
+  "low": 284,
+  "typical": 287.5,
+  "high": 294,
+  "gst_included": null,
+  "price_date": "2026-11-26 to 2026-12-17",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of three published market figures (Mumbai spot, Delhi spot, December carmaker settlement).",
+  "sources": [
+   {
+    "title": "SMM: Indian ADC 12 prices, 26 Nov 2026",
+    "url": "https://news.metal.com/en/newscontent/6QKBBPFOJBLPU2K557AOI75YZPITBJ2VQHMFCCI-smm-analysis-indian-adc-12-prices-fall-up-to-26-as-lme-aluminium-correction-weighs-on-market-sentiment",
+    "price": "Rs 284,000/t Mumbai; Rs 287,500/t Delhi",
+    "note": "ex-works; GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "AlCircle: Dec 2026 ADC12 settlement",
+    "url": "https://www.alcircle.com/news/press-release/india-s-leading-automaker-cuts-dec-26-adc12-settlement-by-inr-8-500-t-122385",
+    "price": "Rs 294,000/t (Nov: 302,500)",
+    "note": "updated 17 Dec 2026; GST not stated",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "adc12_die_casting",
+  "name": "ADC12 / aluminium die casting",
+  "specification": "Finished unmachined pressure die casting; tooling (die) cost not included",
+  "unit": "INR/kg",
+  "quantity": "per kg",
+  "low": 290,
+  "typical": 350,
+  "high": 450,
+  "gst_included": null,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 11 listings; dropped those below the ingot price (Rs 200-270, not credible today), one gravity casting at 599 and one at 900.",
+  "sources": [
+   {
+    "title": "IndiaMART: aluminium die casting",
+    "url": "https://m.indiamart.com/impcat/aluminium-die-casting.html",
+    "price": "Rs 290-450/kg; the two pressure castings that name ADC12 are both Rs 450",
+    "note": "marketplace asking price - weaker source; GST not stated; many do not state the grade; page updated 23 Dec 2026",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "SMM ingot price as floor check",
+    "url": "https://news.metal.com/en/newscontent/6QKBBPFOJBLPU2K557AOI75YZPITBJ2VQHMFCCI-smm-analysis-indian-adc-12-prices-fall-up-to-26-as-lme-aluminium-correction-weighs-on-market-sentiment",
+    "price": "Rs 284-287.5/kg ingot",
+    "note": "a casting must cost more than its ingot",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "sus304_bar",
+  "name": "SUS304 (SS 304) round bar",
+  "specification": "Rolled bar stock: black 202, bright 220",
+  "unit": "INR/kg",
+  "quantity": "per kg",
+  "low": 187.5,
+  "typical": 202,
+  "high": 220,
+  "gst_included": false,
+  "price_date": "2026-12-08",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Dated dealer list rate for black bar; low = median of 26 marketplace listings, high = bright bar on the same dealer list.",
+  "sources": [
+   {
+    "title": "Steel Impex India price list, 8 Dec 2026",
+    "url": "https://steelimp.com/stainless-steel-price-per-kg",
+    "price": "black Rs 202, bright Rs 220",
+    "note": "rose from 195 / 205 on 7 Nov; basic rate, GST and freight extra",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: SS 304 round bar",
+    "url": "https://m.indiamart.com/impcat/stainless-steel-304-round-bar.html",
+    "price": "median Rs 187.5/kg",
+    "note": "marketplace asking price - weaker source; GST not stated; dropped listings below Rs 150, a multi-grade and a non-304 item",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "sus304_plate",
+  "name": "SUS304 (SS 304) sheet / plate",
+  "specification": "Rolled sheet / plate",
+  "unit": "INR/kg",
+  "quantity": "per kg",
+  "low": 211,
+  "typical": 215,
+  "high": 300,
+  "gst_included": false,
+  "price_date": "2026-12-08",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Dated dealer list rate; low is imported coil, high is the upper end for 5 mm and thicker.",
+  "sources": [
+   {
+    "title": "Steel Impex India price list, 8 Dec 2026",
+    "url": "https://steelimp.com/stainless-steel-price-per-kg",
+    "price": "Rs 215",
+    "note": "sheet / plate; basic rate, GST and freight extra",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "OfBusiness: stainless steel prices",
+    "url": "https://www.ofbusiness.com/prices/stainless-steel",
+    "price": "Rs 211,000/t, 304 coil 0.4-2 mm, ex-Mumbai",
+    "note": "shown as 1 day old; GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Accurate Steels: cost guide, 26 Nov 2026",
+    "url": "https://accuratesteels.com/stainless-steel-cost/",
+    "price": "Rs 220-290 (5 mm+: 250-300+)",
+    "note": "indicative guide; GST basis not fixed",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "sus304_casting",
+  "name": "SUS304 / CF8 stainless casting",
+  "specification": "Finished unmachined casting; fits a cover plate made from a casting",
+  "unit": "INR/kg",
+  "quantity": "per kg",
+  "low": 250,
+  "typical": 380.0,
+  "high": 500,
+  "gst_included": null,
+  "price_date": "2026-12-21",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 12 listings that name SS304 / CF8; dropped Rs 90 and 105 (below bar price).",
+  "sources": [
+   {
+    "title": "IndiaMART: stainless steel casting",
+    "url": "https://m.indiamart.com/impcat/stainless-steel-casting.html",
+    "price": "Rs 250-500/kg",
+    "note": "marketplace asking price - weaker source; GST not stated; single marketplace, 12 sellers; page updated 21 Dec 2026",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "spcc_sheet",
+  "name": "SPCC / CR sheet",
+  "specification": "Cold-rolled mild steel coil / sheet (IS 513 CR1-CR2 class)",
+  "unit": "INR/kg",
+  "quantity": "per kg; mill / trade lots, cut pieces cost more",
+  "low": 58,
+  "typical": 65,
+  "high": 75,
+  "gst_included": null,
+  "price_date": "2026-06-01 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Rounded median of four sources (mid-points 62, 64.5, 65, 72.5).",
+  "sources": [
+   {
+    "title": "easeInfra: CR coil prices",
+    "url": "https://www.easeinfra.com/cr-coil-prices",
+    "price": "Rs 70-75/kg",
+    "note": "rates dated 19 Dec 2026; GST basis not visible",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "OfBusiness: mild steel prices",
+    "url": "https://www.ofbusiness.com/prices/mildsteel",
+    "price": "Rs 58-66/kg",
+    "note": "undated headline range",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "SteelOrbis: Indian CRC, 1 Jun 2026",
+    "url": "https://www.steelorbis.com/steel-prices/steel-prices-market-analyses/flats-and-slab/local-indian-crc-prices-edge-up-as-re-rollers-complete-stock-liquidation-outlook-still-negative-1456142.htm",
+    "price": "Rs 64,500/t ex-Mumbai",
+    "note": "six months old; its Dec 2026 reports are behind a paywall",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: CRCA sheets",
+    "url": "https://m.indiamart.com/impcat/crca-sheets.html",
+    "price": "median Rs 65.0/kg",
+    "note": "marketplace asking price - weaker source; GST not stated; dropped SS304-labelled rows and rows of Rs 140 and above",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "en8_bar",
+  "name": "EN8 round bar",
+  "specification": "Medium-carbon steel bar (C40 / 080M40), black or bright",
+  "unit": "INR/kg",
+  "quantity": "per kg",
+  "low": 60,
+  "typical": 69.0,
+  "high": 85,
+  "gst_included": null,
+  "price_date": "2026-12-08 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of one dated dealer rate (65, before GST) and five EN8 listings.",
+  "sources": [
+   {
+    "title": "Steel Impex India price list, 8 Dec 2026",
+    "url": "https://steelimp.com/en8-round-bars",
+    "price": "Rs 65",
+    "note": "finish not stated; basic rate, GST and freight extra",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: bright bar",
+    "url": "https://m.indiamart.com/impcat/bright-bar.html",
+    "price": "EN8: Rs 60, 65, 73, 75, 85",
+    "note": "marketplace asking price - weaker source; GST not stated; page updated 23 Dec 2026",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_cnc_turning",
+  "name": "CNC turning centre",
+  "specification": "Job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": 285,
+  "typical": 429,
+  "high": 1000,
+  "gst_included": null,
+  "price_date": "2021 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 11 rates: 8 government tool rooms and 3 private shops; low = lower quartile.",
+  "sources": [
+   {
+    "title": "MSME Tool Room Kolkata (Government of India): machine hour rate",
+    "url": "https://www.msmetoolroomkolkata.com/production/machine-hour-rate",
+    "price": "Rs 450",
+    "note": "on the site today; effective date and GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Bhiwadi 700, Guwahati 500 (590 incl. GST), Bhawanipatna 440, Meerut 429, Jalandhar 285, Hyderabad 250",
+    "note": "pages 17, 97, 110, 122, 138, 148; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "MSME Tool Room Ludhiana: machine hour rates, 5 May 2021",
+    "url": "https://www.ctrludhiana.org/wp-content/uploads/2021/07/Machine-Hour-Rates.pdf",
+    "price": "Rs 200",
+    "note": "2021 rate, 'Others' column, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: CNC job work",
+    "url": "https://m.indiamart.com/impcat/cnc-job-work.html",
+    "price": "Rs 350, 400, 1,000",
+    "note": "marketplace asking price - weaker source; GST not stated; page updated 23 Dec 2026",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_vmc",
+  "name": "VMC / CNC milling",
+  "specification": "3-axis vertical machining centre, job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": 450,
+  "typical": 555.0,
+  "high": 1500,
+  "gst_included": null,
+  "price_date": "2021 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 12 rates: 10 from government tool rooms, 2 private; low = lower quartile.",
+  "sources": [
+   {
+    "title": "MSME Tool Room Kolkata (Government of India): machine hour rate",
+    "url": "https://www.msmetoolroomkolkata.com/production/machine-hour-rate",
+    "price": "Rs 450; Haas 600",
+    "note": "on the site today; effective date and GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Bhiwadi 800, Bhawanipatna 750, Jalandhar 585, Guwahati 500 (590 incl. GST), Meerut 470 (4-axis), Hyderabad 300",
+    "note": "pages 17, 97, 110, 122, 138, 148; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "MSME Tool Room Ludhiana: machine hour rates, 5 May 2021",
+    "url": "https://www.ctrludhiana.org/wp-content/uploads/2021/07/Machine-Hour-Rates.pdf",
+    "price": "Rs 800 large; 525 small",
+    "note": "2021 rate, 'Others' column, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Pune job shop price page",
+    "url": "https://www.savvymechanical.com/machining-services.html",
+    "price": "Rs 1,500",
+    "note": "approx. asking rate, undated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: CNC job work",
+    "url": "https://m.indiamart.com/impcat/cnc-job-work.html",
+    "price": "Rs 450",
+    "note": "marketplace asking price - weaker source; GST not stated",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_hbm",
+  "name": "Horizontal boring machine",
+  "specification": "Job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": 400,
+  "typical": 700,
+  "high": 1000,
+  "gst_included": null,
+  "price_date": "2021 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "Median of five rates (230, 400, 700, 850 and a government horizontal machining centre at 1,000).",
+  "sources": [
+   {
+    "title": "Ghaziabad job shop",
+    "url": "https://www.akengineeringworks.in/machine-job-works.html",
+    "price": "Rs 400",
+    "note": "undated asking rate",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Faridabad job shop",
+    "url": "https://www.spdcrusherspareparts.com/horizontal-boring-machine-job-work.html",
+    "price": "Rs 700",
+    "note": "undated asking rate",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Pune job shop price page",
+    "url": "https://www.savvymechanical.com/machining-services.html",
+    "price": "Rs 850; floor borer 1,800",
+    "note": "approx. asking rate, undated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Pune job shop",
+    "url": "https://www.artiengineers.com/boring-machine-job-work.html",
+    "price": "Rs 200-230; boring + milling 3,000",
+    "note": "undated; very wide on one page",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Hyderabad horizontal machining centre Rs 1,000",
+    "note": "page 138; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_cyl_grinding",
+  "name": "Cylindrical grinding",
+  "specification": "Job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": 150,
+  "typical": 300,
+  "high": 500,
+  "gst_included": null,
+  "price_date": "2021 to 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of seven rates: 5 government, 2 private.",
+  "sources": [
+   {
+    "title": "MSME Tool Room Kolkata (Government of India): machine hour rate",
+    "url": "https://www.msmetoolroomkolkata.com/production/machine-hour-rate",
+    "price": "Rs 450",
+    "note": "on the site today; effective date and GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Bhiwadi 500, Hyderabad 250",
+    "note": "pages 122, 138; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "MSME Tool Room Ludhiana: machine hour rates, 5 May 2021",
+    "url": "https://www.ctrludhiana.org/wp-content/uploads/2021/07/Machine-Hour-Rates.pdf",
+    "price": "Rs 150; CNC 500",
+    "note": "2021 rate, 'Others' column, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: cylindrical grinding services",
+    "url": "https://dir.indiamart.com/impcat/cylindrical-grinding-services.html",
+    "price": "Rs 160, 300",
+    "note": "marketplace asking price - weaker source; GST not stated; page updated 22 Dec 2026",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_drilling",
+  "name": "Drilling machine",
+  "specification": "Pillar / conventional drill, job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": 43.5,
+  "typical": 100,
+  "high": 150,
+  "gst_included": null,
+  "price_date": "2021",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "Middle of three 2021 government rates; no current hourly rate found.",
+  "sources": [
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Kalinga Nagar 150, Srinagar 100, Meerut 43.50",
+    "note": "pages 52, 100, 148; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "rate_bandsaw",
+  "name": "Bandsaw cutting",
+  "specification": "Job-work rate",
+  "unit": "INR/hour",
+  "quantity": "per machine hour, job work",
+  "low": null,
+  "typical": null,
+  "high": null,
+  "gst_included": null,
+  "price_date": null,
+  "read_on": "2026-12-23",
+  "confidence": "not found",
+  "basis": "No reliable bandsaw hourly rate found; job shops quote per piece or per cut.",
+  "sources": [
+   {
+    "title": "IndiaMART: saw cutting services",
+    "url": "https://dir.indiamart.com/impcat/saw-cutting-services.html",
+    "price": "Rs 800/hour (one shop, saw type not stated)",
+    "note": "evidence only, not used as a price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Government of India, MSME Technology Centres e-book (2021)",
+    "url": "https://www.estcindia.com/MSME%20TR-TC%20E%20BOOK.pdf",
+    "price": "Srinagar power hacksaw Rs 100",
+    "note": "page 52; different machine, evidence only; 2021 rate, NOT adjusted for inflation",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_7k5_4p",
+  "name": "Induction motor 7.5 kW, 4-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 145,770",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 35931,
+  "typical": 52738,
+  "high": 55999,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of 4 online shop prices before GST.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 145,770",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 76,387",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Bharat Bijlee 3H13M4H3CT000",
+    "url": "https://www.industrybuying.com/three-phase-general-purpose-motor-bharat-bijlee-MOT.GEN.64448864",
+    "price": "Rs 55,999 before GST",
+    "note": "",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, ABB M2BAX132MLA4",
+    "url": "https://www.industrybuying.com/general-purpose-motor-abb-MO.A..TH.GE.252301/",
+    "price": "Rs 53,999 before GST",
+    "note": "",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Bharat Bijlee aluminium body",
+    "url": "https://www.moglix.com/bharat-bijlee-ie3-10hp-4-pole-3-phase-aluminium-induction-motor-3h13m4h3at000/mp/msn2km12olq89v",
+    "price": "Rs 51,477 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, ABB M2BAX132MLA4",
+    "url": "https://www.moglix.com/abb-m2bax132mla4-ie3-3-phase-75kw-10hp-415v-4-pole-foot-mounted-cast-iron-induction-motor/mp/msn2km11qlxq9v",
+    "price": "Rs 35,931 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_7k5_2p",
+  "name": "Induction motor 7.5 kW, 2-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 134,000",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 40977,
+  "typical": 49705,
+  "high": 51477,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One shop price before GST; the range is calculated from the maker's list less the discount range seen.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 134,000",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 65,729",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Bharat Bijlee 3H13S2H3CT000",
+    "url": "https://www.moglix.com/bharat-bijlee-ie3-10hp-2-pole-3-phase-cast-iron-induction-motor-3h13s2h3ct000/mp/msn153vm1goyk3",
+    "price": "Rs 49,705 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_3k7_4p",
+  "name": "Induction motor 3.7 kW, 4-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 87,030",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 26999,
+  "typical": 29682,
+  "high": 32364,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of 2 online shop prices before GST.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 87,030",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 44,575",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Bharat Bijlee 3H11M4B3CT000",
+    "url": "https://www.industrybuying.com/three-phase-general-purpose-motor-bharat-bijlee-MOT.GEN.104448845",
+    "price": "Rs 26,999 before GST",
+    "note": "",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, same motor",
+    "url": "https://www.moglix.com/bharat-bijlee-ie3-5hp-4-pole-3-phase-cast-iron-induction-motor-3h11m4b3ct000/mp/msnr50nlgme251",
+    "price": "Rs 32,364 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, ABB 3.7 kW 4-pole",
+    "url": "https://www.moglix.com/abb-ie3-3-phase-37kw-5hp-415v-4-pole-foot-mounted-cast-iron-induction-motor-m2bax112mla4/mp/msn75dqql44g92",
+    "price": "Rs 24,057 before GST",
+    "note": "flange mounted, so not counted",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_3k7_2p",
+  "name": "Induction motor 3.7 kW, 2-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 82,470",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 25219,
+  "typical": 28556,
+  "high": 31682,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One shop price before GST; the range is calculated from the maker's list less the discount range seen.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 82,470",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 44,043",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Bharat Bijlee 3H10L2B3CT000",
+    "url": "https://www.moglix.com/bharat-bijlee-ie3-5hp-2-pole-3-phase-cast-iron-induction-motor-3h10l2b3ct000/mp/msne9j8gvegr9d",
+    "price": "Rs 28,556 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_2k2_4p",
+  "name": "Induction motor 2.2 kW, 4-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 68,670",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 20999,
+  "typical": 20999,
+  "high": 26380,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One shop price before GST; the range is calculated from the maker's list less the discount range seen.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 68,670",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 35,191",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Bharat Bijlee 3H10L4B3CT000",
+    "url": "https://www.industrybuying.com/three-phase-general-purpose-motor-bharat-bijlee-MOT.GEN.94448836",
+    "price": "Rs 20,999 before GST",
+    "note": "",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_2k2_2p",
+  "name": "Induction motor 2.2 kW, 2-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 58,730",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 17959,
+  "typical": 21060,
+  "high": 22562,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "CALCULATED, no shop price found: maker's list price less the median discount seen on the other motors.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 58,730",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 31,383",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_1k5_4p",
+  "name": "Induction motor 1.5 kW, 4-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 53,810",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 16455,
+  "typical": 16999,
+  "high": 20672,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One shop price before GST; the range is calculated from the maker's list less the discount range seen.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 53,810",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 29,555",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Bharat Bijlee 3H09L4E3CT000",
+    "url": "https://www.industrybuying.com/three-phase-general-purpose-motor-bharat-bijlee-MOT.GEN.34448824",
+    "price": "Rs 16,999 before GST",
+    "note": "",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "motor_1k5_2p",
+  "name": "Induction motor 1.5 kW, 2-pole",
+  "specification": "Three-phase 415 V 50 Hz, IE3, foot mounted (B3), IP55; maker's list price Rs 48,550",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 14846,
+  "typical": 18428,
+  "high": 18651,
+  "gst_included": false,
+  "price_date": "list 2026-06-11; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One shop price before GST; the range is calculated from the maker's list less the discount range seen.",
+  "sources": [
+   {
+    "title": "Bharat Bijlee LV motor price list LP48, 11 Jun 2026 (dealer copy)",
+    "url": "https://www.greenelectricals.com/assets/pdf/motors-price-list.pdf",
+    "price": "list Rs 48,550",
+    "note": "page 8, cast iron; maximum recommended price, GST extra. Dealer discount seen online on eight Bharat Bijlee IE3 cast-iron offers: 62-69% off the list, median 64% (calculated here from the published list and shop prices)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Marathon LV motor price list LVMP 109, 15 Aug 2025",
+    "url": "https://marathon-india-backend.weg.net/uploads/download_file/1756122093download_file.pdf",
+    "price": "list Rs 24,429",
+    "note": "page 7; GST extra; discount unknown, so not used in the typical price",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Bharat Bijlee 3H09S2B3CT000",
+    "url": "https://www.moglix.com/bharat-bijlee-ie3-2hp-2-pole-3-phase-cast-iron-induction-motor-3h09s2b3ct000/mp/msn4k6zpdep3kq",
+    "price": "Rs 18,428 before GST",
+    "note": "available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6204",
+  "name": "Deep-groove ball bearing 6204",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 293",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 219,
+  "typical": 223,
+  "high": 450,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of the NBC list MRP less 18% GST and the SKF shop price(s); high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 263; LLU MRP Rs 293",
+    "note": "page 51; MRP normally includes GST in India, the list itself does not say",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 330-450 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Bearing House, SKF 6204-2Z",
+    "url": "https://bearinghouse.in/shop/skf-6204-2z-deep-groove-ball-bearings/",
+    "price": "Rs 283 before GST",
+    "note": "before GST",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6204-2Z/C3",
+    "url": "https://www.moglix.com/brands/skf/bearings-power-transmission/bearings/ball-bearings/123121100",
+    "price": "Rs 219 before GST",
+    "note": "Rs 259 on page, taken as incl. GST",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6205",
+  "name": "Deep-groove ball bearing 6205",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 393",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 328,
+  "typical": 347,
+  "high": 590,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of the NBC list MRP less 18% GST and the SKF shop price(s); high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 387; LLU MRP Rs 393",
+    "note": "page 52 (LLU 6205: 51); MRP normally includes GST in India, the list itself does not say",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 450-590 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6205-2Z",
+    "url": "https://www.moglix.com/skf-6205-2z-deep-groove-ball-bearing-25x52x15-mm/mp/msniou8qk5f",
+    "price": "Rs 363 before GST",
+    "note": "before GST",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6205-2Z/C3",
+    "url": "https://www.moglix.com/brands/skf/bearings-power-transmission/bearings/ball-bearings/123121100",
+    "price": "Rs 347 before GST",
+    "note": "Rs 410 on page, taken as incl. GST",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6206",
+  "name": "Deep-groove ball bearing 6206",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 570",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 414,
+  "typical": 421,
+  "high": 790,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of the NBC list MRP less 18% GST and the SKF shop price(s); high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 505; LLU MRP Rs 570",
+    "note": "page 52; MRP normally includes GST in India, the list itself does not say; 6206 LLU shown is the EMQ variant",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 670-790 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6206-2Z/C3",
+    "url": "https://www.moglix.com/brands/skf/bearings-power-transmission/bearings/ball-bearings/123121100",
+    "price": "Rs 414 before GST",
+    "note": "Rs 489 on page, taken as incl. GST",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6304",
+  "name": "Deep-groove ball bearing 6304",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 380",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 268,
+  "typical": 268,
+  "high": 460,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "NBC list MRP less 18% GST; no matching shop price found; high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 316; LLU MRP Rs 380",
+    "note": "page 55; MRP normally includes GST in India, the list itself does not say; 6304 LLU shown is the EMQ variant",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 330-460 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6305",
+  "name": "Deep-groove ball bearing 6305",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 434",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 321,
+  "typical": 330,
+  "high": 590,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of the NBC list MRP less 18% GST and the SKF shop price(s); high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 401; LLU MRP Rs 434",
+    "note": "page 55; MRP normally includes GST in India, the list itself does not say",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 500-590 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6305-2Z",
+    "url": "https://www.moglix.com/skf-6305-2z-deep-groove-ball-bearing-25x62x17-mm/mp/msniozq7qv4",
+    "price": "Rs 321 before GST",
+    "note": "before GST",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6306",
+  "name": "Deep-groove ball bearing 6306",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 646",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 511,
+  "typical": 511,
+  "high": 820,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "NBC list MRP less 18% GST; no matching shop price found; high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 603; LLU MRP Rs 646",
+    "note": "page 55; MRP normally includes GST in India, the list itself does not say",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 730-820 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "bearing_6308",
+  "name": "Deep-groove ball bearing 6308",
+  "specification": "ZZ (2Z) metal shields; sealed 2RS (LLU) version MRP Rs 1077",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 865,
+  "typical": 885,
+  "high": 1710,
+  "gst_included": false,
+  "price_date": "list 2026-05-23; shop price read 2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "high",
+  "basis": "Median of the NBC list MRP less 18% GST and the SKF shop price(s); high = SKF list, sealed.",
+  "sources": [
+   {
+    "title": "NBC industrial bearings MRP list, 23 May 2026",
+    "url": "https://www.nbcbearings.com/wp-content/uploads/2026/06/Industrial-Bearings-MRP-List.pdf",
+    "price": "ZZ MRP Rs 1021; LLU MRP Rs 1077",
+    "note": "page 55; MRP normally includes GST in India, the list itself does not say",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Dealer guide to the SKF India list of 30 Mar 2026",
+    "url": "https://narayanmachinery.com/blog/skf-bearing-price-guide-india-2026",
+    "price": "Rs 1210-1710 (open to 2RS1), GST extra",
+    "note": "second-hand copy of the SKF list",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF 6308-2Z/C3",
+    "url": "https://www.moglix.com/skf-6308-2z-c3-deep-groove-ball-bearing-40x90x23-mm/mp/msniozvfqv4",
+    "price": "Rs 905 before GST",
+    "note": "before GST",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "mech_seal",
+  "name": "Mechanical seal, 20-40 mm shaft",
+  "specification": "Simple single seal; faces and rubber not stated",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 500,
+  "typical": 850,
+  "high": 2200,
+  "gst_included": null,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "Median of 11 single-seal listings; cartridge, double and lip seals and one Rs 100 listing left out.",
+  "sources": [
+   {
+    "title": "IndiaMART: mechanical seals",
+    "url": "https://m.indiamart.com/impcat/mechanical-seals.html",
+    "price": "Rs 799-3,500 for 20-25 mm",
+    "note": "marketplace asking price - weaker source; GST not stated",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: mechanical face seals",
+    "url": "https://m.indiamart.com/impcat/mechanical-face-seals.html",
+    "price": "Rs 300-2,200 for 25-40 mm",
+    "note": "marketplace asking price - weaker source; GST not stated; page updated 15 Dec 2026",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "oil_seal",
+  "name": "Oil seal (rotary shaft seal), 28-40 mm shaft",
+  "specification": "Nitrile rubber, e.g. 35x52x7 mm, branded (SKF)",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 125,
+  "typical": 146,
+  "high": 164,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of eight SKF nitrile sizes in one shop, less 18% GST; one brand and one shop only.",
+  "sources": [
+   {
+    "title": "Moglix, SKF 35x52x7 HMSA10RG",
+    "url": "https://www.moglix.com/skf-35x52x7mm-nitrile-rubber-single-sealing-lip-radial-shaft-seal-hmsa10rg/mp/msnl5gly27eyk4",
+    "price": "Rs 150 before GST (178 with)",
+    "note": "MRP 214",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, SKF oil seals",
+    "url": "https://www.moglix.com/brands/skf/packing-seals-gaskets/seals/oil-seals/680002010",
+    "price": "Rs 147-193",
+    "note": "taken as incl. GST, as on the product page",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "coupling_2k2",
+  "name": "Jaw / spider coupling for 2.2 kW",
+  "specification": "Cast-iron, size 095, pilot bore, complete",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 288.98,
+  "typical": 744,
+  "high": 1117,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Branded size 095 (about 3.1 kW at 1,500 rpm); high is the next size up.",
+  "sources": [
+   {
+    "title": "Moglix, Fenner Essex F095",
+    "url": "https://www.moglix.com/fenner-essex-jaw-standard-coupling-pilot-bore-size-f095/mp/msn2qgqmlfb5bl",
+    "price": "Rs 744 before GST",
+    "note": "0.21 kW per 100 rpm, max bore 28 mm",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Fenner Essex F0100",
+    "url": "https://www.moglix.com/fenner-essex-jaw-standard-coupling-pilot-bore-size-f0100/mp/msn2vdxthm885x",
+    "price": "Rs 1,117 before GST",
+    "note": "0.50 kW per 100 rpm, max bore 38 mm",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Lovejoy L-095",
+    "url": "https://www.industrybuying.com/lp/jaw-coupling",
+    "price": "Rs 341-601",
+    "note": "GST not stated, taken as included",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: jaw couplings",
+    "url": "https://dir.indiamart.com/impcat/jaw-couplings.html",
+    "price": "L100 cast iron Rs 150, 500, 1,283",
+    "note": "marketplace asking price - weaker source; GST not stated; not used in the typical price",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "coupling_7k5",
+  "name": "Jaw / spider coupling for 7.5 kW",
+  "specification": "Cast-iron, size 110, pilot bore, complete",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 1117,
+  "typical": 1778,
+  "high": 1888,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Branded size 110 (about 13.8 kW at 1,500 rpm); low is size 100 (exactly 7.5 kW, no margin), high is size 150.",
+  "sources": [
+   {
+    "title": "Moglix, Fenner Essex F0110",
+    "url": "https://www.moglix.com/fenner-essex-jaw-standard-coupling-pilot-bore-size-f0110/mp/msn2ve8105klz9",
+    "price": "Rs 1,778 before GST",
+    "note": "0.92 kW per 100 rpm, bore 20-42 mm",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Fenner Essex F0100",
+    "url": "https://www.moglix.com/fenner-essex-jaw-standard-coupling-pilot-bore-size-f0100/mp/msn2vdxthm885x",
+    "price": "Rs 1,117 before GST",
+    "note": "0.50 kW per 100 rpm, max bore 38 mm",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Fenner Essex F0150",
+    "url": "https://www.moglix.com/fenner-essex-jaw-standard-coupling-pilot-bore-size-f0150/mp/msn2ve2x7w6ecx",
+    "price": "Rs 1,888 before GST",
+    "note": "1.50 kW per 100 rpm",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "IndiaMART: jaw couplings",
+    "url": "https://dir.indiamart.com/impcat/jaw-couplings.html",
+    "price": "L100 cast iron Rs 150, 500, 1,283",
+    "note": "marketplace asking price - weaker source; GST not stated; not used in the typical price",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "relief_valve_15mm",
+  "name": "Bronze pressure relief valve, 1/2 inch",
+  "specification": "Screwed 15 mm, spring loaded, Zoloto 1094, water and oil",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 2390,
+  "typical": 2944,
+  "high": 3499,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Mid-point of the same valve in two shops, less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, relief valves",
+    "url": "https://www.moglix.com/plumbing/fittings-valves/relief-valves/118151100",
+    "price": "Rs 2,820",
+    "note": "incl. GST (the 20 mm product page confirms: 3,213 with, 2,727 without)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Zoloto 1094",
+    "url": "https://www.industrybuying.com/zoloto-FAM121762/",
+    "price": "Rs 4,129",
+    "note": "GST not stated, taken as included",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Left out: IndiaMART 1 inch valve",
+    "url": "https://www.indiamart.com/proddetail/pressure-relief-valve-23856114691.html",
+    "price": "Rs 500",
+    "note": "a different, pilot-operated type and far below the rest",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "relief_valve_20mm",
+  "name": "Bronze pressure relief valve, 3/4 inch",
+  "specification": "Screwed 20 mm, spring loaded, Zoloto 1094, water and oil",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 2723,
+  "typical": 3361,
+  "high": 3999,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Mid-point of the same valve in two shops, less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, relief valves",
+    "url": "https://www.moglix.com/plumbing/fittings-valves/relief-valves/118151100",
+    "price": "Rs 3,213",
+    "note": "incl. GST (the 20 mm product page confirms: 3,213 with, 2,727 without)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Zoloto 1094",
+    "url": "https://www.industrybuying.com/zoloto-FAM121762/",
+    "price": "Rs 4,719",
+    "note": "GST not stated, taken as included",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Left out: IndiaMART 1 inch valve",
+    "url": "https://www.indiamart.com/proddetail/pressure-relief-valve-23856114691.html",
+    "price": "Rs 500",
+    "note": "a different, pilot-operated type and far below the rest",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "relief_valve_25mm",
+  "name": "Bronze pressure relief valve, 1 inch",
+  "specification": "Screwed 25 mm, spring loaded, Zoloto 1094, water and oil",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 3927,
+  "typical": 4863,
+  "high": 5799,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Mid-point of the same valve in two shops, less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, relief valves",
+    "url": "https://www.moglix.com/plumbing/fittings-valves/relief-valves/118151100",
+    "price": "Rs 4,634",
+    "note": "incl. GST (the 20 mm product page confirms: 3,213 with, 2,727 without)",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Industrybuying, Zoloto 1094",
+    "url": "https://www.industrybuying.com/zoloto-FAM121762/",
+    "price": "Rs 6,843",
+    "note": "GST not stated, taken as included",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Left out: IndiaMART 1 inch valve",
+    "url": "https://www.indiamart.com/proddetail/pressure-relief-valve-23856114691.html",
+    "price": "Rs 500",
+    "note": "a different, pilot-operated type and far below the rest",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "carbon_vane",
+  "name": "Carbon vane for a rotary vane pump",
+  "specification": "Carbon-graphite; size mostly not stated",
+  "unit": "INR/piece",
+  "quantity": "1 piece",
+  "low": 110,
+  "typical": 300,
+  "high": 700,
+  "gst_included": null,
+  "price_date": "2026-12-22",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "Median of 21 single-vane listings of mixed sizes; sets and unclear items left out. The price depends on the exact size.",
+  "sources": [
+   {
+    "title": "IndiaMART: carbon vane",
+    "url": "https://m.indiamart.com/impcat/carbon-vane.html",
+    "price": "Rs 35-1,250",
+    "note": "marketplace asking price - weaker source; GST not stated",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "hex_m6x25",
+  "name": "Hex bolt M6 x 25",
+  "specification": "Grade 8.8, full thread",
+  "unit": "INR/piece",
+  "quantity": "box of 500; single pieces cost more",
+  "low": 3.95,
+  "typical": 3.95,
+  "high": 5.15,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M6x25 hex",
+    "url": "https://www.moglix.com/tvs-m6-25mm-hexagonal-head-bolt-screw-pack-of-500/mp/msnm9xyerondkj",
+    "price": "Rs 1,973 before GST for 500 = Rs 3.95 each",
+    "note": "MRP Rs 3,038 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "hex_m8x30",
+  "name": "Hex bolt M8 x 30",
+  "specification": "Grade 8.8, full thread",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 5.33,
+  "typical": 5.33,
+  "high": 6.6,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M8x30 hex",
+    "url": "https://www.moglix.com/tvs-m8-30mm-hexagonal-head-bolt-screw-pack-of-200/mp/msn75dq8lzlv92",
+    "price": "Rs 1,065 before GST for 200 = Rs 5.33 each",
+    "note": "MRP Rs 1,558 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "hex_m10x30",
+  "name": "Hex bolt M10 x 30",
+  "specification": "Grade 8.8, full thread",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 7.8,
+  "typical": 7.8,
+  "high": 10.05,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M10x30 hex",
+    "url": "https://www.moglix.com/tvs-m10-30mm-hexagonal-head-bolt-screw-pack-of-200/mp/msn8klp40g8r5v",
+    "price": "Rs 1,561 before GST for 200 = Rs 7.80 each",
+    "note": "MRP Rs 2,372 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "hex_m10x40",
+  "name": "Hex bolt M10 x 40",
+  "specification": "Grade 8.8, full thread",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 9.87,
+  "typical": 9.87,
+  "high": 12.7,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M10x40 hex",
+    "url": "https://www.moglix.com/tvs-m10-40mm-hexagonal-head-bolt-screw-pack-of-200/mp/msnv5oom2v8056",
+    "price": "Rs 1,973 before GST for 200 = Rs 9.87 each",
+    "note": "MRP Rs 2,997 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "hex_m12x40",
+  "name": "Hex bolt M12 x 40",
+  "specification": "Grade 8.8, full thread",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 11.52,
+  "typical": 11.91,
+  "high": 21.75,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of two brands, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M12x40 hex",
+    "url": "https://www.moglix.com/tvs-m12-40mm-hexagonal-head-bolt-screw-pack-of-200/mp/msnnkqgj07ez9x",
+    "price": "Rs 2,304 before GST for 200 = Rs 11.52 each",
+    "note": "MRP Rs 3,741 for the box; available on request",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Caparo M12x40 hex (8.8/10.9)",
+    "url": "https://www.moglix.com/caparo-metric-m12x40mm-full-threaded-hex-head-bolt-screw-grade-88-109-pack-of-100/mp/msne9j8144e09d",
+    "price": "Rs 1,230 before GST for 100 = Rs 12.30 each",
+    "note": "MRP Rs 2,566 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "shcs_m6x20",
+  "name": "Socket head cap screw M6 x 20",
+  "specification": "Grade 12.9",
+  "unit": "INR/piece",
+  "quantity": "box of 500; single pieces cost more",
+  "low": 4.61,
+  "typical": 4.61,
+  "high": 7.85,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M6x20 socket",
+    "url": "https://www.moglix.com/tvs-m6x20mm-socket-head-cap-screw-grade-129-pack-of-500/mp/msnm9xyeleedkj",
+    "price": "Rs 2,304 before GST for 500 = Rs 4.61 each",
+    "note": "MRP Rs 4,632 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "shcs_m8x40",
+  "name": "Socket head cap screw M8 x 40",
+  "specification": "Grade 12.9",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 7.8,
+  "typical": 7.8,
+  "high": 13.0,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M8x40 socket",
+    "url": "https://www.moglix.com/tvs-m8x40mm-socket-head-cap-screw-grade-129-pack-of-200/mp/msn75dq8lm6d92",
+    "price": "Rs 1,561 before GST for 200 = Rs 7.80 each",
+    "note": "MRP Rs 3,068 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "shcs_m10x30",
+  "name": "Socket head cap screw M10 x 30",
+  "specification": "Grade 12.9",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 7.38,
+  "typical": 7.39,
+  "high": 16.37,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "Median of two brands, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, Caparo M10x30 socket",
+    "url": "https://www.moglix.com/caparo-metric-m10x30mm-full-threaded-socket-head-cap-bolt-screw-pack-of-200/mp/msnvk13zmp0j91",
+    "price": "Rs 1,477 before GST for 200 = Rs 7.38 each",
+    "note": "MRP Rs 3,816 for the box; available on request",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Moglix, Unbrako M10x30 socket",
+    "url": "https://www.moglix.com/unbrako-m10x30mm-100pcs-full-threaded-socket-head-cap-screw-box-122114/mp/msnv5ool8dxv56",
+    "price": "Rs 740 before GST for 100 = Rs 7.40 each",
+    "note": "MRP Rs 1,932 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "shcs_m12x50",
+  "name": "Socket head cap screw M12 x 50",
+  "specification": "Grade 12.9",
+  "unit": "INR/piece",
+  "quantity": "box of 200; single pieces cost more",
+  "low": 18.95,
+  "typical": 18.95,
+  "high": 33.5,
+  "gst_included": false,
+  "price_date": "2026-12-23",
+  "read_on": "2026-12-23",
+  "confidence": "medium",
+  "basis": "One branded offer, box price before GST divided by the pieces; high = box MRP less 18% GST.",
+  "sources": [
+   {
+    "title": "Moglix, TVS M12x50 socket",
+    "url": "https://www.moglix.com/tvs-m12x50mm-socket-head-cap-screw-grade-129-pack-of-200/mp/msnekpq2jj7y52",
+    "price": "Rs 3,790 before GST for 200 = Rs 18.95 each",
+    "note": "MRP Rs 7,906 for the box; available on request",
+    "read_on": "2026-12-23"
+   }
+  ]
+ },
+ {
+  "key": "nameplate",
+  "name": "Small metal nameplate",
+  "specification": "Aluminium or stainless, printed / etched; size mostly not stated",
+  "unit": "INR/piece",
+  "quantity": "per piece in batches",
+  "low": 5,
+  "typical": 12.5,
+  "high": 90,
+  "gst_included": null,
+  "price_date": "2026-12-21",
+  "read_on": "2026-12-23",
+  "confidence": "low",
+  "basis": "Median of 36 per-piece listings of mixed size; many need an order of 100 to 1,000 pieces.",
+  "sources": [
+   {
+    "title": "TradeIndia: metal name plates",
+    "url": "https://www.tradeindia.com/manufacturers/metal-name-plates.html",
+    "price": "mostly Rs 1.50-25",
+    "note": "marketplace asking price - weaker source; GST not stated; updated 21 Dec 2026",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Mumbai nameplate maker",
+    "url": "https://www.allwinprocess.com/name-plates.html",
+    "price": "Rs 10-50",
+    "note": "undated asking prices",
+    "read_on": "2026-12-23"
+   },
+   {
+    "title": "Ahmedabad nameplate maker",
+    "url": "https://www.shreesaiml.com/name-plates.html",
+    "price": "etched stainless Rs 90 each (min 500)",
+    "note": "undated",
+    "read_on": "2026-12-23"
+   }
+  ]
+ }
+]

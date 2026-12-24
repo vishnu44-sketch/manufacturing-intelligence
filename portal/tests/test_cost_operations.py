@@ -253,7 +253,8 @@ def test_each_part_names_its_raw_material_and_says_if_it_makes_our_parts(client,
     found = {p["product_code"]: p for p in signed_in(client, user).get(reverse("api_cost_parts")).json()["parts"]}
     assert found["RM0002"]["raw_material"] == {"grade": "FC200", "grade_name": "Grey cast iron",
                                                "stock_form": "Round bar 35 mm x 256 mm",
-                                               "name": "Grey cast iron · Round bar 35 mm x 256 mm", "usable": True}
+                                               "form": "bar",
+                                                   "name": "Grey cast iron · Round bar 35 mm x 256 mm", "usable": True}
     assert found["RM0001"]["raw_material"]["usable"] is False          # in no product's BOM
     assert found["RM0003"]["raw_material"]["name"] == "Grey cast iron"
     isolated.fail = "all"

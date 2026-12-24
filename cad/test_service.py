@@ -17,7 +17,8 @@ sys.path.insert(0, str(HERE))
 import service  # noqa: E402
 
 SAMPLES = HERE.parent / "portal" / "cost_samples"
-PUMP = SAMPLES / "trochoid_pump_GX-280-1B.step"
+PUMPS = HERE.parent / "data" / "pump_step_files"   # the pumps to upload by hand: on the laptop only, not in git
+PUMP = PUMPS / "trochoid_pump_GX-280-1B.step"
 
 
 def box(*size):
@@ -124,7 +125,7 @@ def test_the_pump_of_the_catalog_has_its_parts_and_the_part_files_add_up_to_it(t
     assert len(quantity) == 12 and pump["bodies"] == 23
     assert quantity["PP-BRG-L Ball bearing"] == 2 and quantity["RM0006 Pump casing"] == 1
     (tmp_path / "in" / "pump.json").unlink()
-    files = read(tmp_path, *sorted((SAMPLES / "pump_parts").glob("*.step")), monkeypatch=monkeypatch)
+    files = read(tmp_path, *sorted((PUMPS / "pump_parts_GX-280-1B").glob("*.step")), monkeypatch=monkeypatch)
     assert {p["name"] for p in files["parts"]} == set(quantity)
     total = sum(p["geometry"]["volume_mm3"] * quantity[p["name"]] for p in files["parts"])
     assert total == pytest.approx(pump["volume_mm3"], rel=1e-6)

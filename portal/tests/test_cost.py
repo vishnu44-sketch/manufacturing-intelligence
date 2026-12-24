@@ -209,6 +209,9 @@ def test_options_shape_and_the_newest_rate(client, user, records):
     client.force_login(user)
     body = client.get(reverse("api_cost_options")).json()
     assert set(body) == {"materials", "routes", "model", "step_reader"}
+    prices = body["materials"][0].pop("prices")          # 23-Dec: what the grade costs in each stock form
+    assert set(prices) == {"", "casting", "bar", "plate"}
+    assert all((p["kind"], p["label"], p["inr"]) == ("ours", "Our rate, to be confirmed", 120) for p in prices.values())
     assert body["materials"] == [{"grade": "FC200", "density_g_cm3": 7.2, "inr_per_kg": 120,
                                   "rate_date": "2026-12-01", "source": "test", "simulated": True,
                                   "description": "Grey cast iron"}]

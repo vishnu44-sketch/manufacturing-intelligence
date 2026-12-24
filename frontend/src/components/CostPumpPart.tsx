@@ -14,23 +14,11 @@ import { DesignPopup } from './CostDesignView'
 import { Breakdown, materialText } from './CostEstimatePanel'
 import { GeometryTiles } from './CostPartPicker'
 import { DrawingBox, PartOperations } from './costInsights'
-import { KindBadge, NumberField, itemText } from './costPumpShared'
+import { KindBadge, MakeOrBuy, NumberField, itemText } from './costPumpShared'
+import { PoleChoice, PriceUnderField } from './costPrice'
 import { ErrorBox, KpiTile, LABEL, MissingBox, NOTE, SELECT, Section, TILE_GRID, num, paise } from './costShared'
 
-function MakeOrBuy({ part, onChoose }: { part: CostPumpPart; onChoose: (choice: CostPumpChoice) => void }) {
-  return (
-    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
-      <legend className={cn(LABEL, 'mb-1 p-0')}>Make or Buy</legend>
-      <div className="flex gap-2" role="group" aria-label="Make or Buy">
-        {([['make', 'Make'], ['buy', 'Buy']] as const).map(([key, name]) => (
-          <Button key={key} type="button" className="min-w-[84px]" variant={part.make_or_buy === key ? 'default' : 'outline'}
-            aria-pressed={part.make_or_buy === key} onClick={() => { if (part.make_or_buy !== key) onChoose({ make_or_buy: key }) }}
-            data-choose={key}>{name}</Button>
-        ))}
-      </div>
-    </fieldset>
-  )
-}
+const PRICE_HINT = 'Type your own price over it; it is kept for this part of this pump'
 
 export default function CostPumpPartPage({ pump, part, onReply }: {
   pump: CostPump; part: CostPumpPart; onReply: (reply: CostPumpPartReply) => void
@@ -115,21 +103,21 @@ export default function CostPumpPartPage({ pump, part, onReply }: {
                 {reply.pump.items.map((item) => <option key={item.code} value={item.code}>{itemText(item)}</option>)}
               </select>
             </label>
-            <MakeOrBuy part={row} onChoose={(choice) => void choose(choice)} />
+            <MakeOrBuy value={row.make_or_buy} onChoose={(make_or_buy) => void choose({ make_or_buy })} />
             {reply.pump.source === 'files' && (
               <NumberField label="Quantity per pump" value={row.quantity} whole least={1}
                 onSave={(value) => { if (value) void choose({ quantity: value }) }} />
             )}
           </div>
           {made && (
-            <div className="grid grid-cols-1 items-start gap-3 @min-[620px]:grid-cols-2 @min-[1000px]:grid-cols-3" data-made-inputs="">
+            <div className="grid grid-cols-1 items-start gap-3 @min-[620px]:grid-cols-2 @min-[1000px]:grid-cols-4" data-made-inputs="">
               <label className={LABEL} htmlFor={`${id}-material`}>
                 Material
                 <select id={`${id}-material`} className={SELECT} value={row.material_grade}
                   onChange={(event) => void choose({ material_grade: event.target.value })}>
                   {!row.own_material && <option value="">Choose a material</option>}
                   {row.material_grade && !rate && <option value={row.material_grade}>{row.material_grade} · no rate recorded</option>}
-                  {options.materials.map((m) => <option key={m.grade} value={m.grade}>{materialText(m)}</option>)}
+                  {options.materials.map((m) => <option key={m.grade} value={m.grade}>{materialText(m, row.form)}</option>)}
                 </select>
                 {own(row.own_material, row.material_grade) && <span className="text-xs font-normal text-muted-foreground">The item's own</span>}
               </label>
@@ -145,29 +133,37 @@ export default function CostPumpPartPage({ pump, part, onReply }: {
               <NumberField label="Raw stock per part (kg, optional)" value={row.stock_weight_kg}
                 hint={estimate?.material ? `Used now: ${num(estimate.material.weight_kg, 3)} kg (${estimate.material.weight_from})` : undefined}
                 onSave={(value) => void choose({ stock_weight_kg: value })} />
+              {row.price && (
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <NumberField label="Material price (INR/kg)" value={row.price.inr} found hint={PRICE_HINT}
+                    onSave={(value) => void choose({ own_rate_inr_kg: value })} />
+                  <PriceUnderField price={row.price} auto={row.auto_price} what={row.material_grade} disabled={busy}
+                    onReset={() => void choose({ own_rate_inr_kg: null })} />
+                </div>
+              )}
             </div>
           )}
           {bought && (
             <div className="flex flex-wrap items-start gap-3" data-bought-inputs="">
-              <div className="w-[200px]">
-                <NumberField label="Price per piece (INR)" value={row.unit_price} onSave={(value) => void choose({ unit_price: value })} />
+              <div className="flex w-[230px] flex-col gap-1.5">
+                <NumberField label="Unit price (INR)" value={row.unit_price} found hint={row.price ? PRICE_HINT : 'No price is known: type yours'}
+                  onSave={(value) => void choose({ unit_price: value })} />
+                <PriceUnderField price={row.price} auto={row.auto_price} what={row.name} disabled={busy}
+                  onReset={() => void choose({ unit_price: null })} />
               </div>
+              {row.pole_choice && !row.own_price && (
+                <PoleChoice value={row.motor_poles ?? null} disabled={busy} onChoose={(motor_poles) => void choose({ motor_poles })} />
+              )}
               <div className="w-[220px]">
                 <NumberField label="Weight per piece (kg, optional)" value={row.unit_weight_kg} onSave={(value) => void choose({ unit_weight_kg: value })} />
               </div>
-              {row.recorded_price != null && row.recorded_price !== row.unit_price && (
-                <Button type="button" variant="outline" className="mt-[22px]" disabled={busy}
-                  onClick={() => void choose({ unit_price: row.recorded_price })} data-use-price="">
-                  Use the recorded price, {paise(row.recorded_price)}
-                </Button>
-              )}
             </div>
           )}
           {problem && <ErrorBox>{problem}</ErrorBox>}
         </div>
       </Section>
 
-      <Section id="pump-part-cost" icon={Calculator} title="Cost"
+      <Section id="pump-part-cost" icon={Calculator} title={bought ? 'Bought part' : 'Cost'}
         note={`${num(reply.pump.batch_qty, 0)} pumps × ${num(row.quantity, 0)} per pump = a batch of ${num(row.batch, 0)}`}>
         {row.unit_cost == null && !made ? (
           <MissingBox title="Not costed yet - this part still needs" missing={row.needs} />

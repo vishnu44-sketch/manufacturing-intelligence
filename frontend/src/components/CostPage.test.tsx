@@ -12,7 +12,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import type { CostEstimate, CostEstimateRequest, CostHistoryReply, CostOptions, CostPart } from '../costTypes'
+import type { CostEstimate, CostEstimateRequest, CostHistoryReply, CostOptions, CostPart, CostPrice } from '../costTypes'
 import { type Replies, callsTo, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import CostPage from './CostPage'
@@ -102,6 +102,7 @@ const tile = (label: string) => document.querySelector(`[data-tile="${label}"]`)
 async function openPage(extra: Replies = {}) {
   const fetch = fakeFetch(replies(extra))
   renderAt('/cost', <CostPage />)
+  fireEvent.click(await screen.findByRole('radio', { name: /Single part/ }))
   await screen.findByLabelText('For SAP item (optional)')
   return fetch
 }
@@ -135,6 +136,48 @@ const chartText = async (key: string) => {
   return box.getAttribute('aria-label') ?? ''
 }
 
+describe('Cost Estimator: the material price (23-Dec)', () => {
+  const price = (inr: number, notes: string[] = []): CostPrice => ({
+    kind: 'market', label: 'Market price', inr, notes, name: 'EN8 bright bar', unit: 'INR/kg', low: 60, high: 90, gst: 'Before GST', read_on: '2026-12-23',
+    sources: [{ title: 'Steel dealer list', url: 'https://example.com/en8', price: '', note: '' }],
+  })
+  const forms = (bar: number, casting: number) => ({ '': price(casting), casting: price(casting), bar: price(bar), plate: price(casting) })
+  const options = { ...OPTIONS, materials: [{ ...OPTIONS.materials[0], prices: forms(69, 80) }, { ...OPTIONS.materials[1], prices: forms(202, 380) }] }
+  const shaft = { ...SHAFT, raw_material: { grade: 'EN8', grade_name: '', stock_form: 'Round bar 30 mm', name: 'EN8', form: 'bar' as const, usable: true } }
+  const open = () => openPage({ '/api/cost/options': { body: options }, '/api/cost/parts': { body: { parts: [shaft, { ...BUSH, material_grade: 'SS304', raw_material: { ...shaft.raw_material, grade: 'SS304' } }] } } })
+
+  it('offers each material at the price of the part\'s stock form, with its label and sources', async () => {
+    await open()
+    await upload('shaft.step', 'FG01484')
+    expect(screen.getByLabelText('Material')).toHaveTextContent('EN8 · INR 69.00/kg')
+    fireEvent.click(screen.getByRole('button', { name: /^Market price: EN8/ }))
+    expect(await screen.findByRole('link', { name: /Steel dealer list/ })).toHaveAttribute('href', 'https://example.com/en8')
+  })
+
+  it('sends a typed price with this estimate and its batch sizes, never with the second material, and drops it on a reset', async () => {
+    const fetch = await open()
+    await upload('shaft.step', 'FG01484')
+    const field = screen.getByLabelText(/^Your material price/)
+    fireEvent.change(field, { target: { value: '-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
+    expect(screen.getByText(/a material price above 0/)).toBeInTheDocument()
+    fireEvent.change(field, { target: { value: '100' } })
+    expect(screen.getByText('Your price')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
+    await estimated()
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+    await screen.findByRole('table', { name: 'What-if comparison' })
+    fireEvent.change(screen.getByLabelText('Second material (optional)'), { target: { value: 'SS304' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+    await waitFor(() => expect(callsTo(fetch, '/api/cost/estimate')).toHaveLength(7))
+    const sent = callsTo(fetch, '/api/cost/estimate') as CostEstimateRequest[]
+    expect(sent.map((b) => [b.material_grade, b.inr_per_kg])).toEqual([
+      ...Array.from({ length: 5 }, () => ['EN8', 100]), ['SS304', undefined], ['SS304', undefined]])
+    fireEvent.click(screen.getByRole('button', { name: 'Use the market price, INR 69.00' }))
+    expect(field).toHaveValue(null)
+  })
+})
+
 describe('Cost Estimator (09-Dec)', () => {
   it('formats money in INR with Indian grouping', () => {
     expect(money(4520)).toBe('INR 4,520')
@@ -167,10 +210,10 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(options.join(' ')).not.toMatch(DEMO_WORDS)
   })
 
-  it('step 1 is only the STEP upload: no part cards, search, badges or "Missing" text; the KPI row', async () => {
+  it('step 1, Single part, is only the STEP upload: no part cards, search, badges or "Missing" text; the KPI row', async () => {
     await openPage()
     const step1 = section(/Part and drawing/)
-    expect(step1).toHaveTextContent('Upload one part, or a whole pump: its assembly file, or all its part files together')
+    expect(step1).toHaveTextContent('Choose what you want to cost, then its STEP file')
     expect(within(step1).getByRole('button', { name: 'Choose a STEP file' })).toBeInTheDocument()
     expect(within(step1).getByRole('button', { name: 'Type the geometry instead' })).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: 'Parts' })).toBeNull()
@@ -464,7 +507,7 @@ describe('Cost Estimator (09-Dec)', () => {
     expect(within(screen.getByRole('group', { name: 'Intelligence' })).getByRole('link', { name: 'Cost Estimator' })).toBe(link)
     expect(screen.getByRole('heading', { level: 1, name: 'Cost Estimator' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('Cost Estimator · SS Manufacturing'))
-    expect(await screen.findByLabelText('For SAP item (optional)')).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: /Whole pump/ })).toBeChecked()
   })
 })
 
@@ -498,6 +541,7 @@ const UNREAD: CostPart = {
 async function openLinked() {
   fakeFetch(replies({ '/api/cost/parts': { body: { parts: [ROTOR, LONE, UNREAD] } } }))
   renderAt('/cost', <CostPage />)
+  fireEvent.click(await screen.findByRole('radio', { name: /Single part/ }))
   await screen.findByLabelText('For SAP item (optional)')
 }
 

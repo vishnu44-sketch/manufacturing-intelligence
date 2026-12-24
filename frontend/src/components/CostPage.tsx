@@ -5,8 +5,11 @@
 //   2. Cost breakdown - material, route, batch size -> the estimate (CostEstimatePanel.tsx);
 //   3. What-if - 2-3 batch sizes and / or a second material side by side (CostEstimatePanel.tsx);
 //   4. Recent estimates.
-// 23-Dec (owner): a STEP file with many bodies, or several part files chosen together, is a whole pump: it opens its own
-// pages (CostPumpPage.tsx); "Your pumps" lists them here.
+// 23-Dec (owner): step 1 starts with two choices. "Whole pump" (the default): an assembly file or several part files open
+// the pump's own pages (CostPumpPage.tsx), with "Your pumps" under it. "Single part": everything below, for one part;
+// /cost?part=<code> opens it. A part recorded as bought (a bearing, a seal ...) shows its unit price x quantity
+// (CostBoughtPart.tsx) and no operations, machining or ML estimate; an unknown file's operations are only suggested from
+// its shape until the person says Make or Buy.
 // 22-Dec redesign (owner: KPI tiles and charts for the IIT Palakkad presentation, no raw text dumps): a row of KPI
 // tiles under the banner (materials, routes, the ML model's error) instead of the long model line; the chosen SAP
 // item's "Where this part is used" is its own section (tiles + a chart, the product table only behind a toggle).
@@ -22,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostHistoryItem, CostOperationsReply, CostOptions, CostPart } from '../costTypes'
@@ -30,9 +34,10 @@ import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { runText } from './MlDashboard'
 import CostEstimatePanel from './CostEstimatePanel'
+import CostBoughtPart, { type BoughtInputs, boughtCost } from './CostBoughtPart'
 import { PumpList } from './CostPumpPage'
-import { cameFrom } from './costPumpShared'
-import CostPartPicker, { type Subject, SubjectSummary, partOf } from './CostPartPicker'
+import { MakeOrBuy, cameFrom, itemText } from './costPumpShared'
+import CostPartPicker, { type CostMode, type Subject, SubjectSummary, partOf, recordedKind } from './CostPartPicker'
 import { ProductUsage } from './costProductLink'
 import { OperationsOverview, PartDrawing, PartOperations, operationsOf } from './costInsights'
 import { ErrorBox, KpiTile, NUM, Section, TILE_GRID, num, paise, preloadCharts } from './costShared'
@@ -140,12 +145,17 @@ function RecentEstimates({ items, data, error, onRetry }: {
  *  and weight typed, the materials / routes on offer, the model line and the latest estimates. */
 export function costHelpContext(data: { options: CostOptions; parts: CostPart[] } | null, subject: Subject | null,
   inputs: { material: string; stockKg: number | null }, history: CostHistoryItem[] | null,
-  operations: CostOperationsReply | null = null): PageHelpContext {
+  operations: CostOperationsReply | null = null, bought: BoughtInputs | null = null): PageHelpContext {
   const title = 'Cost Estimator'
   const selection: Record<string, unknown> = {}
   if (subject) Object.assign(selection, { part: subject.productCode || 'new design', from: subject.kind === 'step' ? 'STEP file' : 'typed geometry' })
-  if (inputs.material) selection.material = inputs.material
-  if (inputs.stockKg != null) selection.stock_kg = inputs.stockKg
+  if (bought) {
+    const cost = boughtCost(bought)
+    if (subject?.kind === 'step' && subject.item) selection.part = itemText(subject.item)
+    Object.assign(selection, { make_or_buy: 'buy', unit_price_inr: cost.unit, quantity: cost.quantity, total_inr: cost.total })
+  }
+  if (inputs.material && !bought) selection.material = inputs.material
+  if (inputs.stockKg != null && !bought) selection.stock_kg = inputs.stockKg
   const summary: string[] = []
   if (data) {
     summary.push(`Materials ${data.options.materials.length}; routes ${data.options.routes.length}`)
@@ -155,7 +165,7 @@ export function costHelpContext(data: { options: CostOptions; parts: CostPart[] 
       summary.push(`${m.label || 'Machining model'}: ${m.retrain_needed ? 'needs retraining' : `${num(m.cases, 0)} cases`}`
         + `${m.mae_inr_per_part != null ? `, held-out error ${paise(m.mae_inr_per_part)} per part` : ''}${m.mae_pct != null ? ` (${num(m.mae_pct, 1)} %)` : ''}`)
     }
-    const ops = operationsOf(subject, data.parts, operations)
+    const ops = bought ? [] : operationsOf(subject, data.parts, operations)
     if (ops.length) summary.push(`Operations of the chosen part: ${ops.map((op) => `${op.name} (${op.machine})`).join(', ')}`)
   }
   if (operations) {
@@ -175,7 +185,14 @@ export default function CostPage() {
   const [subject, setSubject] = useState<Subject | null>(null)
   // 16-Dec: step 2's material and typed stock weight - step 1's weights follow them
   const [inputs, setInputs] = useState<{ material: string; stockKg: number | null }>({ material: '', stockKg: null })
-  const chooseSubject = useCallback((next: Subject) => { setInputs({ material: '', stockKg: null }); setSubject(next) }, [])
+  const [kind, setKind] = useState<'make' | 'buy' | ''>('') // 23-Dec: Make or Buy: the records' first, then the person's
+  const [bought, setBought] = useState<BoughtInputs>({ price: '', quantity: '1', poles: null })
+  const chooseSubject = useCallback((next: Subject | null) => {
+    setInputs({ material: '', stockKg: null })
+    setKind(next ? recordedKind(next) : '')
+    setBought({ price: String((next?.kind === 'step' ? next.price?.inr ?? next.item?.price : null) ?? ''), quantity: '1', poles: null })
+    setSubject(next)
+  }, [])
   const [history, setHistory] = useState<CostHistoryItem[] | null>(null)
   const [historyError, setHistoryError] = useState('')
   const [operations, setOperations] = useState<CostOperationsReply | null>(null) // 22-Dec: every part's operations
@@ -194,6 +211,7 @@ export default function CostPage() {
 
   // 22-Dec: /cost?part=RM0008 (the Lifecycle page's RFQ cost estimate links here) pre-selects that SAP item for the upload
   const [asked] = useState(() => (new URLSearchParams(window.location.search).get('part') ?? '').trim())
+  const [mode, setMode] = useState<CostMode>(asked ? 'single' : 'pump')
 
   const readHistory = useCallback(() => {
     setHistoryError('')
@@ -210,10 +228,12 @@ export default function CostPage() {
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setOperationsError(problemText(err, "The parts' operations can't be read right now.")) })
     return () => { gone = true }
   }, [operationsTries])
-  usePageHelpContext('cost', costHelpContext(data, subject, inputs, history, operations)) // 18-Dec: the page assistant
+  const shown = mode === 'single' ? subject : null // the single part on screen
+  const isBought = !!shown && kind === 'buy'
+  usePageHelpContext('cost', costHelpContext(data, shown, inputs, history, operations, isBought ? bought : null)) // 18-Dec: the page assistant
 
-  const chosenPart = data ? partOf(subject, data.parts) : null
-  const chosenOps = data ? operationsOf(subject, data.parts, operations) : []
+  const chosenPart = data ? partOf(shown, data.parts) : null
+  const chosenOps = data && !isBought ? operationsOf(shown, data.parts, operations) : []
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
       <Banner />
@@ -235,22 +255,30 @@ export default function CostPage() {
         <>
           <OverviewTiles options={data.options} />
           <Section id="part" step={1} icon={Boxes} title="Part and drawing"
-            note="Upload one part, or a whole pump: its assembly file, or all its part files together">
+            note="Choose what you want to cost, then its STEP file">
             <CostPartPicker parts={data.parts} stepReader={data.options.step_reader} onSubject={chooseSubject} initialFor={asked}
-              onPump={(pump) => navigate(pumpPath(pump.id), { state: cameFrom() })} />
-            {subject && (
-              <SubjectSummary subject={subject} parts={data.parts} stockKg={inputs.stockKg}
-                material={data.options.materials.find((m) => m.grade === inputs.material) ?? null} />
+              mode={mode} onMode={setMode} onPump={(pump) => navigate(pumpPath(pump.id), { state: cameFrom() })} />
+            {mode === 'pump' && <PumpList />}
+            {shown && (
+              <SubjectSummary subject={shown} parts={data.parts} stockKg={inputs.stockKg}
+                material={isBought ? null : data.options.materials.find((m) => m.grade === inputs.material) ?? null} />
             )}
-            {subject && (
-              <div className="grid min-w-0 grid-cols-1 gap-3 @min-[1100px]:grid-cols-2">
-                <PartDrawing key={subjectKey(subject)} subject={subject} parts={data.parts} />
-                <PartOperations operations={chosenOps} />
+            {shown && (
+              <MakeOrBuy value={kind} onChoose={setKind} hint={kind ? undefined : 'Not a recorded item - choose whether you make or buy it'} />
+            )}
+            {shown && (
+              <div className={cn('grid min-w-0 grid-cols-1 gap-3', !isBought && '@min-[1100px]:grid-cols-2')}>
+                <PartDrawing key={subjectKey(shown)} subject={shown} parts={data.parts} />
+                {!isBought && <PartOperations operations={chosenOps} />}
               </div>
             )}
           </Section>
-          {subject && (
-            <CostEstimatePanel key={subjectKey(subject)} subject={subject} parts={data.parts} options={data.options}
+          {isBought && (
+            <CostBoughtPart item={shown.kind === 'step' ? shown.item ?? null : null} price={shown.kind === 'step' ? shown.price : null}
+              polePrices={shown.kind === 'step' ? shown.polePrices : null} inputs={bought} onInputs={setBought} />
+          )}
+          {shown && !isBought && (
+            <CostEstimatePanel key={subjectKey(shown)} subject={shown} parts={data.parts} options={data.options}
               onEstimated={readHistory} onInputs={setInputs} />
           )}
           {chosenPart && <ProductUsage key={chosenPart.part_id} part={chosenPart} />}
@@ -258,7 +286,7 @@ export default function CostPage() {
             onRetry={() => setOperationsTries((n) => n + 1)} />
         </>
       )}
-      <PumpList />
+      {!data && error && <PumpList />}
       <RecentEstimates items={history} data={data} error={historyError} onRetry={readHistory} />
     </section>
   )

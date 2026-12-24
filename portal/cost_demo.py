@@ -2,7 +2,8 @@
 demo value, not an approved company rate, time or drawing.
 
 - Materials: the grades in the item names (FC200 grey cast iron, ADC12 aluminium die-cast alloy, SUS304 stainless
-  steel, SPCC cold-rolled steel) with handbook densities and simulated INR/kg.
+  steel, SPCC cold-rolled steel) and EN8 bar, with handbook densities. 23-Dec: their INR/kg are researched market prices
+  with sources (cost_prices.py, market_prices.json), one per stock form - the only values here that are not demo values.
 - Routes: three part-family routes (shaft, rotor / cover plate, casing) with simulated minutes and hourly rates.
 - Parts: the pump components of the item master (dim_products, item_group 'Raw material', RM0001-RM0014; the seal
   kits are left out - not one machined solid) as parametric solids made from the item name. 23-Dec: better-shaped ones:
@@ -17,19 +18,18 @@ No Django import at the top: the STEP files are made by a script that loads only
 """
 import math
 
-DEMO_RATE_DATE = "2026-12-01"
-SIMULATED_RATE = "Simulated demo rate (09-Dec-2026) - not an approved company rate"
 SIMULATED_ROUTE = "Simulated demo times and rates (09-Dec-2026) - not a verified route"
 SIMULATED_PART = ("Simulated solid (23-Dec-2026): a parametric shape from the item name - not an engineering drawing; "
                   "stock weight simulated")
 KEPT_BACK = "RM0011"   # the design kept out of training: the demo's fresh STEP upload
 
-# grade: (description, density g/cm3, simulated INR/kg)
+# grade: (description, density g/cm3)
 MATERIALS = {
-    "FC200": ("Grey cast iron", 7.2, 95.0),
-    "ADC12": ("Aluminium die-cast alloy", 2.7, 260.0),
-    "SUS304": ("Stainless steel", 7.93, 310.0),
-    "SPCC": ("Cold-rolled steel sheet", 7.85, 85.0),
+    "FC200": ("Grey cast iron", 7.2),
+    "ADC12": ("Aluminium die-cast alloy", 2.7),
+    "SUS304": ("Stainless steel", 7.93),
+    "SPCC": ("Cold-rolled steel sheet", 7.85),
+    "EN8": ("Medium-carbon steel", 7.85),
 }
 
 # route key: (name, part family, [(seq, operation, work centre, setup min / batch, run min / part, INR / hour)])

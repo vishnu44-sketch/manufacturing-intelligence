@@ -59,6 +59,7 @@ export function operationsOf(subject: Subject | null, parts: CostPart[], data: C
   if (subject.kind === 'step' && subject.operations?.operations.length) {
     return subject.operations.operations
   }
+  if (subject.kind === 'step' && subject.suggested?.length) return subject.suggested
   const part = partOf(subject, parts)
   const row = part ? data?.parts.find((p) => p.product_code === part.product_code) : undefined
   return row?.operations.length ? row.operations : sizeOperations(geometryOf(subject))
@@ -74,11 +75,13 @@ export function PartOperations({ operations }: { operations: CostPartOperation[]
   const machines = [...new Set(operations.map((op) => op.machine))]
   const timed = operations.filter((op) => op.run_min != null)
   const run = timed.reduce((s, op) => s + (op.run_min ?? 0), 0)
+  const suggested = operations.every((op) => op.source === 'shape') // no record says so, only the shape
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-3.5 py-3" data-part-operations="">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <Wrench aria-hidden="true" className="size-4 text-primary" />
         <span className="text-[13px] font-semibold text-heading">Operations</span>
+        {suggested && <Badge variant="secondary" className="font-normal" data-operations-suggested="">Suggested from the shape</Badge>}
         <DetailsToggle what="the operations"
           text="The machining steps this part needs, in shop order, each on its machine, with the run minutes per part where they are timed." />
       </div>

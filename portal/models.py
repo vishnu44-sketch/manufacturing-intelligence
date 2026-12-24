@@ -334,8 +334,11 @@ class CostOperation(models.Model):
 
 
 class MaterialRate(models.Model):
-    """09-Dec: a material grade's density and INR/kg on a rate date (the newest date is the one used)."""
+    """09-Dec: a material grade's density and INR/kg on a rate date (the newest date is the one used). 23-Dec: per stock
+    form, as a bar and a casting cost differently ('' = any form); a rate entered for real (simulated=False) wins over
+    a seeded one (cost_prices.Rates)."""
     grade = models.CharField(max_length=30)              # FC200, ADC12, SUS304 ...
+    form = models.CharField(max_length=10, blank=True, default="", db_default="")   # 'casting' | 'bar' | 'plate' | ''
     description = models.CharField(max_length=100, blank=True)
     density_g_cm3 = models.FloatField()
     inr_per_kg = models.FloatField()
@@ -345,7 +348,7 @@ class MaterialRate(models.Model):
 
     class Meta:
         ordering = ["grade", "-rate_date"]
-        constraints = [models.UniqueConstraint(fields=["grade", "rate_date"], name="material_rate_per_date")]
+        constraints = [models.UniqueConstraint(fields=["grade", "form", "rate_date"], name="material_rate_per_form_date")]
 
     def __str__(self):
         return f"{self.grade} {self.inr_per_kg} INR/kg ({self.rate_date})"
@@ -441,7 +444,10 @@ class CostPumpPart(models.Model):
     material_grade = models.CharField(max_length=30, blank=True)
     route = models.ForeignKey(CostRoute, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     stock_weight_kg = models.FloatField(null=True, blank=True)  # typed raw stock per part
-    unit_price = models.FloatField(null=True, blank=True)       # a bought part's price, INR each
+    own_rate_inr_kg = models.FloatField(null=True, blank=True)  # typed material price, INR per kg (null = the rate's)
+    unit_price = models.FloatField(null=True, blank=True)       # typed price of a bought part, INR each (null = market)
+    motor_poles = models.PositiveSmallIntegerField(null=True, blank=True)   # 2 | 4 chosen for a motor (null = 4 assumed)
+    price_typed = models.BooleanField(default=False, db_default=False)   # False with a price: filled in before 23-Dec's market prices
     unit_weight_kg = models.FloatField(null=True, blank=True)   # a bought part's weight, when typed
 
     class Meta:

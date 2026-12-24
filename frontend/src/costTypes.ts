@@ -38,6 +38,7 @@ export interface CostRawMaterial {
   grade_name: string // e.g. "Grey cast iron" ('' when the grade has no rate)
   stock_form: string
   name: string
+  form?: '' | 'casting' | 'bar' | 'plate' // 23-Dec: the stock form its price per kg is for
   usable: boolean // it goes into a product's manufacturing BOM: the page offers only these
 }
 
@@ -137,6 +138,38 @@ export interface CostUsedIn {
 
 export interface CostPartsReply { parts: CostPart[] }
 
+/** 23-Dec: where a price comes from: researched (market / estimate), typed (own), or the company's records. */
+export type CostPriceKind = 'market' | 'estimate' | 'own' | 'ours' | 'company' | 'recorded'
+export interface CostPrice {
+  kind: CostPriceKind
+  label: string // "Market price", "Estimate, to be confirmed", "Your price" ...
+  inr: number
+  notes: string[] // what must be said beside it: "nearest size: 6206 (this one is 6207)"
+  name?: string | null
+  specification?: string | null
+  unit?: string | null // "INR/kg", "INR/piece"
+  low?: number | null
+  high?: number | null
+  quantity?: string | null
+  gst?: string | null
+  price_date?: string | null
+  read_on?: string | null
+  basis?: string | null
+  sources: { title: string; url: string; price: string; note: string }[]
+}
+
+/** How many prices of each kind a pump uses; offered = bought parts still at an older recorded price. */
+export interface CostPricesUsed {
+  read_on: string | null
+  market: number
+  estimate: number
+  own: number
+  ours: number
+  company: number
+  recorded: number
+  offered: number
+}
+
 export interface CostMaterial {
   grade: string
   density_g_cm3: number
@@ -145,6 +178,7 @@ export interface CostMaterial {
   source: string
   simulated: boolean
   description?: string // 22-Dec: the grade's name, e.g. "Grey cast iron"
+  prices?: Record<string, CostPrice | null> // 23-Dec: per stock form: '', casting, bar, plate (an older server sends none)
 }
 
 export interface CostRouteOperation {
@@ -197,6 +231,7 @@ export interface CostEstimateRequest {
   route_id: number
   batch_qty: number
   stock_weight_kg?: number
+  inr_per_kg?: number // 23-Dec: the person's own material price, for this estimate only
 }
 
 export interface CostEstimateOperation extends CostRouteOperation {
@@ -214,6 +249,7 @@ export interface CostEstimate {
     weight_from: string // e.g. "raw stock weight" / "finished weight" / "volume x density"
     inr_per_kg: number
     cost_per_part: number
+    price?: CostPrice // 23-Dec
   } | null
   operations: CostEstimateOperation[]
   machining_per_part: number | null
@@ -232,6 +268,11 @@ export interface CostStepReply {
   matched_product_code?: string | null // 16-Dec: the catalog part the file name names (RM0002_revA.step), else null
   drawing?: CostDrawing // 22-Dec: its 2D views (an older server sends none)
   operations?: { operations: CostPartOperation[]; sources: string[]; makes: string[] }
+  item?: CostPumpItem | null // 23-Dec: the recorded item it is (chosen, or named by the file)
+  make_or_buy?: 'make' | 'buy' | '' // from that item's records; '' = not a known item
+  price?: CostPrice | null // 23-Dec: what a bought (or not yet known) part costs
+  pole_prices?: { 2: CostPrice; 4: CostPrice } | null // a motor whose poles are not recorded
+  suggested?: CostPartOperation[] // a bought part: what its shape would need, for when the person switches it to Make
 }
 
 export interface CostHistoryItem {
@@ -276,6 +317,12 @@ export interface CostPumpPart {
   stock_weight_kg: number | null // typed
   unit_price: number | null
   recorded_price: number | null
+  form?: '' | 'casting' | 'bar' | 'plate'
+  price?: CostPrice | null // 23-Dec: the price used: per kg (made) or per piece (bought)
+  own_price?: boolean // the person typed it
+  auto_price?: CostPrice | null // the one a reset brings back
+  motor_poles?: 2 | 4 | null
+  pole_choice?: boolean // a motor whose records do not say its poles
   unit_weight_kg: number | null // typed (a bought part)
   geometry: CostGeometry
   weight_kg: number | null // of one
@@ -297,7 +344,7 @@ export interface CostPumpTotals {
   missing: { seq: number; name: string; needs: string[] }[]
   weight_kg: number | null
   weight_known: number
-  recorded_prices: number // bought parts without a price whose item has a recorded one
+  prices?: CostPricesUsed
 }
 
 export interface CostPump {
@@ -330,7 +377,9 @@ export interface CostPumpChoice {
   material_grade?: string
   route_id?: number | null
   stock_weight_kg?: number | null
-  unit_price?: number | null
+  unit_price?: number | null // null = the found price again
+  own_rate_inr_kg?: number | null // the person's own material price; null = the found one again
+  motor_poles?: 2 | 4 | null
   unit_weight_kg?: number | null
   quantity?: number
 }

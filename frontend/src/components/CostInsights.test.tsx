@@ -104,6 +104,7 @@ function replies(extra: Replies = {}): Replies {
 async function openPage(extra: Replies = {}) {
   const fetch = fakeFetch(replies(extra))
   renderAt('/cost', <CostPage />)
+  fireEvent.click(await screen.findByRole('radio', { name: /Single part/ }))
   await screen.findByLabelText('For SAP item (optional)')
   return fetch
 }

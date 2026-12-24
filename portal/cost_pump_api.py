@@ -9,10 +9,12 @@ GET    /api/cost/pumps/<id>                 the pump with its parts and totals; 
 GET    /api/cost/pumps/<id>/drawing         its front, top, side and 3D line drawings
 GET    /api/cost/pumps/<id>/model           its 3D model: the meshes and where each body sits
 GET    /api/cost/pumps/<id>/pictures        {"pictures": {seq: svg}} for the part cards
-POST   /api/cost/pumps/<id>/prices          the recorded prices on every bought part without one
+POST   /api/cost/pumps/<id>/prices          the market prices on the bought parts of an older pump that
+                                            still have the recorded price; typed prices stay
 GET    /api/cost/pumps/<id>/parts/<seq>     one part with its estimate, drawing and operations; POST its choices
                                             (item_code, make_or_buy, material_grade, route_id, stock_weight_kg,
-                                            unit_price, unit_weight_kg, quantity)
+                                            unit_price, own_rate_inr_kg, motor_poles, unit_weight_kg, quantity);
+                                            null for a price = back to the market price
 GET    /api/cost/pumps/<id>/parts/<seq>/mesh    its 3D model (as /api/cost/mesh)
 """
 from django.http import Http404, JsonResponse

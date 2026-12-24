@@ -6,12 +6,20 @@ GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock)
                           + each part's item master row and the finished products that use it ("Used in", from the
                           SYNTHETIC demo BOM - marked simulated; see cost_links.py)
 GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
-POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved
+POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved.
+                          23-Dec: "inr_per_kg" = the person's own material price, for this estimate only; the reply's
+                          material["price"] says where the price is from (cost_prices.py)
 POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running;
                           16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code;
                           22-Dec: + "drawing" (its 2D views, cost_drawing.py), "features" (the face counts) and
                           "operations" (what it needs, cost_operations.py); 23-Dec: a file with many bodies is a
-                          whole pump: it is read and kept (cost_pump.py), the reply is only {"pump": {"id", ...}}
+                          whole pump: it is read and kept (cost_pump.py), the reply is only {"pump": {"id", ...}};
+                          + "item" {"code", "name", "make_or_buy", "price"} | null and "make_or_buy" ('make' | 'buy' |
+                          '' not a known item): the item is the chosen one, else the one named in the file name or the
+                          file's part name. A bought part has no operations; "suggested" = what its shape would need,
+                          shown only when the person switches it to Make; "price" = what a bought (or not yet known)
+                          part costs: the market price or estimate, else the recorded price (cost_prices.info) | null;
+                          "pole_prices" {"2", "4"} for a motor whose poles are not recorded | null
 GET  /api/cost/history    the user's own estimates, newest first (50)
 GET  /api/cost/drawing    22-Dec: ?part_id=N -> a stored part's 2D drawing (cost_drawing.part_drawing); 404 no part
 GET  /api/cost/operations 22-Dec: every part's operations and machines + the summary (cost_operations.for_parts)
@@ -32,7 +40,7 @@ import re
 from django.http import JsonResponse
 from django.utils import timezone
 
-from . import cost, cost_drawing, cost_links, cost_mesh, cost_operations, cost_pump
+from . import cost, cost_drawing, cost_links, cost_mesh, cost_operations, cost_prices, cost_pump
 from .api import _body, _error, api_view
 from .models import CadPart, CostEstimate, CostModelRun, CostRoute, MaterialRate
 from .page_help import no_demo_words
@@ -42,7 +50,8 @@ FILE_CODE = re.compile(r"([A-Za-z]{2}\d{4})(?![0-9])")   # 16-Dec: RM0002 in RM0
 STEP_WARNING_TOLERANCE = 0.02   # 2 %: the uploaded solid vs the part's stored volume
 # 18-Dec owner rule: the stored sources of the seeded records (cost_demo) as the page shows them - no demo words
 SHOWN_PHRASES = {"Simulated demo rate": "Reference rate", "Simulated demo times and rates": "Reference times and rates"}
-REFERENCE_NOTE = "Rates, times and drawings used here are reference values - confirm them with the company's approved ones."
+REFERENCE_NOTE = ("Machine rates per hour, times and drawings used here are reference values - confirm them with the "
+                  "company's approved ones.")
 
 
 def _num(value):
@@ -57,18 +66,17 @@ def _shown(text):
     return no_demo_words(text)
 
 
-def _material(rate):
-    return {"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg,
+def _material(rate, rates):
+    """A grade for the page: its rate when the stock form is not known, and "prices": what it costs in each form."""
+    return {"prices": {form: rates.price(rate.grade, form) for form in ("", *cost_prices.DEFAULT_FORMS)},
+            "grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg,
             "rate_date": rate.rate_date.isoformat(), "source": _shown(rate.source), "simulated": rate.simulated,
             "description": _shown(rate.description)}
 
 
 def _current_rates():
-    """{grade: the MaterialRate with the newest rate date}."""
-    rates = {}
-    for rate in MaterialRate.objects.order_by("grade", "-rate_date"):
-        rates.setdefault(rate.grade.upper(), rate)
-    return rates
+    """{grade: its MaterialRate} (cost_prices.Rates: also per stock form)."""
+    return cost_prices.Rates(MaterialRate.objects.all())
 
 
 def _operation(op):
@@ -90,6 +98,7 @@ def _raw_material(part, rates, link):
     status = ((link or {}).get("used_in") or {}).get("status")
     usable = status == "linked" or (status == "unavailable" and bool(grade))
     return {"grade": grade, "grade_name": grade_name, "stock_form": stock,
+            "form": cost_prices.stock_form(stock),
             "name": " · ".join(x for x in (grade_name or grade, stock) if x), "usable": usable}
 
 
@@ -155,8 +164,9 @@ def _model_summary():
 @api_view(["GET"])
 def options(request):
     routes = CostRoute.objects.prefetch_related("operations")
+    rates = _current_rates()
     return JsonResponse({
-        "materials": [_material(rate) for rate in sorted(_current_rates().values(), key=lambda r: r.grade)],
+        "materials": [_material(rate, rates) for rate in sorted(rates.values(), key=lambda r: r.grade)],
         "routes": [{"route_id": route.pk, "name": route.name, "part_family": route.part_family,
                     "simulated": route.simulated, "operations": [_operation(op) for op in route.operations.all()]}
                    for route in routes],
@@ -184,6 +194,16 @@ def _positive_number(value, name, allow_none=True):
     if not math.isfinite(number) or number < 0:
         raise BadInput(f"{name} must be a number of 0 or more.")
     return number
+
+
+def own_rate(value):
+    """A typed material price (INR per kg): above 0 and to the paise, or None = the rate on record."""
+    number = _positive_number(value, "The material price per kg")
+    if number is None:
+        return None
+    if not 0.01 <= number <= 1_000_000:
+        raise BadInput("The material price per kg must be above 0 and at most 1,000,000.")
+    return round(number, 2)
 
 
 def _batch_qty(value):
@@ -275,12 +295,17 @@ def _stock_for_other_material(part, rate, rates, geometry, stock_typed):
             f"({part.stock_weight_kg:g} kg) x density {rate.density_g_cm3:g} / {own.density_g_cm3:g} = {weight:.3f} kg.")
 
 
-def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, rates):
+def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, rates, own_inr=None, form=""):
     """The page's estimate of one part: the costing rule + the model's machining prediction, with everything that went
-    in ("inputs"). 23-Dec: also a pump's made parts (cost_pump.py). geometry may be changed in place (stock weight)."""
-    rate = rates.get(grade.upper()) if grade else None
-    material = ({"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": rate.inr_per_kg}
-                if rate else None)
+    in ("inputs"). 23-Dec: also a pump's made parts (cost_pump.py). geometry may be changed in place (stock weight).
+    The INR/kg = own_inr (typed for this estimate), else the grade's rate for the part's stock form (form = the one its
+    name says, for a part without a record); "material" says which in "price" (cost_prices.info)."""
+    form = cost_prices.stock_form(part.stock_form if part else "") or form
+    rate = rates.pick(grade, form)[0] if grade else None
+    price = rates.price(grade, form, cost_prices.sheet_thickness(part.stock_form if part else "", geometry)) if rate else None
+    if rate and own_inr is not None:
+        price = cost_prices.info("own", own_inr)
+    material = ({"grade": rate.grade, "density_g_cm3": rate.density_g_cm3, "inr_per_kg": price["inr"]} if rate else None)
     rescaled = _stock_for_other_material(part, rate, rates, geometry, stock_typed)
     operations = [_operation(op) for op in route.operations.all()] if route else []
     result = cost.estimate(material, operations, batch_qty, geometry.get("stock_weight_kg"), geometry.get("volume_mm3"),
@@ -292,7 +317,7 @@ def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_t
               "drawing_no": part.drawing_no if part else "", "revision": part.revision if part else "",
               "geometry": geometry, "material_grade": grade, "route_id": route.pk if route else None,
               "route_name": route.name if route else "", "batch_qty": batch_qty,
-              "rate_date": rate.rate_date.isoformat() if rate else None}
+              "rate_date": rate.rate_date.isoformat() if rate else None, "own_inr_per_kg": own_inr if rate else None}
     model = None
     if result["ok"]:
         # 16-Dec: the STEP-based model sees only the geometry, the material, the route category and the batch size
@@ -300,13 +325,18 @@ def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_t
         model = cost.model_prediction(cost.model_features(geometry, grade, family, batch_qty), grade, family)
         if rescaled:
             result["assumptions"].append(rescaled)
-        if rate:
+        if price["kind"] == "own":
+            result["assumptions"].append(f"Material price {rate.grade}: {own_inr:g} INR/kg, typed for this estimate.")
+        else:
             result["assumptions"].append(f"Material rate {rate.grade}: {rate.inr_per_kg:g} INR/kg dated "
                                          f"{rate.rate_date:%d-%b-%Y} ({_shown(rate.source) or 'no source given'}).")
+            if price["notes"]:
+                result["assumptions"].append(f"Material price: {'; '.join(price['notes'])}.")
         if route:
             result["assumptions"].append(f"Route: {route.name} ({_shown(route.source) or 'no source given'}).")
         if simulated:
             result["assumptions"].append(REFERENCE_NOTE)
+        result["material"]["price"] = price
     return {"ok": result["ok"], "missing": result["missing"],
             "message": "" if result["ok"] else "No estimate yet - missing: " + "; ".join(result["missing"]) + ".",
             "inputs": inputs, "material": result["material"], "operations": result["operations"],
@@ -322,15 +352,35 @@ def estimate(request):
         return _error(400, "Send a JSON object.")
     try:
         part, product_code, geometry, grade, route, batch_qty, stock_typed = _resolve(data)
+        own_inr = own_rate(data.get("inr_per_kg"))
     except BadInput as exc:
         return _error(400, str(exc))
-    reply = make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, _current_rates())
+    reply = make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_typed, _current_rates(),
+                          own_inr)
     if reply["ok"]:
         CostEstimate.objects.create(user=request.user, part=part, product_code=product_code, material_grade=grade,
                                     batch_qty=batch_qty, total_per_part=reply["total_per_part"],
                                     batch_total=reply["batch_total"], inputs=reply["inputs"], result=reply,
                                     simulated=reply["simulated"])
     return JsonResponse(reply)
+
+
+def _stem_text(name):
+    return os.path.splitext(os.path.basename(name or ""))[0].replace("_", " ")
+
+
+def _named_item(name, data, known):
+    """(the item whose code the file name - else a part name in the file - holds, or None; it was the file name)."""
+    codes = [item["code"] for item in known.values()]
+    file = os.path.basename(name or "")
+    code = cost_pump.match_item([file], codes)
+    if not code:
+        found = FILE_CODE.match(file)       # RM0002revA.step
+        code = found.group(1) if found and found.group(1).upper() in known else ""
+    if code:
+        return known[code.upper()], True
+    code = cost_pump.match_item(cost_pump.part_names(data), codes)
+    return (known[code.upper()] if code else None), False
 
 
 @api_view(["POST"])
@@ -359,13 +409,22 @@ def step(request):
     geometry = {key: _num(found.get(key)) for key in cost.GEOMETRY_KEYS}
     warnings = list(found.get("warnings") or [])
     product_code = (request.POST.get("product_code") or "").strip()
+    known = cost_pump.items()
+    named, from_file = _named_item(upload.name, data, known)
+    item = known.get(product_code.upper())
     matched = ""
-    if not product_code:
+    if named and (not product_code or (named["make_or_buy"] == "buy" and item != named)):
+        # 23-Dec: a file that names a bought part is that part, whatever item was still chosen on the page
+        if product_code:
+            warnings.append(f"The {'file' if from_file else 'part'} name says {named['code']}, a bought part, so "
+                            f"{product_code} is not used.")
+        item = named
         # 16-Dec: a file named after a catalog part (RM0002_revA.step, rm0002.stp) is that part's drawing
-        found_code = FILE_CODE.match(os.path.basename(upload.name or ""))
-        if found_code and CadPart.objects.filter(product_code__iexact=found_code.group(1)).exists():
-            product_code = matched = CadPart.objects.filter(product_code__iexact=found_code.group(1)) \
-                .values_list("product_code", flat=True).first()
+        product_code = matched = named["code"] if named["make_or_buy"] == "make" else ""
+    make_or_buy = item["make_or_buy"] if item else ""
+    bought = make_or_buy == "buy"
+    if bought:
+        product_code = ""
     part = None
     if product_code:
         part = CadPart.objects.filter(product_code__iexact=product_code).select_related("route") \
@@ -377,18 +436,27 @@ def step(request):
             if diff > STEP_WARNING_TOLERANCE:
                 warnings.append(f"The volume differs by {diff:.0%} from the recorded geometry of {part.product_code} "
                                 f"rev {part.revision} - check the drawing revision with engineering.")
-    warnings.append("The finished weight needs a material: it is worked out from volume x density in the estimate.")
+    if not bought:
+        warnings.append("The finished weight needs a material: it is worked out from volume x density in the estimate.")
     if matched:
-        warnings.insert(0, f"Matched to {matched} from the file name - its material and route are pre-selected; "
+        warnings.insert(0, f"Matched to {matched} from the {'file' if from_file else 'part'} name - its material and route are pre-selected; "
                            "change them if this drawing is different.")
     # 22-Dec: its 2D drawing (an older reader sends no views), its face counts and the operations it needs
     views = cost_drawing.clean_views(found.get("views"))
     drawing = cost_drawing.reply(views, "step", "" if "views" in found else cost_drawing.OLD_READER)
     features = cost_operations.clean_features(found.get("features"))
     operations = cost_operations.for_upload(part, geometry, features)
+    price = poles = None
+    if make_or_buy != "make":
+        name = " ".join([_stem_text(upload.name), *cost_pump.part_names(data)[:1]])
+        price = cost_pump.auto_price(item, name, geometry)
+        poles = cost_prices.pole_prices(name, (item or {}).get("name"), (item or {}).get("code"))
+    suggested = []
+    if bought:
+        operations, suggested = {"operations": [], "sources": [], "makes": []}, operations["operations"]
     return JsonResponse({"geometry": geometry, "solids": found.get("solids"), "warnings": warnings,
-                         "matched_product_code": matched or None, "drawing": drawing, "features": features,
-                         "operations": operations})
+                         "matched_product_code": matched or None, "item": item, "make_or_buy": make_or_buy,
+                         "drawing": drawing, "features": features, "operations": operations, "suggested": suggested, "price": price, "pole_prices": poles})
 
 
 @api_view(["GET"])
@@ -434,9 +502,11 @@ def mesh(request):
 
 @api_view(["GET"])
 def operations(request):
-    """22-Dec: every costed part's operations and machines, and how many parts need each operation."""
-    return JsonResponse(cost_operations.for_parts(list(CadPart.objects.select_related("route")
-                                                       .prefetch_related("route__operations"))))
+    """22-Dec: every costed part's operations and machines, and how many parts need each operation (23-Dec: an item
+    recorded as a purchased part is bought, so it is not here)."""
+    bought = cost_pump.bought_codes()
+    rows = CadPart.objects.select_related("route").prefetch_related("route__operations")
+    return JsonResponse(cost_operations.for_parts([p for p in rows if p.product_code.upper() not in bought]))
 
 
 @api_view(["GET"])

@@ -73,6 +73,7 @@ async function openPage(extra: Replies = {}) {
     ...extra,
   })
   renderAt('/cost', <CostPage />)
+  fireEvent.click(await screen.findByRole('radio', { name: /Single part/ }))
   await screen.findByLabelText('For SAP item (optional)')
   return fetch
 }

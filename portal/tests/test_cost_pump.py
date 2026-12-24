@@ -15,7 +15,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
-from portal import cost, cost_api, cost_links, cost_operations, cost_pump
+from portal import cost, cost_api, cost_links, cost_operations, cost_prices, cost_pump
 from portal.models import CadPart, CostOperation, CostPump, CostRoute, MaterialRate
 from portal.rag import warehouse
 
@@ -119,10 +119,10 @@ def test_the_total_is_the_sum_of_the_parts_worked_out_by_hand(me, records):
         ("Drive shaft", 1, "make"), ("Cover", 2, ""), ("Ball bearing", 2, "buy"), ("Cover screw", 4, "buy")]
     assert pump["parts"][0]["item"] == {"code": "RM0002", "name": "Shaft FC200 type 2"}
     assert pump["parts"][2]["item"] == {"code": "PP-BRG-L", "name": "Ball bearing 6206"} and pump["bodies"] == 9
-    # nothing is guessed: only the shaft (its own item, material and route) has a cost
-    assert pump["totals"]["complete"] is False and pump["totals"]["costed"] == 1
+    # nothing is guessed: only the shaft (its own item, material and route) and the bearing (its recorded price) have one
+    assert pump["totals"]["complete"] is False and pump["totals"]["costed"] == 2
     assert [(m["name"], m["needs"]) for m in pump["totals"]["missing"]] == [
-        ("Cover", ["Make or Buy"]), ("Ball bearing", ["unit price"]), ("Cover screw", ["unit price"])]
+        ("Cover", ["Make or Buy"]), ("Cover screw", ["unit price"])]
 
     assert send(me, reverse("api_cost_pump", args=[pk]), {"batch_qty": 10}).status_code == 200
     half = send(me, part_url(pk, 2), {"make_or_buy": "make"}).json()
@@ -145,11 +145,37 @@ def test_the_total_is_the_sum_of_the_parts_worked_out_by_hand(me, records):
     assert totals["weight_kg"] == 2.8 and totals["weight_known"] == 2
 
 
-def test_recorded_prices_are_put_in_only_when_asked_and_never_a_price_per_set(me):
+def older(client, pk, **fields):
+    """The pump after its bearing was changed in the database, as a pump of before the market prices has it."""
+    CostPump.objects.get(pk=pk).parts.filter(seq=3).update(**fields)
+    return client.get(reverse("api_cost_pump", args=[pk])).json()
+
+
+def test_the_order_of_use_is_typed_then_market_then_recorded(me, monkeypatch):
     pk = make(me)
-    assert me.get(reverse("api_cost_pump", args=[pk])).json()["totals"]["recorded_prices"] == 1
-    rows = me.post(reverse("api_cost_pump_prices", args=[pk])).json()["parts"]
-    assert rows[2]["unit_price"] == 420 and rows[3]["unit_price"] is None and rows[3]["recorded_price"] is None
+    row = me.get(reverse("api_cost_pump", args=[pk])).json()["parts"][2]
+    assert (row["unit_price"], row["price"]["kind"], row["own_price"], row["recorded_price"]) == (421, "market", False, 420)
+    assert row["price"]["name"] == "Deep-groove ball bearing 6206" and row["price"]["sources"][0]["url"].startswith("https://")
+    row = send(me, part_url(pk, 3), {"unit_price": 420}).json()["part"]       # typed, also when it is the recorded one
+    assert (row["unit_cost"], row["price"]["label"], row["auto_price"]["inr"]) == (420, "Your price", 421) and row["own_price"]
+    row = send(me, part_url(pk, 3), {"unit_price": None}).json()["part"]      # a reset
+    assert (row["unit_cost"], row["price"]["kind"], row["own_price"]) == (421, "market", False)
+    monkeypatch.setattr(cost_prices, "bought", lambda *args, **kwargs: None)
+    row = me.get(part_url(pk, 3)).json()["part"]
+    assert (row["unit_cost"], row["price"]["label"], row["price"]["sources"]) == (420, "Recorded price", [])
+    # the screws: a price per set is no price per piece, so nothing is left for them
+    assert me.get(part_url(pk, 4)).json()["part"]["needs"] == ["unit price"]
+
+
+def test_an_older_pump_keeps_its_prices_until_the_market_prices_are_taken(me):
+    pk = make(me)
+    pump = older(me, pk, unit_price=420)                        # filled in from its record before the market prices
+    assert pump["parts"][2]["price"]["kind"] == "recorded" and pump["totals"]["prices"]["offered"] == 1
+    CostPump.objects.get(pk=pk).parts.filter(seq=4).update(unit_price=12)       # typed then: it stays
+    pump = me.post(reverse("api_cost_pump_prices", args=[pk])).json()
+    assert [(p["unit_price"], p["price"]["kind"]) for p in pump["parts"][2:]] == [(421, "market"), (12, "own")]
+    assert pump["totals"]["prices"]["offered"] == 0
+    assert older(me, pk, unit_price=400)["totals"]["prices"]["offered"] == 0
 
 
 def test_a_body_that_is_not_the_items_shape_is_weighed_by_its_own_volume(me, reader):
@@ -329,3 +355,66 @@ def test_the_reader_splits_the_files_and_refuses_a_wrong_list(service):
                       ([{"name": "a.step", "size": 1}] * (service.MAX_FILES + 1), service.MAX_FILES + 1)):
         with pytest.raises(ValueError):
             service.split_files(bad, size)
+
+
+# ---------- Make or Buy, and a single bought part ----------
+
+ONE_BODY = {"volume_mm3": 30000.0, "surface_area_mm2": 9000.0, "length_mm": 62.0, "width_mm": 62.0, "height_mm": 16.0,
+            "solids": 1, "warnings": []}
+
+
+@pytest.fixture
+def single(me, monkeypatch):
+    monkeypatch.setattr(cost, "read_step", lambda name, data, views=False: dict(ONE_BODY))
+
+    def upload(name, data=STEP_TEXT, **extra):
+        response = me.post(reverse("api_cost_step"), {"file": SimpleUploadedFile(name, data), **extra})
+        assert response.status_code == 200, response.content
+        return response.json()
+    return upload
+
+
+def test_a_single_bearing_is_a_bought_part_without_operations(single):
+    found = single("PP-BRG-L_Ball_bearing.step")
+    assert found["item"] == {"code": "PP-BRG-L", "name": "Ball bearing 6206", "make_or_buy": "buy", "price": 420}
+    assert found["make_or_buy"] == "buy" and found["operations"]["operations"] == [] and found["matched_product_code"] is None
+    assert [op["name"] for op in found["suggested"]][:2] == ["Turning", "Facing"]      # only for a switch to Make
+    assert not any("material" in line for line in found["warnings"])
+    # a price per set is not a price per piece
+    assert single("PP-FKH-L_screw.step")["item"]["price"] is None
+
+
+def test_the_part_name_inside_the_file_says_the_item_too(single):
+    text = STEP_TEXT.replace(b"DATA;", b"DATA;\n#7=PRODUCT('PP-BRG-L Ball\n bearing','x','',(#3));", 1)
+    assert single("upload.step", text)["make_or_buy"] == "buy"
+    assert cost_pump.part_names(text) == ["PP-BRG-L Ball bearing", "x"]
+
+
+def test_a_made_and_an_unknown_single_part(single):
+    made = single("RM0002_Drive_shaft.step")
+    assert made["make_or_buy"] == "make" and made["matched_product_code"] == "RM0002" and made["operations"]["operations"]
+    unknown = single("bracket.step")
+    assert unknown["make_or_buy"] == "" and unknown["item"] is None
+    assert unknown["operations"]["sources"] == ["shape"] and unknown["suggested"] == []
+
+
+def test_a_file_that_names_a_bought_part_wins_over_the_item_still_chosen(single):
+    found = single("PP-BRG-L.step", product_code="RM0002")
+    assert found["make_or_buy"] == "buy" and any("RM0002 is not used" in line for line in found["warnings"])
+    assert single("bracket.step", product_code="RM0002")["make_or_buy"] == "make"
+
+
+def test_an_item_recorded_as_purchased_is_bought_even_when_set_up_for_costing(me, single):
+    CadPart.objects.create(product_code="PP-BRG-L", description="Bearing", revision="A", material_grade="FC200")
+    assert single("PP-BRG-L.step")["make_or_buy"] == "buy"
+    assert [p["product_code"] for p in me.get(reverse("api_cost_operations")).json()["parts"]] == ["RM0002"]
+
+
+def test_no_bought_part_of_a_pump_has_operations(me):
+    pk = make(me)
+    found = [me.get(part_url(pk, seq)).json() for seq in (1, 2, 3, 4)]
+    assert [bool(reply["operations"]) for reply in found] == [True, True, False, False]
+    assert found[2]["estimate"] is None and found[2]["part"]["unit_price"] == 421
+    # made, then bought again: the market price is there
+    assert send(me, part_url(pk, 3), {"make_or_buy": "make"}).json()["operations"]
+    assert send(me, part_url(pk, 3), {"make_or_buy": "buy"}).json()["part"]["unit_price"] == 421

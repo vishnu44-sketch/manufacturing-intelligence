@@ -12,25 +12,25 @@
 // focusable and at least 44 px high.
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
 import { Box, Download, RotateCcw, X } from 'lucide-react'
-import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
-import type { ColourRun, DesignView, MeshViewerHandle } from '../charts/MeshViewer'
+import type { DesignView, MeshViewerHandle } from '../charts/MeshViewer'
 import { costApi } from '../costApi'
 import type { CostMesh, CostMeshReply, CostView } from '../costTypes'
 import { CAPTION, DetailsToggle, KpiTile, num } from './costShared'
 import type { Subject } from './CostPartPicker'
 
-const MeshViewer = lazy(() => import('../charts/MeshViewer'))
+export const MeshViewer = lazy(() => import('../charts/MeshViewer'))
 
 const VIEWS: [DesignView, string][] = [['front', 'Front'], ['top', 'Top'], ['side', 'Side'], ['iso', '3D']]
 type ShownView = DesignView | 'free'
 const VIEW_NAMES: Record<ShownView, string> = {
   front: 'Front view', top: 'Top view', side: 'Side view', iso: '3D view', free: 'Free view',
 }
-const TARGET = 'h-11 min-w-11'
+export const TARGET = 'h-11 min-w-11'
 
 /** How the design of a subject is asked for: an uploaded file is sent again; null without a file (typed geometry). */
 export function designSource(subject: Subject): { load: () => Promise<CostMeshReply>; code: string } | null {
@@ -57,14 +57,13 @@ export function DesignViewButton({ subject, views }: { subject: Subject; views: 
   )
 }
 
-/** The model with its view buttons (the popup's, and the full pump's page where every body has its colour). */
-export function DesignStage({ mesh, code, runs, onError }: {
-  mesh: CostMesh; code: string; runs?: ColourRun[]; onError: (reason: string) => void
-}) {
+/** The view a model is shown in, its buttons' actions and the PNG (the popup's, and the full pump's page). */
+export function useDesignViews(code: string) {
   const viewer = useRef<MeshViewerHandle | null>(null)
   const [view, setView] = useState<ShownView>('iso')
   const show = (key: DesignView) => { setView(key); viewer.current?.show(key) }
   const reset = () => { setView('iso'); viewer.current?.reset() }
+  const free = () => setView('free')
   const download = () => {
     const url = viewer.current?.snapshot()
     if (!url) return
@@ -75,30 +74,50 @@ export function DesignStage({ mesh, code, runs, onError }: {
     link.click()
     link.remove()
   }
+  return { viewer, view, show, reset, free, download }
+}
 
+/** Front / Top / Side / 3D / Reset view, then the page's own buttons, then Download image. */
+export function DesignToolbar({ views, children }: { views: ReturnType<typeof useDesignViews>; children?: ReactNode }) {
+  const { view, show, reset, download } = views
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
+      {VIEWS.map(([key, name]) => (
+        <Button key={key} type="button" variant={view === key ? 'secondary' : 'outline'} className={TARGET}
+          aria-pressed={view === key} onClick={() => show(key)} data-design-view={key}>{name}</Button>
+      ))}
+      <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={reset} data-design-reset="">
+        <RotateCcw aria-hidden="true" className="size-4" />Reset view
+      </Button>
+      {children}
+      <Button type="button" variant="outline" className={cn(TARGET, 'ml-auto gap-1.5')} onClick={download} data-design-download="">
+        <Download aria-hidden="true" className="size-4" />Download image
+      </Button>
+    </div>
+  )
+}
+
+/** The view's name in the drawing's corner. */
+export function ViewName({ view }: { view: ShownView }) {
+  return (
+    <div aria-live="polite" data-design-view-name={view}
+      className="pointer-events-none absolute top-2 left-2 rounded-md bg-card/85 px-2 py-1 text-[12px] leading-none font-semibold text-heading shadow-sm">
+      {VIEW_NAMES[view]}
+    </div>
+  )
+}
+
+/** A single part's model with its view buttons. */
+function DesignStage({ mesh, code, onError }: { mesh: CostMesh; code: string; onError: (reason: string) => void }) {
+  const views = useDesignViews(code)
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
-        {VIEWS.map(([key, name]) => (
-          <Button key={key} type="button" variant={view === key ? 'secondary' : 'outline'} className={TARGET}
-            aria-pressed={view === key} onClick={() => show(key)} data-design-view={key}>{name}</Button>
-        ))}
-        <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={reset} data-design-reset="">
-          <RotateCcw aria-hidden="true" className="size-4" />Reset view
-        </Button>
-        <Button type="button" variant="outline" className={cn(TARGET, 'ml-auto gap-1.5')} onClick={download} data-design-download="">
-          <Download aria-hidden="true" className="size-4" />Download image
-        </Button>
-      </div>
+      <DesignToolbar views={views} />
       <div className="relative h-[min(56vh,460px)] w-full overflow-hidden rounded-xl border border-border bg-muted">
         <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
-          <MeshViewer mesh={mesh} runs={runs} label={code} handle={viewer} onError={onError}
-            onFree={() => setView('free')} />
+          <MeshViewer mesh={mesh} label={code} handle={views.viewer} onError={onError} onFree={views.free} />
         </Suspense>
-        <div aria-live="polite" data-design-view-name={view}
-          className="pointer-events-none absolute top-2 left-2 rounded-md bg-card/85 px-2 py-1 text-[12px] leading-none font-semibold text-heading shadow-sm">
-          {VIEW_NAMES[view]}
-        </div>
+        <ViewName view={views.view} />
       </div>
     </>
   )

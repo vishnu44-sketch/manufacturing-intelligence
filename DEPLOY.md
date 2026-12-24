@@ -464,11 +464,21 @@ part = material + machining; batch = per part x batch quantity. Direct costs onl
   and kept per person as `CostPump` + `CostPumpPart`, with the files in `cad_files/pumps/<user>/`. Only the person sees
   them; the newest 10 are kept. mi-cad and mi-web must be rebuilt together: an older mi-cad reads single parts only.
 
-First time (office PC, after pulling this change):
+- Market prices (23-Dec, migration `0031_market_prices`): `portal/market_prices.json` holds researched prices (materials
+  per kg by stock form, bearings, motors, couplings, screws, seals, valves), each with its sources and the day it was
+  read. The page labels them "Market price", "Estimate, to be confirmed" (a weak source, or the nearest size) or "Your
+  price" (typed over it). Nothing is fetched from the web by the app. Machine rates per hour stay the company's own.
+- To refresh the prices: replace `portal/market_prices.json` with a newer file of the same shape and keys, run the tests
+  (`portal/tests/test_cost_prices.py`), rebuild mi-web (the file is part of the image; on the laptop restart the server),
+  then run `seed_cost_demo` - it checks the file first and puts the material prices into `MaterialRate`. A rate entered
+  for real (simulated = False) is never overwritten and always wins. Prices typed for a pump stay; saved estimates keep
+  their numbers; every pump shows the new prices the next time it is opened.
+
+First time, and after pulling the market prices (office PC; the migrations run when mi-web starts):
 
     docker compose build mi-web mi-cad
     docker compose up -d
-    docker compose exec mi-web python manage.py seed_cost_demo      (simulated materials, routes, parts; safe to repeat)
+    docker compose exec mi-web python manage.py seed_cost_demo      (material prices, simulated routes and parts; safe to repeat)
     docker compose exec mi-web python manage.py train_cost_model    (1-2 minutes; RM0011 kept back for the demo)
 
 On the laptop:
@@ -482,7 +492,7 @@ On the laptop:
 - The model's labels come from the costing rule with simulated rates and times, so its error (MAE, INR per part,
   whole designs held out) shows how closely it reproduces the rule - not real job costs. Train it again after the
   rates or routes change. The catalog's STEP files are in `portal/cost_samples/`. The
-  whole pump to upload by hand (`trochoid_pump_GX-280-1B.step`, `pump_parts/`) is on the laptop only, not in git.
+  whole pumps to upload by hand are in `data/pump_step_files/` on the laptop only, not in git.
   `reader_results.json.gz` holds the reader's drawings and 3D models of the catalog files, shown when mi-cad is off.
 - After new catalog STEP files (23-Dec) run `seed_cost_demo`, then `train_cost_model`, once: the seed replaces the
   stored files that differ, and never those of a part entered for real.

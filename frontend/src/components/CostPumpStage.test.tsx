@@ -1,0 +1,336 @@
+// 23-Dec: the full pump's 3D model with its parts (CostPumpStage.tsx, charts/MeshViewer.tsx, pumpScene.ts, pumpLayout.ts):
+// the parts list opens and closes; a part is picked in the list or on the pump (a drag never picks), the others turn
+// see-through, the arrow points at it; the same part, Show all and Escape bring the pump back; Open part and Back; the
+// parts apart and together (smoothly, at once with less motion, never for separate files); no WebGL: links instead.
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { type Group, Mesh, type MeshStandardMaterial, type PerspectiveCamera, type Scene, Vector3 } from 'three'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import App from '../App'
+import { type Triple, pumpLayout } from '../charts/pumpLayout'
+import type { CostPumpModel } from '../costTypes'
+import { type Replies, fakeFetch } from '../test/fakeFetch'
+import { controlsMade, noWebGL, renderers, resetThree } from '../test/fakeThree'
+import { PUMP, WHOLE, replies } from '../test/pumpReplies'
+import { renderAt } from '../test/render'
+
+vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
+vi.mock('three', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('three')>()), WebGLRenderer: (await import('../test/fakeThree')).FakeWebGLRenderer,
+}))
+vi.mock('three/examples/jsm/controls/OrbitControls.js', () => import('../test/fakeThree'))
+
+const DATA_WORDS = /\b(demo|simulated|simulation|synthetic|sample|generated|real data)\b/i
+
+/** A box from corner to corner, its sides turned outwards. */
+function box([x0, y0, z0]: Triple, [x1, y1, z1]: Triple) {
+  return {
+    vertices: [x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1],
+    indices: [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7],
+  }
+}
+const at = (x: number, y = 0, z = 0) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z]
+// the shaft (1) runs through the casing (3); the two bearings (2) sit at its ends, one outside the casing
+const MODEL: CostPumpModel = {
+  status: 'ok', reason: '', meshes: [box([-100, -10, -10], [100, 10, 10]), box([-8, -30, -30], [8, 30, 30]), box([-40, -60, -60], [40, 60, 60])],
+  placements: [{ part: 1, mesh: 0, matrix: at(0) }, { part: 2, mesh: 1, matrix: at(-20) }, { part: 2, mesh: 1, matrix: at(80) }, { part: 3, mesh: 2, matrix: at(-20) }],
+}
+
+async function openPump(extra: Replies = {}) {
+  fakeFetch(replies({ '/api/cost/pumps/5': { body: WHOLE }, '/api/cost/pumps/5/model': { body: MODEL }, ...extra }))
+  renderAt('/cost/pump/5/full', <App />)
+  await screen.findByRole('button', { name: 'Show parts' })
+  await waitFor(() => expect(renderers).toHaveLength(1))
+}
+const openList = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Show parts' }))
+  return screen.getByRole('list', { name: 'Parts on the pump' })
+}
+const rowOf = (name: string) => within(screen.getByRole('list', { name: 'Parts on the pump' })).getByRole('button', { name: new RegExp(`^${name}`) })
+const drawn = () => renderers[0].render.mock.calls.at(-1) as unknown as [Scene, PerspectiveCamera]
+/** The pieces as drawn last: [shaft, bearing, bearing, casing] - faded or not, and where. */
+const pieces = () => (drawn()[0].children[0] as Group).children.map((group) => {
+  const mesh = group.children[0] as Mesh
+  return { faded: (mesh.material as MeshStandardMaterial).transparent, x: group.position.x, group }
+})
+const faded = () => pieces().map((p) => p.faded)
+/** Where a point of the pump (its own mm) is in the picture (640 x 380 here). */
+function pixel(x: number, y: number, z: number, piece = 0) {
+  const [scene, camera] = drawn()
+  scene.updateMatrixWorld()
+  const p = new Vector3(x, y, z).applyMatrix4(pieces()[piece].group.matrixWorld).project(camera)
+  return { clientX: ((p.x + 1) / 2) * 640, clientY: ((1 - p.y) / 2) * 380 }
+}
+const canvas = () => screen.getByRole('img', { name: /^3D model of GX pump/ })
+// jsdom's PointerEvent support differs: a MouseEvent with the pointer's fields is what the viewer reads
+const point = (type: string, where: { clientX: number; clientY: number }, { button = 0, pointerId = 1, isPrimary = true } = {}) => act(() => {
+  canvas().dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, button, ...where }), { pointerId, isPrimary }))
+})
+const click = (where: { clientX: number; clientY: number }) => { point('pointerdown', where); point('pointerup', where) }
+const picked = () => document.querySelector('[data-picked-part]')?.getAttribute('data-picked-part')
+const callout = () => document.querySelector('[data-part-callout]') as HTMLElement
+const said = () => document.querySelector('[data-pump-said]') as HTMLElement
+
+function handFrames(reduce = false) {
+  vi.stubGlobal('matchMedia', (media: string) => ({ matches: reduce && media.includes('reduce'), media, onchange: null,
+    addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false }))
+  const waiting = new Map<number, FrameRequestCallback>()
+  let [next, now] = [1, 1000]
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { waiting.set(next, callback); return next++ })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { waiting.delete(id) })
+  const frame = (ms = 16) => act(() => {
+    now += ms
+    const due = [...waiting.values()]
+    waiting.clear()
+    due.forEach((callback) => callback(now))
+  })
+  return { frame, waiting: () => waiting.size }
+}
+
+beforeEach(() => resetThree())
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+describe('the full pump\'s parts in 3D', () => {
+  it('the button at the edge opens and closes the parts list', async () => {
+    await openPump()
+    expect(screen.queryByRole('list', { name: 'Parts on the pump' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show parts' })).toHaveAttribute('aria-expanded', 'false')
+    const rows = within(openList()).getAllByRole('button')
+    expect(rows.map((r) => r.textContent)).toEqual(['Drive shaft× 1', 'Ball bearing× 2', 'Part 3× 1'])
+    const toggle = screen.getByRole('button', { name: 'Hide parts' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('list', { name: 'Parts on the pump' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(DATA_WORDS)
+  })
+
+  it('a part picked in the list keeps its colour, the others turn see-through, and its box and arrow show it', async () => {
+    await openPump()
+    openList()
+    expect(faded()).toEqual([false, false, false, false])
+    fireEvent.click(rowOf('Ball bearing'))
+    expect(rowOf('Ball bearing')).toHaveAttribute('aria-pressed', 'true')
+    expect(faded()).toEqual([true, false, false, true]) // both bearings
+    expect(callout()).toHaveTextContent('Ball bearing × 2')
+    expect(callout().style.visibility).toBe('visible')
+    expect(said()).toHaveAttribute('role', 'status')
+    expect(said()).toHaveTextContent('Ball bearing selected, 2 in one pump')
+    const about = screen.getByRole('group', { name: 'Selected part: Ball bearing' })
+    for (const text of ['Buy', '2 in one pump', 'INR 421.00 each', 'INR 842.00 in one pump']) expect(about).toHaveTextContent(text)
+    expect(within(about).getByRole('button', { name: /^Market price: Ball bearing/ })).toBeInTheDocument()
+    expect(within(about).getByRole('link', { name: 'Open part' })).toHaveAttribute('href', '/cost/pump/5/parts/2')
+    // another part, then the same one again: the whole pump
+    fireEvent.click(rowOf('Drive shaft'))
+    expect(faded()).toEqual([false, true, true, true])
+    fireEvent.click(rowOf('Drive shaft'))
+    expect(faded()).toEqual([false, false, false, false])
+    expect(callout().style.visibility).toBe('hidden')
+    expect(said()).toHaveTextContent('The whole pump is shown')
+    expect(picked()).toBe('')
+  })
+
+  it('the arrow follows the part while the pump is turned', async () => {
+    await openPump()
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    const tip = () => document.querySelector('[data-part-leader] polygon')?.getAttribute('points')?.split(' ')[0].split(',').map(Number)
+    const before = tip()!
+    const [low, high] = [pixel(-100, 0, 0), pixel(100, 0, 0)]
+    expect(before[0]).toBeGreaterThan(Math.min(low.clientX, high.clientX))
+    expect(before[0]).toBeLessThan(Math.max(low.clientX, high.clientX))
+    act(() => controlsMade[0].drag((camera) => {
+      camera.position.x *= -0.5
+      ;(camera as unknown as PerspectiveCamera).lookAt(0, 0, 0)
+    }))
+    expect(tip()).not.toEqual(before)
+  })
+
+  it('Show all and Escape bring the whole pump back; an open price box takes the first Escape', async () => {
+    await openPump()
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(faded()).toEqual([false, false, false, false])
+    fireEvent.click(rowOf('Ball bearing'))
+    fireEvent.click(screen.getByRole('button', { name: /^Market price: Ball bearing/ }))
+    await screen.findByRole('dialog', { name: 'Market price: Ball bearing' })
+    fireEvent.keyDown(rowOf('Ball bearing'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(picked()).toBe('2')
+    fireEvent.keyDown(document.body, { key: 'Escape' }) // the focus is elsewhere
+    expect(picked()).toBe('2')
+    fireEvent.keyDown(rowOf('Ball bearing'), { key: 'Escape' })
+    expect(picked()).toBe('')
+  })
+
+  it('a click on the pump picks the part there; the picked part wins over the see-through ones', async () => {
+    await openPump()
+    click(pixel(-20, -60, 0, 3)) // the casing's side, with the list closed
+    expect(picked()).toBe('3')
+    expect(faded()).toEqual([true, true, true, false])
+    click(pixel(-20, -60, 0, 3))
+    expect(picked()).toBe('')
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    click(pixel(0, 0, 0)) // the shaft, seen through the casing
+    expect(picked()).toBe('')
+    fireEvent.click(rowOf('Drive shaft'))
+    click({ clientX: 3, clientY: 377 }) // beside the pump
+    expect(picked()).toBe('1')
+  })
+
+  it('a drag, the right button and a second finger pick nothing', async () => {
+    await openPump()
+    const from = pixel(-20, -60, 0, 3)
+    point('pointerdown', from)
+    point('pointermove', { clientX: from.clientX + 40, clientY: from.clientY })
+    point('pointermove', from) // back where it started: still a drag
+    point('pointerup', from)
+    expect(picked()).toBe('')
+    point('pointerdown', from, { button: 2 })
+    point('pointerup', from, { button: 2 })
+    expect(picked()).toBe('')
+    point('pointerdown', from)
+    point('pointerdown', from, { pointerId: 2, isPrimary: false })
+    point('pointerup', from, { pointerId: 2, isPrimary: false })
+    point('pointerup', from)
+    expect(picked()).toBe('')
+    point('pointerdown', from)
+    point('pointerup', { clientX: from.clientX + 2, clientY: from.clientY + 1 }) // a hand that shakes a little
+    expect(picked()).toBe('3')
+  })
+
+  it('Open part goes to the part and Back to the full pump', async () => {
+    await openPump()
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    fireEvent.click(screen.getByRole('link', { name: 'Open part' }))
+    expect(window.location.pathname).toBe('/cost/pump/5/parts/1')
+    expect(renderers[0].disposed).toBe(true)
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/cost/pump/5/full'))
+    expect(await screen.findByRole('button', { name: 'Show parts' })).toBeInTheDocument()
+  })
+
+  it('a part without a cost says so', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: PUMP } })
+    openList()
+    fireEvent.click(rowOf('Part 3'))
+    expect(screen.getByRole('group', { name: 'Selected part: Part 3' })).toHaveTextContent('Not costed yet')
+  })
+
+  it('Separate parts moves the parts apart over frames, keeps the picked part, and Put together brings them back', async () => {
+    await openPump()
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    const home = pieces().map((p) => p.x)
+    const near = renderers[0].cameraAt.at(-1)!
+    const frames = handFrames()
+    fireEvent.click(screen.getByRole('button', { name: 'Separate parts' }))
+    expect(said()).toHaveTextContent('The parts are separated')
+    frames.frame(300)
+    frames.frame(300)
+    const mid = pieces().map((p) => p.x)
+    expect(mid).not.toEqual(home)
+    frames.frame(600)
+    expect(frames.waiting()).toBe(0) // nothing is drawn any more
+    const apart = pieces().map((p) => p.x)
+    expect(apart).not.toEqual(mid)
+    expect(faded()).toEqual([false, true, true, true])
+    expect(callout().style.visibility).toBe('visible')
+    const far = renderers[0].cameraAt.at(-1)!
+    expect(Math.hypot(far.x, far.y, far.z)).toBeGreaterThan(Math.hypot(near.x, near.y, near.z)) // all of it is seen
+    fireEvent.click(screen.getByRole('button', { name: 'Put together' }))
+    frames.frame(16)
+    frames.frame(900)
+    pieces().forEach((p, i) => expect(p.x).toBeCloseTo(home[i], 6))
+  })
+
+  it('a drag during the move leaves the camera to the user and the parts still arrive', async () => {
+    await openPump()
+    const frames = handFrames()
+    fireEvent.click(screen.getByRole('button', { name: 'Separate parts' }))
+    frames.frame(200)
+    act(() => controlsMade[0].drag((camera) => { camera.position.z += 90 }))
+    const user = renderers[0].cameraAt.at(-1)
+    const mid = pieces().map((p) => p.x)
+    frames.frame(200)
+    frames.frame(900)
+    expect(renderers[0].cameraAt.at(-1)).toEqual(user)
+    expect(pieces().map((p) => p.x)).not.toEqual(mid)
+    expect(frames.waiting()).toBe(0)
+  })
+
+  it('with less motion asked for the parts are apart at once', async () => {
+    await openPump()
+    const home = pieces().map((p) => p.x)
+    const frames = handFrames(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Separate parts' }))
+    expect(frames.waiting()).toBe(0)
+    expect(pieces().map((p) => p.x)).not.toEqual(home)
+  })
+
+  it('a pump of separate files has no Separate parts, but its parts can be picked', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: { ...WHOLE, source: 'files' } } })
+    expect(screen.queryByRole('button', { name: 'Separate parts' })).toBeNull()
+    expect(document.querySelector('[data-side-by-side]')).not.toBeNull()
+    openList()
+    fireEvent.click(rowOf('Drive shaft'))
+    expect(faded()).toEqual([false, true, true, true])
+  })
+
+  it('without WebGL, or without a model, the parts are links', async () => {
+    noWebGL.next = true
+    fakeFetch(replies({ '/api/cost/pumps/5/model': { body: MODEL } }))
+    renderAt('/cost/pump/5/full', <App />)
+    const names = await screen.findByRole('list', { name: 'The parts by colour' })
+    expect(screen.getByText(/3D model unavailable - this browser cannot draw 3D models/)).toBeInTheDocument()
+    expect(within(names).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([1, 2, 3].map((n) => `/cost/pump/5/parts/${n}`))
+    expect(screen.queryByRole('button', { name: 'Show parts' })).toBeNull()
+  })
+
+  it('a model that cannot be read leaves the links too', async () => {
+    fakeFetch(replies({ '/api/cost/pumps/5/model': { status: 500, body: {} } }))
+    renderAt('/cost/pump/5/full', <App />)
+    expect(within(await screen.findByRole('list', { name: 'The parts by colour' })).getAllByRole('link')).toHaveLength(3)
+  })
+})
+
+describe('where the parts go when they are taken apart', () => {
+  // along an axis: a cover, a casing, a motor, and four screws through the cover with their heads outside; a foot bolt
+  const turn = (v: Triple, up: boolean): Triple => (up ? [v[1], v[2], v[0]] : v)
+  const model = (up: boolean): CostPumpModel => {
+    const cube = (a: Triple, b: Triple) => box(turn(a, up), turn(b, up))
+    const head = cube([-30, -8, -8], [-20, 8, 8])
+    const shank = cube([-20, -4, -4], [20, 4, 4])
+    const screw = { vertices: [...head.vertices, ...shank.vertices], indices: [...head.indices, ...shank.indices.map((i) => i + 8)] }
+    const place = (x: number, y: number, z: number) => at(...turn([x, y, z], up))
+    return {
+      status: 'ok', reason: '',
+      meshes: [cube([-10, -100, -100], [10, 100, 100]), cube([-60, -100, -100], [60, 100, 100]), cube([-150, -90, -90], [150, 90, 90]), screw, cube([-8, -8, -25], [8, 8, 25])],
+      placements: [
+        { part: 1, mesh: 0, matrix: place(-70, 0, 0) }, { part: 2, mesh: 1, matrix: place(0, 0, 0) }, { part: 3, mesh: 2, matrix: place(210, 0, 0) },
+        ...[[80, 80], [80, -80], [-80, 80], [-80, -80]].map(([y, z]) => ({ part: 4, mesh: 3, matrix: place(-60, y, z) })),
+        { part: 5, mesh: 4, matrix: place(200, 0, -115) },
+      ],
+    }
+  }
+
+  it.each([['horizontal', false, 0], ['vertical', true, 2]] as const)('finds the axis of a %s pump and lays its parts along it', (_, up, axis) => {
+    const layout = pumpLayout(model(up))!
+    expect(layout.axis).toBe(axis)
+    const spans = layout.pieces.map((p) => [p.box.min[axis] + p.apart[axis], p.box.max[axis] + p.apart[axis]])
+    const [cover, casing, motor, ...rest] = spans
+    const screws = rest.slice(0, 4)
+    expect(cover[1]).toBeLessThan(casing[0])
+    expect(casing[1]).toBeLessThan(motor[0])
+    for (const s of screws) {
+      expect(s).toEqual(screws[0]) // the ring stays together
+      expect(s[1]).toBeLessThan(cover[0]) // out of the cover, on the side of the heads
+    }
+    // the foot bolt goes with the motor and away from it
+    expect(layout.pieces[7].apart[axis]).toBe(layout.pieces[2].apart[axis])
+    expect(layout.pieces[7].apart.filter((v, k) => k !== axis && v !== 0)).toHaveLength(1)
+    expect(layout.apartSize[axis]).toBeGreaterThan(layout.size[axis])
+  })
+})

@@ -22,10 +22,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
-import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, CostPart, CostRoute } from '../costTypes'
+import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, CostPart, CostPrice, CostRoute } from '../costTypes'
 import {
   CAPTION, type CostChartSpec, ChartCard, ErrorBox, FoldButton, KpiTile, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise,
 } from './costShared'
+import { OurRate, PriceLabel, PriceNotes, PriceUnderField } from './costPrice'
 import { type Subject, geometryOf, partOf, usableParts } from './CostPartPicker'
 import { cleanText } from './lifecycleData'
 
@@ -34,7 +35,10 @@ function subjectRequest(subject: Subject): Pick<CostEstimateRequest, 'product_co
   return { geometry: subject.geometry, ...(subject.productCode ? { product_code: subject.productCode } : {}) }
 }
 
-export const materialText = (m: CostMaterial) => [m.grade, cleanText(m.description ?? ''), `${paise(m.inr_per_kg)}/kg`].filter(Boolean).join(' · ')
+/** 23-Dec: a grade costs another price per kg as a bar, a plate or a casting: `form` = the part's stock form. */
+export const materialPrice = (m: CostMaterial, form = '') => m.prices?.[form]?.inr ?? m.inr_per_kg
+export const materialText = (m: CostMaterial, form = '') =>
+  [m.grade, cleanText(m.description ?? ''), `${paise(materialPrice(m, form))}/kg`].filter(Boolean).join(' · ')
 
 /** 22-Dec: the materials our parts' raw materials are made of (+ the part's own grade); all of them when no part
  * says its raw material (an older server) or none matches, so the list is never empty. */
@@ -62,6 +66,7 @@ function RouteOperations({ route }: { route: CostRoute }) {
       {open && (
         <div id={`${id}-ops`} className="flex flex-col gap-1.5">
           <span className={CAPTION}>Rule-Based Cost · the route's standard times</span>
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">Rate per hour <OurRate /></span>
           <div className="overflow-x-auto rounded-lg border border-border">
             <Table aria-label={`Operations of ${route.name}`} className="text-[12.5px]">
               <TableHeader>
@@ -274,6 +279,14 @@ export function Breakdown({ estimate, modelTrained = true }: { estimate: CostEst
           sub={model?.machining_per_part != null ? `machining per part · ${mlSub(model, estimate.machining_per_part)}` : undefined}
           missing={mlMissing} />
       </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-muted-foreground" data-estimate-prices="">
+        {material?.price && (
+          <span className="flex flex-wrap items-center gap-1.5">
+            {material.grade} {paise(material.inr_per_kg)}/kg <PriceLabel price={material.price} what={material.grade} /><PriceNotes price={material.price} />
+          </span>
+        )}
+        {ops > 0 && <span className="flex flex-wrap items-center gap-1.5">Machine rates per hour <OurRate /></span>}
+      </div>
       <div className="grid grid-cols-1 gap-3 @min-[900px]:grid-cols-2">
         <ChartCard title="Cost per part by head" chart={costHeadsChart(estimate)} missing="the estimate has no cost heads" />
         <ChartCard title="Machining minutes per part by operation" chart={operationTimeChart(estimate)}
@@ -287,6 +300,7 @@ export function Breakdown({ estimate, modelTrained = true }: { estimate: CostEst
 
 // ------------------------------------------------------------------------------------------------ what-if
 
+type Base = Omit<CostEstimateRequest, 'material_grade' | 'batch_qty'>
 interface Case { material: string; batch: number; estimate: CostEstimate }
 
 /** 22-Dec: the what-if cases as stacked bars: material + machining per part, one bar per material and batch size. */
@@ -302,8 +316,8 @@ export function whatIfChart(priced: Case[]): CostChartSpec | null {
   }
 }
 
-function WhatIf({ base, material, batch, materials, onDone }: {
-  base: Omit<CostEstimateRequest, 'material_grade' | 'batch_qty'>; material: string; batch: number
+function WhatIf({ base, material, batch, materials, form, onDone }: {
+  base: Base; material: string; batch: number; form: string
   materials: CostMaterial[]; onDone: () => void
 }) {
   const [sizes, setSizes] = useState<string[]>([String(batch), String(batch === 100 ? 20 : 100), ''])
@@ -330,7 +344,8 @@ function WhatIf({ base, material, batch, materials, onDone }: {
     try {
       const wanted = grades.flatMap((grade) => batches.map((n) => ({ grade, n })))
       const replies = await Promise.all(wanted.map(({ grade, n }) =>
-        costApi.estimate({ ...base, material_grade: grade, batch_qty: n })))
+        // a typed price per kg is the first material's only
+        costApi.estimate({ ...base, ...(grade === material ? {} : { inr_per_kg: undefined }), material_grade: grade, batch_qty: n })))
       setCases(wanted.map(({ grade, n }, i) => ({ material: grade, batch: n, estimate: replies[i] })))
       onDone()
     } catch (err) {
@@ -358,7 +373,7 @@ function WhatIf({ base, material, batch, materials, onDone }: {
             Second material (optional)
             <select id={`${id}-second`} className={SELECT} value={second} onChange={(event) => setSecond(event.target.value)}>
               <option value="">Only {material}</option>
-              {materials.filter((m) => m.grade !== material).map((m) => <option key={m.grade} value={m.grade}>{materialText(m)}</option>)}
+              {materials.filter((m) => m.grade !== material).map((m) => <option key={m.grade} value={m.grade}>{materialText(m, form)}</option>)}
             </select>
           </label>
         </div>
@@ -452,6 +467,9 @@ function OverriddenBadge() {
   return <Badge variant="secondary" className="ml-1.5 text-[10.5px] font-normal" data-overridden="">Overridden from part default</Badge>
 }
 
+/** A price typed on the page, not saved yet. */
+export const OWN_PRICE = (inr: number): CostPrice => ({ kind: 'own', label: 'Your price', inr, notes: [], sources: [] })
+
 /** Steps 2 and 3 for one subject (the page gives it a new key for each subject, so the fields start afresh). */
 export default function CostEstimatePanel({ subject, parts, options, onEstimated, onInputs }: PanelProps) {
   const part = partOf(subject, parts)
@@ -464,10 +482,11 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
   const [routeId, setRouteId] = useState(partRoute)
   const [batch, setBatch] = useState('20')
   const [stock, setStock] = useState(() => (geometry?.stock_weight_kg != null ? String(geometry.stock_weight_kg) : ''))
+  const [ownPrice, setOwnPrice] = useState('') // 23-Dec: the person's own INR/kg, for this estimate only
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [needs, setNeeds] = useState<string[]>([])
-  const [done, setDone] = useState<{ estimate: CostEstimate; base: Omit<CostEstimateRequest, 'material_grade' | 'batch_qty'>; material: string; batch: number } | null>(null)
+  const [done, setDone] = useState<{ estimate: CostEstimate; base: Base; material: string; batch: number } | null>(null)
   const id = useId()
 
   const route = options.routes.find((r) => String(r.route_id) === routeId) ?? null
@@ -476,6 +495,9 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
     onInputs?.({ material, stockKg: Number.isFinite(kg) && kg > 0 ? kg : null })
   }, [material, stock, onInputs])
   const chosenMaterial = options.materials.find((m) => m.grade === material) ?? null
+  const form = part?.raw_material?.form ?? ''
+  const found = chosenMaterial?.prices?.[form] ?? null // null: a material without prices, or an older server
+  const own = ownPrice.trim() ? Number(ownPrice) : null
 
   async function estimate(event: FormEvent) {
     event.preventDefault()
@@ -485,11 +507,12 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
       ...(material ? [] : ['a material']),
       ...(route ? [] : ['a route']),
       ...(n > 0 ? [] : ['a batch size (a whole number above 0)']),
+      ...(own === null || (Number.isFinite(own) && own > 0) ? [] : ['a material price above 0 (or leave it empty)']),
       ...(stockKg === null || (Number.isFinite(stockKg) && stockKg > 0) ? [] : ['a raw stock weight above 0 (or leave it empty)']),
     ]
     setNeeds(missing)
     if (missing.length || !route) return
-    const base = { ...subjectRequest(subject), route_id: route.route_id, ...(stockKg ? { stock_weight_kg: stockKg } : {}) }
+    const base = { ...subjectRequest(subject), route_id: route.route_id, ...(stockKg ? { stock_weight_kg: stockKg } : {}), ...(own ? { inr_per_kg: own } : {}) }
     setBusy(true)
     setError('')
     try {
@@ -508,12 +531,13 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
       <Section id="breakdown" step={2} icon={Calculator} title="Cost breakdown"
         note="Confirm the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
         <form onSubmit={estimate} noValidate className="flex flex-col gap-3" aria-label="Cost inputs">
-          <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4">
+          <div className="grid grid-cols-1 items-start gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-3">
             <label className={LABEL} htmlFor={`${id}-material`}>
               <span>Material{part && partMaterial && material && material !== partMaterial && <OverriddenBadge />}</span>
-              <select id={`${id}-material`} className={SELECT} value={material} onChange={(event) => setMaterial(event.target.value)}>
+              <select id={`${id}-material`} className={SELECT} value={material}
+                onChange={(event) => { setMaterial(event.target.value); setOwnPrice('') }}>
                 <option value="">Choose a material</option>
-                {offered.map((m) => <option key={m.grade} value={m.grade}>{materialText(m)}</option>)}
+                {offered.map((m) => <option key={m.grade} value={m.grade}>{materialText(m, form)}</option>)}
               </select>
             </label>
             <label className={LABEL} htmlFor={`${id}-route`}>
@@ -535,10 +559,21 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
               <Input id={`${id}-stock`} type="number" min="0" step="any" inputMode="decimal" value={stock}
                 placeholder="from the part" onChange={(event) => setStock(event.target.value)} />
             </label>
+            {found && (
+              <div className="flex min-w-0 flex-col gap-1.5" data-material-price="">
+                <label className={LABEL} htmlFor={`${id}-price`}>
+                  Your material price (INR/kg, optional)
+                  <Input id={`${id}-price`} type="number" min="0" step="any" inputMode="decimal" value={ownPrice}
+                    placeholder={String(found.inr)} aria-describedby={`${id}-price-hint`} onChange={(event) => setOwnPrice(event.target.value)} />
+                  <span id={`${id}-price-hint`} className="text-xs font-normal text-muted-foreground">Used for this estimate only</span>
+                </label>
+                <PriceUnderField price={own ? OWN_PRICE(own) : found} auto={found} what={material} onReset={() => setOwnPrice('')} />
+              </div>
+            )}
           </div>
           {chosenMaterial && (
             <p className={cn(NOTE, 'm-0')} data-material-rate="">
-              {chosenMaterial.grade}: {paise(chosenMaterial.inr_per_kg)}/kg{chosenMaterial.rate_date ? ` as of ${chosenMaterial.rate_date}` : ''}
+              {chosenMaterial.grade}: {paise(materialPrice(chosenMaterial, form))}/kg{chosenMaterial.rate_date && !found ? ` as of ${chosenMaterial.rate_date}` : ''}
               {' '}· density {num(chosenMaterial.density_g_cm3, 3)} g/cm³
             </p>
           )}
@@ -558,7 +593,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
         <Section id="whatif" step={3} icon={ArrowRightLeft} title="What-if comparison"
           note="The same part and route at other batch sizes, or in a second material - see how the cost per part changes">
           <WhatIf key={`${done.material}-${done.batch}-${JSON.stringify(done.base)}`} base={done.base} material={done.material}
-            batch={done.batch} materials={offered} onDone={onEstimated} />
+            batch={done.batch} form={form} materials={offered} onDone={onEstimated} />
         </Section>
       )}
     </>

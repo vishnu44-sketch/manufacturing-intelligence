@@ -1,14 +1,13 @@
 // 23-Dec: small pieces of the Cost Estimator's whole pump (CostPumpPage.tsx, CostPumpPart.tsx): the Back button with the
-// clickable path, a colour per part, the pump's 3D model put together from its bodies, a number that saves when it is
-// left (or on Enter), the Make / Buy badge and the "not complete" note. Theme colour names only.
+// clickable path, a colour per part, a number that saves when it is left (or on Enter), the Make / Buy badge and the "not complete" note. Theme colour names only.
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Fragment, useId, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { ColourRun } from '../charts/MeshViewer'
-import type { CostMesh, CostPump, CostPumpItem, CostPumpModel, CostPumpPart } from '../costTypes'
+import type { CostPump, CostPumpItem, CostPumpPart } from '../costTypes'
 import { Link, pumpPath, useRouter } from '../router'
+import { cn } from '@/lib/utils'
 import { LABEL, WARN_BOX, num } from './costShared'
 
 // ------------------------------------------------------------------------------------------------ Back and the path
@@ -44,7 +43,7 @@ export function PumpBar({ crumbs, parent }: { crumbs: Crumb[]; parent: string })
   )
 }
 
-// ------------------------------------------------------------------------------------------------ the 3D model
+// ------------------------------------------------------------------------------------------------ a part's colour
 
 // muted, told apart in the light and the dark theme; a pump with more parts starts again
 const COLOURS = ['#7C93B8', '#C98F6B', '#7FA98A', '#9A8BC0', '#C2A95E', '#6FA6AE', '#B57F8E', '#8FA35F', '#A88F78', '#C08BB4',
@@ -53,38 +52,12 @@ const COLOURS = ['#7C93B8', '#C98F6B', '#7FA98A', '#9A8BC0', '#C2A95E', '#6FA6AE
 /** The colour of a pump's part (by its number, 1 first). */
 export const partColour = (seq: number) => COLOURS[(seq - 1) % COLOURS.length]
 
-/** The pump as one mesh - every body at its place - with a colour per body; null when there is nothing to draw. */
-export function pumpMesh(model: CostPumpModel | null): { mesh: CostMesh; runs: ColourRun[] } | null {
-  if (!model || model.status !== 'ok' || !model.placements.length) return null
-  const vertices: number[] = []
-  const indices: number[] = []
-  const runs: ColourRun[] = []
-  const min: [number, number, number] = [Infinity, Infinity, Infinity]
-  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
-  for (const { part, mesh, matrix: m } of model.placements) {
-    const body = model.meshes[mesh]
-    const first = vertices.length / 3
-    for (let i = 0; i < body.vertices.length; i += 3) {
-      const [x, y, z] = [body.vertices[i], body.vertices[i + 1], body.vertices[i + 2]]
-      for (let row = 0; row < 3; row += 1) {
-        const v = m[row * 4] * x + m[row * 4 + 1] * y + m[row * 4 + 2] * z + m[row * 4 + 3]
-        vertices.push(v)
-        if (v < min[row]) min[row] = v
-        if (v > max[row]) max[row] = v
-      }
-    }
-    runs.push({ start: indices.length, count: body.indices.length, colour: partColour(part) })
-    for (const i of body.indices) indices.push(first + i)
-  }
-  const size: [number, number, number] = [max[0] - min[0], max[1] - min[1], max[2] - min[2]]
-  return { mesh: { vertices, indices, triangles: indices.length / 3, bbox: { min, max, size } } as CostMesh, runs }
-}
-
 // ------------------------------------------------------------------------------------------------ a number that saves
 
-/** A number field that saves when it is left or on Enter; empty saves null (when it may be empty). */
-export function NumberField({ label, value, hint, whole, least = 0, onSave }: {
-  label: string; value: number | null; hint?: string; whole?: boolean; least?: number; onSave: (value: number | null) => void
+/** A number field that saves when it is left or on Enter; empty saves null (when it may be empty). `found`: the value is
+ *  a found price, which an empty field brings back. */
+export function NumberField({ label, value, hint, whole, found, least = 0, onSave }: {
+  label: string; value: number | null; hint?: string; whole?: boolean; found?: boolean; least?: number; onSave: (value: number | null) => void
 }) {
   const id = useId()
   const shown = value == null ? '' : String(value)
@@ -100,10 +73,11 @@ export function NumberField({ label, value, hint, whole, least = 0, onSave }: {
     const bad = n == null ? !!whole : !Number.isFinite(n) || n < least || (whole && !Number.isInteger(n))
     setWrong(bad ? (whole ? `A whole number from ${num(least, 0)}` : `A number from ${num(least, 0)}`) : '')
     if (!bad && n !== value) onSave(n)
+    if (n == null && found) setText(shown)
   }
   return (
-    <label className={LABEL} htmlFor={id}>
-      {label}
+    <div className="flex min-w-0 flex-col gap-1">
+      <label className={LABEL} htmlFor={id}>{label}</label>
       <Input id={id} type="number" min={least} step={whole ? 1 : 'any'} inputMode={whole ? 'numeric' : 'decimal'} value={text}
         aria-invalid={!!wrong || undefined} aria-describedby={wrong || hint ? `${id}-hint` : undefined}
         onChange={(event) => setText(event.target.value)} onBlur={save}
@@ -113,7 +87,7 @@ export function NumberField({ label, value, hint, whole, least = 0, onSave }: {
           {wrong || hint}
         </span>
       )}
-    </label>
+    </div>
   )
 }
 
@@ -126,6 +100,24 @@ export const kindOf = (part: CostPumpPart) => (part.make_or_buy === 'make' ? 'Ma
 
 export function KindBadge({ part }: { part: CostPumpPart }) {
   return <Badge variant={part.make_or_buy === 'make' ? 'info' : part.make_or_buy === 'buy' ? 'secondary' : 'warning'}>{kindOf(part)}</Badge>
+}
+
+/** The two-button Make / Buy choice ('' = not decided yet). */
+export function MakeOrBuy({ value, hint, onChoose }: {
+  value: 'make' | 'buy' | ''; hint?: string; onChoose: (value: 'make' | 'buy') => void
+}) {
+  return (
+    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
+      <legend className={cn(LABEL, 'mb-1 p-0')}>Make or Buy</legend>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Make or Buy">
+        {([['make', 'Make'], ['buy', 'Buy']] as const).map(([key, name]) => (
+          <Button key={key} type="button" className="min-w-[84px]" variant={value === key ? 'default' : 'outline'}
+            aria-pressed={value === key} onClick={() => { if (value !== key) onChoose(key) }} data-choose={key}>{name}</Button>
+        ))}
+        {hint && <span className="text-xs text-muted-foreground" data-make-or-buy-hint="">{hint}</span>}
+      </div>
+    </fieldset>
+  )
 }
 
 /** "Not complete": which parts have no cost yet and what each still needs, each a link to its page. */

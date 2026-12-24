@@ -9,7 +9,11 @@ its own address and a refresh reads nothing again. A person keeps the newest KEE
 The cost of a pump = the sum over its parts of unit cost x quantity (paise, exact):
 - a made part: the Cost Estimator's own estimate (cost_api.make_estimate: costing rule + ML) with its material, route and
   raw stock; the batch of a part = pumps x its quantity;
-- a bought part: the unit price the person typed (or took over from the item's recorded price, one click).
+- a bought part: the price the person typed, else the market price or estimate found by its name and size, else its
+  item's recorded price per piece (cost_prices.py). A made part's material price can be typed too; both belong to that
+  part of that pump. A pump of before the market prices keeps the price it was filled with until take_prices().
+Make or Buy comes from the records: an item of the type 'Purchased part' is bought (also when it is set up for costing),
+a part set up for costing is made; a bought part never has operations.
 Nothing is guessed: a part whose name holds an item code gets that item, with the item's own make / buy, material and
 route; every other choice is the person's. A part that still misses something has no cost, is listed, and the total
 says it is not complete. The item's recorded stock weight is used only when the body is the item's own shape (its
@@ -18,11 +22,16 @@ volume within STOCK_TOLERANCE); else the material is volume x density.
 reply(pump) = {"id", "name", "created_at", "source", "files", "bodies", "size_mm", "batch_qty", "warnings",
   "parts": [row], "items": [{"code", "name", "make_or_buy", "price"}],
   "totals": {"parts", "costed", "complete", "per_pump", "batch_total", "material", "machining", "bought",
-             "missing": [{"seq", "name", "needs": [str]}], "weight_kg", "weight_known", "recorded_prices"}}
+             "missing": [{"seq", "name", "needs": [str]}], "weight_kg", "weight_known",
+             "prices": cost_prices.summary + "offered": bought parts that could take a market price}}
 row = {"seq", "name", "file", "quantity", "item": {"code", "name"} | null, "make_or_buy", "material_grade", "route_id",
-  "own_material", "own_route_id", "stock_weight_kg", "unit_price", "recorded_price", "unit_weight_kg", "geometry",
+  "own_material", "own_route_id", "stock_weight_kg", "unit_price" (the one used), "recorded_price", "unit_weight_kg",
+  "form" (of the raw stock), "price": cost_prices.info of the price used (a bought part's, a made part's material per kg)
+  | null, "own_price": it was typed, "auto_price": the one a reset brings back | null,
+  "motor_poles": 2 | 4 chosen | null, "pole_choice": a motor whose records do not say its poles, "geometry",
   "weight_kg" (each) | null, "batch", "unit_cost" | null, "line_cost" | null, "needs": [str]}
 """
+import itertools
 import json
 import logging
 import math
@@ -39,7 +48,7 @@ import httpx
 from django.db import transaction
 from django.utils import timezone
 
-from . import cost, cost_drawing, cost_mesh, cost_operations
+from . import cost, cost_drawing, cost_mesh, cost_operations, cost_prices
 from .models import CadFileStorage, CadPart, CostPump, CostPumpPart, CostRoute
 from .rag import warehouse
 
@@ -57,6 +66,7 @@ OLD_READER = ("This file holds several parts, but the STEP reader on the server 
               "a time - ask an admin to update it.")
 ITEMS_SQL = ("SELECT item_code, description, make_or_buy, uom, std_cost_inr FROM sim_items "
              "WHERE item_type = 'Purchased part' ORDER BY item_code")
+PRODUCT_NAME = re.compile(rb"\bPRODUCT\s*\(\s*'((?:[^']|''){0,300})'\s*,\s*'((?:[^']|''){0,300})'")
 CACHE_SECONDS, FAILURE_SECONDS = 600, 60
 
 _cache = {}
@@ -139,6 +149,11 @@ def _purchased():
     return value[1]
 
 
+def bought_codes():
+    """The codes (upper case) of the items recorded as purchased parts; empty when they can't be read."""
+    return {item["code"].upper() for item in _purchased() if item["make_or_buy"] == "buy"}
+
+
 def _cad_parts():
     """{CODE: the newest CadPart of the item}."""
     found = {}
@@ -148,10 +163,12 @@ def _cad_parts():
 
 
 def items(cad=None):
-    """{CODE: item} a part can be: the made parts set up for costing and the bought items."""
+    """{CODE: item} a part can be: the made parts set up for costing and the bought items (recorded as purchased wins)."""
     from .cost_api import _shown
     found = {item["code"].upper(): item for item in _purchased()}
     for code, part in (cad if cad is not None else _cad_parts()).items():
+        if found.get(code, {}).get("make_or_buy") == "buy":
+            continue
         found[code] = {"code": part.product_code, "name": _shown(part.description) or part.description,
                        "make_or_buy": "make", "price": None}
     return found
@@ -164,6 +181,14 @@ def match_item(texts, codes):
             if re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", text or "", re.I):
                 return code
     return ""
+
+
+def part_names(data):
+    """The part names written in a STEP file (its PRODUCT id and name), at most 20."""
+    found = []
+    for match in itertools.islice(PRODUCT_NAME.finditer(data), 20):
+        found += [clean_text(text.decode("ascii", "replace")) for text in match.groups()]
+    return [text for text in found if text]
 
 
 def shown_name(name, file, code, number, item_name=""):
@@ -329,17 +354,48 @@ def part_mesh(row):
     return cost_mesh.reply(found.get("mesh"), found.get("faces"), "step", "The part is too detailed for a 3D model.")
 
 
+# ---------- the prices ----------
+
+def recorded_price(price):
+    return cost_prices.info("recorded", price, (), {"unit": "INR/piece"}) | {"gst": None}
+
+
+def auto_price(item, name, geometry, pump_kw=None):
+    """cost_prices.info() of a bought part nobody typed a price for: the market's, else its item's recorded one | None."""
+    item = item or {}
+    found = cost_prices.bought(name, item.get("name"), item.get("code"), geometry, pump_kw)
+    return found or (recorded_price(item["price"]) if item.get("price") is not None else None)
+
+
+def motor_prices(row, item):
+    """cost_prices.pole_prices() of a part that is a motor, else None."""
+    return cost_prices.pole_prices(row.name, (item or {}).get("name"), row.item_code)
+
+
+def used_price(row, auto, recorded):
+    """The price a bought part is costed with: the typed one, one filled in before the market prices, else auto."""
+    if row.unit_price is None:
+        return auto
+    if not row.price_typed and row.unit_price == recorded:
+        return recorded_price(recorded)
+    return cost_prices.info("own", row.unit_price)
+
+
 # ---------- the cost ----------
 
 class Book:
-    """The records a pump's cost needs, read once: material rates, routes, the parts set up for costing, the items."""
+    """The records a pump's cost needs, read once: material rates, routes, the parts set up for costing, the items and
+    the power of the pump's motor (it says the size of the coupling)."""
 
-    def __init__(self):
+    def __init__(self, pump):
         from .cost_api import _current_rates
         self.rates = _current_rates()
         self.routes = {route.pk: route for route in CostRoute.objects.prefetch_related("operations")}
         self.cad = _cad_parts()
         self.items = items(self.cad)
+        powers = [cost_prices.motor_kw(row.name, self.items.get(row.item_code.upper(), {}).get("name"), row.item_code)
+                  for row in pump.parts.all()]
+        self.motor_kw = next((power for power in powers if power), None)
 
 
 def estimate(row, pumps, book):
@@ -355,7 +411,8 @@ def estimate(row, pumps, book):
         geometry["stock_weight_kg"] = part.stock_weight_kg
     grade = row.material_grade or (part.material_grade if part else "")
     route = book.routes.get(row.route_id or (part.route_id if part else None))
-    return make_estimate(part, row.item_code, geometry, grade, route, pumps * row.quantity, typed, book.rates)
+    return make_estimate(part, row.item_code, geometry, grade, route, pumps * row.quantity, typed, book.rates,
+                         row.own_rate_inr_kg, cost_prices.stock_form(row.name))
 
 
 def part_row(row, pumps, book):
@@ -363,16 +420,27 @@ def part_row(row, pumps, book):
     part = book.cad.get(row.item_code.upper())
     item = book.items.get(row.item_code.upper())
     grade = row.material_grade or (part.material_grade if part else "")
-    found, unit, needs, weight = None, None, [], None
+    form = cost_prices.stock_form(part.stock_form if part else "", row.name)
+    recorded = item["price"] if item else None
+    found, unit, needs, weight, price, auto, own, poles = None, None, [], None, None, None, False, None
     if row.make_or_buy == "make":
         found = estimate(row, pumps, book)
         rate = book.rates.get(grade.upper()) if grade else None
         if rate:
             weight = row.geometry["volume_mm3"] / 1e6 * rate.density_g_cm3
+            auto = book.rates.price(grade, form, cost_prices.sheet_thickness(part.stock_form if part else "", row.geometry))
+            own = row.own_rate_inr_kg is not None
+            price = cost_prices.info("own", row.own_rate_inr_kg) if own else auto
         unit = found["total_per_part"]
         needs = list(found["missing"])
     elif row.make_or_buy == "buy":
-        unit, weight = row.unit_price, row.unit_weight_kg
+        auto = auto_price(item, row.name, row.geometry, book.motor_kw)
+        poles = motor_prices(row, item)
+        if poles and row.motor_poles:
+            auto = poles[str(row.motor_poles)]
+        price = used_price(row, auto, recorded)
+        own = bool(price) and price["kind"] == "own"
+        unit, weight = price["inr"] if price else None, row.unit_weight_kg
         needs = [] if unit is not None else ["unit price"]
     else:
         needs = ["Make or Buy"]
@@ -382,8 +450,10 @@ def part_row(row, pumps, book):
             "make_or_buy": row.make_or_buy, "material_grade": grade,
             "route_id": row.route_id or (part.route_id if part else None),
             "own_material": part.material_grade if part else "", "own_route_id": part.route_id if part else None,
-            "stock_weight_kg": row.stock_weight_kg, "unit_price": row.unit_price,
-            "recorded_price": item["price"] if item else None, "unit_weight_kg": row.unit_weight_kg,
+            "stock_weight_kg": row.stock_weight_kg, "unit_price": unit if row.make_or_buy == "buy" else None,
+            "form": form, "price": price, "own_price": own, "auto_price": auto,
+            "motor_poles": row.motor_poles, "pole_choice": bool(poles),
+            "recorded_price": recorded, "unit_weight_kg": row.unit_weight_kg,
             "geometry": {**{key: None for key in cost.GEOMETRY_KEYS}, **row.geometry,
                          "finished_weight_kg": None if weight is None else round(weight, 4),
                          "stock_weight_kg": found["material"]["weight_kg"]
@@ -414,12 +484,17 @@ def totals(rows, found, pumps):
             "per_pump": float(per_pump) if costed else None, "batch_total": float(per_pump * pumps) if costed else None,
             **{key: float(value) for key, value in money.items()}, "missing": missing,
             "weight_kg": round(weight, 3) if known else None, "weight_known": known,
-            "recorded_prices": sum(1 for row in rows if row["make_or_buy"] == "buy" and row["unit_price"] is None
-                                   and row["recorded_price"] is not None)}
+            "prices": {**cost_prices.summary([row["price"] for row in rows]), "offered": sum(map(offered, rows))}}
+
+
+def offered(row):
+    """A bought part that still has the price filled in from its record while there is a market price for it."""
+    return bool(row["make_or_buy"] == "buy" and row["price"] and row["price"]["kind"] == "recorded"
+                and row["auto_price"]["kind"] != "recorded")
 
 
 def reply(pump, book=None):
-    book = book or Book()
+    book = book or Book(pump)
     pairs = [part_row(row, pump.batch_qty, book) for row in pump.parts.all()]
     rows = [row for row, _ in pairs]
     return {"id": pump.pk, "name": pump.name, "created_at": timezone.localtime(pump.created_at).isoformat(),
@@ -434,7 +509,7 @@ def part_reply(pump, seq):
     row = next((row for row in pump.parts.all() if row.seq == seq), None)
     if row is None:
         return None
-    book = Book()
+    book = Book(pump)
     shown, found = part_row(row, pump.batch_qty, book)
     operations = (cost_operations.for_upload(book.cad.get(row.item_code.upper()), row.geometry, row.features)["operations"]
                   if row.make_or_buy != "buy" else [])
@@ -467,7 +542,7 @@ def set_batch(pump, value):
 
 def choose(row, data):
     """Puts the posted choices on a part (only the keys that were sent) and saves it; BadInput for a wrong one."""
-    from .cost_api import BadInput, _current_rates
+    from .cost_api import BadInput, _current_rates, own_rate
     texts = {key: data[key] for key in ("item_code", "make_or_buy", "material_grade") if key in data}
     if any(not isinstance(value, (str, type(None))) for value in texts.values()):
         raise BadInput("The item, Make / Buy and the material must be text.")
@@ -479,7 +554,8 @@ def choose(row, data):
         # another item: its own make / buy, material and route count, not what was chosen for the old one
         row.item_code = item["code"] if item else ""
         row.make_or_buy = item["make_or_buy"] if item else row.make_or_buy
-        row.material_grade, row.route, row.stock_weight_kg, row.unit_price = "", None, None, None
+        row.material_grade, row.route, row.stock_weight_kg, row.own_rate_inr_kg = "", None, None, None
+        row.unit_price, row.price_typed, row.motor_poles = None, False, None
     if "make_or_buy" in texts:
         if texts["make_or_buy"] not in ("make", "buy", ""):
             raise BadInput("Choose Make or Buy.")
@@ -488,7 +564,10 @@ def choose(row, data):
         rate = _current_rates().get(texts["material_grade"].upper())
         if texts["material_grade"] and rate is None:
             raise BadInput("No such material.")
-        row.material_grade = rate.grade if rate else ""
+        grade = rate.grade if rate else ""
+        if grade != row.material_grade:     # a price typed for the old material is not the new one's
+            row.own_rate_inr_kg = None
+        row.material_grade = grade
     if "route_id" in data:
         route = None
         if data["route_id"] not in (None, ""):
@@ -504,7 +583,13 @@ def choose(row, data):
         row.unit_weight_kg = _number(data["unit_weight_kg"], "The weight", 100_000) or None
     if "unit_price" in data:
         price = _number(data["unit_price"], "The unit price", MAX_PRICE)
-        row.unit_price = None if price is None else round(price, 2)
+        row.unit_price, row.price_typed = None if price is None else round(price, 2), price is not None
+    if "motor_poles" in data:
+        if data["motor_poles"] not in (2, 4, None) or isinstance(data["motor_poles"], bool):
+            raise BadInput("Choose 2-pole or 4-pole.")
+        row.motor_poles = data["motor_poles"]
+    if "own_rate_inr_kg" in data:           # null = back to the market price
+        row.own_rate_inr_kg = own_rate(data["own_rate_inr_kg"])
     if "quantity" in data:
         if row.pump.source != "files":
             raise BadInput("The quantity comes from the pump's STEP file.")
@@ -513,12 +598,12 @@ def choose(row, data):
 
 
 def take_prices(pump):
-    """Puts the recorded price of its item on every bought part without a price; how many it was."""
-    known, taken = items(), 0
-    for row in pump.parts.filter(make_or_buy="buy", unit_price=None):
-        price = known.get(row.item_code.upper(), {}).get("price")
-        if price is not None:
-            row.unit_price = price
+    """The market prices on every bought part that still has the price filled in from its record (offered()); a typed
+    price stays. How many it was."""
+    book, taken = Book(pump), 0
+    for row in pump.parts.all():
+        if offered(part_row(row, pump.batch_qty, book)[0]):
+            row.unit_price = None
             row.save(update_fields=["unit_price"])
             taken += 1
     return taken
