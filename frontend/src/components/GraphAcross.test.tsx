@@ -7,22 +7,23 @@
 // it (a new history entry); a document page only shows its details; Back to chain and a new step close it; an error
 // shows Try again; no connections says so; a reply is asked only once. The layout (acrossLayout): no two cards or
 // headings overlap. 23-Dec: many products by category first, at most 25 cards of a band, the search past them. 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, canStartChain, byCategory, findWords, isCategoryCard, makeRoom, shownAcross } from './graphAcrossData'
 import { Group, type Sprite } from 'three'
 import { ACROSS_HEAD, ACROSS_MS, type AcrossCard, BACK, GATHER_TOTAL, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
 import { type AcrossGroup3D, ACROSS_JOIN, FIT_PAD, MORE_SIZE, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
-import type { GraphNode, GraphNodeReply } from '../types'
+import type { GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import {
   BUYERS, CATEGORIES, MANY_ACROSS, MOTORS, PUMPS, SAKURA_ACROSS, SAKURA_CHAIN, productsReply, SELLERS, STATES, foundReply,
-  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, ROTOR, ROTOR_ACROSS, SAKURA, SEAL, TROCHOID, acrossReplies, lifecycleUrl, node, nodeUrl,
+  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, ROTOR, ROTOR_ACROSS, SAKURA, SEAL, TROCHOID, acrossReplies, lifecycleUrl, node, nodeUrl, reply,
 } from '../test/acrossReplies'
 import GraphPage from './GraphPage'
+import { READ_LIMIT } from './GraphGuided'
 import { TYPE_COLOURS, TYPE_NAMES, guidedAddress } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -569,9 +570,11 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
     expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
     expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1)                             // the reply read is the one drawn
-    act(() => window.history.back())                                                  // one entry: back at the pump's chain
+    act(() => window.history.back())                                                  // one entry: back at the pump
     await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    // 24-Dec: with its connections, as they were left (not the chain with the connections closed)
+    await waitFor(() => expect(cards(lastGraph())).toEqual(before))
+    expect(acrossBox()).toBeInTheDocument()
   })
 
   it('the new chain cannot be read: the connections stay with the error; Try again reads it, then the chain', async () => {
@@ -1152,5 +1155,162 @@ describe('a customer with many products: by category first', () => {
     fireEvent.click(within(box()).getByRole('button', { name: 'Trochoid pumps' }))
     await waitFor(() => expect(cards(graph)).toContain(PUMPS[0].id))
     expect(within(box()).queryByRole('alert')).toBeNull()
+  })
+})
+
+// 24-Dec (owner: "when I got no RM assigned, add a back button from there, because the main back came totally out -
+// it should go to the previous page"; "sometimes it goes stuck, blank comes when I click so many across")
+describe('Back from a chain opened out of the connections, and a drawing that stops', () => {
+  const STOPS = reply([SAKURA], null, [], { stage_index: 1, reason: { title: 'No RFQ for this customer', text: 'No RFQ with a bill of materials was recorded.' } })
+  const CONNECTIONS = `↩ Back to the connections of ${PUMP.label}`
+  /** The pump's connections, then the customer's chain from its card across. */
+  async function fromConnections(sakura: GraphLifecycleReply) {
+    const fetch = await pumpIn3d(acrossReplies({ [lifecycleUrl([SAKURA])]: { body: sakura } }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
+    fireEvent.doubleClick(within(customers).getByRole('button', { name: SAKURA.label }))
+    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
+    return fetch
+  }
+  const connectionsBack = async () => {
+    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
+    expect(within(await waitFor(() => acrossBox())).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
+    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
+    expect(screen.getAllByRole('button', { name: 'Back to chain' }).length).toBeGreaterThan(0)
+  }
+
+  it('the chain stops on its first card: Back returns to the connections it was opened from, asked once', async () => {
+    const fetch = await fromConnections(STOPS)
+    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
+    expect(within(card).getByRole('button', { name: 'Browse' })).toBeInTheDocument()
+    fireEvent.click(within(card).getByRole('button', { name: CONNECTIONS }))
+    await connectionsBack()
+    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
+    expect(asked(fetch, lifecycleUrl([PUMP]))).toBe(1)
+    // from there Back goes on as ever: the connections close, then the Browse start page
+    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
+    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
+  })
+
+  it('the page\'s own Back on that chain returns to the connections too, with "+5 more" as it was left', async () => {
+    const fetch = fakeFetch(acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS }, [lifecycleUrl([BUYERS[0]])]: { body: reply([BUYERS[0]], 'RFQS', [node('rfq', 'RFQ-9', 'RFQ-9')]) } }))
+    window.localStorage.setItem('mi.graphView', '3d')
+    renderAt(guidedAddress([PUMP.id]), <GraphPage />)
+    await waitFor(() => expect(lastGraph()?.ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
+    fireEvent.click(within(customers).getByRole('button', { name: /^Show 5 more/ }))
+    await waitFor(() => expect(lastGraph().ids()).toContain(BUYERS[9].id))
+    fireEvent.doubleClick(within(customers).getByRole('button', { name: BUYERS[0].label }))
+    await waitFor(() => expect(stepsInAddress()).toEqual([BUYERS[0].id]))
+    await waitFor(() => expect(lastGraph().ids()[0]).toBe(BUYERS[0].id))
+    const back = screen.getByRole('button', { name: '↩ Back' })
+    expect(back).toHaveAttribute('title', `Back to the connections of ${PUMP.label}`)
+    fireEvent.click(back)
+    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
+    await waitFor(() => expect(lastGraph().ids()).toContain(BUYERS[9].id))             // the 10 customers shown then
+    expect(acrossBox()).toBeInTheDocument()
+    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
+  })
+
+  it('the browser\'s Back returns to the connections as well; closed by the user they stay closed', async () => {
+    await fromConnections(SAKURA_CHAIN)
+    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
+    act(() => window.history.back())
+    await connectionsBack()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Back to chain' })[0])
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    act(() => window.history.forward())
+    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
+    act(() => window.history.back())
+    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
+  })
+
+  it('a step deeper and back to the first card: Back still returns to the connections', async () => {
+    const rfq = node('rfq', 'RFQ-1', 'RFQ-1', { stage: 'rfq' })
+    await fromConnections(SAKURA_CHAIN)
+    await waitFor(() => expect(lastGraph().ids()).toEqual([SAKURA.id, rfq.id]))
+    fakeFetch(acrossReplies({ [lifecycleUrl([SAKURA, rfq])]: { body: reply([SAKURA, rfq], null, [], { reason: { title: 'No order for this RFQ', text: 'Lost.' } }) } }))
+    act(() => lastGraph().props.onNodeClick(lastGraph().node(rfq.id), new MouseEvent('click')))
+    await new Promise((done) => setTimeout(done, 600))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Go inside ›' }))
+    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
+    fireEvent.click(within(card).getByRole('button', { name: '↩ Back one step' }))
+    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
+    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
+    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
+    await connectionsBack()
+  })
+
+  it('an address opened directly that stops: Back goes to Browse; a step not read offers the way back too', async () => {
+    fakeFetch(acrossReplies({ [lifecycleUrl([SAKURA])]: { body: STOPS }, [lifecycleUrl([OTHER])]: { status: 503, body: { detail: 'The data cannot be read right now.' } } }))
+    renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
+    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
+    expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['↩ Back to Browse'])
+    fireEvent.click(within(card).getByRole('button', { name: '↩ Back to Browse' }))
+    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
+    cleanup()
+    renderAt(guidedAddress([OTHER.id]), <GraphPage />)
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    fireEvent.click(within(alert).getByRole('button', { name: '↩ Back to Browse' }))
+    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
+  })
+
+  it('the 3D picture stops (WebGL context lost): a short message with Try again and Back - Try again draws it anew', async () => {
+    await pumpIn3d()
+    const before = graphs.length
+    act(() => { lastGraph().canvas.dispatchEvent(new Event('webglcontextlost')) })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The 3D picture stopped')
+    expect(alert.textContent).not.toMatch(/demo|simulated|synthetic|sample|generated|real data/i)
+    expect(within(alert).getByRole('button', { name: '↩ Back to Browse' })).toBeInTheDocument()
+    expect(graphs[before - 1].destroyed).toBe(true)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(graphs.length).toBe(before + 1))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // leaving 3D lets the context go on purpose: no message then
+    const left = lastGraph()
+    fireEvent.click(screen.getByRole('button', { name: '2D view' }))
+    act(() => { left.canvas.dispatchEvent(new Event('webglcontextlost')) })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('the drawing throws: the message in its place (never a blank page), Try again draws it, Back leaves', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await pumpIn3d()
+    const broken = lastGraph()
+    broken.graphData = () => { throw new Error('the drawing broke') }
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The picture could not be drawn')
+    expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()       // the rest of the page stays
+    expect(within(alert).getByRole('button', { name: '↩ Back to Browse' })).toBeInTheDocument()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(lastGraph()).not.toBe(broken))
+    await waitFor(() => expect(lastGraph().ids()).toContain(PUMP.id))
+    expect(screen.queryByText('The picture could not be drawn')).not.toBeInTheDocument()
+  })
+
+  it('a read with no answer: after a minute the error box with Try again and Back, never an endless wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+      renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
+      expect(screen.getByText('Reading the next stage…')).toBeInTheDocument()
+      await act(async () => { vi.advanceTimersByTime(READ_LIMIT + 10) })
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('This is taking too long - please try again.')
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(within(alert).getByRole('button', { name: '↩ Back to Browse' })).toBeInTheDocument()
+      expect(screen.queryByText('Reading the next stage…')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

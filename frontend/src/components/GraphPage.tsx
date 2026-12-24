@@ -101,7 +101,8 @@ import {
   keepGuidedSteps, lastGuidedSteps, lookOf, nameOf, splitId, subOf,
 } from './graphData'
 import LookDot from './LookDot'
-import GraphGuided from './GraphGuided'
+import GraphGuided, { DrawingGuard } from './GraphGuided'
+import { type GraphFrom, type GraphShown, entryState, graphEntry, keepShown } from './graphHistory'
 import GraphTrace from './GraphTrace'
 import { type TraceAddress, NO_TRACE, traceAddressPath } from './traceData'
 
@@ -672,13 +673,35 @@ export default function GraphPage() {
   }, [key, navigate, tracing])
 
   /** A search hit, a Browse card or a card of the chain that starts a new one: the chain from it. */
-  const open = useCallback((next: string[]) => {
+  // 24-Dec: the new entry remembers the graph page it was opened from (graphHistory.ts) - the same chain's steps carry
+  // it along; a chain opened out of a card's connections (origin.shown) keeps them, here and on the entry left, so the
+  // page's Back and the browser's return to those connections
+  const open = useCallback((next: string[], origin?: { shown?: GraphShown }) => {
     setBrowse(null)
     setRestoring(false)
-    navigate(guidedAddress(next))
+    const here = graphEntry()
+    const nextKey = next.join('\n')
+    const within = nextKey === key || nextKey.startsWith(`${key}\n`) || key.startsWith(`${nextKey}\n`) // the same chain
+    const label = guidedReplies.get(key)?.node.label ?? ''
+    let from: GraphFrom | undefined
+    if (!next.length || !key) from = undefined
+    else if (origin?.shown && nextKey !== key) {
+      keepShown(origin.shown)
+      from = { steps: key.split('\n'), label, shown: origin.shown, ...(here.from ? { from: here.from } : {}) }
+    } else if (within) from = here.from
+    else from = { steps: key.split('\n'), label, ...(here.from ? { from: here.from } : {}) }
+    navigate(guidedAddress(next), { state: entryState(from) })
+  }, [navigate, key])
+  /** 24-Dec: back to the graph page a chain was opened from, with the connections it showed then (a new history entry,
+   *  as every Back of the chain is). */
+  const goBackTo = useCallback((from: GraphFrom) => {
+    setBrowse(null)
+    setRestoring(false)
+    navigate(guidedAddress(from.steps), { state: entryState(from.from, from.shown) })
   }, [navigate])
 
   const openBrowse = (type: GraphNodeType | null = null) => setBrowse({ type })
+  const entry = graphEntry() // (read with the address: the router draws the page again on every new entry, Back and Forward)
   const browsing = !steps.length || browse !== null
   const browseType = browse?.type ?? null
   const topLabel = steps.length ? guidedReplies.get(key)?.node.label ?? '' : ''
@@ -730,7 +753,12 @@ export default function GraphPage() {
       </Card>
 
       {restoring && !steps.length ? null : !browsing ? (
-        <GraphGuided steps={steps} onSteps={open} onBrowse={() => openBrowse()} view={GUIDED_VIEW} />
+        // 24-Dec: an error anywhere in the chain's page shows a message with Try again and Back, never a blank page
+        <DrawingGuard resetKey={key} onRetry={() => {}}
+          back={<Button type="button" variant="outline" size="sm" onClick={() => openBrowse()}>↩ Back to Browse</Button>}>
+          <GraphGuided steps={steps} onSteps={open} onBrowse={() => openBrowse()} view={GUIDED_VIEW}
+            from={entry.from ?? null} onReturn={goBackTo} entry={entry.at ?? ''} />
+        </DrawingGuard>
       ) : browseType ? (
         <BrowseList key={browseType} type={browseType} within={[]} fy={fy} onPick={(node) => open([node.id])}
           onStart={() => openBrowse()} onWithin={() => {}} back={backToGraph} />

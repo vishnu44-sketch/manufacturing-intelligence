@@ -106,6 +106,7 @@ export interface Graph3DProps {
   onOpen: (id: string) => void
   height?: number // full screen: the graph as tall as the screen
   onNoWebGL?: () => void // the browser could not start WebGL: GraphPage goes back to 2D
+  onLost?: () => void // 24-Dec: the browser took the WebGL context away while the picture was shown (never on leaving)
   guided?: boolean // 17-Dec: the guided Lifecycle mode - always the lifecycle's layers (graphLayers.guidedLayers)
   // 22-Dec: Drill across - the cards of `data` across the anchor card (drawn beside it, not in the layers); null: none
   across?: Across3D | null
@@ -890,7 +891,7 @@ async function withLegend(url: string, looks: GraphLook[], paper: Paper): Promis
 
 export default function Graph3D({
   data, center, selected, title, subtitle = '', onSelect, onOpen, height, onNoWebGL, guided = false, across = null, onMore, onBack, panelRoom = 0,
-  beside = null,
+  beside = null, onLost,
 }: Graph3DProps) {
   const besideBox = useRef<HTMLDivElement>(null) // 24-Dec: the button beside a card, and whose it is
   const besideId = useRef<string | null>(null)
@@ -898,8 +899,8 @@ export default function Graph3D({
   const box = useRef<HTMLDivElement>(null) // the outer box: the wheel is caught here first
   const mount = useRef<HTMLDivElement>(null) // where the library draws
   const graph = useRef<ForceGraph3DInstance | null>(null)
-  const handlers = useRef({ onSelect, onOpen, onNoWebGL, onMore, onBack })
-  handlers.current = { onSelect, onOpen, onNoWebGL, onMore, onBack }
+  const handlers = useRef({ onSelect, onOpen, onNoWebGL, onMore, onBack, onLost })
+  handlers.current = { onSelect, onOpen, onNoWebGL, onMore, onBack, onLost }
   const nodes = useRef(new Map<string, Node3D>()) // the node objects the library moves (kept while the centre stays)
   const marks = useRef(new Map<string, Marks>())
   const links = useRef<Link3D[]>([]) // the links drawn now
@@ -1425,6 +1426,12 @@ export default function Graph3D({
     marks.current = new Map()
     drawnCenter.current = undefined
     const scene = made.scene()
+    // 24-Dec: the browser took the WebGL context away (the graphics card's memory, too many 3D pages, a driver reset):
+    // the canvas stays empty from then on - the page shows a message with Try again instead (not when we let it go below)
+    let apart = false
+    const canvas = made.renderer()?.domElement as HTMLCanvasElement | undefined
+    const contextLost = () => { if (!apart) handlers.current.onLost?.() }
+    canvas?.addEventListener?.('webglcontextlost', contextLost)
     // the pills' own group, drawn after the links (the library gives them renderOrder 10) and the nodes (20)
     const holder = new Group()
     holder.renderOrder = 30
@@ -1603,6 +1610,8 @@ export default function Graph3D({
     outer.addEventListener('wheel', wheel, how)
 
     return () => {
+      apart = true
+      canvas?.removeEventListener?.('webglcontextlost', contextLost)
       stopGlide()
       endMoves('end')
       stopSizing()

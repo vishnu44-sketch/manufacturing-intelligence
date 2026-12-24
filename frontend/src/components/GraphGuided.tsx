@@ -33,10 +33,11 @@
 //    its band. More than 25 products: their categories first, a click opens one in place (openCategory), never a chain.
 // 0 AI tokens: it only reads the data.
 import { ArrowLeftRight, ChevronRight, CircleAlert, Info, MousePointerClick, X } from 'lucide-react'
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AuthError, api, problemText } from '../api'
 import type { GraphLifecycleFact, GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
@@ -56,6 +57,7 @@ import {
   guidedGraph, guidedPills, guidedReplies, guidedSourceTag, guidedStepId, guidedTotals, isDocumentStart, isEndCard, isFullChain,
   isSimulatedType, kindLine, lookOf, nameOf, planVsActual, subOf,
 } from './graphData'
+import { type GraphFrom, type GraphShown, graphEntry, keepShown } from './graphHistory'
 import LookDot from './LookDot'
 
 const GraphChart = lazy(() => import('../charts/GraphChart'))
@@ -76,6 +78,8 @@ const BAND_PAGE = 25 // cards one page of the next band has (Show more adds as m
 const FULL_ROOM = 150 // px of the screen above and under the graph in full screen (path, title, note)
 const PANEL_ROOM = 354 // px the details panel takes beside the graph (its 340 px and the gap) ...
 const PANEL_BESIDE = 1100 // ... in a window wider than this (else it stands under the graph)
+export const READ_LIMIT = 60_000 // ms: a read with no answer for this long ends in the error box (Try again), never an endless wait
+const SLOW_READ = 'This is taking too long - please try again.'
 const PANEL_KEY = 'mi.graphPanel' // 'hidden' when the user hid the details panel (kept in this browser)
 
 /** Did the user hide the details panel in this browser? (No storage: shown.) */
@@ -97,9 +101,60 @@ export interface GuidedView {
 
 interface GraphGuidedProps {
   steps: string[] // the steps of the address ('customer:14', 'rfq:RFQ-2425-002078', ...): at least one
-  onSteps: (steps: string[]) => void // a new address with these steps (a new history entry)
+  // a new address with these steps (a new history entry); shown: the connections it is opened out of (kept for Back)
+  onSteps: (steps: string[], origin?: { shown?: GraphShown }) => void
   onBrowse: () => void // the Browse start page (the breadcrumb's first name)
   view: GuidedView
+  // 24-Dec: the graph page this chain was opened from (graphHistory.ts; null: none - Back from its first card goes to
+  // Browse), the way back to it, and the history entry shown now (its connections are drawn again: see `shown` there)
+  from?: GraphFrom | null
+  onReturn?: (from: GraphFrom) => void
+  entry?: string
+}
+
+/** 24-Dec (owner: "sometimes it is going stuck, blank coming"): what stands in the drawing's place when it cannot be
+ *  shown - the 3D picture stopped (the browser took its WebGL context away) or the drawing failed: a short message,
+ *  Try again (the drawing is made anew) and the way back. Never an empty box. */
+function DrawingFallback({ lost, onRetry, back }: { lost: boolean; onRetry: () => void; back: ReactNode }) {
+  return (
+    <Card role="alert" data-graph-fallback={lost ? 'lost' : 'error'}
+      className="items-start gap-0 border-dashed px-5 py-6 shadow-none max-[760px]:px-3.5">
+      <div className="flex items-start gap-3">
+        <CircleAlert aria-hidden="true" className="mt-0.5 size-5 flex-none text-destructive" />
+        <div className="min-w-0">
+          <h3 className="m-0 text-[15px] font-semibold text-heading">{lost ? 'The 3D picture stopped' : 'The picture could not be drawn'}</h3>
+          <p className="m-0 mt-1 max-w-[680px] text-[13px] leading-relaxed text-muted-foreground">
+            {lost ? 'The browser stopped the 3D drawing. Nothing is lost - press Try again to draw it again.'
+              : 'Something went wrong while drawing this page. Press Try again, or go back.'}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" size="sm" onClick={onRetry}>Try again</Button>
+            {back}
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+/** Catches an error thrown while the drawing (2D or 3D, or its code being fetched) is made: the fallback above is shown
+ *  in its place - without it React would take the whole page away (a blank screen). Another step (resetKey) or Try
+ *  again draws anew. GraphPage puts one around the whole chain too (its path, panel and lists). */
+export class DrawingGuard extends Component<{ resetKey: string; back: ReactNode; onRetry: () => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidUpdate(before: { resetKey: string }) {
+    if (this.state.failed && before.resetKey !== this.props.resetKey) this.setState({ failed: false })
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <DrawingFallback lost={false} back={this.props.back} onRetry={() => { this.setState({ failed: false }); this.props.onRetry() }} />
+  }
 }
 
 /** 18-Dec: an RFQ whose chain goes all the way to delivery and after-sale service (the server's full_chain) - the
@@ -477,7 +532,7 @@ function readSteps(ids: string[]): Promise<GraphLifecycleReply> {
     : api.graphLifecycle(ids)
 }
 
-export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGuidedProps) {
+export default function GraphGuided({ steps, onSteps, onBrowse, view, from = null, onReturn, entry = '' }: GraphGuidedProps) {
   const key = steps.join('\n')
   const [shown, setShown] = useState<{ key: string; reply: GraphLifecycleReply } | null>(null)
   const [failure, setFailure] = useState<{ key: string; text: string } | null>(null)
@@ -511,6 +566,11 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   // pages"): the card across whose new chain is being read (per steps) - the connections stay drawn until it is here
   const [starting, setStarting] = useState<{ key: string; card: GraphNode; error: string } | null>(null)
   const startTurn = useRef(0)
+  const acrossNow = useRef(acrossAt)
+  acrossNow.current = acrossAt
+  // 24-Dec: the 3D picture stopped (its WebGL context was lost) on these steps, and how often the drawing was made anew
+  const [lost, setLost] = useState('')
+  const [redraw, setRedraw] = useState(0)
 
   // the reply of these steps: the one read now, else one kept from before (going back asks nothing again)
   const fresh = steps.length ? (shown?.key === key ? shown.reply : guidedReplies.get(key) ?? null) : null
@@ -524,17 +584,36 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   useEffect(() => {
     if (!key || guidedReplies.has(key)) return
     let gone = false
+    // 24-Dec: no answer for a long time: the error box with Try again (an answer that still comes is shown after all)
+    const slow = window.setTimeout(() => { if (!gone) setFailure({ key, text: SLOW_READ }) }, READ_LIMIT)
     readSteps(key.split('\n'))
       .then((answer) => {
+        window.clearTimeout(slow)
         if (gone) return
         guidedReplies.set(key, answer)
+        setFailure((now) => (now?.key === key ? null : now))
         setShown({ key, reply: answer })
       })
       .catch((err) => {
+        window.clearTimeout(slow)
         if (!gone && !(err instanceof AuthError)) setFailure({ key, text: problemText(err, 'This step could not be read - please try again.') })
       })
-    return () => { gone = true }
+    return () => {
+      gone = true
+      window.clearTimeout(slow)
+    }
   }, [key, tries])
+
+  // 24-Dec: the history entry shown now kept its connections (the user left it for a card across, and is back - the
+  // page's Back or the browser's): they are drawn again, as they were
+  useEffect(() => {
+    setLost('')
+    const kept = key ? graphEntry().shown : undefined
+    if (!kept) return
+    const { node, ...picks } = kept
+    setAcrossAt({ key, node, ...picks })
+    setPicked({ key, id: node.id })
+  }, [key, entry])
 
   const findText = find.key === key ? find.text : ''
   const q = asked.key === key ? asked.q : ''
@@ -618,15 +697,23 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     if (!anchor || keptAcross(anchor)) return
     let gone = false
     const id = acrossCacheKey(anchor)
+    const slow = window.setTimeout(() => { if (!gone) setAcrossFailure({ id, text: SLOW_READ }) }, READ_LIMIT)
     api.graphConnections(anchor.type, acrossKey(anchor), ACROSS_MOST)
       .then((answer) => {
+        window.clearTimeout(slow)
         keepAcross(anchor, answer)
-        if (!gone) setAcrossShown({ id, reply: answer })
+        if (gone) return
+        setAcrossFailure((now) => (now?.id === id ? null : now))
+        setAcrossShown({ id, reply: answer })
       })
       .catch((err) => {
+        window.clearTimeout(slow)
         if (!gone && !(err instanceof AuthError)) setAcrossFailure({ id, text: problemText(err, 'The connections of this card could not be read - please try again.') })
       })
-    return () => { gone = true }
+    return () => {
+      gone = true
+      window.clearTimeout(slow)
+    }
   }, [anchor, acrossTries])
   /** Every card there is of each band (a band of many products: its categories, or the products of the open one). */
   const allAcross = useCallback((category: string) => {
@@ -672,12 +759,19 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
       return
     }
     setAcrossPage({ id: anchorKey, category, error: '' })
+    const slow = window.setTimeout(() => {
+      if (mine !== acrossTurn.current) return
+      acrossTurn.current++ // (its late answer is only kept: a click on the category then opens it at once)
+      setAcrossPage({ id: anchorKey, category, error: SLOW_READ })
+    }, READ_LIMIT)
     api.graphConnections(anchor.type, acrossKey(anchor), ACROSS_MOST, { band: productBand, category })
       .then((answer) => {
+        window.clearTimeout(slow)
         keepAcross(anchor, answer, category)
         if (mine === acrossTurn.current) show() // (else closed, or another category asked for since)
       })
       .catch((err) => {
+        window.clearTimeout(slow)
         if (mine === acrossTurn.current && !(err instanceof AuthError)) {
           setAcrossPage({ id: anchorKey, category, error: problemText(err, 'The products of this category could not be read - please try again.') })
         }
@@ -728,9 +822,9 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   }, [selectedId])
   const stage = reply ? stageOf(reply) : { index: 0, count: 0, title: '' }
 
-  const go = (next: string[]) => {
+  const go = (next: string[], origin?: { shown?: GraphShown }) => {
     setFailure(null)
-    onSteps(next)
+    onSteps(next, origin)
   }
   // 24-Dec: the steps changed some other way (the browser's Back, the path, Browse) while a card's chain is read: given up
   useEffect(() => () => {
@@ -782,10 +876,13 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     recent.current = { id: card.id, at: Date.now() }
     const next = [guidedStepId(card.id)]
     const open = () => {
+      // 24-Dec: the connections it is opened out of go along (graphHistory.ts): Back returns to them, not out of the graph
+      const now = acrossNow.current
+      const shown = anchor && now?.key === key ? { node: now.node, more: now.more, found: now.found, out: now.out, category: now.category } : undefined
       setStarting(null)
       setPicked(null)
       setAcrossAt(null)
-      go(next)
+      go(next, shown ? { shown } : undefined)
     }
     // 24-Dec: from the connections (the chain behind them is hidden): they stay as they are, the card selected, until
     // its chain is read - then straight to it, the old chain is never drawn in between. Not read: the connections
@@ -799,12 +896,19 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     const mine = ++startTurn.current
     if (acrossCards.some((one) => one.id === card.id)) setPicked({ key, id: card.id })
     setStarting({ key, card, error: '' })
+    const slow = window.setTimeout(() => {
+      if (mine !== startTurn.current) return
+      startTurn.current++ // (its late answer is only kept: Try again then opens the chain at once)
+      setStarting({ key, card, error: SLOW_READ })
+    }, READ_LIMIT)
     readSteps(next)
       .then((answer) => {
+        window.clearTimeout(slow)
         guidedReplies.set(next.join('\n'), answer)
         if (mine === startTurn.current) open() // (else: Back to chain, another page or 2D since)
       })
       .catch((err) => {
+        window.clearTimeout(slow)
         if (mine === startTurn.current && !(err instanceof AuthError)) {
           setStarting({ key, card, error: problemText(err, 'This step could not be read - please try again.') })
         }
@@ -820,6 +924,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   const openAcross = (card: GraphNode) => {
     if (!canDrillAcross(card)) return
     stopStarting()
+    keepShown(null)
     setAcrossFailure(null)
     acrossTurn.current++
     setAcrossPage(null)
@@ -831,6 +936,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   }
   const closeAcross = () => {
     stopStarting()
+    keepShown(null) // (closed by the user: Back to this page does not open them again)
     acrossTurn.current++
     setAcrossPage(null)
     setAcrossAt(null)
@@ -937,12 +1043,15 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     }
     setNoWebGL(false)
     stopStarting()
+    keepShown(null)
+    setLost('')
     setAcrossAt(null) // 22-Dec: Drill across is a 3D view only
     setThree(!three)
     view.keep(!three)
   }
   const lost3d = () => {
     stopStarting()
+    keepShown(null)
     setThree(false)
     setNoWebGL(true)
     view.keep(false)
@@ -1000,13 +1109,34 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
 
   // 23-Dec (Vishnu: "where is that back button"): Back is always there, in full screen too - the connections close
   // first, then one step at a time; from the first card it goes to the Browse start page
+  // 24-Dec (owner: "main back came totally out"): a chain opened out of a card's connections goes back to them
+  const cameFrom = steps.length === 1 && onReturn ? from : null
   const goBack = () => {
     if (anchor) closeAcross()
     else if (steps.length > 1) back(steps.length - 2)
+    else if (cameFrom?.shown) onReturn?.(cameFrom)
     else {
       if (full) exitFull()
       onBrowse()
     }
+  }
+  /** 24-Dec: the way back from a page that shows no chain (the chain stops, a step not read, a drawing that failed):
+   *  one step back; from the first card to the page it was opened from (its connections shown again); none: Browse. */
+  const previous = () => {
+    if (steps.length > 1) back(steps.length - 2)
+    else if (cameFrom) onReturn?.(cameFrom)
+    else {
+      if (full) exitFull()
+      onBrowse()
+    }
+  }
+  const previousWords = steps.length > 1 ? '↩ Back one step'
+    : cameFrom?.shown ? `↩ Back to the connections of ${cameFrom.shown.node.label}`
+      : cameFrom ? `↩ Back to ${cameFrom.label || 'the previous page'}` : '↩ Back to Browse'
+  const previousButton = <Button type="button" variant="outline" size="sm" data-back="" onClick={previous}>{previousWords}</Button>
+  const drawAgain = () => {
+    setLost('')
+    setRedraw((n) => n + 1)
   }
 
   const nextStage = (reply?.stages?.[stage.index + 1]?.title ?? '') || (band ? bandName(band) : '')
@@ -1039,7 +1169,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
           <span className="flex-1">{failed}</span>
           <span className="flex flex-none flex-wrap gap-2">
             <Button type="button" variant="outline" size="xs" onClick={() => { setFailure(null); setTries((n) => n + 1) }}>Try again</Button>
-            {steps.length > 1 && <Button type="button" variant="outline" size="xs" onClick={() => back(steps.length - 2)}>↩ Back one step</Button>}
+            <Button type="button" variant="outline" size="xs" data-back="" onClick={previous}>{previousWords}</Button>
           </span>
         </div>
       )}
@@ -1055,7 +1185,8 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
           <div className="min-w-0">
             <nav className="graph-path mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5" aria-label="Path">
               <Button type="button" variant="outline" size="sm" onClick={goBack}
-                title={anchor ? 'Back to the chain' : steps.length > 1 ? 'Back one step (or double-click the top card)' : 'Back to Browse'}>↩ Back</Button>
+                title={anchor ? 'Back to the chain' : steps.length > 1 ? 'Back one step (or double-click the top card)'
+                  : cameFrom?.shown ? `Back to the connections of ${cameFrom.shown.node.label}` : 'Back to Browse'}>↩ Back</Button>
               <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[13px]">
                 <li className="flex items-center">
                   <button type="button" onClick={onBrowse} className={PATH_LINK}>Browse</button>
@@ -1124,6 +1255,15 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                 </span>
               )}
             </nav>
+            {/* 24-Dec: a chain being read from a card of the connections can take some seconds and the line above may be
+                scrolled away (the connections make the drawing tall): the same words stay in sight over the drawing */}
+            {startingNow && !startingNow.error && (
+              <div className="pointer-events-none sticky top-2 z-[2] flex h-0 justify-center" aria-hidden="true" data-across-opening="">
+                <span className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground shadow-md">
+                  <Spinner className="size-3" />Please wait - opening {startingNow.card.label}
+                </span>
+              </div>
+            )}
             {reason ? (
               // no next band: why, in the graph's place - never an empty drawing
               <Card role="region" aria-label="Why the chain stops here"
@@ -1137,28 +1277,31 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                       After <span className="font-medium text-foreground">{top.label}</span>{stage.title ? ` (${stage.title})` : ''} there is nothing to show.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {steps.length > 1 && (
-                        <Button type="button" variant="outline" size="sm" onClick={() => back(steps.length - 2)}>↩ Back one step</Button>
-                      )}
-                      <Button type="button" variant="outline" size="sm" onClick={onBrowse}>Browse</Button>
+                      {previousButton}
+                      {(steps.length > 1 || cameFrom) && <Button type="button" variant="outline" size="sm" onClick={onBrowse}>Browse</Button>}
                     </div>
                   </div>
                 </div>
               </Card>
+            ) : three && lost === key ? (
+              <DrawingFallback lost back={previousButton} onRetry={drawAgain} />
             ) : (
+              <DrawingGuard resetKey={`${key}|${three}`} back={previousButton} onRetry={drawAgain}>
               <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
                 {three ? (
-                  <Graph3D data={drawn3d.data ?? graph} center={top.id} selected={selected3d} title={title} subtitle=""
+                  <Graph3D key={redraw} data={drawn3d.data ?? graph} center={top.id} selected={selected3d} title={title} subtitle=""
                     onSelect={(id) => clickCard(acrossCardId(id))} onOpen={(id) => openCard(acrossCardId(id))} onNoWebGL={lost3d}
+                    onLost={() => setLost(key)}
                     guided={!isDoc} across={drawn3d.across} onMore={showMoreAcross} onBack={closeCategory}
                     panelRoom={panelHidden && window.innerWidth > PANEL_BESIDE ? PANEL_ROOM : 0} beside={beside}
                     height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
                 ) : (
-                  <GraphChart data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
+                  <GraphChart key={redraw} data={graph} center={top.id} selected={selectedId} title={title} subtitle=""
                     onSelect={clickCard} onOpen={openCard} totals={totals}
                     height={full ? Math.max(360, screenHeight - FULL_ROOM) : undefined} />
                 )}
               </Suspense>
+              </DrawingGuard>
             )}
           </div>
           {!panelHidden && selected && (
