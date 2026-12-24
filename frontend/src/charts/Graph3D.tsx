@@ -1076,12 +1076,14 @@ export default function Graph3D({
   const showPills = useCallback(() => {
     const holder = pillBox.current
     if (!holder || !graph.current) return
-    const { center: middle, selected: chosen, hovered } = view.current
+    const { center: middle, selected: chosen, hovered, hidden } = view.current
     const wanted = new Map<string, Link3D>()
     for (const id of new Set([hovered, chosen === middle ? null : chosen])) {
       if (!id || !nodes.current.has(id)) continue
       // (23-Dec: none on the lines of the connections - it would cover their cards; the band's heading says it)
-      links.current.filter((link) => !link.trunk && !link.colour && (link.edge.source === id || link.edge.target === id))
+      // (nor on a link to a card hidden while the connections are shown: its line is not drawn either)
+      links.current.filter((link) => !link.trunk && !link.colour && (link.edge.source === id || link.edge.target === id)
+        && !hidden.has(link.edge.source) && !hidden.has(link.edge.target))
         .sort((a, b) => Math.abs(b.edge.amount ?? 0) - Math.abs(a.edge.amount ?? 0)).slice(0, PILLS)
         .forEach((link) => wanted.set(link.edge.id, link))
     }

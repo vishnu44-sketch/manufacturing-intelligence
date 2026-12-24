@@ -45,7 +45,8 @@ node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours 
                           22-Dec: connections=True (?connections=1, "Show connections" of the 3D view): a product
                           also has the sales people who sold it and the states / countries it is sold in (the same
                           invoice lines, so each of these groups adds up to the product's net sales, less the
-                          Unknown rows); every group is in order of its link's amount, by name when its links have
+                          Unknown rows; 23-Dec: likewise every sales card has all the other kinds, and a lifecycle
+                          record its product, customer, sales person and shipment); every group is in order of its link's amount, by name when its links have
                           none; band + offset: the next page of one group; q: the connections whose name or code
                           holds a text, of every group. Without it the reply is as before ("Explain this" uses it)
                           23-Dec: a products group with more than CATEGORY_FROM products of 2 or more categories has
@@ -205,12 +206,19 @@ LINKS = {
 }
 # 22-Dec: the same for Show connections (node(connections=True)): a product also has its sales people and states
 # (23-Dec: a category its customers and sales people - what they bought / sold of this category; a sales person, state /
-# country and sale type its products, by category when they are many)
-CONNECTIONS = {**LINKS, "product": [("BOUGHT", "customer", False), ("HANDLED_BY", "sales_person", True),
-                                    ("IN_STATE", "state", True), ("IN_CATEGORY", "category", True)],
+# country and sale type its products, by category when they are many; later that day: every one of them all the other
+# kinds of the sales lines, each group from this node's own lines only)
+CONNECTIONS = {**LINKS,
+               "product": [("BOUGHT", "customer", False), ("HANDLED_BY", "sales_person", True), ("IN_STATE", "state", True),
+                           ("BUYS_AS", "sale_type", True), ("IN_CATEGORY", "category", True)],
                "category": [("IN_CATEGORY", "product", False), ("BOUGHT", "customer", False),
-                            ("HANDLED_BY", "sales_person", True)],
-               **{kind: [*LINKS[kind], ("BOUGHT", "product", True)] for kind in ("sales_person", "state", "sale_type")}}
+                            ("HANDLED_BY", "sales_person", True), ("IN_STATE", "state", True), ("BUYS_AS", "sale_type", True)],
+               "sales_person": [("HANDLED_BY", "customer", False), ("BOUGHT", "product", True), ("IN_STATE", "state", True),
+                                ("BUYS_AS", "sale_type", True)],
+               "state": [("IN_STATE", "customer", False), ("HANDLED_BY", "sales_person", True), ("BOUGHT", "product", True),
+                         ("BUYS_AS", "sale_type", True)],
+               "sale_type": [("BUYS_AS", "customer", False), ("HANDLED_BY", "sales_person", True), ("BOUGHT", "product", True),
+                             ("IN_STATE", "state", True)]}
 CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
 CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
 # what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
@@ -1265,6 +1273,8 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     if kind not in LINKS:  # a document page, or a BOM / lifecycle card: its few groups are read whole, then cut
         reply = (_document_reply(parse_key(kind, key), fy) if kind == "document"
                  else drill([f"{kind}:{str(key or '').strip()}"], fy, CONNECTIONS_MOST, CONNECTIONS_MOST))
+        if kind in LIFE_TYPES:  # 23-Dec: and the product, customer, sales person, shipment of the record
+            reply = graph_lifecycle.with_related(reply)
         if band and band not in [_band_of(group) for group in reply["groups"]]:
             raise BadRequest("This card has no such group of connections.")
         return _cut(_group_by_category(reply, band, q, category), limit, band, offset, q)

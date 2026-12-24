@@ -907,6 +907,72 @@ def top_reply(path, nodes, run_start, when, limit):
             "lifecycle_left": [g["band"] for g in groups if g["band"] != "MADE_OF"]}
 
 
+# ------------------------------------------------------------------ Show connections of a record (23-Dec)
+# edge: (its cards' type, one card's heading, the heading of several)
+RELATED = {"FOR_PRODUCT": ("product", "Product", "Products"), "SHIPPED_TO": ("customer", "Customer", "Customers"),
+           "HANDLED_BY": ("sales_person", "Sales person", "Sales people"), "SHIPPED_IN": ("shipment", "Shipment", "Shipments")}
+
+
+def _related(kind, key):
+    """{edge: [(card key, amount, units)]} of a record: only what its own row and its own invoice lines name."""
+    found_tables, row = tables(), record(kind, key) or {}
+    found = {}
+    if kind == "shipment":  # every line of the invoice it delivered
+        lines, args = "f.invoice_number = %s AND f.customer_id = %s", [row.get("invoice_number"), row.get("customer_id")]
+        for edge, column in (("FOR_PRODUCT", "f.product_id"), ("HANDLED_BY", "f.sales_person_id")):
+            found[edge] = _rows(f"SELECT {column} AS k, SUM(f.net_taxable_value) AS amount, SUM(f.net_quantity) FROM "
+                                f"fact_invoice_lines f WHERE {lines} AND f.document_type = 'INVOICE' AND f.invoice_date <= CURDATE() "
+                                f"AND {column} <> -1 GROUP BY {column} ORDER BY amount DESC, k", args)
+        return found
+    if kind != "rfq":  # an RFQ has its customer, sales person and products as bands
+        code = row.get("product_code") or row.get("item_code")
+        found["FOR_PRODUCT"] = [(k, None, None) for k, in _rows(
+            "SELECT product_id FROM dim_products WHERE product_code = %s AND product_id <> -1", [code], 1)]
+    if not {ALLOCATIONS, "sim_shipments", MAIN[kind], *(["sim_serials"] if kind == "plan" else [])} <= found_tables:
+        return found
+    where, args = _alloc_where({kind: key})
+    if kind != "rfq":
+        for edge, column in (("SHIPPED_TO", "f.customer_id"), ("HANDLED_BY", "f.sales_person_id")):
+            found[edge] = _rows(f"SELECT {column} AS k, NULL, COUNT(*) AS units FROM {ALLOCATIONS} a JOIN fact_invoice_lines f "
+                                f"ON f.invoice_line_id = a.invoice_line_id WHERE {where} AND {column} <> -1 "
+                                f"GROUP BY {column} ORDER BY units DESC, k", args)
+    if kind in ("rfq", "ticket", "claim"):  # a build and a serial have it as a band
+        found["SHIPPED_IN"] = _rows(f"SELECT a.shipment_no AS k, NULL, COUNT(*) FROM {ALLOCATIONS} a WHERE {where} "
+                                    "GROUP BY a.shipment_no ORDER BY k", args)
+    return found
+
+
+def with_related(reply):
+    """The one-step reply of a lifecycle record with the groups of RELATED it does not have already."""
+    kg = _kg()
+    top = reply["node"]
+    kind, key = top["type"], top["key"]
+    found = _cached(("related", kind, str(key)), lambda: _related(kind, key))
+    neighbours, edges, groups = list(reply["neighbours"]), list(reply["edges"]), list(reply["groups"])
+    seen, have = {n["id"] for n in neighbours}, {g["type"] for g in groups}
+    for edge, (card, one, many) in RELATED.items():
+        if card in have:
+            continue
+        count = 0
+        for k, amount, units in found.get(edge, []):
+            try:
+                node = step_node(card, k) if card in LIFE_TYPES else kg._path_nodes([(card, str(k))])[0]
+            except kg.NotFound:  # not in the lists: never a card
+                continue
+            extra = {} if amount is None else {"amount": amount}
+            if units is not None:
+                extra["qty_text"] = _plural(int(_num(units)), "unit")
+            if node["id"] not in seen:
+                seen.add(node["id"])
+                neighbours.append(node)
+            edges.append(kg._edge(top["id"], node["id"], edge, simulated=True, **extra))
+            count += 1
+        if count:
+            groups.append({"edge": edge, "band": edge, "title": one if count == 1 else many, "type": card, "shown": count,
+                           "total": count, "simulated": True})
+    return {**reply, "neighbours": neighbours, "edges": edges, "groups": groups}
+
+
 # ------------------------------------------------------------------ the search box
 def find(text, kinds, upto):
     """{type: ([node], total)} of the lifecycle records whose number starts with the text (an RFQ, order, shipment,

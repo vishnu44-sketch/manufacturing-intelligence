@@ -155,7 +155,7 @@ export const EDGE_NAMES: Record<string, string> = {
   RFQS: 'RFQs', PLANNED_BUILDS: 'Planned builds', SHIPPED: 'Shipped', SERVICE: 'Service', WARRANTY: 'Warranty',
   BUILT: 'Built', CARRIED: 'Carried', BUILT_BY: 'Built by', SHIPPED_IN: 'Shipped in',
   RFQ_FROM: 'RFQ from', QUOTED_BY: 'Quoted by', QUOTED: 'Quoted', SHIPPED_TO: 'Shipped to', FOR_SERIAL: 'For serial',
-  SUSPECTED_ITEM: 'Suspected part',
+  SUSPECTED_ITEM: 'Suspected part', FOR_PRODUCT: 'For product',
   // 17-Dec: the guided Lifecycle mode's own bands (GUIDED_BANDS)
   CATEGORIES: 'Categories', PRODUCTS: 'Products', BOM_PARTS: 'BOM parts', RAW_MATERIAL: 'Raw material', SUPPLIER: 'Supplier',
   PRE_PLAN: 'Pre-plan', ACTUAL: 'Actual', SHIPMENTS: 'Shipments', SERVICE_WARRANTY: 'After-sale service', CUSTOMERS: 'Customers',

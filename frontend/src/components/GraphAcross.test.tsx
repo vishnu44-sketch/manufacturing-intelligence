@@ -425,6 +425,25 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(muted).not.toMatch(/rgba/)
   })
 
+  it('while the connections are shown, pointing at the card names no link of the hidden cards; the chain names them again', async () => {
+    await pumpIn3d()
+    const graph = lastGraph()!
+    const pills = () => graph.stage.children.filter((child: unknown) => child instanceof Group && child.renderOrder === 30)
+      .flatMap((group: Group) => group.children as Sprite[])
+    act(() => graph.hover(PUMP.id))
+    expect(pills()).toHaveLength(2)                                             // the rotor's and the seal's links
+    act(() => graph.hover(null))
+    act(() => graph.click(PUMP.id))
+    fireEvent.click(await screen.findByRole('button', { name: /Show connections/ }))
+    await waitFor(() => expect(graph.ids()).toContain(SAKURA.id))
+    act(() => graph.hover(PUMP.id))
+    expect(pills()).toHaveLength(0)
+    fireEvent.click(screen.getAllByRole('button', { name: /Back to chain/ })[0])
+    await waitFor(() => expect(graph.ids()).not.toContain(SAKURA.id))
+    act(() => graph.hover(PUMP.id))
+    expect(pills()).toHaveLength(2)
+  })
+
   it('a card across: one click its details, a double-click starts a new chain from it (Back returns)', async () => {
     await pumpIn3d()
     fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
