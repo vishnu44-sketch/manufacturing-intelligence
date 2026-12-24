@@ -469,6 +469,14 @@ function GuidedPanel({ node, top, reply, list, selectedId, onPick, onOpen, onTop
   )
 }
 
+/** The reply of these steps - a document page: its own links, as before (no chain); anything else: the chain from
+ *  its stage. */
+function readSteps(ids: string[]): Promise<GraphLifecycleReply> {
+  return isDocumentStart(ids)
+    ? api.graphPath(ids.slice(0, 1), '', NEIGHBOURS).then(documentReply)
+    : api.graphLifecycle(ids)
+}
+
 export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGuidedProps) {
   const key = steps.join('\n')
   const [shown, setShown] = useState<{ key: string; reply: GraphLifecycleReply } | null>(null)
@@ -499,6 +507,10 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   const [acrossShown, setAcrossShown] = useState<{ id: string; reply: GraphNodeReply } | null>(null)
   const [acrossFailure, setAcrossFailure] = useState<{ id: string; text: string } | null>(null)
   const [acrossTries, setAcrossTries] = useState(0)
+  // 24-Dec (owner: "when I click stay on same page then go in that target page, in that middle don't open any other
+  // pages"): the card across whose new chain is being read (per steps) - the connections stay drawn until it is here
+  const [starting, setStarting] = useState<{ key: string; card: GraphNode; error: string } | null>(null)
+  const startTurn = useRef(0)
 
   // the reply of these steps: the one read now, else one kept from before (going back asks nothing again)
   const fresh = steps.length ? (shown?.key === key ? shown.reply : guidedReplies.get(key) ?? null) : null
@@ -512,12 +524,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
   useEffect(() => {
     if (!key || guidedReplies.has(key)) return
     let gone = false
-    const ids = key.split('\n')
-    // a document page: its own links, as before (no chain); anything else: the chain from its stage
-    const reading = isDocumentStart(ids)
-      ? api.graphPath(ids.slice(0, 1), '', NEIGHBOURS).then(documentReply)
-      : api.graphLifecycle(ids)
-    reading
+    readSteps(key.split('\n'))
       .then((answer) => {
         if (gone) return
         guidedReplies.set(key, answer)
@@ -725,6 +732,12 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     setFailure(null)
     onSteps(next)
   }
+  // 24-Dec: the steps changed some other way (the browser's Back, the path, Browse) while a card's chain is read: given up
+  useEffect(() => () => {
+    startTurn.current++
+    setStarting(null)
+  }, [key])
+  const startingNow = anchor && starting?.key === key ? starting : null
   const back = (index: number) => {
     if (index < 0 || index >= steps.length - 1) return
     go(steps.slice(0, index + 1))
@@ -767,14 +780,46 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
       return
     }
     recent.current = { id: card.id, at: Date.now() }
-    setPicked(null)
-    setAcrossAt(null)
-    go([guidedStepId(card.id)])
+    const next = [guidedStepId(card.id)]
+    const open = () => {
+      setStarting(null)
+      setPicked(null)
+      setAcrossAt(null)
+      go(next)
+    }
+    // 24-Dec: from the connections (the chain behind them is hidden): they stay as they are, the card selected, until
+    // its chain is read - then straight to it, the old chain is never drawn in between. Not read: the connections
+    // stay, with the error and Try again. The address changes only with the new chain (Back: one entry, as before).
+    if (!anchor || guidedReplies.has(next.join('\n'))) {
+      startTurn.current++
+      open()
+      return
+    }
+    if (starting?.key === key && !starting.error) return // one read at a time: more double-clicks wait
+    const mine = ++startTurn.current
+    if (acrossCards.some((one) => one.id === card.id)) setPicked({ key, id: card.id })
+    setStarting({ key, card, error: '' })
+    readSteps(next)
+      .then((answer) => {
+        guidedReplies.set(next.join('\n'), answer)
+        if (mine === startTurn.current) open() // (else: Back to chain, another page or 2D since)
+      })
+      .catch((err) => {
+        if (mine === startTurn.current && !(err instanceof AuthError)) {
+          setStarting({ key, card, error: problemText(err, 'This step could not be read - please try again.') })
+        }
+      })
+  }
+  /** 24-Dec: the new chain being read is given up (Back to chain, another step, 2D): its late reply opens nothing. */
+  const stopStarting = () => {
+    startTurn.current++
+    setStarting(null)
   }
   /** 22-Dec: Drill across a card of the drawing (the top card or one of its band): its across beside it in 3D and
    *  listed in the panel (the hidden panel opens). */
   const openAcross = (card: GraphNode) => {
     if (!canDrillAcross(card)) return
+    stopStarting()
     setAcrossFailure(null)
     acrossTurn.current++
     setAcrossPage(null)
@@ -785,6 +830,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
     }
   }
   const closeAcross = () => {
+    stopStarting()
     acrossTurn.current++
     setAcrossPage(null)
     setAcrossAt(null)
@@ -890,11 +936,13 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
       return
     }
     setNoWebGL(false)
+    stopStarting()
     setAcrossAt(null) // 22-Dec: Drill across is a 3D view only
     setThree(!three)
     view.keep(!three)
   }
   const lost3d = () => {
+    stopStarting()
     setThree(false)
     setNoWebGL(true)
     view.keep(false)
@@ -1056,6 +1104,19 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view }: GraphGui
                       : acrossCards.length ? `Connections of ${anchor.label}: ${acrossWords} - click one for its details, double-click it to start a new chain there${acrossInfo?.groups.some((group) => group.within && !group.within.open) ? '; a category card opens its products' : ''}${opening ? ` · Opening ${opening}…` : ''}`
                         : `No connections for ${anchor.label}`}
                 </span>
+              )}
+              {startingNow && !startingNow.error && (
+                <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status" data-across-start="">
+                  <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
+                  Opening the chain of {startingNow.card.label}…
+                </span>
+              )}
+              {startingNow?.error && (
+                <div className={cn(ERROR_BOX, 'basis-full')} role="alert" data-across-start="">
+                  <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
+                  <span className="flex-1">{startingNow.error}</span>
+                  <Button type="button" variant="outline" size="xs" className="flex-none" onClick={() => startFrom(startingNow.card)}>Try again</Button>
+                </div>
               )}
               {noWebGL && (
                 <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">

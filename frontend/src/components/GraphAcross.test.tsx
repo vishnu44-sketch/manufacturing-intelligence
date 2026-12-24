@@ -526,6 +526,88 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
   })
 
+  // 24-Dec (owner: "when I click stay on same page then go in that target page, in that middle don't open any other pages")
+  /** The connections of the pump, with the customer's chain answered only when `answer` is called. */
+  async function slowChain() {
+    let answer = (_: Response) => {}
+    const fetch = await pumpIn3d()
+    const plain = fetch.getMockImplementation()!
+    fetch.mockImplementation((url: string, init?: RequestInit) => (url === lifecycleUrl([SAKURA])
+      ? new Promise<Response>((resolve) => { answer = resolve }) : plain(url, init)))
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
+    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
+    return { fetch, customers, answer: (response: Response) => act(async () => answer(response)) }
+  }
+  const OPENING = `Opening the chain of ${SAKURA.label}…`
+  const sakuraCard = (customers: HTMLElement) => within(customers).getByRole('button', { name: SAKURA.label })
+
+  it('a new chain from a card across: the connections stay while it is read (never the old chain), then straight to it', async () => {
+    const { fetch, customers, answer } = await slowChain()
+    const before = cards(lastGraph())
+    fireEvent.doubleClick(sakuraCard(customers))
+    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
+    // while it is read: the same page - the connections, their cards, the pump's path and address; the card selected
+    expect(screen.getByText(OPENING)).toHaveAttribute('role', 'status')
+    expect(acrossBox()).toBeInTheDocument()
+    expect(within(acrossBox()).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
+    expect(cards(lastGraph())).toEqual(before)
+    expect(lastGraph().props.across?.anchor ?? PUMP.id).toBe(PUMP.id)
+    expect(screen.getByRole('button', { name: 'Back to chain' })).toBeInTheDocument()
+    expect(screen.queryByText('Reading the next stage…')).not.toBeInTheDocument()
+    expect(stepsInAddress()).toEqual([PUMP.id])
+    expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent(SAKURA.sub)
+    // more double-clicks (the same card, another one, the button in its details) wait: one read only
+    fireEvent.doubleClick(sakuraCard(customers))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Start a new chain here ›' }))
+    expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1)
+    expect(stepsInAddress()).toEqual([PUMP.id])
+
+    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
+    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
+    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
+    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
+    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
+    expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1)                             // the reply read is the one drawn
+    act(() => window.history.back())                                                  // one entry: back at the pump's chain
+    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+  })
+
+  it('the new chain cannot be read: the connections stay with the error; Try again reads it, then the chain', async () => {
+    const { fetch, customers, answer } = await slowChain()
+    fireEvent.doubleClick(sakuraCard(customers))
+    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
+    await answer(new Response(JSON.stringify({ detail: 'The data cannot be read right now - please try again in a minute.' }), { status: 503 }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The data cannot be read right now')
+    expect(within(acrossBox()).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
+    expect(lastGraph().ids()).toContain(SAKURA.id)
+    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
+    expect(stepsInAddress()).toEqual([PUMP.id])
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(2))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(acrossBox()).toBeInTheDocument()
+    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
+    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
+    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
+  })
+
+  it('Back to chain while the new chain is read: the chain is back, and the late reply opens nothing', async () => {
+    const { fetch, customers, answer } = await slowChain()
+    fireEvent.doubleClick(sakuraCard(customers))
+    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
+    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
+    expect(stepsInAddress()).toEqual([PUMP.id])
+    expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id])
+    expect(screen.getByRole('button', { name: 'Show connections' })).toBeEnabled()
+  })
+
   it('Back to chain and a new step close it; the reply is kept (asked once)', async () => {
     const fetch = await pumpIn3d()
     fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
