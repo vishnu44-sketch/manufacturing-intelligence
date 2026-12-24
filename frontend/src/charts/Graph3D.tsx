@@ -49,17 +49,18 @@
 // places, band by band (Products, then Sales people ...). They stand around the anchor (acrossLayout): each band a
 // block of cards (columns and rows, spaced by the real card width) with its heading ("Products · 25") above it, the
 // blocks stacked right of the anchor (and left of it when one side does not fit the drawing). Each band has one
-// thick "trunk" line in its colour from the anchor to a junction on the edge of its block (the junction is no card:
-// never picked, not in the legend or the PNG's). (Until 24-Dec thin lines ran from there to each of its cards.)
+// thick "trunk" line in its colour from the anchor to a small junction dot just before its heading (the junction is
+// no card: never picked, not in the legend or the PNG's). (Until 24-Dec thin lines ran from there to each of its cards.)
 // While shown, the hidden cards stay where they were (held there, not drawn, never hovered or clicked, their links
 // and the captions not drawn either). Back to chain plays it in reverse: the connections fly back into the anchor,
 // then the hidden cards come out of it to exactly their places again. About a second each way; at once for people
 // who asked for less motion. The camera shows the anchor and its connections (Fit brings that picture back).
 // 23-Dec: each of these cards is a chip, and the drawing is as tall as they need (acrossLayout.ts): none covers another.
-// 24-Dec (owner: "I cannot see the bubbles clearly"): each band stands on its own PANEL - a soft box in the band's
-// colour with a strong edge on the anchor's side, its heading, cards and "+N more" tile inside. The band's trunk ends
-// on that edge and NO line runs from there to a card any more (they ran behind the cards of the same row). The chips
-// have a border in their colour, a soft shadow and bigger words; with room to spare the camera comes nearer (ZOOM_IN).
+// 24-Dec (owner: "I cannot see the bubbles clearly"): the chips have a border in their colour, a soft shadow and
+// bigger words; with room to spare the camera comes nearer (ZOOM_IN). NO line runs from a band's junction to a card
+// any more (they ran behind the cards of the same row). (A coloured box around each band was tried and taken out
+// again the same day - the owner wants the plain heading over its cards.) The button beside the anchor (Back to chain)
+// never stands on the anchor, its card or a trunk (besideCard.ts `lines`).
 // 24-Dec (owner: the details panel hid the graph's left and right): Show / Hide details, full screen and the window change
 // the drawing's size, never the chain's places: the camera moves (graphFit.ts) so that every card with its label is in the
 // drawing - one short move once the size stands still (SIZE_WAIT), at once for less motion. A view the user turned,
@@ -79,10 +80,10 @@ import LookDot from '../components/LookDot'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, NARROW, type Paper, downloadImage, fade, pngName, pngPaper, readColours, wantsMotion } from './chartOption'
 import {
-  type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_IN, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
+  ACROSS_HEAD, type Across3D, type AcrossGroup3D, BACK_SIZE, FIT_PAD, MORE_SIZE, type Room, ZOOM_IN, ZOOM_ROOM, acrossCaption, acrossPicture, backId, moreId,
   wrapName,
 } from './acrossLayout'
-import { type Box, besidePlace } from './besideCard'
+import { type Box, type Line, besidePlace } from './besideCard'
 import { type CameraView, type DrawSize, type Reach, coverEachOther, fitView, focalOf, sameView, screenBoxes, shiftView, wholeInView } from './graphFit'
 import { type LayerCaption, type LayerPlan, guidedLayers, layerPlan, layersOf } from './graphLayers'
 import { ICON_BOX, LOOK_ICONS, cutName, factLine, linkPill } from './graphLook'
@@ -92,7 +93,8 @@ import useThemeName from './useThemeName'
 import './chart.css'
 import './graph3d.css'
 
-export { ACROSS_HEAD, type AcrossCard, BACK, MORE, type Room, acrossLayout } from './acrossLayout'
+export { type AcrossCard, BACK, MORE, type Room, acrossLayout } from './acrossLayout'
+export { ACROSS_HEAD }
 
 export interface Graph3DProps {
   data: GraphData
@@ -124,7 +126,7 @@ const SPREAD_BAND = 90 // ms: the most one band waits for the one before it (wit
 export const ACROSS_MS = SPREAD_MS + SPREAD_LATE // ms: the longest the cards take to come out to their places
 const ACROSS_SMALL = 0.3 // a card going into the anchor ends (and one coming out starts) this small
 const TRUNK_WIDTH = 1.3 // the width of a band's trunk (thicker than every other link)
-const JUNCTION_PX = 8 // px: a band's junction (the end of its trunk, on its panel's edge)
+const JUNCTION_PX = 8 // px: a band's junction dot (the end of its trunk, just before its heading)
 /** The id start of a band's junction (a dot in the 3D drawing, no card: never picked, never in the legend). */
 export const JUNCTION = 'junction|'
 const MORE_WAIT = 300 // ms: the 2nd click of a double-click on the tile adds nothing more
@@ -233,8 +235,6 @@ interface Node3D {
   card: CardSize
   junction?: string // 22-Dec: a band's junction (its heading): no card, never picked, not in nodes.current
   colour?: string // ... in its band's colour
-  // 24-Dec: the band's panel, in px: its size, where its middle is from the junction, the side its strong edge is on
-  panel?: { w: number; h: number; dx: number; dy: number; edge: 'left' | 'right' }
   more?: { group: string; count: number; back?: boolean } // 23-Dec: a band's "+N more" (back: "All categories") tile (kept with the junctions: no card either)
   x?: number
   y?: number
@@ -306,39 +306,18 @@ interface Move {
   glide?: boolean // 23-Dec: a card shown already that only moves over ("+5 more"): full size and strength all the way
 }
 
-const PANEL_SCALE = 2 // a band's panel is drawn at twice its size
-const PANEL_EDGE = 4 // px: its strong edge, on the anchor's side
-
-/** 24-Dec: a band's panel - a rounded box in a light tint of the band's colour with a thin border and a strong edge in
- *  that colour on the anchor's side (the band's trunk ends there); its heading, cards and tile stand on it. Drawn
- *  under them, never picked (no hover, no click, no drag). */
-function panelSprite(panel: { w: number; h: number; edge: 'left' | 'right' }, colour: string, colours: Colours): Sprite | null {
-  const scale = PANEL_SCALE
-  const made = drawing(Math.max(1, Math.round(panel.w * scale)), Math.max(1, Math.round(panel.h * scale)))
+/** 22-Dec: a band's junction dot - a small disc in the band's colour; never picked (another layer: no hover, no
+ *  click, no drag). */
+function junctionSprite(colour: string): Sprite | null {
+  const made = drawing(32, 32)
   if (!made) return null
-  const { canvas, ctx } = made
-  const box = () => {
-    ctx.beginPath()
-    ctx.roundRect?.(scale / 2, scale / 2, canvas.width - scale, canvas.height - scale, 12 * scale)
-  }
-  box()
-  ctx.fillStyle = colours.box // (its tint over the drawing's own colour: the same with anything behind it)
-  ctx.fill()
-  ctx.fillStyle = fade(colour, colours.dark ? 0.17 : 0.09)
-  ctx.fill()
-  ctx.save()
-  box()
-  ctx.clip?.()
-  ctx.fillStyle = colour
-  ctx.fillRect(panel.edge === 'left' ? 0 : canvas.width - PANEL_EDGE * scale, 0, PANEL_EDGE * scale, canvas.height)
-  ctx.restore()
-  box()
-  ctx.strokeStyle = fade(colour, colours.dark ? 0.55 : 0.4)
-  ctx.lineWidth = scale
-  ctx.stroke()
-  const sprite = spriteOf(canvas, 0, false)
-  sprite.userData = { kind: 'panel', width: panel.w, height: panel.h, colour, edge: panel.edge }
-  sprite.raycast = () => {} // drawn, but the library's hover, click and drag never find it
+  made.ctx.fillStyle = colour
+  made.ctx.beginPath()
+  made.ctx.arc(16, 16, 14, 0, Math.PI * 2)
+  made.ctx.fill()
+  const sprite = spriteOf(made.canvas, 2, false)
+  sprite.userData = { kind: 'junction', colour }
+  sprite.layers.set(1)
   return sprite
 }
 
@@ -529,7 +508,7 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
   const at = 2 + 2 * CHIP_PAD + CHIP_DISC // where the words start
   const room = (size.w - at - CHIP_PAD - 2) * scale
   const fits = (text: string) => ctx.measureText(text).width <= room
-  // 24-Dec: a white box with a border in its own colour and a soft shadow under it: clear on its band's panel
+  // 24-Dec: a white box with a border in its own colour and a soft shadow under it
   const line = chosen ? 2.5 : 1.25
   const colour = LOOK_COLOURS[lookOf(node)]
   const box = () => {
@@ -1132,34 +1111,12 @@ export default function Graph3D({
     const look = looks.current.get(item.id)
     popLook(group, look?.size ?? 1, look?.opacity ?? 1)
   }, [sizeSprite])
-  /** 24-Dec: draws a band's panel (again: another size, another theme) in its junction's group, its place from there. */
-  const paintPanel = useCallback((item: Node3D, group: Group) => {
-    if (item.more || !item.panel) return
-    const colour = item.colour ?? tint.current.muted
-    const key = [item.panel.w, item.panel.h, item.panel.edge, colour, tint.current.dark].join('|')
-    let sprite = (group.children as Sprite[]).find((one) => one.userData.kind === 'panel')
-    if (sprite && sprite.userData.key !== key) {
-      drop(group, sprite)
-      sprite = undefined
-    }
-    if (!sprite) {
-      sprite = panelSprite(item.panel, colour, tint.current) ?? undefined
-      if (!sprite) return
-      sprite.userData.key = key
-      group.add(sprite)
-    }
-    sizeSprite(sprite, true)
-    sprite.position.set(item.panel.dx * plan.current.unit, item.panel.dy * plan.current.unit, 0)
-    const look = looks.current.get(item.id)
-    popLook(group, look?.size ?? 1, look?.opacity ?? 1)
-  }, [sizeSprite])
   const paintTiles = useCallback(() => {
     for (const item of junctions.current.values()) {
       const group = dots.current.get(item.id)
-      if (group && !item.more) paintPanel(item, group)
-      else if (group) paintMore(item, group)
+      if (group) paintMore(item, group)
     }
-  }, [paintMore, paintPanel])
+  }, [paintMore])
 
   /** Frees everything drawn for one node. */
   const dropMarks = useCallback((made: Marks) => {
@@ -1336,8 +1293,27 @@ export default function Graph3D({
       if (one === item || view.current.hidden.has(one.id) || (one.junction !== undefined && !one.more)) continue
       others.push(...(taken(one)?.all ?? []))
     }
+    // 24-Dec: the connections shown around this card: its trunks (to each band's dot) and the bands' headings are kept
+    // clear too - the button never stands on the item, its name or a line to a group
+    const lines: Line[] = []
+    if (item.id === anchor) {
+      const start = made.graph2ScreenCoords(item.x as number, item.y as number, item.z as number)
+      const depth = (((item.x as number) - eye.x) * (looks.x - eye.x) + ((item.y as number) - eye.y) * (looks.y - eye.y)
+        + ((item.z as number) - eye.z) * (looks.z - eye.z)) / far
+      const per = focal / (depth || 1) // px per unit of the graph, where the connections stand
+      for (const one of junctions.current.values()) {
+        if (one.more || ![one.x, one.y, one.z].every(Number.isFinite)) continue
+        const end = made.graph2ScreenCoords(one.x as number, one.y as number, one.z as number)
+        lines.push({ x1: start.x, y1: start.y, x2: end.x, y2: end.y })
+      }
+      for (const head of heads.current) {
+        const at = made.graph2ScreenCoords(head.x, head.y, head.z)
+        const half = (ACROSS_HEAD * plan.current.unit * per) / 2
+        others.push({ left: at.x, right: at.x + headWidth(head.caption) * plan.current.unit * per, top: at.y - half, bottom: at.y + half })
+      }
+    }
     const place = besidePlace(mine.disc, mine.all, { width: el.offsetWidth || 140, height: el.offsetHeight || 28 },
-      { left: 0, right: size.width, top: 0, bottom: size.height }, others)
+      { left: 0, right: size.width, top: 0, bottom: size.height }, others, lines)
     if (!place) return hide()
     const move = `translate(${Math.round(place.x + canvas.offsetLeft)}px, ${Math.round(place.y + canvas.offsetTop)}px)`
     if (el.style.transform !== move) el.style.transform = move
@@ -1483,7 +1459,7 @@ export default function Graph3D({
       .nodeThreeObject((n) => {
         const item = n as Node3D
         if (item.junction !== undefined) {
-          // 22-Dec: a band's junction (24-Dec: its band's panel, never picked), in the look its move has now
+          // 22-Dec: a band's junction: only its dot (never picked), in the look its move has now
           const group = new Group()
           group.renderOrder = 20
           if (item.more) { // 23-Dec: a band's "+N more" tile (a click: onNodeClick)
@@ -1491,8 +1467,14 @@ export default function Graph3D({
             paintMore(item, group)
             return group
           }
+          const dot = junctionSprite(item.colour ?? tint.current.muted)
+          if (dot) {
+            dot.scale.set(item.r * 2, item.r * 2, 1)
+            group.add(dot)
+          }
           dots.current.set(item.id, group)
-          paintPanel(item, group)
+          const look = looks.current.get(item.id)
+          popLook(group, look?.size ?? 1, look?.opacity ?? 1)
           return group
         }
         const before = marks.current.get(item.id)
@@ -1674,7 +1656,7 @@ export default function Graph3D({
       if (global.scene === scene) delete global.scene // the library leaves its scene on window
       el.replaceChildren()
     }
-  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, paintPanel, linkShown, stopSizing])
+  }, [mark, dropMarks, showPills, stopGlide, endMoves, paintMore, linkShown, stopSizing])
 
   /** 24-Dec: puts the camera there (ms: in one smooth move) and keeps where it was put. */
   const putCamera = useCallback((to: CameraView, ms: number) => {
@@ -2008,11 +1990,7 @@ export default function Graph3D({
         const from = before && posOf(before)
         const item: Node3D = before ?? { id, node: { ...first.node, id, label: caption }, r: (JUNCTION_PX / 2) * unit, card: { w: 0, h: 0 } }
         const to = world(spot)
-        // 24-Dec: the band's panel, from the junction on its edge (the edge on the anchor's side is the strong one)
-        const { left, right, top, bottom } = spot.panel
-        const panel = { w: right - left, h: top - bottom, dx: (left + right) / 2 - spot.x, dy: (top + bottom) / 2 - spot.y,
-          edge: spot.x < 0 ? 'right' as const : 'left' as const }
-        Object.assign(item, { junction: caption, colour, panel }, to, { fx: to.x, fy: to.y, fz: to.z })
+        Object.assign(item, { junction: caption, colour }, to, { fx: to.x, fy: to.y, fz: to.z })
         if (!from) junctionMoves.push({ item, from: { ...anchorAt }, to, delay: starts[spot.band] ?? 0, ms: SPREAD_MS * 0.7, pin: true })
         else if (grows) junctionMoves.push({ item, from, to, delay: 0, ms: SPREAD_MS, pin: true, glide: true })
         junctionsNext.set(id, item)
@@ -2095,8 +2073,8 @@ export default function Graph3D({
     byId.current = new Map(data.nodes.map((node) => [node.id, node]))
     const biggestEdge = Math.max(0, ...data.edges.filter((e) => MONEY_EDGES.has(e.type)).map((e) => Math.abs(e.amount ?? 0)))
     // a link with an amount is a thin line, a little wider for more; a document or "buys like" link the thinnest
-    // (22-Dec: the connections - a thick trunk in its band's colour from the anchor to each band's junction, on the edge
-    // of the band's panel; 24-Dec: no line from there to the band's cards - they ran behind the cards of their row)
+    // (22-Dec: the connections - a thick trunk in its band's colour from the anchor to each band's junction, just
+    // before its heading; 24-Dec: no line from there to the band's cards - they ran behind the cards of their row)
     const drawn: Link3D[] = [...junctionsNext.values()].filter((item) => !item.more).map((item) => ({ source: anchorId as string, target: item.id,
       edge: { id: `${item.id}|trunk`, source: anchorId as string, target: item.id, type: 'other' }, width: TRUNK_WIDTH,
       colour: item.colour, trunk: item.junction }))

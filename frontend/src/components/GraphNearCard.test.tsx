@@ -5,7 +5,7 @@
 // 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { besidePlace } from '../charts/besideCard'
+import { besidePlace, crosses } from '../charts/besideCard'
 import { DOUBLE } from '../charts/Graph3D'
 import { askOfClick } from '../pageHelpClick'
 import { PUMP, ROTOR, SAKURA, SEAL, acrossReplies, lifecycleUrl, node, nodeUrl, reply } from '../test/acrossReplies'
@@ -87,6 +87,27 @@ describe('where the button stands beside a card (besideCard)', () => {
     // every place covers something: the first one inside the picture is kept (the button is never dropped for that)
     expect(besidePlace(mine[0], mine, size, area, [{ left: 0, right: 800, top: 0, bottom: 500 }])!.side).toBe('right')
     expect(besidePlace(disc(60, 20), [disc(60, 20)], size, { left: 0, right: 120, top: 0, bottom: 30 })).toBeNull()
+  })
+
+  it('24-Dec: the lines from the card to its groups are kept clear too - the other side, else a corner of the picture', () => {
+    const mine = [disc(400, 250), label(400, 250)]
+    const to = (x: number, y: number) => ({ x1: 400, y1: 250, x2: x, y2: y })
+    const right = [to(520, 80), to(520, 200), to(520, 300), to(520, 420)]
+    expect(crosses(right[1], boxAt({ x: 428, y: 236 }))).toBe(true)              // right of the disc: on a line
+    expect(crosses(right[1], boxAt({ x: 232, y: 236 }))).toBe(false)
+    const place = besidePlace(mine[0], mine, size, area, [], right)!
+    expect(place.side).toBe('left')                                             // groups on the right only: left of the item
+    expect(right.some((line) => crosses(line, boxAt(place)))).toBe(false)
+    // groups on both sides, steep lines up and down as well: no side is free - a corner of the picture (top left first)
+    const both = [...right, to(280, 80), to(280, 200), to(280, 300), to(280, 420), to(440, 60), to(360, 60), to(440, 460), to(360, 460)]
+    const corner = besidePlace(mine[0], mine, size, area, [], both)!
+    expect(corner).toEqual({ x: 6, y: 6, side: 'corner' })
+    expect(both.some((line) => crosses(line, boxAt(corner)))).toBe(false)
+    expect(covers(boxAt(corner), mine[0]) || covers(boxAt(corner), mine[1])).toBe(false)
+    // a card in that corner: the next corner
+    expect(besidePlace(mine[0], mine, size, area, [{ left: 0, right: 200, top: 0, bottom: 60 }], both)).toEqual({ x: 6, y: 466, side: 'corner' })
+    // without lines nothing changes: no corner is ever taken
+    expect(besidePlace(mine[0], mine, size, area, [disc(480, 250), disc(320, 250)])!.side).toBe('above')
   })
 })
 

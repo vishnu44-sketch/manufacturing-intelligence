@@ -12,7 +12,7 @@ name: manufacturing-intelligence
 
 services:
   # MySQL 8.4 for the data (ss_gold) and the app's own schema (chats, history, users). The data files live in the
-  # mysql_data volume, so they stay over restarts, updates and "docker compose down" (only "down -v" deletes them).
+  # mysql_data volume, so they stay over restarts, updates and "docker compose down".
   mysql:
     image: mysql:8.4.6
     restart: unless-stopped

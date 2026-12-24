@@ -139,8 +139,8 @@ publishes it on 127.0.0.1 only). Then set `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS
 The compose file runs MySQL 8.4 itself (service `mysql`), so the PC needs only Docker - no MySQL install.
 
 - The data files are in the Docker volume `mysql_data`. They stay when the containers stop, when the PC
-  restarts, after `docker compose down` and after an update of the app. They are deleted only by
-  `docker compose down -v` or by removing the volume by hand.
+  restarts, after `docker compose down` and after an update of the app. They are deleted only when the
+  volume itself is removed.
 - On every start the small service `mysql-setup` runs `docker/mysql-setup/databases-and-users.sh`: it makes
   the data schema (`AI_GOLD_DATABASE`), the app's schema (`APP_DB_NAME`) with its user (`APP_DB_USER`, all
   rights there only) and the read-only AI user (`AI_DB_USER`, SELECT on the data schema only), when they are

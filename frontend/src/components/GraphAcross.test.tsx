@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, canStartChain, byCategory, findWords, isCategoryCard, makeRoom, shownAcross } from './graphAcrossData'
 import { Group, type Sprite } from 'three'
 import { ACROSS_HEAD, ACROSS_MS, type AcrossCard, BACK, GATHER_TOTAL, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
-import { type AcrossGroup3D, FIT_PAD, MORE_SIZE, PANEL_PAD, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
+import { type AcrossGroup3D, ACROSS_JOIN, FIT_PAD, MORE_SIZE, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
 import type { GraphNode, GraphNodeReply } from '../types'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
@@ -157,7 +157,7 @@ describe('the bands across a card (graphAcrossData)', () => {
     for (const a of spots) for (const b of spots) if (a !== b && a.y === b.y) expect(Math.abs(a.x - b.x)).toBeGreaterThanOrEqual(110 + 10)
   })
 
-  it('each band: its heading over its cards, its junction on its panel\'s edge on the anchor\'s side, the trunk room clear', () => {
+  it('each band: its heading over its cards, its junction just before its heading on the anchor\'s side, the trunk room clear', () => {
     const groups = bandsOf({ Customers: 2, Categories: 1, 'Document pages': 1 })
     const sizes = sizesOf(groups, () => 60)
     const plan = acrossLayout(groups, sizes, ANCHOR, { width: 1000, height: 560 }, headW)
@@ -172,54 +172,47 @@ describe('the bands across a card (graphAcrossData)', () => {
       }
       expect(join.x).toBeGreaterThan(ANCHOR.side)                                    // the trunk passes no card
       expect(join.x).toBeLessThan(head.x)
-      // 24-Dec: the band's panel holds its heading and its cards with PANEL_PAD around; the junction is on its edge
-      // that faces the anchor, at half its height - so the trunk ends there and passes nothing
-      const { panel } = join
-      expect(join.x).toBe(panel.left)
-      expect(join.y).toBeCloseTo((panel.top + panel.bottom) / 2)
-      expect(panel.left).toBe(head.x - PANEL_PAD)
-      expect(panel.top).toBe(head.y + ACROSS_HEAD / 2 + PANEL_PAD)
-      expect(panel.right).toBeGreaterThanOrEqual(head.x + head.width + PANEL_PAD)
-      for (const spot of mine) {
-        expect(spot.x + 30).toBeLessThanOrEqual(panel.right - PANEL_PAD)
-        expect(spot.y - 42).toBeGreaterThanOrEqual(panel.bottom + PANEL_PAD - 0.001)
-      }
+      // 24-Dec: no box around a band - its line ends in a dot just before its heading, at the heading's height: it
+      // runs only in the room between the anchor and the bands and passes no card and no words
+      expect(join.x).toBe(head.x - ACROSS_JOIN)
+      expect(join.y).toBe(head.y)
+      expect('panel' in join).toBe(false)
     })
-    // no panel covers another, none the anchor; all of them in the box the camera shows
-    const panels = plan.junctions.map(({ panel }) => [panel.left, panel.right, panel.bottom, panel.top])
-    panels.forEach((one, i) => {
-      expect(overlap(one, [-ANCHOR.side, ANCHOR.side, -ANCHOR.down, ANCHOR.up])).toBe(false)
-      panels.slice(i + 1).forEach((other) => expect(overlap(one, other)).toBe(false))
-      expect(one[0]).toBeGreaterThanOrEqual(plan.box.left)
-      expect(one[1]).toBeLessThanOrEqual(plan.box.right)
-      expect(one[2]).toBeGreaterThanOrEqual(plan.box.bottom)
-      expect(one[3]).toBeLessThanOrEqual(plan.box.top)
-    })
+    // the box the camera shows: the anchor and the bands' own blocks, nothing around them
+    const all = [...plan.spots.values()]
+    expect(plan.box.left).toBe(-ANCHOR.side)
+    expect(plan.box.right).toBeGreaterThanOrEqual(Math.max(...all.map((spot) => spot.x + 30), ...plan.heads.map((head) => head.x + head.width)))
+    expect(plan.box.top).toBeCloseTo(plan.heads[0].y + ACROSS_HEAD / 2)
     expect(plan.heads.map((head) => head.y)).toEqual([...plan.heads.map((head) => head.y)].sort((a, b) => b - a)) // top down
     expect(plan.box.top + plan.box.bottom).toBeCloseTo(0)  // the stack centred on the anchor's row
   })
 
-  it('a band\'s "+N more" tile stands right after its last card (the left of its place), on the band\'s panel', () => {
+  it('a band\'s "+N more" tile stands right after its last card (the left of its place)', () => {
     const groups: AcrossGroup3D[] = [{ title: 'Customers', ids: ['a', 'b', 'c', 'd', 'e'], total: 12, more: 5 }, { title: 'Sale types', ids: ['x', 'y'] }]
     const chip = { w: 200, h: 50 }
     const plan = acrossLayout(groups, chipSizes(groups, chip), ANCHOR, { width: 1100, height: 640 }, headW)
     const tile = plan.spots.get(moreId(groups[0]))!
     const last = plan.spots.get('e')!
     const first = plan.spots.get('a')!
-    const { panel } = plan.junctions[0]
     // its left end where a card's would be: in the row of the last card right after it, or under the first card
     const lefts = [...plan.spots.values()].filter((spot) => spot !== tile).map((spot) => spot.x - chip.w / 2)
     expect(lefts).toContain(tile.x - MORE_SIZE.w / 2)
     if (tile.y === last.y) expect(tile.x - MORE_SIZE.w / 2).toBeGreaterThan(last.x + chip.w / 2)
     else expect(tile.x - MORE_SIZE.w / 2).toBe(first.x - chip.w / 2)
-    expect(tile.x + MORE_SIZE.w / 2).toBeLessThanOrEqual(panel.right - PANEL_PAD)
-    expect(tile.y - MORE_SIZE.h / 2).toBeGreaterThanOrEqual(panel.bottom + PANEL_PAD)
-    // on the left of the anchor a panel's junction is on its right edge
-    const narrow = acrossLayout(bandsOf({ Products: 12, Second: 6, Third: 3, Fourth: 2 }), sizesOf(bandsOf({ Products: 12, Second: 6, Third: 3, Fourth: 2 }), () => 90),
-      ANCHOR, { width: 1400, height: 330 }, headW)
+    expect(tile.x + MORE_SIZE.w / 2).toBeLessThanOrEqual(plan.box.right)
+    expect(tile.y - MORE_SIZE.h / 2).toBeGreaterThanOrEqual(plan.box.bottom)
+    // a band on the left of the anchor: its heading at its right end, its junction just after it (on the anchor's side)
+    const many = bandsOf({ Products: 12, Second: 6, Third: 3, Fourth: 2 })
+    const narrow = acrossLayout(many, sizesOf(many, () => 90), ANCHOR, { width: 1400, height: 330 }, headW)
     const leftJoins = narrow.junctions.filter((join) => join.x < 0)
     expect(leftJoins.length).toBeGreaterThan(0)
-    for (const join of leftJoins) expect(join.x).toBe(join.panel.right)
+    for (const join of leftJoins) {
+      const head = narrow.heads.find((one) => one.band === join.band)!
+      expect(join.x).toBe(head.x + head.width + ACROSS_JOIN)
+      expect(join.y).toBe(head.y)
+      expect(join.x).toBeLessThan(-ANCHOR.side)
+      for (const id of many[join.band].ids) expect(narrow.spots.get(id)!.x + 45).toBeLessThanOrEqual(head.x + head.width + 0.001)
+    }
   })
 
   it('too tall for one side: the next bands go left of the anchor (still clear of each other); a long heading widens its block', () => {
@@ -400,7 +393,7 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     expect(opacityOf(graph, SAKURA.id)).toBe(1)
 
     // one thick trunk per band (pump -> junction), in the band's colour, its heading as its tooltip; 24-Dec: no line
-    // from the junction to the band's cards (they ran behind the cards of their row) - the band's panel holds them
+    // from the junction to the band's cards (they ran behind the cards of their row), and no box around the band
     const trunks = graph.data.links.filter((one: Link) => one.trunk)
     expect(trunks.map((one: Link) => [one.source, graph.props.linkLabel(one)])).toEqual([
       [PUMP.id, 'Customers · 2 of 14 · Search to find the other 12'], [PUMP.id, 'Categories · 1'], [PUMP.id, 'Document pages · 1']])
@@ -418,20 +411,13 @@ describe('Show connections in the Knowledge graph (3D only)', () => {
     // a junction is no card: never picked, no tooltip, not in the legend or the text for screen readers
     const join = graph.node(joins[0])
     expect(graph.props.nodeLabel(join)).toBe('')
-    // what is drawn for it: its band's panel - as big as the layout says, from the junction on its left edge over the
-    // band's cards, drawn under them and never found by the library's hover / click (its raycast finds nothing)
+    // what is drawn for it: only a small dot in its band's colour (no box around the band), on a layer the library's
+    // hover / click never looks at; the band's cards right of it
     const drawnJoin = (graph.props.nodeThreeObject(join) as Group).children as Sprite[]
-    expect(drawnJoin.map((sprite) => sprite.userData.kind)).toEqual(['panel'])
-    const found: unknown[] = []
-    drawnJoin[0].raycast(null as never, found as never)
-    expect(found).toEqual([])
-    expect(drawnJoin[0].renderOrder).toBe(0)
-    expect(drawnJoin[0].userData.edge).toBe('left')
-    expect(drawnJoin[0].position.x).toBeCloseTo(drawnJoin[0].scale.x / 2)                   // it starts at the junction
-    const sakura = graph.node(SAKURA.id)
-    expect(sakura.x).toBeGreaterThan(join.x)
-    expect(sakura.x).toBeLessThan(join.x + drawnJoin[0].scale.x)
-    expect(Math.abs(sakura.y - (join.y + drawnJoin[0].position.y))).toBeLessThan(drawnJoin[0].scale.y / 2)
+    expect(drawnJoin.map((sprite) => sprite.userData.kind)).toEqual(['junction'])
+    expect(drawnJoin.every((sprite) => sprite.layers.mask === 2)).toBe(true)
+    expect(drawnJoin[0].userData.colour).toBe(TYPE_COLOURS.customer)
+    expect(graph.node(SAKURA.id).x).toBeGreaterThan(join.x)
     graph.props.onNodeClick(join, new MouseEvent('click'))
     expect(stepsInAddress()).toEqual([PUMP.id])
     expect(screen.getAllByRole('img').map((one) => one.getAttribute('aria-label') ?? '').join(' ')).not.toMatch(/junction/i)
