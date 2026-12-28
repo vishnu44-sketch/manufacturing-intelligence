@@ -4,7 +4,7 @@
 // the picture's right edge, or when that place covers another card, left of it; then over the card, then under its
 // label. A place must be whole inside the picture and clear of the card itself; of those, the first that covers no
 // other card is taken, else (a crowded row) the one that covers the least. None fits (a very small picture): no button.
-// 24-Dec (owner: "Back to chain" stood on the lines from the item to its groups): the picture's `lines` (the connections'
+// 24-Dec (owner: the button stood on the lines from the item to its groups): the picture's `lines` (the connections'
 // trunks) count too - a place that a line passes through is never the first choice. With lines given, a corner of the
 // picture (left ones first) is tried after the four sides: the button then always has a place that covers nothing.
 export interface Box {
@@ -14,10 +14,13 @@ export interface Box {
   bottom: number
 }
 
-export type BesideSide = 'right' | 'left' | 'above' | 'below' | 'corner'
+// 28-Dec: a card of a tidy grid (edge) has other cards on all sides: the button then stands on that card's own lower edge
+// (its name and icon stay free) rather than on another card.
+export type BesideSide = 'right' | 'left' | 'above' | 'below' | 'corner' | 'edge'
 
 export const BESIDE_GAP = 8 // px between the card and the button
 export const BESIDE_EDGE = 6 // px kept free at the picture's edges
+const EDGE_IN = 9 // px of the card's lower edge the button covers ('edge')
 
 export interface Line {
   x1: number
@@ -50,7 +53,7 @@ const within = (value: number, low: number, high: number) => Math.min(Math.max(v
  *  area: the picture, others: what the other cards (and the picture's own buttons) take, lines: the lines drawn from
  *  this card (the connections' trunks). */
 export function besidePlace(disc: Box, own: Box[], size: { width: number; height: number }, area: Box, others: Box[] = [],
-  lines: Line[] = []): { x: number; y: number; side: BesideSide } | null {
+  lines: Line[] = [], edge = false): { x: number; y: number; side: BesideSide } | null {
   const room = { left: area.left + BESIDE_EDGE, right: area.right - BESIDE_EDGE, top: area.top + BESIDE_EDGE, bottom: area.bottom - BESIDE_EDGE }
   if (room.right - room.left < size.width || room.bottom - room.top < size.height) return null
   const all = own.length ? own : [disc]
@@ -83,6 +86,10 @@ export function besidePlace(disc: Box, own: Box[], size: { width: number; height
     const lined = lines.filter((line) => crosses(line, box)).length * size.width * size.height * 4
     return lined + others.reduce((sum, other) => (covers(box, other)
       ? sum + (Math.min(box.right, other.right) - Math.max(box.left, other.left)) * (Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top)) : sum), 0)
+  }
+  if (edge && fits.every(hides)) {
+    const at = { x, y: disc.bottom - EDGE_IN, side: 'edge' as const }
+    if (at.y + size.height <= room.bottom && at.y >= room.top) return at
   }
   let best: { at: (typeof fits)[number]; hidden: number } | null = null
   for (const at of fits) {

@@ -72,6 +72,8 @@ class FakeMySQL:
         return {"columns": [], "rows": self.rows(sql, list(params)), "truncated": False}
 
     def rows(self, sql, params):
+        if "FROM information_schema.tables" in sql:  # 28-Dec: no lifecycle records here (test_graph_across.py has them)
+            return []
         if "FROM dim_calendar WHERE financial_year" in sql:
             years = {"2627": (datetime.date(2026, 4, 1), datetime.date(2027, 3, 31)),
                      "2526": (datetime.date(2025, 4, 1), datetime.date(2026, 3, 31))}

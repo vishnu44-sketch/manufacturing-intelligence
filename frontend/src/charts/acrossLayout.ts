@@ -24,17 +24,19 @@ export interface AcrossGroup3D {
   total?: number
   more?: number
   left?: number // a full band: this many are only found by the search (said in its heading)
-  back?: boolean // an open category: a tile before its cards goes back to all categories
+  back?: string // an open list: the words of a tile before its cards that goes back to all lists ('All categories')
+  all?: number // 28-Dec: the number in its heading when its cards are lists ('RFQs · 900': Won, Lost, Open)
 }
 
 /** 23-Dec: a band's heading: 'Customers · 5 of 14' while some are not shown, else 'Customers · 14'. */
 export function acrossCaption(group: AcrossGroup3D): string {
+  if (group.all !== undefined) return `${group.title} · ${group.all.toLocaleString('en-IN')}`
   const count = group.ids.length
   return `${group.title} · ${count.toLocaleString('en-IN')}${(group.total ?? 0) > count ? ` of ${(group.total as number).toLocaleString('en-IN')}` : ''}${group.left ? ` · ${searchWords(group.left)}` : ''}`
 }
 
 /** 23-Dec: the id start of a band's "+5 more" tile - a dashed card in the drawing, no node of the graph: a click asks
- *  for the next cards; no details, no chain, not in the legend, the counts or the text for screen readers. */
+ *  for the next cards; no details, not in the legend, the counts or the text for screen readers. */
 export const MORE = 'more|'
 /** ... and of the "All categories" tile of an open category. */
 export const BACK = 'back|'
@@ -74,6 +76,8 @@ export const BACK_SIZE = { w: 128, h: 34 }
 const TALL = 1000 // px: the drawing on the page grows up to this for its cards in full size ...
 const TALLEST = 1700 // ... and past it only while they would be smaller than SMALLEST
 const SMALLEST = 0.8
+// 28-Dec: a product has up to 12 groups and the page scrolls: the card in the middle stays in sight, near the top
+const MIDDLE_DOWN = 340
 
 /** One card across, in px: its width (disc or card, the wider), above and under its middle (as Room). */
 export interface AcrossCard {
@@ -104,9 +108,9 @@ export interface AcrossPlan {
  *  junction) stay between the anchor and the blocks and pass no card and no words. A band left of the anchor has its
  *  heading at its right end (next to its junction). 23-Dec: a band with more has its tile (moreId, its size in cards
  *  too) after its last card. 24-Dec: a tile stands at the left of its place (right after the card before it, not in the
- *  middle of an empty place). */
+ *  middle of an empty place). 28-Dec: view.middle = the anchor at most this far under the top of its bands. */
 export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossCard>, anchor: Room,
-  view: { width: number; height: number }, headWidth: (caption: string) => number): AcrossPlan {
+  view: { width: number; height: number; middle?: number }, headWidth: (caption: string) => number): AcrossPlan {
   const bands = groups.filter((group) => group.ids.length > 0).map((group, band) => {
     const ids = [...(group.back ? [backId(group)] : []), ...group.ids, ...(group.more ? [moreId(group)] : [])]
     const sizes = ids.map((id) => cards.get(id) ?? { w: 0, up: 0, down: 0 })
@@ -139,7 +143,7 @@ export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossC
     const plan: AcrossPlan = { spots: new Map(), heads: [], junctions: [], scale: 0, box: { ...empty.box } }
     stacks.forEach((stack, side) => {
       const sign = side === 0 ? 1 : -1
-      let y = tall[side] / 2
+      let y = Math.min(tall[side] / 2, view.middle ?? Infinity)
       for (const block of stack) {
         const left = sign > 0 ? inner : -inner - block.width
         const firstRow = y - ACROSS_HEAD - up
@@ -201,7 +205,8 @@ export function acrossPicture(groups: AcrossGroup3D[], anchor: Room, view: { wid
   headWidth: (caption: string) => number): AcrossPicture {
   const width = view.width - ZOOM_ROOM
   const at = (chip: { w: number; h: number }, height: number): AcrossPicture =>
-    ({ chip, height, plan: acrossLayout(groups, chipSizes(groups, chip), anchor, { width, height }, headWidth) })
+    ({ chip, height, plan: acrossLayout(groups, chipSizes(groups, chip), anchor,
+      { width, height, middle: view.screen ? undefined : MIDDLE_DOWN }, headWidth) })
   // the lowest drawing from `from` to `to` px where the cards are at most `enough` too big, else where they are the least
   const grow = (first: AcrossPicture, to: number, enough: number): AcrossPicture => {
     let best = first

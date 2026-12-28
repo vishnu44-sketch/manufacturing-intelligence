@@ -22,9 +22,10 @@
 // lifecycle top card extends the path (the server decides, and says no with a 400); the lifecycle steps of a path are
 // skipped by the sales rules (salesRun), so Customer -> RFQ -> Product still knows the customer.
 import type {
-  GraphEdge, GraphExplainReply, GraphLifecycleReply, GraphNode, GraphNodeReply, GraphNodeType, GraphPathState, GraphPeriod,
+  GraphEdge, GraphExplainReply, GraphNode, GraphNodeReply, GraphNodeType, GraphPathState, GraphPeriod,
   GraphPlanFact, GraphSimilarReply,
 } from '../types'
+import { keepLastPlace } from './graphHistory'
 
 export const MAX_NODES = 150 // more than this is hard to read: the rest is left out with a message
 export const NEIGHBOURS = 25 // the top neighbours of each edge type the API sends
@@ -159,6 +160,9 @@ export const EDGE_NAMES: Record<string, string> = {
   // 17-Dec: the guided Lifecycle mode's own bands (GUIDED_BANDS)
   CATEGORIES: 'Categories', PRODUCTS: 'Products', BOM_PARTS: 'BOM parts', RAW_MATERIAL: 'Raw material', SUPPLIER: 'Supplier',
   PRE_PLAN: 'Pre-plan', ACTUAL: 'Actual', SHIPMENTS: 'Shipments', SERVICE_WARRANTY: 'After-sale service', CUSTOMERS: 'Customers',
+  // 28-Dec: more groups of Show connections
+  PARTS: 'Parts', ORDER_PARTS: 'All parts used', PART_SUPPLIERS: 'Suppliers', AFTER_SALE: 'Service', PART_OF: 'Used in products',
+  GOES_INTO: 'Goes into', COVERS: 'Covers', FROM_RFQ: 'From RFQ', SUSPECTED_IN: 'Suspected in', VISITS: 'Service visits',
   VISITED: 'Visited', // 18-Dec: a shipment -> a service visit on its pumps (installation, maintenance ...)
 }
 
@@ -392,178 +396,39 @@ export function mergeGraph(graph: GraphData, nodes: GraphNode[], edges: GraphEdg
   return { graph: { nodes: [...byId.values()], edges: [...graph.edges, ...added] }, left }
 }
 
-// ---------- 17-Dec: the guided Lifecycle mode (GraphGuided; Vishnu: "click a customer -> only its RFQs; click an RFQ
-// -> only its sales person; ... -> shipment -> service / warranty - only what is related to all the steps before")
-// The address keeps the steps (/graph?mode=lifecycle&step=customer:14&step=rfq:...); every click asks the server for
-// the whole chain again (GET /api/graph/lifecycle) and only its ONE next band is drawn under the top card.
+// ---------- 28-Dec: the page shows one card with its connections (GraphConnections); its address is that card ----------
 
-/** The 10 stages, in order (the stepper's words when a reply has none - the server sends its own). */
-export const GUIDED_STAGES = ['Customer', 'RFQ', 'Sales person', 'Category', 'Product', 'BOM part', 'Raw material', 'Pre-plan',
-  'Actual', 'Shipment / Service']
-
-/** The drawn band of a reply's next band: SERVICE holds the service visits, tickets AND warranty claims here (one
- *  row: "After-sale service"). */
-export function guidedBandKey(band: string | null | undefined): string | null {
-  if (!band) return null
-  return band === 'SERVICE' ? 'SERVICE_WARRANTY' : band
-}
-
-/** The address of the guided Lifecycle mode with these steps (none: the customer search to start). */
-export function guidedAddress(steps: string[]): string {
+/** The address of a card with its connections (none: the Browse start page; several: an old address of a chain - its last
+ *  card is opened). */
+export function placeAddress(...steps: string[]): string {
   if (!steps.length) return '/graph'
   const search = new URLSearchParams()
   for (const step of steps) search.append('step', step)
   return `/graph?${search.toString()}`
 }
 
-/** A chain that starts with a document page: no chain - the page's own links, as before (GET /api/graph/path). */
-export function isDocumentStart(steps: string[]): boolean {
-  return steps.length > 0 && steps[0].startsWith('document:')
-}
-
-/** A document page's reply (GET /api/graph/path) in the guided page's shape: no stages, no next band - its own
- *  links (categories, products) are drawn as they come (guidedGraph), each one a new chain. */
-export function documentReply(reply: GraphNodeReply): GraphLifecycleReply {
-  return { ...reply, mode: 'document', stage_index: 0, stages: [], next_band: null, reason: null, top_facts: [] }
-}
-
-/** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): may this search hit / Browse card start a
- *  chain? Only when the server does not mark it has_bom: false (no field: kept). */
+/** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): is this search hit / Browse card offered? Only when the server does not mark it has_bom: false (no field: kept). */
 export function hasBom(card: { has_bom?: boolean }): boolean {
   return card.has_bom !== false
 }
 
-/** The card types the has_bom check is asked for (the others start a chain or end it without a BOM question). */
+/** The card types the has_bom check is asked for. */
 export const BOM_CHECKED: GraphNodeType[] = ['product', 'category', 'customer', 'sales_person']
 // the server's answers (GET /api/graph/lifecycle/has_bom), by card id - not asked twice while the app is open
 export const bomAnswers = new Map<string, boolean>()
 
-/** 17-Dec: a ticket / claim (18-Dec: a service visit too) is the end of a chain: a click shows its details, it never
- *  becomes a step. */
-export function isEndCard(node: GraphNode): boolean {
-  return node.type === 'visit' || node.type === 'ticket' || node.type === 'claim'
-}
+/** The ending an old address may have on its plan ('plan:3010#again': the actual build of the same order). */
+const GUIDED_AGAIN = '#again'
 
-/** 18-Dec: an RFQ card whose chain goes all the way to delivery and an after-sale record (the server's full_chain);
- *  false or missing (an older reply): no mark. */
-export const FULL_CHAIN = 'Full chain'
-export const FULL_CHAIN_TITLE = 'This RFQ goes all the way to delivery and after-sale service'
-export function isFullChain(node: GraphNode): boolean {
-  return node.type === 'rfq' && node.full_chain === true
-}
-
-/** The drawn id of a band card that is the top card itself: the pre-plan's ACTUAL band holds the same production
- *  order (plan:<order_no>) - one id may not be drawn twice, so the band's copy gets this ending. */
-export const GUIDED_AGAIN = '#again'
-
-/** The step a drawn card stands for (without GUIDED_AGAIN). */
+/** The card a step of an address stands for (without GUIDED_AGAIN). */
 export function guidedStepId(id: string): string {
   return id.endsWith(GUIDED_AGAIN) ? id.slice(0, -GUIDED_AGAIN.length) : id
-}
-
-/** What the 2D tree (and the 3D view) draws in the guided mode: the top card and ONLY its next band - every card
- *  of the reply that is not an earlier step of the path, each linked to the top card by the band (a card the reply
- *  sent without a link gets one; the top card itself in its band - pre-plan -> actual - is drawn as a copy,
- *  GUIDED_AGAIN). A reason (or no next band): the top card alone. */
-export function guidedGraph(reply: Pick<GraphLifecycleReply, 'node' | 'neighbours' | 'edges' | 'path' | 'next_band' | 'reason'>
-  & { mode?: GraphLifecycleReply['mode'] }): GraphData {
-  const top = reply.node
-  if (reply.mode === 'document') return mergeGraph(EMPTY_GRAPH, [top, ...(reply.neighbours ?? [])], reply.edges ?? []).graph
-  const band = guidedBandKey(reply.next_band)
-  if (!band || reply.reason) return { nodes: [top], edges: [] }
-  const steps = new Set((reply.path ?? []).map((step) => step.id))
-  const cards: GraphNode[] = []
-  const seen = new Set<string>([top.id])
-  for (const node of reply.neighbours ?? []) {
-    const card = node.id === top.id ? { ...node, id: `${node.id}${GUIDED_AGAIN}` } : node
-    if (seen.has(card.id) || (card.id === node.id && steps.has(node.id))) continue
-    seen.add(card.id)
-    cards.push(card)
-  }
-  const shown = cards.slice(0, MAX_NODES - 1)
-  const ids = new Set(shown.map((node) => node.id))
-  const linked = new Set<string>()
-  const edges: GraphEdge[] = []
-  for (const edge of reply.edges ?? []) {
-    // a link of the top card to itself is the link to its copy in the band
-    const self = edge.source === top.id && edge.target === top.id
-    const other = self ? `${top.id}${GUIDED_AGAIN}` : edge.source === top.id ? edge.target : edge.target === top.id ? edge.source : ''
-    if (!other || !ids.has(other) || linked.has(other)) continue
-    linked.add(other)
-    edges.push({ ...edge, source: top.id, target: other, type: band })
-  }
-  for (const node of shown) {
-    if (!linked.has(node.id)) edges.push({ id: `${top.id}|${band}|${node.id}`, source: top.id, target: node.id, type: band, simulated: true })
-  }
-  return { nodes: [top, ...shown], edges }
-}
-
-/** How many cards the next band has in all (its group's total; the cards drawn when there is no group). */
-export function guidedTotals(reply: Pick<GraphLifecycleReply, 'groups' | 'next_band' | 'reason'>, drawn: number): Record<string, number> {
-  const band = guidedBandKey(reply.next_band)
-  if (!band || reply.reason) return {}
-  const total = (reply.groups ?? []).reduce((sum, group) => sum + (group.total ?? 0), 0)
-  return { [band]: Math.max(total, drawn) }
-}
-
-/** One pill of the stepper: done (a step before - a click goes back to it), current (the top card), next (the band
- *  drawn) or later. */
-export interface GuidedPill {
-  title: string
-  state: 'done' | 'current' | 'next' | 'later'
-}
-
-/** The stepper's pills for a reply: the reply's own stages (from the stage the chain started at; a state / sale type
- *  start has a "Customers" pill first), else the 10 stages. Pill i stands for step i of the address. steps: how
- *  many steps the address has. */
-export function guidedPills(reply: Pick<GraphLifecycleReply, 'stages' | 'stage_index' | 'next_band' | 'reason'> | null, steps: number): GuidedPill[] {
-  const titles = reply?.stages?.length ? reply.stages.map((stage) => stage.title) : GUIDED_STAGES
-  const marked = reply?.stages?.findIndex((stage) => stage.current) ?? -1
-  const at = marked >= 0 ? marked : Math.max(0, (reply?.stage_index || steps || 1) - 1) // 0-based: the top card's stage
-  const hasNext = Boolean(reply && guidedBandKey(reply.next_band) && !reply.reason)
-  return titles.map((title, i) => {
-    const stage = reply?.stages?.[i]
-    const current = stage ? stage.current : i === at
-    const done = stage ? stage.done && !stage.current : i < at
-    const state: GuidedPill['state'] = current ? 'current' : done ? 'done' : hasNext && i === at + 1 ? 'next' : 'later'
-    return { title, state }
-  })
 }
 
 /** A guided fact's tag: 'Planned' for a planned value, else '' - no tag (18-Dec / 21-Dec owner: the UI never says
  *  where the data comes from - no real / source / simulated / demo words). */
 export function guidedSourceTag(source: string): string {
   return String(source).toLowerCase() === 'planned' ? 'Planned' : ''
-}
-
-const GUIDED_KEY = 'mi.graphGuided' // the steps of the last Lifecycle chain (Explore -> Lifecycle opens it again)
-let guidedSteps: string[] | undefined // undefined = not read from sessionStorage yet
-// the replies of GET /api/graph/lifecycle by their steps (going back a step asks nothing again)
-export const guidedReplies = new Map<string, GraphLifecycleReply>()
-
-/** The steps of the last Lifecycle chain in this tab ([] none). */
-export function lastGuidedSteps(): string[] {
-  if (guidedSteps === undefined) {
-    try {
-      const raw = window.sessionStorage.getItem(GUIDED_KEY)
-      const parsed: unknown = raw ? JSON.parse(raw) : []
-      guidedSteps = Array.isArray(parsed) ? parsed.filter((step): step is string => typeof step === 'string') : []
-    } catch {
-      guidedSteps = []
-    }
-  }
-  return guidedSteps
-}
-
-/** Keeps the steps of the Lifecycle chain shown now. */
-export function keepGuidedSteps(steps: string[]): void {
-  guidedSteps = steps
-  try {
-    if (steps.length) window.sessionStorage.setItem(GUIDED_KEY, JSON.stringify(steps))
-    else window.sessionStorage.removeItem(GUIDED_KEY)
-  } catch {
-    // storage blocked: kept in memory while the app is open
-  }
 }
 
 // ---------- the page as the user left it (04-Nov, Vishnu: "if I move to another page it is gone") ----------
@@ -623,8 +488,7 @@ export function saveGraphPage(page: SavedGraphPage | null): void {
 /** Forgets the page and its cached replies and explanations (Reset, sign-out, a lost sign-in, tests). */
 export function forgetGraphPage(): void {
   saveGraphPage(null)
-  keepGuidedSteps([])
-  guidedReplies.clear()
+  keepLastPlace(null)
   bomAnswers.clear()
   graphReplies.clear()
   graphExplanations.clear()

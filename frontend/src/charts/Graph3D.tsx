@@ -43,7 +43,9 @@
 // 17-Dec (the customer lifecycle): a graph with an RFQ, planned build, shipment, serial, service ticket or warranty
 // claim is layered the same way in the lifecycle's order (graphLayers.layersOf): customers & sales people, RFQs,
 // categories & products, the BOM's layers, planned builds, shipments, serials, service tickets, warranty claims.
-// 22-Dec: Show connections (GraphGuided, `across`): the cards linked to one card (its anchor) are left out of the
+// 28-Dec: the page always draws a card with its connections (GraphConnections, `across`); the layers and rings above are only for
+// a graph without `across` (`guided` is not used by a page any more).
+// 22-Dec: Show connections (`across`): the cards linked to one card (its anchor) are left out of the
 // layers. Every other card (the band, the BOM parts) HIDES: first it shrinks and flies into the anchor and fades
 // out (with its links and the layers' captions), then the connections come out of the anchor and spread to their
 // places, band by band (Products, then Sales people ...). They stand around the anchor (acrossLayout): each band a
@@ -52,14 +54,14 @@
 // thick "trunk" line in its colour from the anchor to a small junction dot just before its heading (the junction is
 // no card: never picked, not in the legend or the PNG's). (Until 24-Dec thin lines ran from there to each of its cards.)
 // While shown, the hidden cards stay where they were (held there, not drawn, never hovered or clicked, their links
-// and the captions not drawn either). Back to chain plays it in reverse: the connections fly back into the anchor,
+// and the captions not drawn either). `across` taken away plays it in reverse: the connections fly back into the anchor,
 // then the hidden cards come out of it to exactly their places again. About a second each way; at once for people
 // who asked for less motion. The camera shows the anchor and its connections (Fit brings that picture back).
 // 23-Dec: each of these cards is a chip, and the drawing is as tall as they need (acrossLayout.ts): none covers another.
 // 24-Dec (owner: "I cannot see the bubbles clearly"): the chips have a border in their colour, a soft shadow and
 // bigger words; with room to spare the camera comes nearer (ZOOM_IN). NO line runs from a band's junction to a card
 // any more (they ran behind the cards of the same row). (A coloured box around each band was tried and taken out
-// again the same day - the owner wants the plain heading over its cards.) The button beside the anchor (Back to chain)
+// again the same day - the owner wants the plain heading over its cards.) The button beside a card (Show connections)
 // never stands on the anchor, its card or a trunk (besideCard.ts `lines`).
 // 24-Dec (owner: the details panel hid the graph's left and right): Show / Hide details, full screen and the window change
 // the drawing's size, never the chain's places: the camera moves (graphFit.ts) so that every card with its label is in the
@@ -236,7 +238,7 @@ interface Node3D {
   card: CardSize
   junction?: string // 22-Dec: a band's junction (its heading): no card, never picked, not in nodes.current
   colour?: string // ... in its band's colour
-  more?: { group: string; count: number; back?: boolean } // 23-Dec: a band's "+N more" (back: "All categories") tile (kept with the junctions: no card either)
+  more?: { group: string; count: number; back?: string } // 23-Dec: a band's "+N more" (back: "All categories") tile (kept with the junctions: no card either)
   x?: number
   y?: number
   z?: number
@@ -324,13 +326,13 @@ function junctionSprite(colour: string): Sprite | null {
 
 /** 23-Dec: a band's "+5 more" (or "All categories") tile: a dashed box in the band's colour with the words in it, no
  *  disc - clearly not a card. */
-function moreSprite(more: { count: number; back?: boolean }, colour: string, colours: Colours): Sprite | null {
+function moreSprite(more: { count: number; back?: string }, colour: string, colours: Colours): Sprite | null {
   const scale = CARD_SCALE
   const size = more.back ? BACK_SIZE : MORE_SIZE
   const made = drawing(size.w * scale, size.h * scale)
   if (!made) return null
   const { canvas, ctx } = made
-  const text = more.back ? '‹ All categories' : `+${more.count} more`
+  const text = more.back ? `‹ ${more.back}` : `+${more.count} more`
   ctx.fillStyle = colours.surface
   ctx.strokeStyle = colour
   ctx.lineWidth = 1.5 * scale
@@ -871,36 +873,49 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 async function withLegend(url: string, looks: GraphLook[], paper: Paper): Promise<string> {
   const image = await loadImage(url)
   const scale = 2
-  const band = LEGEND * scale
+  const row = LEGEND * scale
+  const gap = 14 * scale
   const canvas = document.createElement('canvas')
-  canvas.width = image.width
-  canvas.height = image.height + band
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('no canvas')
+  // as many rows as the marks need (28-Dec: a card may have up to 15 kinds around it)
+  ctx.font = `${11 * scale}px ${FONT}`
+  const rows: { look: GraphLook; width: number }[][] = [[]]
+  const wide = (items: { width: number }[]) => items.reduce((sum, item) => sum + item.width + gap, -gap)
+  for (const look of looks) {
+    const item = { look, width: 20 * scale + ctx.measureText(LOOK_NAMES[look]).width }
+    const last = rows[rows.length - 1]
+    if (last.length && wide([...last, item]) > image.width - 2 * gap) rows.push([item])
+    else last.push(item)
+  }
+  const band = row * rows.length
+  canvas.width = image.width
+  canvas.height = image.height + band
   ctx.fillStyle = paper.background
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.font = `${11 * scale}px ${FONT}`
   ctx.textBaseline = 'middle'
-  const items = looks.map((look) => ({ look, width: 20 * scale + ctx.measureText(LOOK_NAMES[look]).width }))
-  const gap = 14 * scale
-  let x = (canvas.width - items.reduce((sum, item) => sum + item.width, 0) - gap * Math.max(0, items.length - 1)) / 2
-  for (const item of items) {
-    ctx.fillStyle = LOOK_COLOURS[item.look]
-    ctx.beginPath()
-    ctx.arc(x + 8 * scale, band / 2, 8 * scale, 0, Math.PI * 2)
-    ctx.fill()
-    if (typeof Path2D !== 'undefined') {
-      const icon = (10 * scale) / ICON_BOX
-      ctx.save()
-      ctx.translate(x + 3 * scale, band / 2 - 5 * scale)
-      ctx.scale(icon, icon)
-      ctx.fillStyle = ICON_WHITE
-      ctx.fill(new Path2D(LOOK_ICONS[item.look]))
-      ctx.restore()
+  for (const [at, items] of rows.entries()) {
+    const mid = row * at + row / 2
+    let x = (canvas.width - wide(items)) / 2
+    for (const item of items) {
+      ctx.fillStyle = LOOK_COLOURS[item.look]
+      ctx.beginPath()
+      ctx.arc(x + 8 * scale, mid, 8 * scale, 0, Math.PI * 2)
+      ctx.fill()
+      if (typeof Path2D !== 'undefined') {
+        const icon = (10 * scale) / ICON_BOX
+        ctx.save()
+        ctx.translate(x + 3 * scale, mid - 5 * scale)
+        ctx.scale(icon, icon)
+        ctx.fillStyle = ICON_WHITE
+        ctx.fill(new Path2D(LOOK_ICONS[item.look]))
+        ctx.restore()
+      }
+      ctx.fillStyle = paper.muted
+      ctx.fillText(LOOK_NAMES[item.look], x + 20 * scale, mid)
+      x += item.width + gap
     }
-    ctx.fillStyle = paper.muted
-    ctx.fillText(LOOK_NAMES[item.look], x + 20 * scale, band / 2)
-    x += item.width + gap
   }
   ctx.drawImage(image, 0, band)
   return canvas.toDataURL('image/png')
@@ -1332,7 +1347,7 @@ export default function Graph3D({
       }
     }
     const place = besidePlace(mine.disc, mine.all, { width: el.offsetWidth || 140, height: el.offsetHeight || 28 },
-      { left: 0, right: size.width, top: 0, bottom: size.height }, others, lines)
+      { left: 0, right: size.width, top: 0, bottom: size.height }, others, lines, chips.has(item.id))
     if (!place) return hide()
     const move = `translate(${Math.round(place.x + canvas.offsetLeft)}px, ${Math.round(place.y + canvas.offsetTop)}px)`
     if (el.style.transform !== move) el.style.transform = move
@@ -1477,7 +1492,7 @@ export default function Graph3D({
       .nodeColor((n) => LOOK_COLOURS[lookOf((n as Node3D).node)])
       .nodeLabel((n) => {
         const { more } = n as Node3D
-        if (more) return `<div class="chart-tip-label">${more.back ? 'Back to all categories' : `Show ${more.count} more`}</div>`
+        if (more) return `<div class="chart-tip-label">${more.back ? `Back: ${more.back.toLowerCase()}` : `Show ${more.count} more`}</div>`
         return unseen(n) ? '' : nodeTip((n as Node3D).node)
       })
       // a node is our own group (the disc, the card, the rings) instead of the library's ball
@@ -1544,7 +1559,7 @@ export default function Graph3D({
         if (now - besideClick.current < DOUBLE) return
         const again = lastClick.current.id === id && now - lastClick.current.at < DOUBLE
         if (again) {
-          // the 2nd click of a double-click: only "go in" (GraphPage's BACK_QUIET ignores it right after going back)
+          // the 2nd click of a double-click: only "go in" (GraphConnections' QUIET ignores it right after a change of place)
           lastClick.current = { id: '', at: 0 }
           handlers.current.onOpen(id)
           return
@@ -2024,7 +2039,7 @@ export default function Graph3D({
         for (const card of group.ids) bandOf.set(card, id)
         // 23-Dec: the band's tiles: "All categories" before its cards, "+N more" after the last one
         const name = group.key ?? group.title
-        const tiles = [...(group.back ? [{ tile: backId(group), more: { group: name, count: 0, back: true } }] : []),
+        const tiles = [...(group.back ? [{ tile: backId(group), more: { group: name, count: 0, back: group.back } }] : []),
           ...(group.more ? [{ tile: moreId(group), more: { group: name, count: group.more } }] : [])]
         for (const { tile, more } of tiles) {
           const tileAt = laidOut.spots.get(tile)
@@ -2357,7 +2372,7 @@ export default function Graph3D({
       </div>
       <div ref={box} className="graph3d relative w-full min-w-0 overflow-hidden rounded-lg border border-border bg-muted">
         <div role="img" aria-label={`${describeGraph(told, toldLabel ?? centerLabel)} Drawn in 3D.`}>
-          <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-3.5 gap-y-1 overflow-hidden px-2 text-[11px] text-muted-foreground max-[480px]:gap-x-2 max-[480px]:text-[10px]"
+          <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-3.5 gap-y-1 overflow-hidden px-2 py-1 text-[11px] text-muted-foreground max-[480px]:gap-x-2 max-[480px]:text-[10px]"
             aria-hidden="true">
             {present.map((look) => (
               <span key={look} className="inline-flex items-center gap-1.5">
@@ -2392,10 +2407,9 @@ export default function Graph3D({
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
         {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}
-        {across?.ids.length ? `The connections of ${data.nodes.find((node) => node.id === across.anchor)?.label ?? 'the card'} stand around it, one line per band in its colour; the other cards are hidden until Back to chain. ${across.groups?.some((group) => group.more) ? 'A dashed "+5 more" card adds the next ones of its band. ' : ''}${shownNow.some((node) => isCategoryCard(node.id)) ? 'A category card opens its products. ' : ''}` : ''}
-        Click a node for its details; double-click it (or Go inside in its details) to
-        go into it; click the node in the middle to go back. Drag a ball to move it, drag the space to turn the
-        graph, right-drag to move it; scroll on the graph or pinch to zoom; Fit brings back the first picture.
+        {across?.ids.length ? `The connections of ${data.nodes.find((node) => node.id === across.anchor)?.label ?? 'the card'} stand around it, one line per band in its colour. ${across.groups?.some((group) => group.more) ? 'A dashed "+5 more" card adds the next ones of its band. ' : ''}${shownNow.some((node) => isCategoryCard(node.id)) ? 'A list card opens in its place. ' : ''}` : ''}
+        Click a card for its details, double-click it to see its connections. Drag the space to turn the graph,
+        right-drag to move it, scroll or pinch to zoom; Fit brings back the first picture.
       </div>
     </Card>
   )

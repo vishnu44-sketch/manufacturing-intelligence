@@ -505,6 +505,7 @@ export interface GraphCategorySum {
   key: string
   label: string
   products: number
+  count?: number // 28-Dec: a list of any group (RFQs: Won, Lost, Open ...): how many cards it holds (the same as products)
   amount: number | null // null: the link has no sales (a part used in many products)
   amount_text: string
   quantity?: number

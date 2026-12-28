@@ -10,8 +10,7 @@ import { bandsOf, buildGraphOption } from '../charts/graphOption'
 import { linkFact } from '../charts/graphLook'
 import { readColours } from '../charts/chartOption'
 import { charts } from '../test/fakeEcharts'
-import type { GraphEdge, GraphGroup, GraphNode } from '../types'
-import { bandTotals } from './GraphPage'
+import type { GraphEdge, GraphNode } from '../types'
 import {
   BAND_ORDER, BOM_BANDS, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER, bandName, canExtendPath, groupTitle, salesRun,
 } from './graphData'
@@ -33,8 +32,6 @@ function edge(source: string, target: string, type: string, extra: Partial<Graph
 const bom = (source: string, target: string, type: string, qty?: number): GraphEdge =>
   edge(source, target, type, { simulated: true, ...(qty === undefined ? {} : { qty_per: qty, qty_text: `${qty} per` }) })
 
-const group = (band: string, type: GraphNode['type'], total: number): GraphGroup =>
-  ({ edge: band, band, type, shown: total, total, simulated: true })
 
 
 // the cards of a chain: Sakura Pump -> GCI VT-380 -> SA-TPH-123L -> MC-CPSH-RM0002 -> RM0002 -> its supplier
@@ -61,8 +58,6 @@ describe('the BOM rules on the page (pure)', () => {
     expect(BAND_ORDER.product.indexOf('MADE_OF')).toBeGreaterThan(BAND_ORDER.product.indexOf('customer'))
     expect(groupTitle('MADE_OF', 'item', 3, 3, 'MADE_OF')).toBe('Made of (3)')
     expect(groupTitle('BOUGHT', 'customer', 3, 9)).toBe('Bought · customers (top 3 of 9)')
-    expect(bandTotals([group('USED_IN', 'item', 4), { edge: 'BOUGHT', type: 'customer', shown: 1, total: 7 }]))
-      .toEqual({ USED_IN: 4, customer: 7 })
   })
 
   it('a band of the BOM is keyed by its link: a Used in band keeps its items and products together', () => {

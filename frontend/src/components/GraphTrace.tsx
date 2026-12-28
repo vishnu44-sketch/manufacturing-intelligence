@@ -14,7 +14,7 @@
 //    claims in a period, as bars; a click on a supplier / work centre / lot starts its trace.
 //  - The address keeps it all (traceData.traceAddressPath): reload and Back. A slow trace shows its progress with
 //    Cancel and never blocks the page; starting another trace stops the one still running (AbortController).
-//  - The page assistant reads the trace on the screen (traceData.traceHelpContext). Full screen like the chain.
+//  - The page assistant reads the trace on the screen (traceData.traceHelpContext). Full screen like the graph's picture.
 // 0 AI tokens: it only reads the data. No demo / simulated / synthetic words (18-Dec owner decision).
 import { ChevronRight, CircleAlert, LayoutGrid, ListOrdered, MousePointerClick, Search } from 'lucide-react'
 import { type KeyboardEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -841,7 +841,7 @@ function TraceView({ address, onAddress, onTrace }: { address: TraceAddress;
 interface GraphTraceProps {
   address: TraceAddress
   onAddress: (next: TraceAddress, replace?: boolean) => void // a new address (replace: the same history entry)
-  onExplore: () => void // back to Browse / the chain
+  onExplore: () => void // back to Browse / the last place
 }
 
 export default function GraphTrace({ address, onAddress, onExplore }: GraphTraceProps) {
@@ -914,7 +914,7 @@ export default function GraphTrace({ address, onAddress, onExplore }: GraphTrace
             onClick={() => onAddress({ ...address, start: '', open: [] })} title="The ranking of suppliers, work centres, lots ... by NCs or claims">
             <ListOrdered aria-hidden="true" />Rankings
           </Button>
-          <Button type="button" variant="outline" className="h-9" onClick={onExplore} title="Back to Browse and the chain">
+          <Button type="button" variant="outline" className="h-9" onClick={onExplore} title="Back to Browse and the last picture">
             <LayoutGrid aria-hidden="true" />Browse
           </Button>
         </div>

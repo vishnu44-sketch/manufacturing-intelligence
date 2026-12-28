@@ -354,7 +354,7 @@ describe('the trace on the Knowledge graph page', () => {
     expect(signals[1].aborted).toBe(true)
   })
 
-  it('Browse goes back to the chain page; the trace page never says demo / simulated / synthetic', async () => {
+  it('Browse goes back to the Browse page; the trace page never says demo / simulated / synthetic', async () => {
     fakeFetch(replies({ '/api/graph/types': { body: { period: {}, types: [] } } }))
     renderAt(`/graph?trace=${encodeURIComponent(CLAIM)}&dir=forward&open=other_pumps&open=shipments`, <GraphPage />)
     await drawn('g:other_pumps')

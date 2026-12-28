@@ -10,8 +10,7 @@ import { bandsOf, buildGraphOption, nodeTip, planLine, topLines } from '../chart
 import { LINK_WORDS, TYPE_ICONS, linkPill } from '../charts/graphLook'
 import { readColours } from '../charts/chartOption'
 import { charts } from '../test/fakeEcharts'
-import type { GraphEdge, GraphGroup, GraphNode } from '../types'
-import { bandTotals } from './GraphPage'
+import type { GraphEdge, GraphNode } from '../types'
 import {
   BAND_ORDER, LIFECYCLE_BANDS, LIFECYCLE_TYPES, TYPE_COLOURS, TYPE_NAMES, TYPE_ORDER, TYPE_PLURALS, bandName,
   canExtendPath, groupTitle, isLifecycleBand, planVsActual, salesRun,
@@ -34,8 +33,6 @@ function edge(source: string, target: string, type: string, extra: Partial<Graph
 const sim = (source: string, target: string, type: string, extra: Partial<GraphEdge> = {}) =>
   edge(source, target, type, { simulated: true, ...extra })
 
-const group = (band: string, type: GraphNode['type'], total: number, shown = total): GraphGroup =>
-  ({ edge: band, band, type, shown, total, simulated: true })
 
 
 // the chain: Aurora -> its RFQs; Aurora -> TP-120 -> shipped SHP-001 -> serial SN-1001 -> ticket TKT-01 -> claim
@@ -77,8 +74,6 @@ describe('the lifecycle rules on the page (pure)', () => {
     expect(LIFECYCLE_BANDS.every((band) => isLifecycleBand(band) && LINK_WORDS[band])).toBe(true)
     expect(isLifecycleBand('MADE_OF')).toBe(false)
     expect(groupTitle('SERVICE', 'ticket', 2, 5, 'SERVICE')).toBe('Service tickets (top 2 of 5)')
-    expect(bandTotals([group('RFQS', 'rfq', 40), { edge: 'BOUGHT', type: 'product', shown: 1, total: 7 }]))
-      .toEqual({ RFQS: 40, product: 7 })
     // the lifecycle bands after the sales and BOM bands, in the lifecycle's order
     expect(BAND_ORDER.customer.indexOf('RFQS')).toBeGreaterThan(BAND_ORDER.customer.indexOf('product'))
     const product = BAND_ORDER.product

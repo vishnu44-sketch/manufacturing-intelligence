@@ -27,6 +27,7 @@ import type { EChartsType } from './echarts'
 import './echartsGraph'
 import { buildGraphOption, describeGraph, treeHeight } from './graphOption'
 import useThemeName from './useThemeName'
+import type { AcrossGroup3D } from './acrossLayout'
 import './chart.css'
 
 export interface GraphChartProps {
@@ -41,12 +42,17 @@ export interface GraphChartProps {
   totals?: Record<string, number> // how many links each band of the top node has in all
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps
   height?: number // full screen: the graph as tall as the screen
+  // 28-Dec: the connections' groups (graphOption.groupBands), the next cards of one and the way back from an open list
+  groups?: AcrossGroup3D[]
+  onMore?: (group: string) => void
+  onBack?: (group: string) => void
 }
 
 const NEAR = 110 // px around the cards' middles where the mouse wheel still zooms (about half a card)
 export const ZOOM_STEP = 1.25 // one press of + (and of -: 1 / 1.25)
 export const MAX_TALL = 1000 // px: the box grows with the tree up to this (then the tree is drawn smaller)
 export const MAX_TALL_NARROW = 680
+const MAX_TALL_GROUPS = 1700 // ... and with the connections' groups (as the 3D picture: the page scrolls)
 
 /** The node id of an ECharts mouse event ('' for an edge or the background). */
 function nodeId(params: unknown): string {
@@ -56,10 +62,10 @@ function nodeId(params: unknown): string {
 
 /** What a click on this id is: a node of the graph, an extra card of a band ("+N more", "Show fewer", "See all")
  *  or a part of the drawing that does nothing (a caption, a joint of the lines). */
-export function clickTarget(id: string): { kind: 'node' | 'more' | 'less' | 'all' | 'none'; band: string } {
+export function clickTarget(id: string): { kind: 'node' | 'back' | 'more' | 'less' | 'all' | 'none'; band: string } {
   const at = id.indexOf(':')
   const head = at > 0 ? id.slice(0, at) : ''
-  if (head === 'more' || head === 'less' || head === 'all') return { kind: head, band: id.slice(at + 1) }
+  if (head === 'back' || head === 'more' || head === 'less' || head === 'all') return { kind: head, band: id.slice(at + 1) }
   if (!id || head === 'cap' || head === 'j') return { kind: 'none', band: '' }
   return { kind: 'node', band: '' }
 }
@@ -119,7 +125,7 @@ function dotsBox(chart: EChartsType): Box | null {
 interface Shown { data: GraphData; center: string | null; fits: number; width: number }
 
 export default function GraphChart({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height, groups, onMore, onBack,
 }: GraphChartProps) {
   const theme = useThemeName()
   const colours = useMemo(() => readColours(theme), [theme])
@@ -133,11 +139,12 @@ export default function GraphChart({
     const bands = old.center === center ? old.bands.filter((key) => key !== band) : []
     return { center, bands: open ? [...bands, band] : bands }
   }), [center])
-  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand })
-  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand }
+  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand, groups, onMore, onBack })
+  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand, groups, onMore, onBack }
   // as tall as the tree needs, within the limits (full screen: the screen's height)
-  const tall = useMemo(() => height ?? Math.min(narrow ? MAX_TALL_NARROW : MAX_TALL,
-    Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes }))), [height, data, center, narrow, width, expanded, totals, pathTypes])
+  const tall = useMemo(() => height ?? Math.min(groups ? MAX_TALL_GROUPS : narrow ? MAX_TALL_NARROW : MAX_TALL,
+    Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes, groups }))),
+  [height, data, center, narrow, width, expanded, totals, pathTypes, groups])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [fits, setFits] = useState(0) // each Fit / reset: a new option (zoom 1, the whole tree framed)
@@ -150,10 +157,10 @@ export default function GraphChart({
     // nodes, another node at the top, another width and Fit start at normal zoom, the whole tree framed
     const sameView = last !== null && last.center === center && last.data === data && last.fits === fits && last.width === width
     return buildGraphOption(data, colours, {
-      center, narrow, width, height: tall, selected, expanded, totals, pathTypes,
+      center, narrow, width, height: tall, selected, expanded, totals, pathTypes, groups,
       ...(sameView ? viewOf(chart.current) : {}),
     })
-  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals, pathTypes])
+  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals, pathTypes, groups])
 
   useEffect(() => {
     shown.current = { data, center, fits, width }
@@ -196,6 +203,8 @@ export default function GraphChart({
     const id = nodeId(params)
     const { kind, band } = clickTarget(id)
     if (kind === 'node') handlers.current.onSelect(id)
+    else if (kind === 'back') handlers.current.onBack?.(band)
+    else if (kind === 'more' && handlers.current.groups) handlers.current.onMore?.(band)
     else if (kind === 'more' || kind === 'less') handlers.current.toggleBand(band, kind === 'more')
     else if (kind === 'all') handlers.current.onSeeAll?.(band)
   }, [])
@@ -259,10 +268,8 @@ export default function GraphChart({
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details; double-click it (or Go inside in its details) to
-        go into it - the next row then shows only what matches the whole path; double-click the top card to go back.
-        &quot;+N more&quot; shows the rest of a row. Drag to move; scroll on
-        the graph, pinch or use the + and − buttons to zoom; Fit shows the whole tree again.
+        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details, double-click it to see its connections.
+        &quot;+N more&quot; adds the next cards of a group. Drag to move, scroll on the graph or pinch to zoom; Fit shows it all again.
       </div>
     </Card>
   )

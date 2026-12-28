@@ -98,9 +98,28 @@ def product_ids():
 
 def index():
     """The links of the BOM in force today, built once per BOM read: children / parents (the usable MBOM revision
-    in force today, else the newest usable one), suppliers both ways, the finished product <-> product id maps."""
-    found = data()
+    in force today, else the newest usable one), suppliers both ways, the finished product <-> product id maps.
+    28-Dec: kept until a new data load is seen (knowledge_graph.check_data_version), as the graph's replies: bom.py
+    reads its tables again every few minutes, and a click on a product waited for that. No check (tests): as before."""
+    from . import knowledge_graph as kg
+
     day = bom.today()
+    if kg.DATA_CHECK_SECONDS:
+        generation = kg.check_data_version()
+        with _lock:
+            hit = _index_cache.get("kept")
+        if hit is not None and hit[0] == (generation, day):
+            return hit[1]
+        bom.clear_cache()  # never an older read of bom.py's kept here for good
+        built = _index(data(), day)
+        with _lock:
+            _index_cache["kept"] = ((generation, day), built)
+        return built
+    return _index(data(), day)
+
+
+def _index(found, day):
+    """index() of one BOM read, built once."""
     key = (id(found), day)
     with _lock:
         hit = _index_cache.get(key)

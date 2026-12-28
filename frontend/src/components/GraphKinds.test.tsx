@@ -1,18 +1,18 @@
 // 23-Dec (owner: a machined part was taken for a raw material): every item says what it is - its own colour, icon and
-// name in the legend, the lists, the chips and the 2D cards - and every group what it holds. And while a card's
-// connections are shown, its numbers are those of the connections, not the chain's (it said 524 products, the heading 591).
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+// name in the legend, the lists, the chips and the 2D cards - and every group what it holds. The card in
+// the middle has its own numbers and the counts of its groups.
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readColours } from '../charts/chartOption'
 import { LOOK_ICONS } from '../charts/graphLook'
 import { buildGraphOption, nodeTip, topLines } from '../charts/graphOption'
-import { PERIOD, PUMP, SAKURA, SELLERS, TROCHOID, acrossReplies, lifecycleUrl, node, nodeUrl, reply } from '../test/acrossReplies'
+import { PERIOD, PUMP, SAKURA, SELLERS, TROCHOID, acrossReplies, node, nodeUrl } from '../test/acrossReplies'
 import { fakeFetch } from '../test/fakeFetch'
 import { graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import type { GraphEdge, GraphNode, GraphNodeReply } from '../types'
 import { acrossView, byCategory, findWords } from './graphAcrossData'
-import { type GraphLook, LOOK_COLOURS, LOOK_NAMES, guidedAddress, kindLine, lookOf, nameOf, subOf } from './graphData'
+import { type GraphLook, LOOK_COLOURS, LOOK_NAMES, kindLine, lookOf, nameOf, placeAddress, subOf } from './graphData'
 import GraphPage from './GraphPage'
 import { colourOf } from './traceData'
 
@@ -108,29 +108,27 @@ describe('the headings of the connections', () => {
   it('many products by category keep the heading; the search box names the kinds', () => {
     const answer = connections(BEARING, [['USED_IN', 'Used in products', { product: 60 }, [PUMP]]])
     answer.groups[0].categories = [{ key: 'GCI', label: 'GCI', products: 60, amount: null, amount_text: '' }]
-    const [group] = byCategory(acrossView(answer, BEARING.id), answer, BEARING.id).groups
+    const [group] = byCategory(acrossView(answer, BEARING.id), answer, BEARING.id, {}, () => undefined).groups
     expect([group.title, group.looks]).toEqual(['Used in products, by category', ['category']])
     const used = connections(MACHINED, [['USED_IN', 'Used in assemblies', { assembly: 9 }, [HEAD]]])
     expect(findWords(acrossView(used, MACHINED.id).groups)).toBe('Find an assembly…')
   })
 })
 
-/** The page in 3D at these steps. */
-function open3d(steps: GraphNode[], extra: Parameters<typeof acrossReplies>[0]) {
+/** The page in 3D with this card in the middle. */
+function open3d(middle: GraphNode, extra: Parameters<typeof acrossReplies>[0]) {
   fakeFetch(acrossReplies(extra))
   window.localStorage.setItem('mi.graphView', '3d')
-  return renderAt(guidedAddress(steps.map((step) => step.id)), <GraphPage />)
+  return renderAt(placeAddress(middle.id), <GraphPage />)
 }
 const panel = () => screen.getByRole('complementary', { name: 'Node details' })
 const marks = (box: Element) => [...box.querySelectorAll('[data-look]')].map((one) => one.getAttribute('data-look'))
 
 describe('on the page', () => {
   it('a machined part: the panel says what it is; its raw material and its assembly have their own mark, in the legend too', async () => {
-    open3d([MACHINED], { [lifecycleUrl([MACHINED])]: { body: reply([MACHINED], 'RAW_MATERIAL', [CASING]) },
-      [nodeUrl(MACHINED)]: { body: connections(MACHINED, [['MADE_OF', 'Made from raw material', { raw_material: 1 }, [CASING]],
+    open3d(MACHINED, { [nodeUrl(MACHINED)]: { body: connections(MACHINED, [['MADE_OF', 'Made from raw material', { raw_material: 1 }, [CASING]],
         ['USED_IN', 'Used in assemblies', { assembly: 285 }, [HEAD]]]) } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
-    const made = await within(panel()).findByRole('region', { name: 'Made from raw material' })
+    const made = await within(await screen.findByRole('complementary', { name: 'Node details' })).findByRole('region', { name: 'Made from raw material' })
     expect(within(panel()).getByText('Machined part - made here from raw material')).toBeInTheDocument()
     expect(marks(made)).toEqual(['raw_material', 'raw_material']) // the heading's mark and the card's
     const used = within(panel()).getByRole('region', { name: 'Used in assemblies' })
@@ -143,38 +141,19 @@ describe('on the page', () => {
     expect(graph.props.nodeColor(graph.node(HEAD.id))).toBe(LOOK_COLOURS.assembly)
   })
 
-  it('the same numbers opened through a chain and directly; Back to chain brings the chain\'s own back', async () => {
-    const chained = { ...TROCHOID, sub: '5596 lines · 524 products', amount: null, amount_text: '' }
+  it('the card in the middle: its own numbers and how many each group has in all', async () => {
     const link = (card: GraphNode, type: string): GraphEdge => ({ id: `${type}|${card.id}`, source: card.id, target: TROCHOID.id, type,
       amount: 1000, amount_text: '1,000.00' })
     const answer: GraphNodeReply = { node: { ...TROCHOID, sub: '591 products' }, period: PERIOD, notes: [], neighbours: [PUMP, SAKURA, SELLERS[0]],
       edges: [link(PUMP, 'IN_CATEGORY'), link(SAKURA, 'BOUGHT'), link(SELLERS[0], 'HANDLED_BY')],
       groups: [{ edge: 'IN_CATEGORY', type: 'product', shown: 1, total: 591 }, { edge: 'BOUGHT', type: 'customer', shown: 1, total: 2493 },
         { edge: 'HANDLED_BY', type: 'sales_person', shown: 1, total: 30 }] }
-    const facts = { top_facts: [{ label: 'BOM products', value: '524', source: 'simulated' }] }
-    const seen: string[] = []
-    for (const steps of [[SELLERS[0], chained], [chained]]) {
-      open3d(steps, { [lifecycleUrl(steps)]: { body: reply(steps, 'PRODUCTS', [PUMP], facts) }, [nodeUrl(TROCHOID)]: { body: answer } })
-      fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
-      expect(await within(panel()).findByRole('region', { name: 'Products' })).toHaveTextContent('1 of 591')
-      const names = within(panel()).getAllByRole('region').map((one) => one.getAttribute('aria-label'))
-      expect(names.filter((one) => ['Products', 'Customers', 'Sales people'].includes(one ?? ''))).toEqual(['Products', 'Customers', 'Sales people'])
-      const details = within(panel()).getByRole('region', { name: 'Top card details' })
-      expect(details).toHaveTextContent('591 products')
-      expect(details).toHaveTextContent('Customers2,493')
-      expect(details).not.toHaveTextContent('524') // nothing of the chain's count
-      expect(screen.getByText(/Connections of Trochoid pumps: 3 of 3,114 cards/)).toBeInTheDocument()
-      await waitFor(() => expect(lastGraph().node(TROCHOID.id).node).toMatchObject({ sub: '591 products', amount: TROCHOID.amount })) // the centre card
-      seen.push((details.textContent ?? '').replace('All its connections, not only those within the chain', ''))
-      expect((details.textContent ?? '').includes('not only those within the chain')).toBe(steps.length > 1)
-      if (steps.length > 1) {
-        fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-        await waitFor(() => expect(within(panel()).getByRole('region', { name: 'Top card details' })).toHaveTextContent('5596 lines · 524 products'))
-        expect(panel()).toHaveTextContent('BOM products524')
-        await waitFor(() => expect(lastGraph().node(TROCHOID.id).node).toMatchObject({ sub: '5596 lines · 524 products', amount: null }))
-      }
-      cleanup()
-    }
-    expect(seen[0]).toBe(seen[1])
+    open3d(TROCHOID, { [nodeUrl(TROCHOID)]: { body: answer } })
+    const details = await screen.findByRole('region', { name: 'Middle card details' })
+    expect(details).toHaveTextContent('591 products')
+    expect(details).toHaveTextContent('Customers2,493')
+    expect(within(panel()).getByRole('region', { name: 'Products' })).toHaveTextContent('1 of 591')
+    expect(screen.getByText(/^3 of 3,114 connections/)).toBeInTheDocument()
+    await waitFor(() => expect(lastGraph().node(TROCHOID.id).node).toMatchObject({ sub: '591 products', amount: TROCHOID.amount }))
   })
 })

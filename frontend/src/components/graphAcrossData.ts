@@ -1,7 +1,7 @@
 // 22-Dec (Vishnu: "drill down is the only option - add a drill across button with an animation: a product is shown,
 // a click on across shows the list of customers who bought this product, as we had before; the same for all";
-// "only for 3D, not 2D"). The guided chain (GraphGuided) shows a card and ONLY its next band; Drill across shows
-// everything ACROSS one card - GET /api/graph/node for it: its top neighbours of every link type (a product: the
+// first only in 3D). 28-Dec: this is the page's one picture (GraphConnections), in 2D and 3D: everything linked to
+// one card - GET /api/graph/node for it: its top neighbours of every link type (a product: the
 // customers who bought it, its category, its document pages; a customer: its products, sales person, state, sale
 // type; a BOM / lifecycle card: its one-step bands). The 3D view draws them beside the card, the side panel lists
 // them per band. 23-Dec: a card across shows the amount of its LINK to the anchor (never its own total); a band
@@ -10,76 +10,82 @@
 // 23-Dec: more than 25 products (the reply's group has `categories`): the band shows CATEGORY CARDS first
 // (byCategory) - "Trochoid pumps, 210 products, INR 8 Cr" - and one of them opened shows its products in the same
 // band. Such a card is a summary of THIS card's products, not the category itself: its id starts with CATEGORY_CARD
-// ('within|...', never 'category:...'), so no chain, no details and no connections can be asked for it.
+// ('within|...', never 'category:...'), so no details and no connections can be asked for it.
+// 28-Dec (owner: "how we show product categories inside products, the same for RFQs, shipments ... they can go any place"):
+// ANY group with many cards may come as such lists - RFQs: Won, Lost, Open; Shipments: Delivered, In transit; Service ... -
+// each with its own open list (AcrossPicks.open); a card may stand in two groups (all parts used, and what it is made of).
 // Pure (no React): the request, the bands and the drawn links.
 import type { GraphCategorySum, GraphEdge, GraphNode, GraphNodeReply, GraphNodeType } from '../types'
 import {
-  EDGE_NAMES, GUIDED_AGAIN, type GraphLook, LOOK_NAMES, LOOK_ORDER, TYPE_NAMES, bandName, graphReplies, isLinkBand, lookOf, splitId,
+  EDGE_NAMES, type GraphLook, LOOK_NAMES, LOOK_ORDER, TYPE_NAMES, TYPE_PLURALS, bandName, graphReplies, isLinkBand, lookOf, splitId,
 } from './graphData'
 
 /** The id start of a link drawn from the card to a card across it (Graph3D colours those links). */
 export const ACROSS_EDGE = 'across|'
 
-/** The card types GET /api/graph/node answers for (a service visit is not one: no Drill across on it). */
+/** The card types GET /api/graph/node answers for. */
 export const ACROSS_TYPES: GraphNodeType[] = ['customer', 'product', 'category', 'sales_person', 'state', 'sale_type', 'document',
-  'item', 'supplier', 'rfq', 'plan', 'shipment', 'serial', 'ticket', 'claim']
+  'item', 'supplier', 'rfq', 'plan', 'shipment', 'serial', 'ticket', 'claim', 'visit']
 
-/** The card types a guided chain may start from (graph_guided.START): a document page or a serial may not. */
-export const CHAIN_START_TYPES: GraphNodeType[] = ['customer', 'rfq', 'sales_person', 'category', 'product', 'item', 'supplier',
-  'plan', 'shipment', 'state', 'sale_type', 'ticket', 'claim', 'visit']
-
-/** May Drill across be asked for this card? */
+/** May this card become the middle card, with its connections? (A list card may not: it opens in place.) */
 export function canDrillAcross(node: GraphNode): boolean {
   return ACROSS_TYPES.includes(node.type) && !isCategoryCard(node.id) && Boolean(acrossKey(node))
 }
 
-/** May a new chain start from this card (a card across another one)? */
-export function canStartChain(node: GraphNode): boolean {
-  return CHAIN_START_TYPES.includes(node.type) && !isCategoryCard(node.id)
-}
-
-/** 23-Dec: the id start of a category card: a summary of the anchor's products of one category (see the top). */
+/** 23-Dec: the id start of a list card: a summary of the anchor's products of one category, its won RFQs ... (see the top). */
 export const CATEGORY_CARD = 'within|'
 
 export function isCategoryCard(id: string): boolean {
   return id.startsWith(CATEGORY_CARD)
 }
 
+/** The band (its key) a list card stands in: 'within|RFQS||won' -> 'RFQS|'. */
+export function listBase(id: string, groups: AcrossGroup[]): string {
+  return groups.find((group) => group.within && id.startsWith(`${CATEGORY_CARD}${group.within.base}|`))?.within?.base ?? ''
+}
+
 /** The key GET /api/graph/node is asked with: the card's own key, else the part of its id after the type. */
 export function acrossKey(node: GraphNode): string {
   if (node.key) return node.key
-  const id = node.id.endsWith(GUIDED_AGAIN) ? node.id.slice(0, -GUIDED_AGAIN.length) : node.id
-  return id.includes(':') ? splitId(id)[1] : ''
+  return node.id.includes(':') ? splitId(node.id)[1] : ''
 }
 
-/** Where a reply is kept for this session (graphData.graphReplies, no period: the chain has none). */
-export function acrossCacheKey(node: GraphNode, category = ''): string {
-  return `|across|${node.type}:${acrossKey(node)}${category ? `|in|${category}` : ''}`
+/** Where a reply is kept for this session (graphData.graphReplies): a card's connections, or one list of a group. */
+const cacheKey = (id: string, list?: { band: string; key: string }) => `|across|${id}${list ? `|${list.band}|in|${list.key}` : ''}`
+
+/** The reply kept for this card ('customer:14'; list: the one with the cards of that list of a group). */
+export function keptAcross(id: string, list?: { band: string; key: string }): GraphNodeReply | undefined {
+  return graphReplies.get(cacheKey(id, list))
 }
 
-/** The reply kept for this card (category: the one with its products of that category). */
-export function keptAcross(node: GraphNode, category = ''): GraphNodeReply | undefined {
-  return graphReplies.get(acrossCacheKey(node, category))
-}
-
-export function keepAcross(node: GraphNode, reply: GraphNodeReply, category = ''): void {
-  graphReplies.set(acrossCacheKey(node, category), reply)
+export function keepAcross(id: string, reply: GraphNodeReply, list?: { band: string; key: string }): void {
+  graphReplies.set(cacheKey(id, list), reply)
 }
 
 /** How many cards a band shows first, and how many each "+5 more" adds. */
 export const ACROSS_STEP = 5
 /** The most cards of one band in the drawing (and what one reply brings): the others are found by the search. */
 export const ACROSS_MOST = 25
-/** The id end of a card across the chain draws too (hidden meanwhile): its copy in the 3D drawing. */
+/** The id end of a card drawn a second time (it stands in two groups), and the number of that copy. */
 export const ACROSS_COPY = '#across'
 
 /** The card a drawn id stands for (without ACROSS_COPY). */
 export function acrossCardId(id: string): string {
-  return id.endsWith(ACROSS_COPY) ? id.slice(0, -ACROSS_COPY.length) : id
+  return id.replace(/#across\d+$/, '')
+}
+
+/** The ids the cards of these groups are drawn with: their own; a card of an earlier group too: a copy's. */
+export function drawnIds(groups: AcrossGroup[]): string[][] {
+  const times = new Map<string, number>()
+  return groups.map((group) => group.cards.map(({ node: { id } }) => {
+    const before = times.get(id) ?? 0
+    times.set(id, before + 1)
+    return before ? `${id}${ACROSS_COPY}${before}` : id
+  }))
 }
 
 /** One card across: as it is drawn and listed (node: the amount of its LINK to the anchor - what this customer
- *  bought of this product - or none), the card itself (own: its own total, as in the chain) and the link (edge as
+ *  bought of this product - or none), the card itself (own: its own total) and the link (edge as
  *  the server sent it; drawn: from the anchor as it is drawn, an ACROSS_EDGE id). */
 export interface AcrossCard {
   node: GraphNode
@@ -91,8 +97,9 @@ export interface AcrossCard {
 /** One band across the card: its name ('Customers'), the link's words ('Bought'), its cards with their link to the
  *  card, how many are listed of how many in all, how many the next "+N more" adds (0: none), the net sales of the
  *  links listed (null: none carries any) and how many of it the server has sent. left: the band is full (ACROSS_MOST)
- *  - this many are only found by the search. within: a band of many products: its categories, and the one that is
- *  open ('' none: the cards are the categories). */
+ *  - this many are only found by the search. within: a band that comes as lists (many products: their categories): the
+ *  lists, how many cards they hold in all, and the one that is open ('' none: the cards are the lists). all: the number
+ *  in its heading, when it is not that of its cards (RFQs · 900, its cards Won, Lost and Open). */
 export interface AcrossGroup {
   key: string
   title: string
@@ -106,10 +113,11 @@ export interface AcrossGroup {
   more: number
   left: number
   amount: number | null
-  within?: { base: string; band: string; open: string; products: number; categories: GraphCategorySum[] }
+  all?: number
+  within?: { base: string; band: string; open: string; count: number; words: string; categories: GraphCategorySum[] }
 }
 
-/** What is across one card: its bands, the cards across it (each once, the card itself never) and the links to
+/** What is across one card: its bands, the cards across it (each once per band, the card itself never) and the links to
  *  draw (ACROSS_EDGE ids, from the card as it is drawn: anchor). */
 export interface AcrossView {
   groups: AcrossGroup[]
@@ -151,11 +159,19 @@ export function acrossView(reply: GraphNodeReply, anchor: string): AcrossView {
   const metas = reply.groups ?? []
   const byKey = new Map<string, AcrossGroup>()
   const seen = new Set<string>([center, anchor])
-  for (const neighbour of reply.neighbours ?? []) {
-    if (seen.has(neighbour.id)) continue
+  // each card once per kind of link (28-Dec: a part a pump is made of is one of all its parts too)
+  const linksOf = new Map<string, GraphEdge[]>()
+  for (const edge of reply.edges ?? []) {
+    const other = edge.source === center ? edge.target : edge.target === center ? edge.source : ''
+    const links = linksOf.get(other) ?? []
+    if (!links.some((one) => one.type === edge.type)) linksOf.set(other, [...links, edge])
+  }
+  const pairs = (reply.neighbours ?? []).flatMap((neighbour): [GraphNode, GraphEdge | undefined][] => {
+    if (seen.has(neighbour.id)) return []
     seen.add(neighbour.id)
-    const link = (reply.edges ?? []).find((edge) => (edge.source === center && edge.target === neighbour.id)
-      || (edge.target === center && edge.source === neighbour.id))
+    return linksOf.get(neighbour.id)?.map((link): [GraphNode, GraphEdge] => [neighbour, link]) ?? [[neighbour, undefined]]
+  })
+  for (const [neighbour, link] of pairs) {
     const type = link?.type ?? 'other'
     const meta = metas.find((g) => (g.band ?? g.edge) === type && g.type === neighbour.type)
       ?? metas.find((g) => (g.band ?? g.edge) === type)
@@ -188,21 +204,25 @@ export function acrossView(reply: GraphNodeReply, anchor: string): AcrossView {
   }).sort((a, b) => order(a) - order(b)))
 }
 
-/** A category card: the anchor's products of one category (its amount: of the anchor's link to them). */
+/** What the cards of a list are ('RFQs'): the words of its card and of its group ('900 RFQs in 3 lists'). */
+const LIST_TYPES: Record<string, GraphNodeType> = { ticket_open: 'ticket', ticket_closed: 'ticket', claim: 'claim', visit: 'visit' }
+const PLURALS: Partial<Record<GraphNodeType, string>> = { item: 'parts', visit: 'records' }
+const countWords = (count: number, words: string) => `${count.toLocaleString('en-IN')} ${count === 1 ? words.replace(/s$/, '') : words}`
+const sizeOf = (category: GraphCategorySum) => category.count ?? category.products
+
+/** A list card: the anchor's products of one category, its won RFQs ... (its amount: of the anchor's link to them). */
 function categoryCard(category: GraphCategorySum, group: AcrossGroup, anchor: string): AcrossCard {
   const id = `${CATEGORY_CARD}${group.key}|${category.key}`
   const { amount, amount_text, quantity, quantity_text, invoices, invoices_text } = category
   // (no sales on such a link: the card says only how many)
   const link: GraphEdge = { id: `${ACROSS_EDGE}${anchor}|${id}`, source: anchor, target: id, type: group.key.split('|')[0],
     amount: amount ?? undefined, amount_text, quantity, quantity_text, invoices, invoices_text }
-  const node: GraphNode = { id, type: 'category', type_name: TYPE_NAMES.category, key: category.key, label: category.label,
-    sub: productWords(category.products), amount, amount_text, quantity, quantity_text, invoices, invoices_text }
+  // (it looks like the cards it holds; a product category like a category)
+  const type: GraphNodeType = group.type === 'product' ? 'category' : LIST_TYPES[category.key] ?? group.type
+  const words = group.type === 'product' ? 'products' : type === 'visit' ? TYPE_PLURALS.visit : PLURALS[type] ?? TYPE_PLURALS[type]
+  const node: GraphNode = { id, type, type_name: TYPE_NAMES[type], key: category.key, label: category.label,
+    sub: countWords(sizeOf(category), words), amount, amount_text, quantity, quantity_text, invoices, invoices_text }
   return { node, own: node, edge: link, drawn: link }
-}
-
-/** '210 products', '1 product'. */
-export function productWords(count: number): string {
-  return `${count.toLocaleString('en-IN')} product${count === 1 ? '' : 's'}`
 }
 
 /** The key of a band's products of one category (its own: how many are shown and what was found is per category). */
@@ -212,36 +232,43 @@ export function categoryKey(group: string, category: string): string {
 
 const BY_CATEGORY = 'Product categories'
 
-/** The bands with those of many products by category: the category cards, or - open, with the server's reply for it -
- *  the products of the open one. Any other band as it is. */
-export function byCategory(view: AcrossView, reply: GraphNodeReply, anchor: string, open = '', products?: GraphNodeReply): AcrossView {
+/** The bands with those that come as lists as such: the list cards, or - open (the band's key -> the list's) and its
+ *  cards read (listOf) - the cards of the open one. Any other band as it is. */
+export function byCategory(view: AcrossView, reply: GraphNodeReply, anchor: string, open: Record<string, string> = {},
+  listOf: (list: { band: string; key: string }) => GraphNodeReply | undefined = () => undefined): AcrossView {
   return viewOf(view.groups.map((group) => {
     const meta = reply.groups?.find((one) => one.categories?.length && group.key === `${one.band ?? one.edge}|${one.band ? '' : one.type}`)
     const categories = meta?.categories
     if (!categories) return group
     const band = meta.band ?? meta.type
-    const byTitle = meta.band ? `${group.title}, by category` : BY_CATEGORY
-    const within = { base: group.key, band, open: '', products: meta.total, categories }
-    const chosen = open && products ? categories.find((one) => one.key === open) : undefined
-    if (chosen && products) {
-      const cards = acrossView(products, anchor).groups.find((one) => one.key === group.key)?.cards ?? []
-      return { ...group, key: categoryKey(group.key, open), title: `Products in ${chosen.label}`, looks: ['product'], cards, shown: cards.length,
-        total: Math.max(chosen.products, cards.length), fetched: cards.length, amount: sumOf(cards), within: { ...within, open } }
+    const products = meta.type === 'product'
+    const words = countWords(meta.total, products ? 'products' : PLURALS[meta.type] ?? TYPE_PLURALS[meta.type])
+    const within = { base: group.key, band, open: '', count: meta.total, words, categories }
+    const chosen = categories.find((one) => one.key === open[group.key])
+    const list = chosen && listOf({ band, key: chosen.key })
+    if (chosen && list) {
+      const cards = acrossView(list, anchor).groups.find((one) => one.key === group.key)?.cards ?? []
+      return { ...group, key: categoryKey(group.key, chosen.key), title: products ? `Products in ${chosen.label}` : `${group.title} · ${chosen.label}`,
+        looks: looksOf(cards), cards, shown: cards.length, total: Math.max(sizeOf(chosen), cards.length), fetched: cards.length,
+        amount: sumOf(cards), within: { ...within, open: chosen.key } }
     }
     const cards = categories.map((one) => categoryCard(one, group, anchor))
-    return { ...group, title: byTitle, type: 'category', looks: ['category'], cards, shown: cards.length, total: cards.length,
-      fetched: cards.length, amount: sumOf(cards), within }
+    return { ...group, title: !products ? group.title : meta.band ? `${group.title}, by category` : BY_CATEGORY, type: products ? 'category' : group.type,
+      looks: looksOf(cards), cards, shown: cards.length, total: cards.length, fetched: cards.length, amount: sumOf(cards), within,
+      ...(products ? {} : { all: meta.total }) }
   }))
 }
 
-/** The search's answer with the categories whose name holds the text too (the cards of `all`'s band by category). */
+/** The search's answer with the lists whose name holds the text too (the list cards of `all`'s bands). */
 export function withFoundCategories(found: AcrossGroup[], all: AcrossView, anchor: string, q: string): AcrossGroup[] {
   const text = q.trim().toLowerCase()
   const bands = all.groups.flatMap((group) => {
     if (!group.within) return []
-    const base = { ...group, key: group.within.base, title: BY_CATEGORY, type: 'category' as const, looks: ['category' as const], within: undefined }
+    const products = group.type === 'category' || group.type === 'product'
+    const base = { ...group, key: group.within.base, title: products ? BY_CATEGORY : group.title, type: products ? 'product' as const : group.type,
+      within: undefined, all: undefined }
     const cards = group.within.categories.filter((one) => one.label.toLowerCase().includes(text)).map((one) => categoryCard(one, base, anchor))
-    return cards.length ? [{ ...base, key: `${base.key}|categories`, cards, shown: cards.length, total: cards.length, amount: sumOf(cards) }] : []
+    return cards.length ? [{ ...base, key: `${base.key}|categories`, looks: looksOf(cards), cards, shown: cards.length, total: cards.length, amount: sumOf(cards) }] : []
   })
   return [...bands, ...found]
 }
@@ -281,15 +308,18 @@ export function makeRoom(group: AcrossGroup | undefined, selected: string | null
 }
 
 /** What the user did with the connections shown: the cards "+5 more" added per band, the cards the search added, those
- *  that made room for them, and the open category of a band of many products ('' none). */
+ *  that made room for them, the open list per band (its key -> the list's), the text in the search box and the card whose
+ *  details are shown ('': the middle one). */
 export interface AcrossPicks {
   more: Record<string, number>
   found: AcrossFound[]
   out: string[]
-  category: string
+  open: Record<string, string>
+  find: string
+  selected: string
 }
 
-export const NO_PICKS: AcrossPicks = { more: {}, found: [], out: [], category: '' }
+export const NO_PICKS: AcrossPicks = { more: {}, found: [], out: [], open: {}, find: '', selected: '' }
 
 /** The picks with one card the search found added to its band (group: its key in `view`); a full band gives up one. */
 export function withFound<T extends AcrossPicks>(picks: T, view: AcrossView, group: string, card: AcrossCard, selected: string | null): T {
@@ -300,6 +330,11 @@ export function withFound<T extends AcrossPicks>(picks: T, view: AcrossView, gro
     out: [...picks.out.filter((id) => id !== card.node.id), ...(gone ? [gone] : [])] }
 }
 
+/** The way back from an open list to all of them. */
+export function backWords(group: AcrossGroup): string {
+  return group.type === 'product' ? 'All categories' : 'All lists'
+}
+
 /** 'Search to find the other 642': the short line of a full band, in its heading in the drawing and in the panel. */
 export function searchWords(left: number): string {
   return `Search to find the other ${left.toLocaleString('en-IN')}`
@@ -307,7 +342,7 @@ export function searchWords(left: number): string {
 
 /** The words in the empty search box, by the cards there are: 'Find a customer, sales person…'. */
 export function findWords(groups: AcrossGroup[]): string {
-  const names = [...new Set(groups.flatMap((group) => (group.within ? ['product' as const] : group.looks)).map((look) => LOOK_NAMES[look]))].slice(0, 2)
+  const names = [...new Set(groups.flatMap((group) => (group.type === 'category' && group.within ? ['product' as const] : group.looks)).map((look) => LOOK_NAMES[look]))].slice(0, 2)
     .map((name) => (/^[A-Z]{2}/.test(name) ? name : name.toLowerCase()))
   return `Find ${/^([aeiou]|RFQ)/.test(names[0] ?? '') ? 'an' : 'a'} ${names.join(', ').length > 24 ? names[0] : names.join(', ')}…`
 }

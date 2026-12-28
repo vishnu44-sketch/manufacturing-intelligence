@@ -328,6 +328,8 @@ def _alloc_where(sc):
             conds.append("a.serial_no IN (SELECT t.serial_no FROM sim_service_tickets t WHERE t.ticket_no = %s)")
         elif kind == "claim":
             conds.append("a.serial_no IN (SELECT c.serial_no FROM sim_warranty_claims c WHERE c.claim_no = %s)")
+        elif kind == "visit":  # 28-Dec: a visit's own card (Show connections)
+            conds.append("a.serial_no IN (SELECT v.serial_no FROM sim_service_visits v WHERE v.visit_no = %s)")
         else:
             continue
         args.append(key)
@@ -936,10 +938,25 @@ def _related(kind, key):
             found[edge] = _rows(f"SELECT {column} AS k, NULL, COUNT(*) AS units FROM {ALLOCATIONS} a JOIN fact_invoice_lines f "
                                 f"ON f.invoice_line_id = a.invoice_line_id WHERE {where} AND {column} <> -1 "
                                 f"GROUP BY {column} ORDER BY units DESC, k", args)
-    if kind in ("rfq", "ticket", "claim"):  # a build and a serial have it as a band
+    if kind == "rfq":  # 28-Dec: its own order lines (SO number AND date, customer, product): an SO number is used again
+        from . import graph_across
+        found["SHIPPED_IN"] = _rows(f"SELECT a.shipment_no AS k, NULL, COUNT(DISTINCT a.allocation_id) FROM {graph_across.RFQ_LINES} "
+                                    "WHERE r.rfq_no = %s AND r.status = 'Won' AND a.shipment_no IS NOT NULL "
+                                    "GROUP BY a.shipment_no ORDER BY k", [key])
+    if kind in ("ticket", "claim", "visit"):  # a build and a serial have it as a band
         found["SHIPPED_IN"] = _rows(f"SELECT a.shipment_no AS k, NULL, COUNT(*) FROM {ALLOCATIONS} a WHERE {where} "
                                     "GROUP BY a.shipment_no ORDER BY k", args)
     return found
+
+
+def visit_reply(key, when):
+    """28-Dec: a service visit as a middle card (NotFound for an unknown number): its record, no band of its own - its
+    links are with_related's and graph_across'."""
+    check_known("visit", key)
+    top, facts = step_node("visit", key), record_facts("visit", record("visit", key))
+    top.update(lifecycle_facts=facts, bom_facts=[{"label": f["label"], "value": f["value"]} for f in facts])
+    return {"node": top, "path": [dict(top)], "period": when, "neighbours": [], "edges": [], "groups": [],
+            "notes": [SIMULATED_NOTE], "state": "open", "left": [], "fixed": [], "bom_left": [], "lifecycle_left": []}
 
 
 def with_related(reply):

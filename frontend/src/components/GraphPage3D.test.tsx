@@ -10,17 +10,18 @@
 // 17-Dec: a graph with the simulated BOM is drawn in layers (finished product on top of its subassemblies, parts,
 // raw materials and suppliers; the sales cards above), with a caption per layer; a sales graph keeps its rings. 3d-force-graph is a fake (test/fakeForceGraph.ts): jsdom has no WebGL, so
 // the tests check what it is given; the frames of Fit's move are run by hand (handFrames).
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Group, type Sprite } from 'three'
 import { cutName, factLine } from '../charts/graphLook'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { readColours } from '../charts/chartOption'
-import { FULL_CARDS, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
+import Graph3D, { DOUBLE, FULL_CARDS, JUNCTION, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
 import { LAYER_CAPTIONS } from '../charts/graphLayers'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, fakeFetch as fakeFetchOnly } from '../test/fakeFetch'
-import { pathUrl, withChains } from '../test/graphPaths'
+import { withPaths } from '../test/graphPaths'
 import { renderAt } from '../test/render'
 import type { GraphEdge, GraphNode, GraphNodeReply, GraphSimilarReply } from '../types'
 import GraphPage, { NO_WEBGL } from './GraphPage'
@@ -31,7 +32,7 @@ vi.mock('../charts/echartsGraph', () => ({}))
 vi.mock('3d-force-graph', () => import('../test/fakeForceGraph'))
 
 // 10-Dec: every tree is a path (GET /api/graph/path): each one-node reply is served as its one-step path too
-const fakeFetch = (replies: Replies) => fakeFetchOnly(withChains(replies))
+const fakeFetch = (replies: Replies) => fakeFetchOnly(withPaths(replies))
 
 function node(type: GraphNode['type'], key: string, label: string, amount: number | null, extra: Partial<GraphNode> = {}): GraphNode {
   return { id: `${type}:${key}`, type, type_name: type, key, label, sub: '', amount,
@@ -73,8 +74,6 @@ const REPLIES = {
   '/api/graph/search?q=Aurora': { body: { q: 'Aurora', results: [AURORA] } },
   '/api/graph/node?type=customer&id=3680&limit=25': { body: AURORA_REPLY },
   '/api/graph/node?type=product&id=45&limit=25': { body: MOTOR_REPLY },
-  // going into the motor from Aurora (the 3D clicks are tested here: the motor's own links stand for its tree)
-  [pathUrl(['customer:3680', 'product:45'])]: { body: MOTOR_REPLY },
   '/api/graph/similar?customer_id=3680': { body: SIMILAR },
   '/api/graph/types': { body: { period: PERIOD, types: [] } },
 }
@@ -94,6 +93,8 @@ beforeEach(() => {
   webgl = true
   textWidth = 60
   clock = 100000
+  onOpen.mockClear()
+  pages = { [AURORA.id]: AURORA_REPLY, [MOTOR.id]: MOTOR_REPLY }
   // jsdom has no canvas: a WebGL context only when the test says the browser has one
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) =>
     (kind === '2d' ? paint : webgl && kind.startsWith('webgl') ? { getExtension: () => ({ loseContext: () => {} }) } : null)) as never)
@@ -153,6 +154,42 @@ const CENTRE = { x: 0, y: 0, z: 0 }
 const HIGH = 580 - 28                                                          // the drawing's height (less the legend)
 const START = { x: 0, y: 0, z: startDistance(3, HIGH) }                        // straight in front, for 3 around the middle
 
+/** 28-Dec: the page draws a card's connections (GraphConnections); the drawing's own rings and layers (a graph without
+ *  `across`) are tested on the drawing itself: a click selects, two quick clicks go in, 2D and full screen by a button. */
+let pages: Record<string, GraphNodeReply> = {}
+const onOpen = vi.fn()
+function Drawing({ first }: { first: string }) {
+  const [center, setCenter] = useState(first)
+  const [selected, setSelected] = useState(first)
+  const [three, setThree] = useState(true)
+  const [full, setFull] = useState(false)
+  const reply = pages[center]
+  const [data, setData] = useState({ nodes: [reply.node, ...reply.neighbours], edges: reply.edges })
+  const go = (id: string) => {
+    onOpen(id)
+    if (!pages[id]) return
+    setCenter(id)
+    setSelected(id)
+    setData({ nodes: [pages[id].node, ...pages[id].neighbours], edges: pages[id].edges })
+  }
+  return (
+    <>
+      <button type="button" onClick={() => setThree(false)}>2D view</button>
+      <button type="button" onClick={() => setFull(!full)}>Full screen</button>
+      <output data-testid="selected">{selected}</output>
+      {three && <Graph3D data={data} center={center} selected={selected} title={data.nodes[0].label} subtitle="" onSelect={setSelected}
+        onOpen={go} onNoWebGL={() => {}} height={full ? Math.max(360, window.innerHeight - 150) : undefined} />}
+    </>
+  )
+}
+const selectedNow = () => screen.getByTestId('selected').textContent
+
+async function drawing(first: string = AURORA.id) {
+  const view = render(<Drawing first={first} />)
+  await waitFor(() => expect(lastGraph()?.ids()).toHaveLength(pages[first].neighbours.length + 1))
+  return { graph: lastGraph(), view }
+}
+
 async function drawAurora() {
   fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'Aurora' } })
   fireEvent.click(await screen.findByRole('option', { name: /Aurora Hydraulics Private Limited/ }))
@@ -162,7 +199,7 @@ async function drawAurora() {
 /** Into 3D, and waits for the graph to get its data. */
 async function into3d() {
   fireEvent.click(screen.getByRole('button', { name: '3D view' }))
-  await waitFor(() => expect(lastGraph()?.ids()).toEqual(AURORA_ONLY))
+  await waitFor(() => expect(lastGraph()?.ids().filter((id: string) => !id.startsWith(JUNCTION))).toEqual(AURORA_ONLY))
   return lastGraph()
 }
 
@@ -173,13 +210,8 @@ function pumpsAround(count: number): GraphNode[] {
 
 /** Aurora with these nodes around it, in 3D; view.unmount() leaves the page. */
 async function into3dWith(around: GraphNode[]) {
-  fakeFetch({ ...REPLIES, '/api/graph/node?type=customer&id=3680&limit=25': { body: { ...AURORA_REPLY,
-    neighbours: around, edges: around.map((one) => edge(AURORA.id, one.id, 'BOUGHT', 500)) } } })
-  const view = renderAt('/graph', <GraphPage />)
-  await drawAurora()
-  fireEvent.click(screen.getByRole('button', { name: '3D view' }))
-  await waitFor(() => expect(lastGraph()?.ids()).toHaveLength(around.length + 1))
-  return { graph: lastGraph(), view }
+  pages = { [AURORA.id]: { ...AURORA_REPLY, neighbours: around, edges: around.map((one) => edge(AURORA.id, one.id, 'BOUGHT', 500)) } }
+  return drawing()
 }
 
 /** Leaves the page and forgets it (as between two tests): the next into3dWith starts afresh. */
@@ -214,7 +246,7 @@ function clearOfEachOther(graph: FakeForceGraph, made: Map<string, Group>): bool
     || a.top <= b.bottom + 0.5 || b.top <= a.bottom + 0.5))
 }
 
-describe('GraphPage 3D view', () => {
+describe('the 3D view: the drawing, and the page\'s switch', () => {
   it('the switch shows the same graph in 3D and back in 2D; the choice is kept in this browser', async () => {
     fakeFetch(REPLIES)
     const first = renderAt('/graph', <GraphPage />)
@@ -228,29 +260,12 @@ describe('GraphPage 3D view', () => {
       .toBeInTheDocument()
     expect(graph.config).toEqual({ controlType: 'orbit' })                     // drag turns it around the middle
     expect(graph.props.enableNodeDrag).toBe(true)                               // a ball can be dragged
-    expect(graph.dragOnData[0]).toBe(true)                                      // (on before the data is drawn)
     expect(graph.props.backgroundColor).toBe('#F8F9FB')                         // the light box (bg-muted)
-    // the colours of 2D for a node's type; the links are thin, light lines in the theme's muted colour
-    expect(graph.props.nodeColor(graph.node(AURORA.id))).toBe(TYPE_COLOURS.customer)
-    expect(graph.props.nodeColor(graph.node(MOTOR.id))).toBe(TYPE_COLOURS.product)
-    expect(graph.data.links).toHaveLength(3)
-    for (const link of graph.data.links) {
-      expect(graph.props.linkColor(link)).toBe(readColours('light').muted)
-      expect(graph.props.linkDirectionalArrowColor(link)).toBe(readColours('light').muted)
-      expect(graph.props.linkWidth(link)).toBeGreaterThan(0)
-      expect(graph.props.linkWidth(link)).toBeLessThan(1)                       // thin
-    }
-    expect(graph.props.nodeThreeObjectExtend).toBeUndefined()                   // our own discs, not the library's balls
-    expect(graph.node(AURORA.id)).toMatchObject({ fx: 0, fy: 0, fz: 0 })      // the middle node at the centre
-    expect(graph.node(AURORA.id).r).toBeGreaterThan(graph.node(MOTOR.id).r)  // the middle node bigger
-    expect(graph.props.nodeLabel(graph.node(MOTOR.id))).toContain('Hydraulic motor HM-346-1B') // the hover tooltip
-    expect(screen.getByText('Customer')).toBeInTheDocument()                    // the legend
-
     first.unmount()                                                             // another page and back: 3D again
     expect(graph.destroyed).toBe(true)
     renderAt('/graph', <GraphPage />)
     await waitFor(() => expect(graphs).toHaveLength(2))
-    await waitFor(() => expect(lastGraph().ids()).toEqual(AURORA_ONLY))
+    await waitFor(() => expect(lastGraph().ids()).toContain(TAMIL.id))
 
     const again = lastGraph()
     fireEvent.click(screen.getByRole('button', { name: '2D view' }))
@@ -263,10 +278,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('cards the middle node and rings the middle and the selected node; the ring follows the selection', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     const made = (id: string) => graph.props.nodeThreeObject(graph.node(id)) as Group  // as the library asks for it
     const shown = (group: Group) => group.children.map((child) => child.visible)
 
@@ -288,17 +300,14 @@ describe('GraphPage 3D view', () => {
 
     const motor = made(MOTOR.id)
     graph.click(MOTOR.id)                                                       // select the motor
-    await within(screen.getByRole('complementary', { name: 'Node details' })).findByText('Hydraulic motor HM-346-1B')
+    await waitFor(() => expect(selectedNow()).toBe(MOTOR.id))
     await waitFor(() => expect(shown(aurora)).toEqual([true, true, true, false])) // the dark ring moved ...
     expect(aurora.children[3].layers.isEnabled(0)).toBe(false)                  // (hidden: no hover or click on it)
     expect(shown(motor)).toEqual([true, true, true])                            // ... to the motor (disc, card, ring)
   })
 
   it('every node is a disc with the icon of its type; the middle one is bigger, in its own type colour, with a soft ring', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     const light = readColours('light')
     const made = new Map(AURORA_ONLY.map((id) => [id, graph.props.nodeThreeObject(graph.node(id)) as Group]))
     for (const id of AURORA_ONLY) {
@@ -494,10 +503,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('link pills name only the links of the hovered or the selected node, in the middle of each link', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     place(graph, FIRST)
     const holder = graph.stage.children.find((child) => child instanceof Group) as Group
     expect(holder.renderOrder).toBe(30)                                         // over the links and the nodes
@@ -532,10 +538,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('the zoom buttons: + and - move the camera towards and away from the centre, reset does what Fit does', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     place(graph, FIRST)
     graph.settle()
     const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
@@ -586,10 +589,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('leaving 3D frees every disc, card, ring and pill', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     const groups = AURORA_ONLY.map((id) => graph.props.nodeThreeObject(graph.node(id)) as Group)
     const holder = graph.stage.children.find((child) => child instanceof Group) as Group
     graph.hover(MOTOR.id)
@@ -611,10 +611,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('the dark theme changes the scene\'s background, discs, cards, rings, pills and lines; the balls and the first picture stay', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     place(graph, FIRST)
     graph.settle()                                                              // the first picture
     const light = readColours('light')
@@ -725,55 +722,33 @@ describe('GraphPage 3D view', () => {
     expect(window.localStorage.getItem('mi.graphView')).toBeNull()
   })
 
-  it('a click selects, two quick clicks go in; on the middle node a click shows its details and two go back', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+  it('a click selects, two quick clicks go in, two slow ones only select; the middle node too', async () => {
+    const { graph } = await drawing()
     const moved = () => graph.cameraPosition.mock.calls.filter((call) => call[0] && call[2]).length // (not: asked where it is)
     const moves = moved()
-
-    graph.click(MOTOR.id)                                                       // one click: its details
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
-    expect(graph.ids()).toEqual(AURORA_ONLY)                                    // the graph stays
-
+    act(() => graph.click(MOTOR.id))
+    expect(selectedNow()).toBe(MOTOR.id)
+    expect(onOpen).not.toHaveBeenCalled()
     clock += 150
-    graph.click(MOTOR.id)                                                       // the 2nd click, 150 ms later: in
+    act(() => graph.click(MOTOR.id))                                            // the 2nd click, 150 ms later: in
+    expect(onOpen).toHaveBeenLastCalledWith(MOTOR.id)
     await waitFor(() => expect(graph.ids()).toEqual(MOTOR_ONLY))
     expect(graph.node(MOTOR.id)).toMatchObject({ fx: 0, fy: 0, fz: 0 })
-    expect(moved()).toBe(moves + 1)             // the camera turns to the new middle
-    const path = screen.getByRole('navigation', { name: 'Path' })
-    expect(within(path).getByText('Hydraulic motor HM-346-1B')).toHaveAttribute('aria-current', 'step')
-
+    expect(moved()).toBe(moves + 1)                                             // the camera turns to the new middle
     clock += 1000
-    graph.click(AURORA.id)                                                      // another node's details first
-    expect(await within(panel).findByRole('button', { name: /^Back to Hydraulic motor/ })).toBeInTheDocument()
+    act(() => graph.click(CATALOGUE.id))
+    clock += DOUBLE + 100
+    act(() => graph.click(CATALOGUE.id))                                        // two slow clicks: two selects
+    expect(onOpen).toHaveBeenCalledTimes(1)
     clock += 1000
-    graph.click(MOTOR.id)                                                       // one click on the middle node: its details
-    expect(await within(panel).findByText('Hydraulic motor HM-346-1B')).toBeInTheDocument()
-    await new Promise((done) => setTimeout(done, 20))
-    expect(graph.ids()).toEqual(MOTOR_ONLY)                                     // not back
-    // 17-Dec: going in from a card's own links starts a new chain (a new address): the browser's Back comes back
-    window.history.back()
-    await waitFor(() => expect(graph.ids()).toEqual(AURORA_ONLY))
-
-    clock += 1000
-    graph.click(PRIYA.id)
-    clock += DOUBLE_LATER
-    graph.click(PRIYA.id)                                                       // two slow clicks: two selects, not in
-    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
-    // 18-Dec: its details above the list (the list stays, Priya marked in it)
-    expect(within(within(panel).getByRole('region', { name: 'Card details' })).getByText('Priya Iyer')).toBeInTheDocument()
-    expect(within(panel).getByRole('button', { name: 'Priya Iyer' })).toHaveAttribute('aria-current', 'true')
-    expect(graph.ids()).toEqual(AURORA_ONLY)
+    act(() => graph.click(MOTOR.id))
+    clock += 150
+    act(() => graph.click(MOTOR.id))                                            // the middle one: told too (the page goes back)
+    expect(onOpen).toHaveBeenCalledTimes(2)
   })
 
   it('the wheel zooms only on or near the nodes; on the empty space the page scrolls', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     const spots: [number, number][] = [[100, 100], [300, 200], [200, 150], [150, 180]] // where the library put them
     graph.data.nodes.forEach((n, i) => Object.assign(n, { x: spots[i][0], y: spots[i][1], z: 0 }))
     const wheel = (clientX: number, clientY: number) => {
@@ -791,16 +766,13 @@ describe('GraphPage 3D view', () => {
     graph.graph2ScreenCoords.mockImplementation((x: number, y: number, z: number) => ({ x: x * 2, y: y * 2, z }))
     expect(wheel(600, 400).zooms).toBe(true)                                    // zoomed in: the box grew
 
-    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))     // in full screen too
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))     // in full screen too
     expect(wheel(900, 900).zooms).toBe(false)
     expect(wheel(400, 300).zooms).toBe(true)
   })
 
   it('the first picture is kept when the layout first settles, and Fit brings it back: each ball glides home', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     expect(graph.props.height).toBe(580 - 28)                                   // the 2D height, less the legend row
     expect(graph.cameraPosition).toHaveBeenLastCalledWith(START, CENTRE, 800)   // where a new centre starts
     const moves = graph.cameraPosition.mock.calls.length
@@ -851,7 +823,7 @@ describe('GraphPage 3D view', () => {
     graph.settle()                                                              // the engine stops after it: nothing more
     expect(graph.zoomToFit).not.toHaveBeenCalled()
     expect(at(motor)).toEqual(FIRST[MOTOR.id])
-    expect(screen.getByText(/Drag a ball to move it, drag the space to turn the graph/)).toBeInTheDocument()
+    expect(screen.getByText(/Drag the space to turn the graph/)).toBeInTheDocument()
     expect(screen.getByText(/Fit brings back the first picture\./)).toBeInTheDocument()
 
     // dragged again, settled again: Fit still brings back the first picture
@@ -862,16 +834,15 @@ describe('GraphPage 3D view', () => {
     expect(at(graph.node(PRIYA.id))).toEqual(FIRST[PRIYA.id])
     expect(at(aurora)).toEqual([0, 0, 0])
 
-    fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
     expect(graph.props.height).toBe(Math.max(360, window.innerHeight - 150) - 28)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
     expect(graph.props.height).toBe(580 - 28)
 
     // after Fit a click still selects and two quick clicks still go in
     clock += 1000
     graph.click(MOTOR.id)
-    const panel = screen.getByRole('complementary', { name: 'Node details' })
-    expect(await within(panel).findByRole('button', { name: /^Back to Aurora/ })).toBeInTheDocument()
+    await waitFor(() => expect(selectedNow()).toBe(MOTOR.id))
     expect(graph.ids()).toEqual(AURORA_ONLY)
     clock += 150
     graph.click(MOTOR.id)
@@ -879,10 +850,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('Fit before the layout first settles only turns the camera; a new middle node keeps a new first picture', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     const frames = handFrames()
     place(graph, LOPSIDED)
     graph.cam.position = { x: 160, y: 40, z: -30 }
@@ -917,10 +885,7 @@ describe('GraphPage 3D view', () => {
   })
 
   it('two quick Fits end in the first picture without a jump; leaving 3D during the move stops it', async () => {
-    fakeFetch(REPLIES)
-    renderAt('/graph', <GraphPage />)
-    await drawAurora()
-    const graph = await into3d()
+    const { graph } = await drawing()
     place(graph, FIRST)
     graph.settle()
     place(graph, LOPSIDED, [AURORA.id])
@@ -969,15 +934,8 @@ describe('GraphPage 3D view', () => {
       node: SAKURA, period: PERIOD, neighbours: [GCI, PRIYA],
       edges: [edge(SAKURA.id, GCI.id, 'BOUGHT', 2500000), edge(SAKURA.id, PRIYA.id, 'HANDLED_BY', 2500000)], groups: [], notes: [],
     }
-    fakeFetch({ ...REPLIES, '/api/graph/search?q=GCI': { body: { q: 'GCI', results: [GCI] } },
-      '/api/graph/node?type=product&id=849&limit=25': { body: GCI_REPLY }, [pathUrl([SAKURA.id])]: { body: SAKURA_REPLY } })
-    renderAt('/graph', <GraphPage />)
-    fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'GCI' } })
-    fireEvent.click(await screen.findByRole('option', { name: /GCI VT-380/ }))
-    await screen.findByRole('navigation', { name: 'Path' })
-    fireEvent.click(screen.getByRole('button', { name: '3D view' }))
-    await waitFor(() => expect(lastGraph()?.ids()).toHaveLength(6))
-    const graph = lastGraph()
+    pages = { [GCI.id]: GCI_REPLY, [SAKURA.id]: SAKURA_REPLY }
+    const { graph } = await drawing(GCI.id)
 
     // the layers, top to bottom (a higher layer: a higher place); the product in the middle stays at the centre
     const ys = [SAKURA, GCI, SA, MC, RM, SUP].map((one) => graph.node(one.id).y as number)
@@ -1030,5 +988,3 @@ describe('GraphPage 3D view', () => {
     expect(graph.cam.lookAt).toEqual(CENTRE)
   })
 })
-
-const DOUBLE_LATER = 400 // ms: more than DOUBLE (300), so two clicks are not a double-click

@@ -1,16 +1,17 @@
-// 22-Dec: Show connections in the side panel of the Knowledge graph's 3D view (GraphGuided; the bands: graphAcrossData.ts).
+// 22-Dec: Show connections in the side panel of the Knowledge graph (GraphConnections; the bands: graphAcrossData.ts).
+// 28-Dec: the panel's list of the page's one picture, in 2D and 3D (GraphConnections).
 // Everything linked to one card (its connections), per band: its name, how many are listed of how many, the net sales of the links
 // listed when the reply has them, and the cards popping in one after another (Motion; nothing moves for people who
-// asked for less motion). One click on a card (Space): its details; a double-click (Enter): a new chain from it -
-// only a card a chain can start from (not a document page). Loading: a spinner line; an error: the page's error box
-// with Try again; nothing across: a short line, never an empty panel.
+// asked for less motion). One click on a card (Space): its details; a double-click (Enter): its own connections.
+// Nothing across: a short line, never an empty panel.
 // 23-Dec: a band lists its first 5 cards ("5 of 14"); "Show 5 more" adds the next ones, in step with the "+5 more"
 // tile of the drawing. A band with more than 5: a search box over ALL the connections (by name or code, asked on the
 // server a moment after the last key; a late answer to an older text is ignored) - its results take the place of the
 // bands until the box is empty; a click on one adds its card to the drawing and shows its details. A band has at
-// most 25 cards (the drawing's too): then a short line points to the search. A card's many products come by category
-// first: a click (Space, Enter) on one opens its products in the band's place, "All categories" goes back.
-import { ArrowLeftRight, ChevronLeft, CircleAlert, MousePointerClick, X } from 'lucide-react'
+// most 25 cards (the drawing's too): then a short line points to the search. A group with many cards comes as lists first
+// (products by category, RFQs won / lost / open ...): a click (Space, Enter) on one opens it in the band's place, "All
+// categories" / "All lists" goes back.
+import { ArrowLeftRight, ChevronLeft } from 'lucide-react'
 import { motion } from 'motion/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -21,45 +22,41 @@ import { linkFact } from '../charts/graphLook'
 import { shortIndian } from '../charts/pickChart'
 import type { GraphNode } from '../types'
 import { AuthError, problemText } from '../api'
-import { ACROSS_STEP, type AcrossCard, type AcrossGroup, canStartChain, findWords, isCategoryCard, productWords, searchWords } from './graphAcrossData'
+import { ACROSS_STEP, type AcrossCard, type AcrossGroup, backWords, canDrillAcross, findWords, isCategoryCard, searchWords } from './graphAcrossData'
 import { lookOf } from './graphData'
 import LookDot from './LookDot'
 
 const CAPTION = 'text-[10.5px] font-semibold tracking-[.07em] uppercase text-muted-foreground'
-const ERROR_BOX = 'flex items-start gap-2 rounded-lg border border-destructive/20 bg-danger-soft px-3.5 py-2.5 text-[13px] leading-snug text-destructive'
 const LIST = 'overflow-hidden rounded-lg border border-border divide-y divide-border'
-const CLICK_WAIT = 250 // ms: as the next band's list - a mouse click waits for a 2nd click (a double-click starts a chain)
+const CLICK_WAIT = 250 // ms: as the next band's list - a mouse click waits for a 2nd click (a double-click goes to its connections)
 const FIND_WAIT = 250 // ms after the last key before the search asks
 const FIND_MOST = 100 // letters (knowledge_graph.MAX_SEARCH_CHARS)
 const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
 interface GraphAcrossProps {
   anchor: GraphNode // the card whose across is shown
-  groups: AcrossGroup[] | null // null: not read yet
-  busy: boolean
-  error: string
+  groups: AcrossGroup[]
   selectedId: string | null
   onPick: (id: string) => void
   onOpen: (id: string, keyboard?: boolean) => void
-  onRetry: () => void
-  onClose: () => void
   onMore: (group: string) => void // the next cards of one band
-  opening: string // the category whose products are being read ('': none)
+  opening: string // the list being read ('': none)
   openError: string
-  onAllCategories: () => void // back to the categories
+  onAllLists: (group: string) => void // back from a band's open list to its lists
   onFind: (q: string) => Promise<AcrossGroup[]> // every connection whose name or code holds the text, per band
   onFound: (group: string, card: AcrossCard) => void
   onOpenFound: (card: GraphNode) => void
+  text: string // the text in the search box (kept with the place)
+  onText: (text: string) => void
 }
 
-/** One card across: a click (Space) its details, a double-click (Enter) a new chain from it. */
+/** One card across: a click (Space) its details, a double-click (Enter) its own connections. */
 function AcrossRow({ card, link, active, index, moving, onPick, onOpen }: { card: GraphNode; link: string; active: boolean;
   index: number; moving: boolean; onPick: (id: string) => void; onOpen: (id: string, keyboard?: boolean) => void }) {
   const timer = useRef(0)
   useEffect(() => () => window.clearTimeout(timer.current), [])
-  const starts = canStartChain(card)
-  const words = isCategoryCard(card.id) ? 'click to see its products'
-    : starts ? 'click for its details · double-click to start a new chain here' : 'click for its details'
+  const words = isCategoryCard(card.id) ? 'click to open it'
+    : canDrillAcross(card) ? 'click for its details · double-click to see its connections' : 'click for its details'
   return (
     <motion.li data-selected={active || undefined} data-across-card={card.id}
       initial={moving ? { opacity: 0, x: 14, scale: 0.98 } : false} animate={{ opacity: 1, x: 0, scale: 1 }}
@@ -72,7 +69,7 @@ function AcrossRow({ card, link, active, index, moving, onPick, onOpen }: { card
           title={`${card.label}: ${words}`}
           onClick={(event) => {
             window.clearTimeout(timer.current)
-            if (event.detail >= 2) return // the 2nd click of a double-click: the dblclick starts the chain
+            if (event.detail >= 2) return // the 2nd click of a double-click: the dblclick goes to its connections
             if (event.detail === 0) onPick(card.id)
             else timer.current = window.setTimeout(() => onPick(card.id), CLICK_WAIT)
           }}
@@ -100,8 +97,7 @@ function AcrossRow({ card, link, active, index, moving, onPick, onOpen }: { card
 }
 
 /** The search over all the connections: the text, and the answer to the last text asked (null: none yet). */
-function useFind(onFind: (q: string) => Promise<AcrossGroup[]>) {
-  const [text, setText] = useState('')
+function useFind(onFind: (q: string) => Promise<AcrossGroup[]>, text: string) {
   const [answer, setAnswer] = useState<{ q: string; groups: AcrossGroup[]; error: string } | null>(null)
   const q = text.trim()
   useEffect(() => {
@@ -119,10 +115,10 @@ function useFind(onFind: (q: string) => Promise<AcrossGroup[]>) {
       window.clearTimeout(timer)
     }
   }, [q, onFind])
-  return { text, setText, q, answer: answer?.q === q ? answer : null }
+  return { q, answer: answer?.q === q ? answer : null }
 }
 
-/** What a row says of its card: its link's numbers; a category card: how many products, and their net sales. */
+/** What a row says of its card: its link's numbers; a list card: how many cards, and their amount. */
 function factOf({ node, edge }: AcrossCard): string {
   if (!isCategoryCard(node.id)) return linkFact(node, edge)
   return [node.sub, node.amount ? `INR ${shortIndian(node.amount)}` : ''].filter(Boolean).join(' · ')
@@ -132,14 +128,14 @@ function factOf({ node, edge }: AcrossCard): string {
 function Band({ group, start, moving, selectedId, onPick, onOpen, before, children }: { group: AcrossGroup; start: number; moving: boolean;
   selectedId: string | null; onPick: (card: AcrossCard) => void; onOpen: (card: AcrossCard, keyboard?: boolean) => void; before?: ReactNode; children?: ReactNode }) {
   return (
-    <section aria-label={group.title} data-by-category={group.within ? '' : undefined} className="mt-2 first:mt-0">
+    <section aria-label={group.title} data-by-category={group.within?.base} className="mt-2 first:mt-0">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="inline-flex items-center gap-1.5">
           {group.looks.map((look) => <LookDot key={look} look={look} />)}
           <span className={CAPTION}>{group.title}{group.link && group.link !== group.title ? ` · ${group.link}` : ''}</span>
         </span>
         <span className="text-[11.5px] text-muted-foreground tabular-nums">
-          {group.shown < group.total
+          {group.all !== undefined ? group.all.toLocaleString('en-IN') : group.shown < group.total
             ? `${group.shown.toLocaleString('en-IN')} of ${group.total.toLocaleString('en-IN')}`
             : group.total.toLocaleString('en-IN')}
           {group.amount ? ` · INR ${shortIndian(group.amount)}` : ''}
@@ -157,20 +153,23 @@ function Band({ group, start, moving, selectedId, onPick, onOpen, before, childr
   )
 }
 
-export default function GraphAcross({ anchor, groups, busy, error, selectedId, onPick, onOpen, onRetry, onClose, onMore, opening, openError,
-  onAllCategories, onFind, onFound, onOpenFound }: GraphAcrossProps) {
+export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen, onMore, opening, openError, onAllLists, onFind, onFound,
+  onOpenFound, text, onText }: GraphAcrossProps) {
   const [moving] = useState(wantsMotion)
-  const count = groups?.reduce((sum, group) => sum + group.cards.length, 0) ?? 0
-  const find = useFind(onFind)
-  const searchable = Boolean(groups?.some((group) => group.within || group.total > ACROSS_STEP))
-  // a category opened or closed takes the pressed button away: the keyboard goes on from the band's first button
+  const count = groups.reduce((sum, group) => sum + group.cards.length, 0)
+  const find = useFind(onFind, text)
+  const searchable = groups.some((group) => group.within || group.total > ACROSS_STEP)
+  // a list opened or closed takes the pressed button away: the keyboard goes on from the band's first button
   const box = useRef<HTMLElement>(null)
-  const openNow = groups?.find((group) => group.within)?.within?.open ?? ''
+  const openNow = groups.map((group) => group.within?.open ?? '').join('|')
+  const lastBand = useRef('')
   const openBefore = useRef(openNow)
   useEffect(() => {
     if (openBefore.current === openNow) return
     openBefore.current = openNow
-    if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>('[data-by-category] button')?.focus()
+    if (document.activeElement !== document.body) return
+    const bands = [...(box.current?.querySelectorAll<HTMLElement>('[data-by-category]') ?? [])]
+    bands.find((band) => band.dataset.byCategory === lastBand.current)?.querySelector<HTMLElement>('button')?.focus()
   }, [openNow])
   const finding = searchable && find.q !== ''
   const starts = (list: AcrossGroup[], at: number) => list.slice(0, at).reduce((sum, group) => sum + group.cards.length, 0)
@@ -181,21 +180,8 @@ export default function GraphAcross({ anchor, groups, busy, error, selectedId, o
       <div className="mb-1.5 flex items-center gap-2">
         <ArrowLeftRight aria-hidden="true" className="size-3.5 flex-none text-primary" />
         <div className={cn(CAPTION, 'min-w-0 flex-1 text-primary [overflow-wrap:anywhere]')}>Connections of {anchor.label}</div>
-        <Button type="button" variant="ghost" size="icon-sm" className="size-6" onClick={onClose} aria-label="Close the connections" title="Back to chain: hide the connections, the chain's cards come back">
-          <X aria-hidden="true" />
-        </Button>
       </div>
-      {error ? (
-        <div className={ERROR_BOX} role="alert">
-          <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
-          <span className="flex-1">{error}</span>
-          <Button type="button" variant="outline" size="xs" onClick={onRetry}>Try again</Button>
-        </div>
-      ) : busy || !groups ? (
-        <div className="flex items-center gap-2 px-1 py-2 text-[12.5px] text-muted-foreground" role="status">
-          <Spinner />Reading the connections of {anchor.label}…
-        </div>
-      ) : !count ? (
+      {!count ? (
         <div className="rounded-lg border border-dashed border-border px-3 py-2 text-[12.5px] text-muted-foreground" role="status">
           No connections for this card.
         </div>
@@ -207,13 +193,9 @@ export default function GraphAcross({ anchor, groups, busy, error, selectedId, o
             </div>
           )}
           {openError && <div className="mb-2 text-[12px] text-destructive" role="alert">{openError}</div>}
-          <div className="mb-2 flex items-center gap-1 text-[11.5px] text-muted-foreground">
-            <MousePointerClick aria-hidden="true" className="size-3 flex-none" />
-            Click a card for its details · double-click to start a new chain there
-          </div>
           {searchable && (
-            <input type="search" value={find.text} maxLength={FIND_MOST} aria-label={`Find a connection of ${anchor.label} by name or code`}
-              placeholder={findWords(groups)} onChange={(event) => find.setText(event.target.value)}
+            <input type="search" value={text} maxLength={FIND_MOST} aria-label={`Find a connection of ${anchor.label} by name or code`}
+              placeholder={findWords(groups)} onChange={(event) => onText(event.target.value)}
               className="mb-2 h-8 w-full rounded-md border border-input bg-card px-2.5 text-[12.5px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/15" />
           )}
           {finding ? (
@@ -226,7 +208,7 @@ export default function GraphAcross({ anchor, groups, busy, error, selectedId, o
               {find.answer?.groups.map((group, i, list) => (
                 <Band key={group.key} group={group} start={starts(list, i)} moving={moving} selectedId={selectedId}
                   onPick={(card) => {
-                    if (isCategoryCard(card.node.id)) find.setText('') // its products take the results' place
+                    if (isCategoryCard(card.node.id)) onText('') // its cards take the results' place
                     onFound(group.key, card)
                   }}
                   onOpen={(card) => {
@@ -234,7 +216,7 @@ export default function GraphAcross({ anchor, groups, busy, error, selectedId, o
                       onOpenFound(card.node)
                       return
                     }
-                    find.setText('')
+                    onText('')
                     onFound(group.key, card)
                   }}>
                   {group.shown < group.total && (
@@ -245,15 +227,25 @@ export default function GraphAcross({ anchor, groups, busy, error, selectedId, o
             </div>
           ) : groups.filter((group) => group.cards.length > 0).map((group, i, list) => (
             <Band key={group.key} group={group} start={starts(list, i)} moving={moving} selectedId={selectedId}
-              onPick={(card) => onPick(card.node.id)} onOpen={(card, keyboard) => onOpen(card.node.id, keyboard)}
+              onPick={(card) => {
+                lastBand.current = group.within?.base ?? ''
+                onPick(card.node.id)
+              }}
+              onOpen={(card, keyboard) => {
+                lastBand.current = group.within?.base ?? ''
+                onOpen(card.node.id, keyboard)
+              }}
               before={group.within && (group.within.open ? (
-                <Button type="button" variant="outline" size="xs" className="mb-1.5" onClick={onAllCategories}
-                  title={`Back to the ${group.within.categories.length} categories of its ${productWords(group.within.products)}`}>
-                  <ChevronLeft aria-hidden="true" />All categories
+                <Button type="button" variant="outline" size="xs" className="mb-1.5" data-all-lists=""
+                  onClick={() => {
+                    lastBand.current = group.within?.base ?? ''
+                    onAllLists(group.key)
+                  }}>
+                  <ChevronLeft aria-hidden="true" />{backWords(group)}
                 </Button>
               ) : (
                 <div className="mb-1 text-[11.5px] text-muted-foreground">
-                  {productWords(group.within.products)} in {group.within.categories.length.toLocaleString('en-IN')} categories · click one to see its products
+                  {group.within.words} in {group.within.categories.length.toLocaleString('en-IN')} {group.type === 'category' ? 'categories' : 'lists'} · click one to open it
                 </div>
               ))}>
               {group.more > 0 ? (

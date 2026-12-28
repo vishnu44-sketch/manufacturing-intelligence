@@ -1,7 +1,7 @@
-// 22-Dec: the fake replies of the Knowledge graph's Drill across tests (GraphAcross.test.tsx): a product's guided
-// chain (GET /api/graph/lifecycle) and what is across its cards (GET /api/graph/node) - never a real server.
-import { GUIDED_STAGES, TYPE_NAMES } from '../components/graphData'
-import type { GraphEdge, GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
+// 22-Dec: the fake replies of the Knowledge graph's connections (GET /api/graph/node?connections=1) for the tests -
+// never a real server.
+import { TYPE_NAMES } from '../components/graphData'
+import type { GraphEdge, GraphNode, GraphNodeReply } from '../types'
 import type { Replies } from './fakeFetch'
 
 export function node(type: GraphNode['type'], key: string, label: string, extra: Partial<GraphNode> = {}): GraphNode {
@@ -23,25 +23,6 @@ export const PAGE = node('document', 'product_catalogue.pdf#2', 'Product Catalog
 // across the rotor (a BOM card: its one-step bands): the products it is used in, its supplier
 export const MOTOR = node('product', '45', 'Hydraulic motor HM-346-1B')
 export const MILL = node('supplier', 'SUP01', 'Precision Mills')
-
-const stagesAt = (at: number) => GUIDED_STAGES.map((title, i) => ({ key: `s${i + 1}`, title, done: i < at - 1, current: i === at - 1 }))
-
-/** A guided reply: the top card (the last of path) and the cards of its next band. */
-export function reply(path: GraphNode[], band: string | null, cards: GraphNode[], extra: Partial<GraphLifecycleReply> = {}): GraphLifecycleReply {
-  const top = path[path.length - 1]
-  const edges: GraphEdge[] = cards.map((card) => ({ id: `${top.id}|${band}|${card.id}`, source: top.id, target: card.id, type: band ?? '' }))
-  return {
-    mode: 'lifecycle', node: top, path, period: PERIOD, neighbours: cards, edges, notes: [], state: 'open',
-    groups: band ? [{ edge: band, band, type: cards[0]?.type ?? 'item', shown: cards.length, total: cards.length }] : [],
-    stage_index: path.length + 4, stages: stagesAt(path.length + 4), next_band: band, reason: null, top_facts: [], ...extra,
-  }
-}
-
-export function lifecycleUrl(steps: GraphNode[]): string {
-  const search = new URLSearchParams()
-  for (const step of steps) search.append('step', step.id)
-  return `/api/graph/lifecycle?${search.toString()}`
-}
 
 export const nodeUrl = (card: GraphNode) => `/api/graph/node?type=${card.type}&id=${encodeURIComponent(card.key).replace(/%20/g, '+')}&limit=25&connections=1`
 
@@ -113,23 +94,12 @@ const PERSON = node('sales_person', '5', 'Rekha')
 export const SAKURA_ACROSS: GraphNodeReply = { ...productsReply(PUMPS, 280), neighbours: [...PUMPS, PERSON],
   edges: [...boughtBy(PUMPS), edge(SAKURA.id, PERSON.id, 'HANDLED_BY', { amount: 100500000, amount_text: '10,05,00,000.00' })],
   groups: [{ edge: 'BOUGHT', type: 'product', shown: 25, total: 280, categories: CATEGORIES }, { edge: 'HANDLED_BY', type: 'sales_person', shown: 1, total: 1 }] }
-/** The customer's own chain with a next step (Show connections needs one). */
-export const SAKURA_CHAIN = reply([SAKURA], 'RFQS', [node('rfq', 'RFQ-1', 'RFQ-1', { stage: 'rfq' })], { stage_index: 1, stages: stagesAt(1) })
-
-export const R = {
-  pump: reply([PUMP], 'BOM_PARTS', [ROTOR, SEAL]),
-  rotor: reply([PUMP, ROTOR], 'RAW_MATERIAL', [BAR]),
-  sakura: reply([SAKURA], 'RFQS', [], { stage_index: 1, stages: stagesAt(1) }),
-}
-
 export function acrossReplies(extra: Replies = {}): Replies {
   return {
     '/api/graph/types': { body: { period: PERIOD, types: [] } },
-    [lifecycleUrl([PUMP])]: { body: R.pump },
-    [lifecycleUrl([PUMP, ROTOR])]: { body: R.rotor },
-    [lifecycleUrl([SAKURA])]: { body: R.sakura },
     [nodeUrl(PUMP)]: { body: PUMP_ACROSS },
     [nodeUrl(ROTOR)]: { body: ROTOR_ACROSS },
+    [nodeUrl(SAKURA)]: { body: SAKURA_ACROSS },
     ...extra,
   }
 }

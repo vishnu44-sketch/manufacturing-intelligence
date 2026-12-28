@@ -53,6 +53,9 @@ node(type, key, fy, limit) one node, its totals, and its top `limit` neighbours 
                           its categories: [{key, label, products, amount ...}] - ALL the products of the group by
                           category, the biggest first (they add up to the group's total and net sales); band=product
                           + category (+ offset): the products of one of them; a product a search finds has its category
+                          28-Dec: "from any card to any other": the groups of graph_across.py too (a customer's RFQs,
+                          shipments, service; a product's parts, production orders, suppliers ...), the long ones with
+                          the same categories / category= (Won / Lost, Delivered, Made / Bought ...); a visit is a card
                           24-Dec: a Show connections reply is kept (_cached) per card, period, limit, group, page,
                           category and typed text - the same for every user
 similar(customer, fy, limit) the customers who buy the most of the same products
@@ -229,6 +232,7 @@ CONNECTIONS = {**LINKS,
                              ("IN_STATE", "state", True)]}
 CATEGORY_FROM = 25       # 23-Dec: more products than this in one group of connections: the group has its categories too
 CONNECTIONS_MOST = 5000  # cards of one BOM / lifecycle band read to put them in order, page and search them
+CONNECTIONS_OFFSET = 100_000   # 28-Dec: a big group (13,000 service visits) is paged to its end
 # what a text is looked for in (Show connections' search box): the neighbour's name and, where it has one, its code
 FIND_IN = {"customer": ("cu.customer_name", "cu.customer_code"), "product": ("p.product_description", "p.product_code"),
            "category": (CATEGORY,), "sales_person": ("sp.sales_person_name",), "state": (STATE,),
@@ -1249,13 +1253,15 @@ def node(kind, key, fy="", limit=DEFAULT_LIMIT, connections=False, band="", offs
     claim) is its one-step path (drill's reply).
     22-Dec: connections, band, offset, q, category - Show connections (_connections below); without connections they are
     refused, and the reply is as it always was."""
-    kind = parse_type(kind, GRAPH_TYPES)
+    kind = parse_type(kind, GRAPH_TYPES + ("visit",))  # 28-Dec: a service visit is a card of its own too
     if connections:
         return _connections(kind, key, fy, limit, band, offset, q, category)
     if band or offset not in (None, "") or q or category:
         raise BadRequest("band, offset, q and category go with connections=1.")
     if kind in BOM_TYPES or kind in LIFE_TYPES:
         return drill([f"{kind}:{str(key or '').strip()}"], fy, limit)
+    if kind == "visit":  # not a step of a path: its own record and links
+        return _connections(kind, key, fy, limit, "", None, "")
     fy = parse_fy(fy)
     limit = parse_limit(limit)
     key = parse_key(kind, key)
@@ -1339,7 +1345,7 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
     than CATEGORY_FROM products has its categories (_product_categories; a BOM card's: _group_by_category) when there
     are 2 or more; category (with that group's band): only the products of that one.
     24-Dec: kept (_cached), a search with q too."""
-    fy, limit, offset, q = parse_fy(fy), parse_limit(limit), parse_offset(offset), parse_find(q)
+    fy, limit, offset, q = parse_fy(fy), parse_limit(limit), parse_offset(offset, CONNECTIONS_OFFSET), parse_find(q)
     band = str(band or "").strip()
     if offset and not band:
         raise BadRequest("offset goes with band: the group to read more of.")
@@ -1355,21 +1361,32 @@ def _connections(kind, key, fy, limit, band, offset, q, category=""):
 
 
 def _connections_reply(kind, key, fy, limit, band, offset, q, category):
-    """_connections' reply, read from the data (its values already parsed)."""
-    if category and (not band or kind in LINKS and (band != "product" or not _by_category(kind))):
+    """_connections' reply, read from the data (its values already parsed). 28-Dec: with the groups of graph_across (new:
+    is `band` one of them?), all in its ORDER."""
+    from . import graph_across  # it imports this module
+
+    new = graph_across.has(kind, band)
+    if category and not new and (not band or kind in LINKS and (band != "product" or not _by_category(kind))):
         raise BadRequest("category goes with the band of the products of a card, when they are in more than one category.")
     if kind not in LINKS:  # a document page, or a BOM / lifecycle card: its few groups are read whole, then cut
         reply = (_document_reply(parse_key(kind, key), fy) if kind == "document"
+                 else graph_lifecycle.visit_reply(_life_key(kind, key), period(fy)) if kind == "visit"
                  else drill([f"{kind}:{str(key or '').strip()}"], fy, CONNECTIONS_MOST, CONNECTIONS_MOST))
-        if kind in LIFE_TYPES:  # 23-Dec: and the product, customer, sales person, shipment of the record
+        if kind == "item" and reply["node"]["type"] == "product":  # a finished product's code: its product card
+            return _connections_reply("product", reply["node"]["key"], fy, limit, band, offset, q, category)
+        key = reply["node"]["key"]  # as the data writes it
+        if new:
+            return graph_across.page(reply, kind, key, band, limit, offset, q, category)
+        if kind in LIFE_TYPES or kind == "visit":  # 23-Dec: and the product, customer, sales person, shipment of the record
             reply = graph_lifecycle.with_related(reply)
         if band and band not in [_band_of(group) for group in reply["groups"]]:
             raise BadRequest("This card has no such group of connections.")
-        return _cut(_group_by_category(reply, band, q, category), limit, band, offset, q)
+        reply = _cut(_group_by_category(reply, band, q, category), limit, band, offset, q)
+        return graph_across.with_facts(reply if band else graph_across.extend(reply, kind, key, limit, q))
     key = parse_key(kind, key)
     links = CONNECTIONS[kind]
     with_pages = kind in ("category", "product")
-    if band and band not in [other for _, other, _ in links] + (["document"] if with_pages else []):
+    if band and not new and band not in [other for _, other, _ in links] + (["document"] if with_pages else []):
         raise BadRequest("This card has no such group of connections.")
     if not band and not q:
         reply = _sales_node(kind, key, fy, limit, CONNECTIONS)
@@ -1381,11 +1398,14 @@ def _connections_reply(kind, key, fy, limit, band, offset, q, category):
                     group["categories"] = categories
         pages = _cut({**reply, "groups": [g for g in reply["groups"] if g["type"] == "document"]}, limit)
         rest = [n for n in reply["neighbours"] if n["type"] != "document"]
-        return {**reply, "neighbours": rest + pages["neighbours"],
-                "edges": [e for e in reply["edges"] if e["type"] != "COVERED_BY"] + pages["edges"],
-                "groups": [g for g in reply["groups"] if g["type"] != "document"] + pages["groups"]}
+        return graph_across.extend({**reply, "neighbours": rest + pages["neighbours"],
+                                    "edges": [e for e in reply["edges"] if e["type"] != "COVERED_BY"] + pages["edges"],
+                                    "groups": [g for g in reply["groups"] if g["type"] != "document"] + pages["groups"]},
+                                   kind, key, limit)
     label, sub = _info(kind, key)
     center = _node(kind, key, label, sub)
+    if new:
+        return graph_across.page({"node": center, "period": period(fy), "notes": []}, kind, key, band, limit, offset, q, category)
     rows, found = _links_page(kind, key, fy, [link for link in links if band in ("", link[1])], limit, offset, q,
                               category)
     neighbours, edges = _link_cards(center["id"], rows, fy)
@@ -1403,7 +1423,7 @@ def _connections_reply(kind, key, fy, limit, band, offset, q, category):
         pages = _cut(whole, limit, "", offset, q)
         for part in ("neighbours", "edges", "groups"):
             reply[part] += pages[part]
-    return reply
+    return reply if band else graph_across.extend(reply, kind, key, limit, q)
 
 
 def _group_by_category(reply, band, q, category):

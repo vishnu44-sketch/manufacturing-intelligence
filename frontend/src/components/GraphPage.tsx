@@ -66,21 +66,19 @@
 // (a 400 from the server is shown as any error is). A customer / product / sales person top card shows its
 // "Lifecycle" block (node.lifecycle_facts; 21-Dec owner: no tag says where a value comes from); a planned
 // build shows planned vs actual side by side. A lifecycle card has no sales numbers and no "Explain this".
-// 17-Dec (Vishnu: "click a customer -> only its RFQs; an RFQ -> only its sales person; ... -> shipment -> service /
-// warranty - only what is related to all the steps before"; then "no new mode - the existing page"): THE PAGE IS THE
-// GUIDED CHAIN. A search hit (any type) or a Browse card opens the chain at its own stage (GraphGuided, GET
-// /api/graph/lifecycle with the steps): the top card and ONLY its next band, the stepper of the reply's stages, a
-// reason card when a stage has nothing, the side panel with the facts and their source. The steps are the address
-// (/graph?step=customer:14&step=...; an old ?mode=lifecycle address opens the same chain), so Back / Forward walk it,
-// and /graph alone (the menu) opens the last chain of this tab again. The all-bands tree above (Similar customers,
-// "See all", Explain this, the FY of a path, full screen) is no longer shown; the search and the Browse lists stay
-// (the Period is the Browse lists'), and a document page still shows its own links. Only cards that can reach a bill
-// of materials are offered: a hit / Browse card the server marks has_bom: false is left out.
+// 28-Dec (owner: "we don't want to control the user, they can go any place"): THE PAGE SHOWS ONE CARD WITH ITS CONNECTIONS
+// AROUND IT (GraphConnections) - no chain, no next stage. A search hit, a Browse card, a double-click on any card: that card
+// in the middle. The address is the card (/graph?step=customer:14); every place is one history entry with the path that led
+// to it and what was done there (graphHistory.ts), so the page's Back, a double-click on the middle card and the browser's
+// Back go one place back. An old address of a chain (several step=) opens its last card. /graph alone (the menu) opens the
+// last place of this tab again. The guided chain and the all-bands tree of the notes above are gone.
+// The Period is the Browse lists' only. Only cards that can reach a bill of materials are offered by the search and Browse
+// (17-Dec): a hit / card the server marks has_bom: false is left out.
 // 19-Dec (the owner's traceability plan, step 3): "Trace" (next to Browse) opens the TRACE search (GraphTrace, the
 // address /graph?trace=...): type a serial, lot, supplier, work centre, order, claim, ticket or NC and see where it came
 // from / where it went, hop by hop, a big result grouped into one card, the path with its counts, and the ranking of
 // suppliers / work centres / lots by NCs and claims. Its own search card replaces this one; Browse comes back to the
-// chain kept in this tab.
+// last place of this tab.
 import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, GitBranch, LayoutGrid, Search, X } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -95,14 +93,15 @@ import { TYPE_ICONS } from '../charts/graphLook'
 import { wantsMotion } from '../charts/chartOption'
 import { motion } from 'motion/react'
 import { CountText, ICON_POP, MotionCard, ShareBar } from './MotionCard'
-import type { GraphBrowseItem, GraphBrowseReply, GraphGroup, GraphNode, GraphNodeType, GraphTypesReply } from '../types'
+import type { GraphBrowseItem, GraphBrowseReply, GraphNode, GraphNodeType, GraphTypesReply } from '../types'
 import {
-  BOM_CHECKED, type BrowseOrigin, bomAnswers, TYPE_COLOURS, TYPE_NAMES, bandName, guidedAddress, guidedReplies, hasBom, isLinkBand,
-  keepGuidedSteps, lastGuidedSteps, lookOf, nameOf, splitId, subOf,
+  BOM_CHECKED, type BrowseOrigin, bomAnswers, TYPE_COLOURS, TYPE_NAMES, bandName, guidedStepId, hasBom, lookOf, nameOf, placeAddress,
+  splitId, subOf,
 } from './graphData'
 import LookDot from './LookDot'
-import GraphGuided, { DrawingGuard } from './GraphGuided'
-import { type GraphFrom, type GraphShown, entryState, graphEntry, keepShown } from './graphHistory'
+import { keptAcross } from './graphAcrossData'
+import GraphConnections, { DrawingGuard } from './GraphConnections'
+import { entryState, graphEntry, keepLastPlace, lastPlace } from './graphHistory'
 import GraphTrace from './GraphTrace'
 import { type TraceAddress, NO_TRACE, traceAddressPath } from './traceData'
 
@@ -124,10 +123,10 @@ function Dot({ node, className }: { node: GraphNode; className?: string }) {
   return <LookDot look={lookOf(node)} className={className} />
 }
 
-/** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): the cards that can start a chain - a card
+/** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): the cards offered - a card
  *  marked has_bom: false is left out; a product / category / customer / sales person without the field is asked
  *  about (GET /api/graph/lifecycle/has_bom, the answers kept: graphData.bomAnswers). If that cannot be read, the
- *  cards stay (the chain itself says "No products with a BOM"). */
+ *  cards stay. */
 function bomOnly<T extends { id: string; type: GraphNodeType; has_bom?: boolean }>(cards: T[]): Promise<T[]> {
   const known = cards.filter(hasBom)
   const ask = [...new Set(known.filter((card) => card.has_bom === undefined && BOM_CHECKED.includes(card.type)
@@ -152,7 +151,7 @@ export const AT_MAX = `Showing ${MAX_HITS} - type more to narrow`
  * nothing is found does "Ask the Assistant instead" offer the chat - it fills the question box, it does not send it.
  * The note says how many there are in all ("Top 10 of 4,982 customers ..."); "Show more" at the bottom of the
  * list (a click, or the arrow keys + Enter) adds 10 more of the same search, up to 50. 17-Dec: a hit the server marks
- * has_bom: false (no record that reaches a bill of materials) is left out - the chain could not go anywhere. */
+ * has_bom: false (no record that reaches a bill of materials) is left out. */
 function GraphSearch({ onPick }: { onPick: (node: GraphNode) => void }) {
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<GraphNode[]>([])
@@ -626,88 +625,89 @@ function keepView(is3d: boolean) {
   }
 }
 
-/** How many links each band of the tree has in all, from a node reply's groups ('similar': the "buys like" ones;
- *  17-Dec: a BOM / lifecycle band by its band - MADE_OF, RFQS ...). */
-export function bandTotals(groups: GraphGroup[]): Record<string, number> {
-  const totals: Record<string, number> = {}
-  for (const group of groups) {
-    const key = group.edge === 'BUYS_LIKE' ? 'similar' : isLinkBand(group.band) ? (group.band as string) : group.type
-    totals[key] = (totals[key] ?? 0) + group.total
-  }
-  return totals
-}
+const VIEW = { start: readView, keep: keepView, webgl: hasWebGL, missing: NO_WEBGL }
 
-const NO_STEPS: string[] = []
-const GUIDED_VIEW = { start: readView, keep: keepView, webgl: hasWebGL, missing: NO_WEBGL }
+/** The name of a card whose connections were read ('' not known). */
+const labelOf = (id: string) => keptAcross(id)?.node.label ?? ''
 
-/** The Knowledge graph page (17-Dec: the guided chain, one stage at a time): the search (every type) and the Browse
- *  start page / lists to begin; a hit or a card opens the chain at its own stage (GraphGuided), the steps in the
- *  address (/graph?step=...). /graph alone after leaving the page: the last chain of this tab again. */
+/** The Knowledge graph page: the search (every type) and the Browse start page / lists to begin; a hit or a card opens
+ *  that card with its connections around it (GraphConnections). /graph alone after leaving the page: the last place. */
 export default function GraphPage() {
   const { route, navigate } = useRouter()
   const trace = route.kind === 'graph' ? route.trace : undefined
   const tracing = trace !== undefined
-  const steps = route.kind === 'graph' && route.steps && !tracing ? route.steps : NO_STEPS
-  const key = steps.join('\n')
+  // the card in the middle; an old address of a chain has several steps: its last card
+  const steps = route.kind === 'graph' && route.steps && !tracing ? route.steps : null
+  const id = steps ? guidedStepId(steps[steps.length - 1]) : ''
+  const plain = !steps || placeAddress(id) === placeAddress(...steps)
+  const entry = graphEntry() // (read with the address: the router draws the page again on every new entry, Back and Forward)
+  const at = entry.at ?? ''
   const [fy, setFy] = useState('')
-  // Browse over a chain (the chain is kept behind it); with no steps the Browse start page shows anyway
+  // Browse over a place (the place is kept behind it); with no card the Browse start page shows anyway
   const [browse, setBrowse] = useState<{ type: GraphNodeType | null } | null>(null)
   const first = useRef(true)
-  // /graph alone with a chain kept in this tab: nothing is shown until its address is back (no Browse flash)
-  const [restoring, setRestoring] = useState(() => !tracing && !steps.length && lastGuidedSteps().length > 0)
+  // /graph alone with a place kept in this tab: nothing is shown until its address is back (no Browse flash)
+  const [restoring, setRestoring] = useState(() => !tracing && !id && lastPlace() !== null)
 
-  // the steps of the chain shown, kept for this tab: /graph alone (the menu's link) opens the last chain again
-  // (19-Dec: not while the trace is shown - the chain kept stays for Browse)
+  // the place shown is kept for this tab: /graph alone (the menu's link) opens the last one again (19-Dec: not while the
+  // trace is shown - the place kept stays for Browse)
   useEffect(() => {
     if (tracing) return
+    const now = graphEntry()
     if (first.current) {
       first.current = false
-      const last = lastGuidedSteps()
-      if (!key && last.length) {
-        navigate(guidedAddress(last), { replace: true })
+      const last = lastPlace()
+      if (!id && last) {
+        navigate(placeAddress(last.id), { replace: true, state: entryState(last.trail, 0, last.picks) })
         return
       }
     }
-    keepGuidedSteps(key ? key.split('\n') : [])
-    if (key) setRestoring(false)
-  }, [key, navigate, tracing])
+    setRestoring(false)
+    if (!id) keepLastPlace(null)
+    // an address opened directly (a link, a bookmark, an old chain): the entry gets its own notes, the address its card
+    else if (!at || !plain) navigate(placeAddress(id), { replace: true, state: entryState(now.trail, now.linked, now.picks) })
+    else keepLastPlace({ id, trail: now.trail, picks: now.picks }) // (what is done there since: keepPicks)
+  }, [id, at, plain, navigate, tracing])
 
-  /** A search hit, a Browse card or a card of the chain that starts a new one: the chain from it. */
-  // 24-Dec: the new entry remembers the graph page it was opened from (graphHistory.ts) - the same chain's steps carry
-  // it along; a chain opened out of a card's connections (origin.shown) keeps them, here and on the entry left, so the
-  // page's Back and the browser's return to those connections
-  const open = useCallback((next: string[], origin?: { shown?: GraphShown }) => {
+  /** Another card in the middle: a new history entry; the place left joins the path, with what was done there. */
+  const open = useCallback((place: { id: string }) => {
     setBrowse(null)
     setRestoring(false)
-    const here = graphEntry()
-    const nextKey = next.join('\n')
-    const within = nextKey === key || nextKey.startsWith(`${key}\n`) || key.startsWith(`${nextKey}\n`) // the same chain
-    const label = guidedReplies.get(key)?.node.label ?? ''
-    let from: GraphFrom | undefined
-    if (!next.length || !key) from = undefined
-    else if (origin?.shown && nextKey !== key) {
-      keepShown(origin.shown)
-      from = { steps: key.split('\n'), label, shown: origin.shown, ...(here.from ? { from: here.from } : {}) }
-    } else if (within) from = here.from
-    else from = { steps: key.split('\n'), label, ...(here.from ? { from: here.from } : {}) }
-    navigate(guidedAddress(next), { state: entryState(from) })
-  }, [navigate, key])
-  /** 24-Dec: back to the graph page a chain was opened from, with the connections it showed then (a new history entry,
-   *  as every Back of the chain is). */
-  const goBackTo = useCallback((from: GraphFrom) => {
+    if (place.id === id) return
+    const now = graphEntry()
+    // (a card that could not be read is no place to come back to)
+    const known = Boolean(id && keptAcross(id))
+    const trail = known ? [...now.trail, { id, label: labelOf(id), ...(now.picks ? { picks: now.picks } : {}) }] : id ? now.trail : []
+    navigate(placeAddress(place.id), { state: entryState(trail, known ? now.linked + 1 : 0) })
+  }, [navigate, id])
+
+  const leaving = useRef('') // the entry left by Back: a second press waits until the browser is there
+  useEffect(() => { leaving.current = '' }, [at, id])
+  /** Back to a place of the path: in the browser's history when it is there, else in this entry's stead. */
+  const backTo = useCallback((index: number) => {
+    const now = graphEntry()
+    const place = now.trail[index]
+    if (!place || (leaving.current && leaving.current === now.at)) return
     setBrowse(null)
-    setRestoring(false)
-    navigate(guidedAddress(from.steps), { state: entryState(from.from, from.shown) })
+    const far = now.trail.length - index
+    if (far <= now.linked) {
+      leaving.current = now.at ?? ''
+      window.setTimeout(() => { if (leaving.current === now.at) leaving.current = '' }, 1000)
+      window.history.go(-far)
+    } else navigate(placeAddress(place.id), { replace: true, state: entryState(now.trail.slice(0, index), 0, place.picks) })
   }, [navigate])
 
+  const reset = () => {
+    setBrowse(null)
+    navigate(placeAddress())
+  }
   const openBrowse = (type: GraphNodeType | null = null) => setBrowse({ type })
-  const entry = graphEntry() // (read with the address: the router draws the page again on every new entry, Back and Forward)
-  const browsing = !steps.length || browse !== null
+  const browsing = !id || browse !== null
   const browseType = browse?.type ?? null
-  const topLabel = steps.length ? guidedReplies.get(key)?.node.label ?? '' : ''
-  const backToGraph = steps.length > 0 ? (
-    <Button type="button" variant="outline" size="sm" onClick={() => setBrowse(null)} title="Back to the chain as you left it">
-      <ArrowLeft aria-hidden="true" />Back to {topLabel ? (topLabel.length > 28 ? `${topLabel.slice(0, 27)}…` : topLabel) : 'the chain'}
+  const topLabel = labelOf(id)
+  const backToGraph = id ? (
+    <Button type="button" variant="outline" size="sm" onClick={() => setBrowse(null)} title="Back to the picture as you left it">
+      <ArrowLeft aria-hidden="true" />Back to {topLabel ? (topLabel.length > 28 ? `${topLabel.slice(0, 27)}…` : topLabel) : 'the picture'}
     </Button>
   ) : null
 
@@ -716,7 +716,11 @@ export default function GraphPage() {
   if (trace) {
     return (
       <GraphTrace address={trace} onAddress={(next: TraceAddress, replace?: boolean) => navigate(traceAddressPath(next), { replace })}
-        onExplore={() => { setBrowse(null); navigate(guidedAddress(lastGuidedSteps())) }} />
+        onExplore={() => {
+          setBrowse(null)
+          const last = lastPlace()
+          navigate(placeAddress(...(last ? [last.id] : [])), last ? { state: entryState(last.trail, 0, last.picks) } : {})
+        }} />
     )
   }
 
@@ -724,9 +728,9 @@ export default function GraphPage() {
     <>
       {/* the search card is above the graph (z-20), so its suggestion list opens over the graph */}
       <Card className="ui-scope relative z-20 flex flex-wrap items-start gap-x-4 gap-y-3 px-5 py-4 max-[760px]:px-3.5">
-        <GraphSearch onPick={(node) => open([node.id])} />
+        <GraphSearch onPick={open} />
         {browsing && (
-          // the period of the Browse lists (the chain itself has no period)
+          // the period of the Browse lists (the picture itself has no period)
           <div className="flex flex-[0_0_180px] flex-col gap-1.5 max-[700px]:flex-[1_1_140px]">
             <label className={LABEL} htmlFor="graph-fy">Period</label>
             <select id="graph-fy" className={SELECT} value={fy} onChange={(event) => setFy(event.target.value)}>
@@ -741,8 +745,8 @@ export default function GraphPage() {
             aria-pressed={browsing && browseType === null} title="The lists: customers, products, categories, ...">
             <LayoutGrid aria-hidden="true" />Browse
           </Button>
-          <Button type="button" variant="outline" className="h-9" onClick={() => open([])} disabled={!steps.length}
-            title="Leave the chain: back to the Browse start page">
+          <Button type="button" variant="outline" className="h-9" onClick={reset} disabled={!id}
+            title="Forget the path: back to the Browse start page">
             Reset
           </Button>
           <Button type="button" variant="outline" className="h-9" onClick={() => navigate(traceAddressPath(NO_TRACE))}
@@ -752,15 +756,15 @@ export default function GraphPage() {
         </div>
       </Card>
 
-      {restoring && !steps.length ? null : !browsing ? (
-        // 24-Dec: an error anywhere in the chain's page shows a message with Try again and Back, never a blank page
-        <DrawingGuard resetKey={key} onRetry={() => {}}
+      {restoring && !id ? null : !browsing ? (
+        // 24-Dec: an error anywhere in the page part shows a message with Try again and Back, never a blank page
+        <DrawingGuard resetKey={id} onRetry={() => {}}
           back={<Button type="button" variant="outline" size="sm" onClick={() => openBrowse()}>↩ Back to Browse</Button>}>
-          <GraphGuided steps={steps} onSteps={open} onBrowse={() => openBrowse()} view={GUIDED_VIEW}
-            from={entry.from ?? null} onReturn={goBackTo} entry={entry.at ?? ''} />
+          <GraphConnections id={id} at={at} trail={entry.trail} picks={entry.picks} onOpen={open} onBack={backTo}
+            onBrowse={() => openBrowse()} view={VIEW} />
         </DrawingGuard>
       ) : browseType ? (
-        <BrowseList key={browseType} type={browseType} within={[]} fy={fy} onPick={(node) => open([node.id])}
+        <BrowseList key={browseType} type={browseType} within={[]} fy={fy} onPick={open}
           onStart={() => openBrowse()} onWithin={() => {}} back={backToGraph} />
       ) : (
         <BrowseStart fy={fy} onList={(type) => openBrowse(type)} back={backToGraph} />

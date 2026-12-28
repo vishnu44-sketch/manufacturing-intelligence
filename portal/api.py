@@ -1279,7 +1279,8 @@ def graph_node(request):
     22-Dec: &connections=1 (the 3D view's Show connections): a product also has its sales people and states, every
     group is in order of its link's amount (else by name); &band=customer&offset=25: the next page of one group;
     &q=sak: the connections whose name or code holds the text (at most 100 characters), of every group. 23-Dec: a
-    products group of more than 25 has its categories; &band=product&category=Trochoid pumps: the products of one."""
+    products group of more than 25 has its categories; &band=product&category=Trochoid pumps: the products of one.
+    28-Dec: every card has the groups of graph_across.py too (&band=RFQS&category=won ...); type=visit&id=<number>."""
     get = request.GET
     return _graph_reply(lambda: knowledge_graph.node(get.get("type", ""), get.get("id", ""), get.get("fy", ""),
                                                      get.get("limit"), get.get("connections") == "1",

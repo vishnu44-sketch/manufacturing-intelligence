@@ -25,9 +25,9 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
     what: 'Each card is one thing, such as a customer or a product. A line between two cards means they belong together.',
     steps: [
       'Type a name in *Search*, or press *Browse*, pick a list and click a card.',
-      'A picture opens. Click a card in it to see its details.',
-      'Double-click a card to go inside it and see what comes next.',
-      'Press *Back*, or double-click the main card, to go back.',
+      'That card stands in the middle, with everything linked to it around it. Click a card for its details, or a list to open it.',
+      'Double-click a card, or press *Show connections*, to put it in the middle.',
+      'Press *Back*, or double-click the card in the middle, to go one place back.',
       'Press *Full screen* for a bigger picture, or *Hide details* for more room.',
     ],
     labels: {

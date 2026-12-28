@@ -122,9 +122,9 @@
   .ui-scope :where(h2, p) { margin: 0; }
   .ui-scope :where(table) { border-collapse: collapse; }
 }
-/* 18-Dec: the other restyled pages - the Knowledge graph's guided chain, Cost Estimator, Machine Maintenance (their
+/* 18-Dec: the other restyled pages - the Knowledge graph's connections, Cost Estimator, Machine Maintenance (their
    Tailwind classes were only built when a listed file happened to use the same class) */
-@source "./components/GraphGuided.tsx";
+@source "./components/GraphConnections.tsx";
 @source "./components/GraphAcross.tsx";
 @source "./components/GraphTrace.tsx";
 @source "./charts/TraceChart.tsx";

@@ -1,30 +1,25 @@
-// 22-Dec: Show connections in the Knowledge graph (3D only): the button is in 3D and never in 2D; a click asks
-// GET /api/graph/node for the card and lists its connections per band (a product: the customers who bought it, its
-// category, its catalogue page); in 3D the chain's other cards HIDE (with motion: they fly into the card first, then
-// the connections come out of it band by band; at once for less motion) and the connections stand around the card,
-// joined by one trunk line per band to a junction and thin lines from there to each card. Back to chain plays it
-// in reverse and every card is back at exactly its place. A double-click on a connection starts a new chain from
-// it (a new history entry); a document page only shows its details; Back to chain and a new step close it; an error
-// shows Try again; no connections says so; a reply is asked only once. The layout (acrossLayout): no two cards or
-// headings overlap. 23-Dec: many products by category first, at most 25 cards of a band, the search past them. 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
+// 22-Dec: the connections of a card in the Knowledge graph (GraphConnections, GraphAcross, graphAcrossData): the bands, their
+// layout in 3D (no two cards or headings overlap), 5 cards of a band at first and "+5 more", at most 25, the search past
+// them, many products by category first, a drawing that stops. Going from card to card and back: GraphWalk.test.tsx.
+// 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, canStartChain, byCategory, findWords, isCategoryCard, makeRoom, shownAcross } from './graphAcrossData'
+import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, byCategory, findWords, isCategoryCard, makeRoom, shownAcross } from './graphAcrossData'
 import { Group, type Sprite, ShaderLib } from 'three'
 import { ACROSS_HEAD, ACROSS_MS, type AcrossCard, BACK, GATHER_TOTAL, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
 import { type AcrossGroup3D, ACROSS_JOIN, FIT_PAD, MORE_SIZE, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
-import type { GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
+import type { GraphNode, GraphNodeReply } from '../types'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import {
-  BUYERS, CATEGORIES, MANY_ACROSS, MOTORS, PUMPS, SAKURA_ACROSS, SAKURA_CHAIN, productsReply, SELLERS, STATES, foundReply,
-  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, ROTOR, ROTOR_ACROSS, SAKURA, SEAL, TROCHOID, acrossReplies, lifecycleUrl, node, nodeUrl, reply,
+  BUYERS, CATEGORIES, MANY_ACROSS, MOTORS, PUMPS, SAKURA_ACROSS, productsReply, SELLERS, STATES, foundReply,
+  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, ROTOR, ROTOR_ACROSS, SAKURA, TROCHOID, acrossReplies, node, nodeUrl,
 } from '../test/acrossReplies'
 import GraphPage from './GraphPage'
-import { READ_LIMIT } from './GraphGuided'
-import { TYPE_COLOURS, TYPE_NAMES, guidedAddress } from './graphData'
+import { READ_LIMIT } from './GraphConnections'
+import { TYPE_NAMES, placeAddress } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
@@ -53,8 +48,8 @@ const asked = (fetch: ReturnType<typeof fakeFetch>, url: string) => fetch.mock.c
 async function pumpIn3d(replies: Replies = acrossReplies()) {
   const fetch = fakeFetch(replies)
   window.localStorage.setItem('mi.graphView', '3d')
-  renderAt(guidedAddress([PUMP.id]), <GraphPage />)
-  await waitFor(() => expect(lastGraph()?.ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+  renderAt(placeAddress(PUMP.id), <GraphPage />)
+  await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(PUMP.id))
   return fetch
 }
 
@@ -66,7 +61,6 @@ const tiles = (graph: FakeForceGraph) => graph.ids().filter((id: string) => id.s
 /** The words of a card's (or tile's) picture. */
 const textOf = (graph: FakeForceGraph, id: string) => (drawnOf(graph, id).children as Sprite[])
   .filter((sprite) => sprite.visible && sprite.userData.text).map((sprite) => sprite.userData.text).join('|')
-const junctionIds = (graph: FakeForceGraph) => graph.ids().filter((id: string) => id.startsWith(JUNCTION))
 /** The pictures of a card as the library would get them now (its group: visible, scale, opacity). */
 const drawnOf = (graph: FakeForceGraph, id: string) => graph.props.nodeThreeObject(graph.node(id)) as Group
 const opacityOf = (graph: FakeForceGraph, id: string) => (drawnOf(graph, id).children[0] as Sprite).material.opacity
@@ -115,11 +109,10 @@ describe('the bands across a card (graphAcrossData)', () => {
     expect(view.edges.map((edge) => edge.source)).toEqual(Array(3).fill(`${ROTOR.id}#again`))
   })
 
-  it('which cards may be drilled across, and which may start a chain', () => {
+  it('every kind of card has connections of its own, a list card none', () => {
     expect(canDrillAcross(PUMP)).toBe(true)
-    expect(canDrillAcross(node('visit', 'SV-1', 'Visit'))).toBe(false)              // the server has no node reply for it
-    expect(canStartChain(SAKURA)).toBe(true)
-    expect(canStartChain(PAGE)).toBe(false)                                       // a document page: its details only
+    expect(canDrillAcross(node('visit', 'SV-1', 'Visit'))).toBe(true)
+    expect(canDrillAcross(PAGE)).toBe(true)
   })
 
   // the layout of the connections (px from the anchor, y up): cards of a real width, headings as wide as their text
@@ -242,439 +235,6 @@ describe('the bands across a card (graphAcrossData)', () => {
 
 })
 
-describe('Show connections in the Knowledge graph (3D only)', () => {
-  it('with motion: the chain\'s cards fly into the card and hide, then the connections come out band by band; Back to chain in reverse', async () => {
-    const { frame, waiting } = byHand()
-    await pumpIn3d()
-    const graph = lastGraph()
-    const rotorHome = spotOf(graph, ROTOR.id)
-    const sealHome = spotOf(graph, SEAL.id)
-    const away = (id: string) => Math.hypot(graph.node(id).x, graph.node(id).y)   // from the pump (in the middle)
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(waiting.size).toBeGreaterThan(0))
-    // 1. the band goes into the pump first - nothing new drawn yet
-    frame(16)
-    frame(120)
-    expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id])
-    expect(graph.node(ROTOR.id).fx).toBe(graph.node(ROTOR.id).x)                       // held on its way
-    expect(away(ROTOR.id)).toBeLessThan(Math.hypot(rotorHome.x, rotorHome.y))
-    expect(opacityOf(graph, ROTOR.id)).toBeLessThan(1)                                 // fading out
-    expect(drawnOf(graph, ROTOR.id).scale.x).toBeLessThan(1)                           // and shrinking
-    expect(opacityOf(graph, PUMP.id)).toBe(1)                                          // the pump stays
-    frame(GATHER_TOTAL * 2)
-    // 2. then the connections are drawn, starting in the pump, unseen; the band hidden at its own places
-    await waitFor(() => expect(cards(graph)).toContain(SAKURA.id))
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(false)
-    expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)
-    const sakura = graph.node(SAKURA.id)
-    expect(away(SAKURA.id)).toBeCloseTo(0)                                               // in the pump
-    expect(opacityOf(graph, SAKURA.id)).toBe(0)
-    frame(16)
-    frame(150)
-    expect(away(SAKURA.id)).toBeGreaterThan(0)                                          // on its way out, held
-    expect(sakura.fx).toBe(sakura.x)
-    expect(opacityOf(graph, SAKURA.id)).toBeGreaterThan(0)
-    expect(opacityOf(graph, PAGE.id)).toBe(0)                                            // the last band: not out yet
-    frame(ACROSS_MS * 2)
-    expect(sakura.fx).toBeUndefined()                                                    // there: let go at its place
-    expect(graph.node(PAGE.id).fx).toBeUndefined()
-    expect(away(SAKURA.id)).toBeGreaterThan(0)
-    expect(drawnOf(graph, SAKURA.id).scale.x).toBe(1)
-    expect(opacityOf(graph, PAGE.id)).toBe(1)
-    expect(graph.props.linkDirectionalParticles).toBeUndefined()                        // no moving dots on any link
-
-    // 3. Back to chain: the connections go into the pump first (still drawn), then the band comes out of it
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(waiting.size).toBeGreaterThan(0))
-    frame(16)
-    frame(120)
-    expect(cards(graph)).toContain(SAKURA.id)
-    expect(opacityOf(graph, SAKURA.id)).toBeLessThan(1)
-    frame(GATHER_TOTAL * 2)
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(junctionIds(graph)).toEqual([])
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(true)
-    expect(away(ROTOR.id)).toBeCloseTo(0)                                                // out of the pump ...
-    expect(opacityOf(graph, ROTOR.id)).toBe(0)
-    frame(16)
-    frame(ACROSS_MS * 2)
-    expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)                                   // ... to exactly its place
-    expect(spotOf(graph, SEAL.id)).toEqual(sealHome)
-    expect(graph.node(ROTOR.id).fx).toBeUndefined()
-    expect(opacityOf(graph, ROTOR.id)).toBe(1)
-    expect(graph.data.links.every((link: Link) => shown(graph, link))).toBe(true)
-  })
-
-  it('with motion: Back to chain while the connections still come out: they go in again and the chain is back', async () => {
-    const { frame, waiting } = byHand()
-    await pumpIn3d()
-    const graph = lastGraph()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(waiting.size).toBeGreaterThan(0))
-    frame(16)
-    frame(GATHER_TOTAL * 2)
-    await waitFor(() => expect(cards(graph)).toContain(SAKURA.id))
-    frame(16)
-    frame(100)                                                                         // half way out
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    for (let i = 0; i < 12; i++) frame(100)
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    for (let i = 0; i < 12; i++) frame(100)
-    expect(opacityOf(graph, ROTOR.id)).toBe(1)
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(true)
-  })
-
-  it('less motion: the swap at once - no frame asked for, every card at its place', async () => {
-    await pumpIn3d()
-    const graph = lastGraph()
-    const rotorHome = spotOf(graph, ROTOR.id)
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(cards(graph)).toContain(SAKURA.id))
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(false)
-    expect(graph.node(SAKURA.id).fx).toBeUndefined()
-    expect(opacityOf(graph, SAKURA.id)).toBe(1)
-    expect(Math.hypot(graph.node(SAKURA.id).x, graph.node(SAKURA.id).y)).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(true)
-  })
-
-  it('2D has no Show connections button; the 3D view has it', async () => {
-    fakeFetch(acrossReplies())
-    renderAt(guidedAddress([PUMP.id]), <GraphPage />)
-    await screen.findByRole('button', { name: '3D view' })
-    expect(screen.queryByRole('button', { name: 'Show connections' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '3D view' }))
-    await waitFor(() => expect(lastGraph()?.ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(screen.getByRole('button', { name: 'Show connections' })).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(screen.getByRole('button', { name: '2D view' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show connections' })).not.toBeInTheDocument())
-  })
-
-  it('a click lists the product\'s connections and draws them around it, one trunk per band; the chain\'s cards hidden', async () => {
-    const fetch = await pumpIn3d()
-    const graph = lastGraph()
-    const rotorHome = spotOf(graph, ROTOR.id)
-    const bandLinkBefore = graph.data.links.find((one: Link) => one.edge.id.includes(ROTOR.id)) as Link
-    const muted = graph.props.linkColor(bandLinkBefore)
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const box = await waitFor(() => acrossBox())
-    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
-    const customers = await within(box).findByRole('region', { name: 'Customers' })
-    expect(customers).toHaveTextContent('2 of 14')
-    expect(customers).toHaveTextContent('INR 6 L')
-    expect(within(customers).getAllByRole('button').map((b) => b.textContent)).toEqual([SAKURA.label, OTHER.label])
-    expect(customers).toHaveTextContent('Search to find the other 12')                        // the server sent no more
-    expect(within(customers).getByText('INR 4.2 L · 3 invoices')).toBeInTheDocument()       // what Sakura bought of it
-    expect(within(box).getByRole('region', { name: 'Categories' })).toHaveTextContent(TROCHOID.label)
-    expect(within(box).getByRole('region', { name: 'Document pages' })).toHaveTextContent(PAGE.label)
-    expect(screen.getByText(`Connections of ${PUMP.label}: 4 of 16 cards - click one for its details, double-click it to start a new chain there`)).toBeInTheDocument()
-
-    // 3D: the connections added, one junction per band
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id, SAKURA.id, OTHER.id, TROCHOID.id, PAGE.id]))
-    const joins = junctionIds(graph)
-    expect(joins).toHaveLength(3)
-    // the chain's cards hidden (not faint): not drawn, never picked, no tooltip; their links and the layers' captions
-    // not drawn either; they stay at their places
-    const rotor = drawnOf(graph, ROTOR.id)
-    expect(rotor.visible).toBe(false)
-    expect((rotor.children as Sprite[]).every((sprite) => sprite.layers.mask === 2)).toBe(true)
-    expect(drawnOf(graph, SEAL.id).visible).toBe(false)
-    expect(graph.props.nodeLabel(graph.node(ROTOR.id))).toBe('')
-    expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)
-    const bandLink = graph.data.links.find((one: Link) => !one.edge.id.startsWith(ACROSS_EDGE) && !one.trunk) as Link
-    expect(shown(graph, bandLink)).toBe(false)
-    expect(words(graph).filter((sprite: Sprite) => !sprite.userData.head).every((sprite: Sprite) => !sprite.visible)).toBe(true)
-    graph.click(ROTOR.id)
-    expect(within(panel()).queryByRole('region', { name: 'Card details' })?.textContent ?? '').not.toContain(ROTOR.sub)
-    // the pump and its connections in full
-    expect(drawnOf(graph, PUMP.id).visible).toBe(true)
-    expect(opacityOf(graph, PUMP.id)).toBe(1)
-    expect(opacityOf(graph, SAKURA.id)).toBe(1)
-
-    // one thick trunk per band (pump -> junction), in the band's colour, its heading as its tooltip; 24-Dec: no line
-    // from the junction to the band's cards (they ran behind the cards of their row), and no box around the band
-    const trunks = graph.data.links.filter((one: Link) => one.trunk)
-    expect(trunks.map((one: Link) => [one.source, graph.props.linkLabel(one)])).toEqual([
-      [PUMP.id, 'Customers · 2 of 14 · Search to find the other 12'], [PUMP.id, 'Categories · 1'], [PUMP.id, 'Document pages · 1']])
-    expect(trunks.map((one: Link) => one.target)).toEqual(joins)
-    expect(graph.props.linkColor(trunks[0])).toBe(TYPE_COLOURS.customer)
-    expect(graph.data.links.filter((one: Link) => one.edge.id.startsWith(ACROSS_EDGE))).toEqual([])
-    expect(graph.data.links.filter((one: Link) => shown(graph, one))).toEqual(trunks)       // the only lines drawn
-    expect(graph.props.linkDirectionalArrowLength(trunks[0])).toBe(0)
-    // each line as long as its two ends' places are apart: the layout pulls no card off its place
-    const apart = (a: string, b: string) => Math.hypot(graph.node(a).x - graph.node(b).x, graph.node(a).y - graph.node(b).y,
-      graph.node(a).z - graph.node(b).z)
-    expect(graph.linkLength(trunks[0])).toBeCloseTo(apart(PUMP.id, trunks[0].target))
-    expect(graph.props.linkCurvature).toBeUndefined()                                // straight lines
-    expect(graph.props.linkDirectionalParticles).toBeUndefined()
-    // a junction is no card: never picked, no tooltip, not in the legend or the text for screen readers
-    const join = graph.node(joins[0])
-    expect(graph.props.nodeLabel(join)).toBe('')
-    // what is drawn for it: only a small dot in its band's colour (no box around the band), on a layer the library's
-    // hover / click never looks at; the band's cards right of it
-    const drawnJoin = (graph.props.nodeThreeObject(join) as Group).children as Sprite[]
-    expect(drawnJoin.map((sprite) => sprite.userData.kind)).toEqual(['junction'])
-    expect(drawnJoin.every((sprite) => sprite.layers.mask === 2)).toBe(true)
-    expect(drawnJoin[0].userData.colour).toBe(TYPE_COLOURS.customer)
-    expect(graph.node(SAKURA.id).x).toBeGreaterThan(join.x)
-    graph.props.onNodeClick(join, new MouseEvent('click'))
-    expect(stepsInAddress()).toEqual([PUMP.id])
-    expect(screen.getAllByRole('img').map((one) => one.getAttribute('aria-label') ?? '').join(' ')).not.toMatch(/junction/i)
-    expect(document.body.textContent ?? '').not.toMatch(/junction/i)
-
-    // around the pump, right of it (they fit on one side): each band's heading over its cards, top down
-    const pump = graph.node(PUMP.id)
-    for (const id of [SAKURA.id, OTHER.id, TROCHOID.id, PAGE.id]) expect(graph.node(id).x).toBeGreaterThan(pump.x)
-    expect(graph.node(TROCHOID.id).y).toBeLessThan(Math.min(graph.node(SAKURA.id).y, graph.node(OTHER.id).y))
-    expect(graph.node(PAGE.id).y).toBeLessThan(graph.node(TROCHOID.id).y)
-    const heads = words(graph).filter((sprite: Sprite) => sprite.userData.head)
-    expect(heads.map((sprite: Sprite) => sprite.userData.text)).toEqual(['Customers · 2 of 14 · Search to find the other 12', 'Categories · 1', 'Document pages · 1'])
-    expect(heads.every((sprite: Sprite) => sprite.visible && sprite.material.opacity === 1)).toBe(true)
-    for (const [i, id] of [SAKURA.id, TROCHOID.id, PAGE.id].entries()) expect(graph.node(id).y).toBeLessThan(heads[i].position.y)
-    expect(screen.getByRole('button', { name: 'Back to chain' })).toHaveAttribute('aria-pressed', 'true')
-    // the legend names only what is drawn (no Item: the chain's parts are hidden), the chain's hint line is gone
-    const legend = () => document.querySelector('.graph3d [aria-hidden="true"]') as HTMLElement
-    expect(legend()).toHaveTextContent(TYPE_NAMES.customer)
-    expect(legend()).not.toHaveTextContent('Machined part')
-    expect(screen.queryByText(/is the next stage/)).toBeNull()
-
-    // Fit while shown: back to the picture of the pump and its connections; the hidden cards stay held, unseen
-    const camera = { ...graph.cam.position }
-    graph.cameraPosition({ x: 1, y: 2, z: 3 }, { x: 0, y: 0, z: 0 })
-    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
-    expect(graph.cam.position).toEqual(camera)
-    expect(graph.cam.position.x).toBeGreaterThan(pump.x)                              // over the connections, right of the pump
-    expect(graph.node(ROTOR.id).fx).toBe(rotorHome.x)
-
-    // Back to chain: every card shown again at exactly its place, the links as before, the headings gone
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(graph.ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(drawnOf(graph, ROTOR.id).visible).toBe(true)
-    expect(spotOf(graph, ROTOR.id)).toEqual(rotorHome)
-    expect(graph.node(ROTOR.id).fx).toBeUndefined()
-    expect(legend()).toHaveTextContent('Machined partPurchased part')                              // the parts are back in the legend
-    expect(screen.getByText(/is the next stage/)).toBeInTheDocument()
-    expect(words(graph).some((sprite: Sprite) => sprite.userData.head)).toBe(false)
-    expect(words(graph).every((sprite: Sprite) => sprite.visible && sprite.material.opacity === 1)).toBe(true)
-    expect(graph.data.links.every((one: Link) => shown(graph, one) && graph.props.linkColor(one) === muted)).toBe(true)
-    expect(muted).not.toMatch(/rgba/)
-  })
-
-  it('while the connections are shown, pointing at the card names no link of the hidden cards; the chain names them again', async () => {
-    await pumpIn3d()
-    const graph = lastGraph()!
-    const pills = () => graph.stage.children.filter((child: unknown) => child instanceof Group && child.renderOrder === 30)
-      .flatMap((group: Group) => group.children as Sprite[])
-    act(() => graph.hover(PUMP.id))
-    expect(pills()).toHaveLength(2)                                             // the rotor's and the seal's links
-    act(() => graph.hover(null))
-    act(() => graph.click(PUMP.id))
-    fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(graph.ids()).toContain(SAKURA.id))
-    act(() => graph.hover(PUMP.id))
-    expect(pills()).toHaveLength(0)
-    fireEvent.click(screen.getAllByRole('button', { name: /Back to chain/ })[0])
-    await waitFor(() => expect(graph.ids()).not.toContain(SAKURA.id))
-    act(() => graph.hover(PUMP.id))
-    expect(pills()).toHaveLength(2)
-  })
-
-  it('a card across: one click its details, a double-click starts a new chain from it (Back returns)', async () => {
-    await pumpIn3d()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-    fireEvent.click(within(customers).getByRole('button', { name: SAKURA.label }))    // the keyboard's click: at once
-    const details = within(panel()).getByRole('region', { name: 'Card details' })
-    expect(within(details).getByText(SAKURA.sub)).toBeInTheDocument()
-    expect(within(details).getByRole('button', { name: 'Start a new chain here ›' })).toBeInTheDocument()
-    expect(within(details).queryByRole('button', { name: /Go inside/ })).not.toBeInTheDocument()
-    expect(lastGraph().props).toBeTruthy()
-
-    fireEvent.doubleClick(within(customers).getByRole('button', { name: SAKURA.label }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
-    act(() => window.history.back())
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-  })
-
-  it('a document page across: its details only - no new chain from it', async () => {
-    await pumpIn3d()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const pages = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Document pages' })
-    fireEvent.doubleClick(within(pages).getByRole('button', { name: PAGE.label }))
-    const details = within(panel()).getByRole('region', { name: 'Card details' })
-    await waitFor(() => expect(within(details).getByText(PAGE.label)).toBeInTheDocument())
-    expect(within(details).queryByRole('button', { name: /new chain/ })).not.toBeInTheDocument()
-    expect(stepsInAddress()).toEqual([PUMP.id])
-  })
-
-  it('a double-click on a card across in the 3D drawing starts its chain too', async () => {
-    await pumpIn3d()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
-    const graph = lastGraph()
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      vi.setSystemTime(new Date('2026-12-22T10:00:00Z'))
-      act(() => graph.click(SAKURA.id))
-      act(() => graph.click(SAKURA.id))
-    } finally {
-      vi.useRealTimers()
-    }
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-  })
-
-  // 24-Dec (owner: "when I click stay on same page then go in that target page, in that middle don't open any other pages")
-  /** The connections of the pump, with the customer's chain answered only when `answer` is called. */
-  async function slowChain() {
-    let answer = (_: Response) => {}
-    const fetch = await pumpIn3d()
-    const plain = fetch.getMockImplementation()!
-    fetch.mockImplementation((url: string, init?: RequestInit) => (url === lifecycleUrl([SAKURA])
-      ? new Promise<Response>((resolve) => { answer = resolve }) : plain(url, init)))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
-    return { fetch, customers, answer: (response: Response) => act(async () => answer(response)) }
-  }
-  const OPENING = `Opening the chain of ${SAKURA.label}…`
-  const sakuraCard = (customers: HTMLElement) => within(customers).getByRole('button', { name: SAKURA.label })
-
-  it('a new chain from a card across: the connections stay while it is read (never the old chain), then straight to it', async () => {
-    const { fetch, customers, answer } = await slowChain()
-    const before = cards(lastGraph())
-    fireEvent.doubleClick(sakuraCard(customers))
-    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
-    // while it is read: the same page - the connections, their cards, the pump's path and address; the card selected
-    expect(screen.getByText(OPENING)).toHaveAttribute('role', 'status')
-    expect(acrossBox()).toBeInTheDocument()
-    expect(within(acrossBox()).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
-    expect(cards(lastGraph())).toEqual(before)
-    expect(lastGraph().props.across?.anchor ?? PUMP.id).toBe(PUMP.id)
-    expect(screen.getByRole('button', { name: 'Back to chain' })).toBeInTheDocument()
-    expect(screen.queryByText('Reading the next stage…')).not.toBeInTheDocument()
-    expect(stepsInAddress()).toEqual([PUMP.id])
-    expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent(SAKURA.sub)
-    // more double-clicks (the same card, another one, the button in its details) wait: one read only
-    fireEvent.doubleClick(sakuraCard(customers))
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Start a new chain here ›' }))
-    expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1)
-    expect(stepsInAddress()).toEqual([PUMP.id])
-
-    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
-    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
-    expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1)                             // the reply read is the one drawn
-    act(() => window.history.back())                                                  // one entry: back at the pump
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-    // 24-Dec: with its connections, as they were left (not the chain with the connections closed)
-    await waitFor(() => expect(cards(lastGraph())).toEqual(before))
-    expect(acrossBox()).toBeInTheDocument()
-  })
-
-  it('the new chain cannot be read: the connections stay with the error; Try again reads it, then the chain', async () => {
-    const { fetch, customers, answer } = await slowChain()
-    fireEvent.doubleClick(sakuraCard(customers))
-    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
-    await answer(new Response(JSON.stringify({ detail: 'The data cannot be read right now - please try again in a minute.' }), { status: 503 }))
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('The data cannot be read right now')
-    expect(within(acrossBox()).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
-    expect(lastGraph().ids()).toContain(SAKURA.id)
-    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
-    expect(stepsInAddress()).toEqual([PUMP.id])
-
-    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(2))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(acrossBox()).toBeInTheDocument()
-    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-  })
-
-  it('Back to chain while the new chain is read: the chain is back, and the late reply opens nothing', async () => {
-    const { fetch, customers, answer } = await slowChain()
-    fireEvent.doubleClick(sakuraCard(customers))
-    await waitFor(() => expect(asked(fetch, lifecycleUrl([SAKURA]))).toBe(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(screen.queryByText(OPENING)).not.toBeInTheDocument()
-    await answer(new Response(JSON.stringify(SAKURA_CHAIN), { status: 200 }))
-    expect(stepsInAddress()).toEqual([PUMP.id])
-    expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id])
-    expect(screen.getByRole('button', { name: 'Show connections' })).toBeEnabled()
-  })
-
-  it('Back to chain and a new step close it; the reply is kept (asked once)', async () => {
-    const fetch = await pumpIn3d()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))            // again: from the kept reply
-    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
-    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
-    fireEvent.click(within(acrossBox()).getByRole('button', { name: 'Close the connections' })) // the panel's own close
-    await waitFor(() => expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument())
-
-    // a band card selected: Show connections is of it (a BOM card's bands); going inside it closes the across
-    fireEvent.click(within(panel()).getByRole('button', { name: ROTOR.label }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const box = await waitFor(() => acrossBox(ROTOR.label))
-    expect(await within(box).findByRole('region', { name: 'Used in' })).toHaveTextContent(MOTOR.label)
-    expect(within(box).getByRole('region', { name: 'Supplied by' })).toHaveTextContent(MILL.label)
-    await waitFor(() => expect(cards(lastGraph())).toEqual([PUMP.id, ROTOR.id, SEAL.id, `${PUMP.id}${ACROSS_COPY}`, MOTOR.id, MILL.id])) // the pump: its copy
-    expect(screen.getByText(new RegExp(`Connections of ${ROTOR.label}: 3 cards`))).toBeInTheDocument()
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Go inside ›' }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id, ROTOR.id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(ROTOR.id))
-    expect(screen.queryByRole('region', { name: `Connections of ${ROTOR.label}` })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Show connections' })).toBeInTheDocument()
-  })
-
-  it('an error: the error box with Try again, then the list', async () => {
-    let tries = 0
-    await pumpIn3d(acrossReplies({
-      [nodeUrl(PUMP)]: () => {
-        tries += 1
-        return tries === 1 ? { status: 503, body: { detail: 'The data cannot be read right now - please try again in a minute.' } }
-          : { body: PUMP_ACROSS }
-      },
-    }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const alert = await within(panel()).findByRole('alert')
-    expect(alert).toHaveTextContent('The data cannot be read right now')
-    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
-    expect(await within(acrossBox()).findByRole('region', { name: 'Customers' })).toBeInTheDocument()
-    expect(tries).toBe(2)
-  })
-
-  it('nothing across: a short line, never an empty panel', async () => {
-    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: { ...PUMP_ACROSS, neighbours: [], edges: [] } } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    expect(await within(acrossBox()).findByText('No connections for this card.')).toBeInTheDocument()
-    expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id])
-  })
-
-  it('the 2D drawing never gets the cards across, and no word says where the data comes from', async () => {
-    const fetch = await pumpIn3d()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-    expect(document.body.textContent ?? '').not.toMatch(/\b(demo|simulated|synthetic|sample data|generated|real data)\b/i)
-    fireEvent.click(screen.getByRole('button', { name: '2D view' }))                  // the connections close with 3D
-    await waitFor(() => expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument())
-    expect(asked(fetch, lifecycleUrl([PUMP]))).toBe(1)
-  })
-})
-
 describe('the 5 biggest first, "+5 more" and the search (graphAcrossData)', () => {
   const all = acrossView(MANY_ACROSS, PUMP.id)
   const customers = all.groups[0]
@@ -710,18 +270,18 @@ describe('the 5 biggest first, "+5 more" and the search (graphAcrossData)', () =
     expect(ids).toEqual([...BUYERS.slice(0, 23), BUYERS[24], BUYERS[26]].map((one) => one.id))
   })
 
-  it('many products: category cards that add up to the band, no chain and no connections of their own; one open: its products', () => {
+  it('many products: category cards that add up to the band, no connections of their own; one open: its products', () => {
     const plain = acrossView(SAKURA_ACROSS, SAKURA.id)
-    const closed = byCategory(plain, SAKURA_ACROSS, SAKURA.id)
+    const closed = byCategory(plain, SAKURA_ACROSS, SAKURA.id, {}, () => undefined)
     const band = closed.groups[0]
-    expect([band.title, band.type, band.cards.length, band.within?.products]).toEqual(['Product categories', 'category', 3, 280])
+    expect([band.title, band.type, band.cards.length, band.within?.count]).toEqual(['Product categories', 'category', 3, 280])
     expect(band.amount).toBe(CATEGORIES.reduce((sum, one) => sum + one.amount, 0))
     for (const { node: one } of band.cards) {
       expect(isCategoryCard(one.id)).toBe(true)
       expect(one.id).not.toBe(`category:${one.key}`)
-      expect([canStartChain(one), canDrillAcross(one)]).toEqual([false, false])
+      expect(canDrillAcross(one)).toBe(false)
     }
-    const open = byCategory(plain, SAKURA_ACROSS, SAKURA.id, 'Trochoid pumps', productsReply(PUMPS, 210))
+    const open = byCategory(plain, SAKURA_ACROSS, SAKURA.id, { 'BOUGHT|product': 'Trochoid pumps' }, () => productsReply(PUMPS, 210))
     expect(open.groups[0]).toMatchObject({ title: 'Products in Trochoid pumps', type: 'product', total: 210 })
     expect(shownAcross(open).groups[0]).toMatchObject({ shown: 5, more: 5 })
     expect(open.groups.slice(1)).toEqual(plain.groups.slice(1))                              // the other bands as they were
@@ -750,20 +310,26 @@ describe('no card, heading or tile covers another (acrossPicture)', () => {
   const ANCHOR = { side: 95, up: 35, down: 85 }
   // the bands of each anchor type: the big one takes n cards, the others as many as these cards usually have
   const ANCHORS: Record<string, (n: number) => AcrossGroup3D[]> = {
-    customer: (n) => [band('Products in Trochoid pumps', n, 210, true), band('Sales people', 1, 1), band('States / countries', 1, 1), band('Sale types', 2, 2)],
+    customer: (n) => [band('Products in Trochoid pumps', n, 210, 'All categories'), band('Sales people', 1, 1), band('States / countries', 1, 1), band('Sale types', 2, 2)],
     product: (n) => [band('Customers', n, 440), band('Sales people', 5, 29), band('States / countries', 5, 20), band('Categories', 1, 1), band('Document pages', 2, 2)],
     category: (n) => [band('Products', n, 552), band('Customers', n, 2544), band('Sales people', n, 30), band('Document pages', 4, 4)],
     'sales person, state, sale type': (n) => [band('Customers', n, 3198), band('Product categories', 5, 5)],
-    'sales person, state, sale type, a category open': (n) => [band('Customers', n, 3198), band('Products in Hydraulic motors', n, 542, true)],
+    'sales person, state, sale type, a category open': (n) => [band('Customers', n, 3198), band('Products in Hydraulic motors', n, 542, 'All categories')],
     'sales person with few products': (n) => [band('Customers', n, 207), band('Products', n, 25)],
     supplier: (n) => [band('Supplies purchased parts and consumables', n, 339)],
     item: (n) => [band('Parts it contains', 5, 8), band('Used in products and assemblies', n, 60), band('Supplier and subcontractor', 2, 2)],
   }
-  function band(title: string, n: number, total: number, back = false): AcrossGroup3D {
+  function band(title: string, n: number, total: number, back?: string): AcrossGroup3D {
     const rest = total - n
     return { key: title, title, total, back, ids: Array.from({ length: n }, (_, i) => `${title}-${i}`),
       more: n < 25 ? Math.min(5, rest) : 0, left: n < 25 ? 0 : rest }
   }
+  it('a card with 11 groups: the card in the middle stays near the top of the tall drawing', () => {
+    const groups = Array.from({ length: 11 }, (_, i) => band(`Group ${i}`, 5, 20))
+    const { plan } = acrossPicture(groups, ANCHOR, { width: 912, height: 580 }, (caption) => caption.length * 6.5)
+    expect(plan.box.top).toBeLessThanOrEqual(340)
+    expect(-plan.box.bottom).toBeGreaterThan(340)
+  })
   const check = (groups: AcrossGroup3D[], view: { width: number; height: number; screen?: boolean }) => {
     const picture = acrossPicture(groups, ANCHOR, view, (caption) => caption.length * 6.5)
     const { plan } = picture
@@ -827,19 +393,18 @@ describe('"+5 more" and the search on the page', () => {
 
   async function open(replies = many()) {
     const fetch = await pumpIn3d(replies)
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
     await waitFor(() => expect(cards(lastGraph())).toContain(BUYERS[0].id))
     return { fetch, graph: lastGraph() }
   }
 
   it('the cards show the amount of their link, 5 of each band in the order asked for, the count in the hint', async () => {
     const { graph } = await open()
-    expect(cards(graph).slice(3)).toEqual([...ids(BUYERS.slice(0, 5)), ...ids(SELLERS.slice(0, 5)), ...ids(STATES), TROCHOID.id])
+    expect(cards(graph).slice(1)).toEqual([...ids(BUYERS.slice(0, 5)), ...ids(SELLERS.slice(0, 5)), ...ids(STATES), TROCHOID.id])
     expect(headings(graph)).toEqual(['Customers · 5 of 27', 'Sales people · 5 of 7', 'States / countries · 5', 'Categories · 1'])
     expect(textOf(graph, BUYERS[0].id)).toContain('INR 59 L')                              // its link, not its own 5.9 Cr
     expect(textOf(graph, BUYERS[0].id)).not.toContain('Cr')
     expect(graph.props.nodeLabel(graph.node(BUYERS[0].id))).not.toContain('590,00,000')
-    expect(screen.getByText(/Connections of TP-120 trochoid pump: 16 of 40 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/^16 of 40 connections · click a card for its details, double-click it to see its connections$/)).toBeInTheDocument()
     expect(tiles(graph).map((id: string) => textOf(graph, id))).toEqual(['+5 more', '+2 more'])
     // the card's details: the link's amount, and its own total under its own name
     act(() => graph.click(BUYERS[0].id))
@@ -848,7 +413,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(details).toHaveTextContent('Total net sales590,00,000.00')
   })
 
-  it('the tile in 3D adds 5, no chain, no details, not told as a card; the panel is in step; at 25 both go, for the search', async () => {
+  it('the tile in 3D adds 5, goes nowhere, shows no details, not told as a card; the panel is in step; at 25 both go, for the search', async () => {
     const { fetch, graph } = await open()
     const told = () => screen.getAllByRole('img').map((one) => one.getAttribute('aria-label') ?? '').join(' ')
     expect(told()).toContain('17 nodes')                                                    // the pump and its 16 cards
@@ -865,7 +430,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(within(panel()).queryByRole('region', { name: 'Card details' })).toBeNull()
     expect(headings(graph)[0]).toBe('Customers · 10 of 27')
     expect(band('Customers')).toHaveTextContent('10 of 27')
-    expect(screen.getByText(/: 21 of 40 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/^21 of 40 connections/)).toBeInTheDocument()
 
     // from the panel: up to 25, nothing asked of the server; then the short line instead of the button and the tile
     const branches = () => graph.data.links.filter((link: Link) => link.edge.id.includes('|BOUGHT|'))
@@ -881,7 +446,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(within(band('Customers')).queryByRole('button', { name: /^Show/ })).toBeNull()
     expect(band('Customers')).toHaveTextContent('Search to find the other 2')
     expect(within(band('Sales people')).getByRole('button', { name: 'Show 2 more: Sales people' })).toBeInTheDocument()
-    expect(screen.getByText(/: 36 of 40 cards/)).toBeInTheDocument()
+    expect(screen.getByText(/^36 of 40 connections/)).toBeInTheDocument()
     // nor with so many cards, hovered or selected: only the trunks
     act(() => graph.hover(BUYERS[3].id))
     expect(branches()).toEqual([])
@@ -889,21 +454,12 @@ describe('"+5 more" and the search on the page', () => {
     act(() => graph.click(BUYERS[7].id))
     await waitFor(() => expect(within(panel()).getByRole('region', { name: 'Card details' })).toBeInTheDocument())
     expect(graph.data.links.filter((link: Link) => shown(graph, link)).every((link: Link) => link.trunk)).toBe(true)
-
-    // Back to chain and again: 5 of each
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(tiles(graph)).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(buyersIn(graph)).toEqual(ids(BUYERS.slice(0, 5))))
-    expect(band('Customers')).toHaveTextContent('5 of 27')
   })
 
   it('with motion: the cards shown move over at full strength, only the new ones pop in', async () => {
     const { frame, waiting } = byHand()
     await pumpIn3d(many())
     const graph = lastGraph()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
     await waitFor(() => expect(waiting.size).toBeGreaterThan(0))
     frame(16)
     frame(GATHER_TOTAL * 2)
@@ -921,7 +477,7 @@ describe('"+5 more" and the search on the page', () => {
     expect(opacityOf(graph, BUYERS[5].id)).toBe(1)
     expect(graph.node(BUYERS[5].id).fx).toBeUndefined()
     // no two cards on one place
-    const spots = cards(graph).slice(3).map((id: string) => spotOf(graph, id)).map((spot: { x: number; y: number }) => `${spot.x.toFixed(2)},${spot.y.toFixed(2)}`)
+    const spots = cards(graph).slice(1).map((id: string) => spotOf(graph, id)).map((spot: { x: number; y: number }) => `${spot.x.toFixed(2)},${spot.y.toFixed(2)}`)
     expect(new Set(spots).size).toBe(21)
   })
 
@@ -956,12 +512,6 @@ describe('"+5 more" and the search on the page', () => {
     fireEvent.click(await within(acrossBox()).findByRole('button', { name: BUYERS[25].label }))
     await waitFor(() => expect(buyersIn(graph)).toEqual(ids([...BUYERS.slice(0, 23), BUYERS[26], BUYERS[25]])))
     expect(headings(graph)[0]).toBe('Customers · 25 of 27 · Search to find the other 2')
-    fireEvent.change(box, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(cards(graph)).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(buyersIn(graph)).toEqual(ids(BUYERS.slice(0, 5))))          // the found card gone too
-    expect(within(acrossBox()).getByRole('searchbox')).toHaveValue('')
   })
 
   it('a late answer to an older text is ignored; no search box when no band has more than 5', async () => {
@@ -979,34 +529,26 @@ describe('"+5 more" and the search on the page', () => {
     expect(within(acrossBox()).queryByRole('button', { name: BUYERS[9].label })).toBeNull()
     expect(within(acrossBox()).getByRole('button', { name: BUYERS[1].label })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    fireEvent.click(within(panel()).getByRole('button', { name: ROTOR.label }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    cleanup()
+    renderAt(placeAddress(ROTOR.id), <GraphPage />)
     await within(await waitFor(() => acrossBox(ROTOR.label))).findByRole('region', { name: 'Used in' })
     expect(within(acrossBox(ROTOR.label)).queryByRole('searchbox')).toBeNull()
   })
 
-  it('a card of the chain that is a connection too: its link\'s numbers while shown, its own total back in the chain', async () => {
-    const own = node('customer', '14', 'Sakura Pumps', { sub: 'Pune', amount: 257000000, amount_text: '25,70,00,000.00' })
-    const chain = acrossReplies({
-      [lifecycleUrl([PUMP])]: { body: { ...(acrossReplies()[lifecycleUrl([PUMP])] as { body: object }).body, neighbours: [own],
-        edges: [{ id: 'x', source: PUMP.id, target: own.id, type: 'BOM_PARTS' }] } },
-      [nodeUrl(PUMP)]: { body: { ...PUMP_ACROSS, neighbours: [own], edges: [{ ...PUMP_ACROSS.edges[0], amount: 69000000, amount_text: '6,90,00,000.00' }] } },
-    })
-    fakeFetch(chain)
-    window.localStorage.setItem('mi.graphView', '3d')
-    renderAt(guidedAddress([PUMP.id]), <GraphPage />)
-    await waitFor(() => expect(lastGraph()?.ids()).toEqual([PUMP.id, own.id]))
+  it('a card in two groups: drawn in both (the second as a copy), its link\'s own numbers in each', async () => {
+    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: { ...PUMP_ACROSS, neighbours: [ROTOR, MILL],
+      edges: [{ id: 'a', source: PUMP.id, target: ROTOR.id, type: 'PARTS' }, { id: 'b', source: PUMP.id, target: ROTOR.id, type: 'SUSPECTED_ITEM' },
+        { id: 'c', source: PUMP.id, target: MILL.id, type: 'PART_SUPPLIERS' }],
+      groups: [{ edge: 'PARTS', band: 'PARTS', title: 'Parts', type: 'item', shown: 1, total: 1 },
+        { edge: 'SUSPECTED_ITEM', band: 'SUSPECTED_ITEM', title: 'Suspected', type: 'item', shown: 1, total: 1 },
+        { edge: 'PART_SUPPLIERS', band: 'PART_SUPPLIERS', title: 'Suppliers', type: 'supplier', shown: 1, total: 1 }] } as GraphNodeReply } }))
     const graph = lastGraph()
-    expect(textOf(graph, own.id)).toContain('INR 25.7 Cr')
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const copy = `${own.id}${ACROSS_COPY}`
-    await waitFor(() => expect(cards(graph)).toContain(copy))
-    expect(textOf(graph, copy)).toContain('INR 6.9 Cr · 3 invoices')
-    expect(drawnOf(graph, own.id).visible).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chain' }))
-    await waitFor(() => expect(graph.ids()).toEqual([PUMP.id, own.id]))
-    expect(textOf(graph, own.id)).toContain('INR 25.7 Cr')
+    expect(headings(graph)).toEqual(['Parts · 1', 'Suspected · 1', 'Suppliers · 1'])
+    expect(cards(graph)).toHaveLength(4)
+    const copy = cards(graph).find((id: string) => id.includes(ACROSS_COPY))!
+    expect(textOf(graph, copy)).toContain(ROTOR.label)
+    act(() => graph.click(copy))                                                             // the copy is the same card
+    await waitFor(() => expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent(ROTOR.label))
   })
 })
 
@@ -1022,13 +564,12 @@ describe('what a sales person, state and sale type sell: after the customers, by
 
     it(`${seller.type}: category cards, one opened in place with "+5 more", and back`, async () => {
       fakeFetch(acrossReplies({
-        [lifecycleUrl([seller])]: { body: { ...SAKURA_CHAIN, node: seller, path: [seller] } }, [nodeUrl(seller)]: { body: across },
+        [nodeUrl(seller)]: { body: across },
         [`${nodeUrl(seller)}&band=product&category=Trochoid+pumps`]: { body: sells(PUMPS, 210) },
       }))
       window.localStorage.setItem('mi.graphView', '3d')
-      renderAt(guidedAddress([seller.id]), <GraphPage />)
+      renderAt(placeAddress(seller.id), <GraphPage />)
       await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(seller.id))
-      fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
       const card = 'within|BOUGHT|product|Trochoid pumps'
       await waitFor(() => expect(cards(lastGraph())).toContain(card))
       const graph = lastGraph()
@@ -1037,7 +578,7 @@ describe('what a sales person, state and sale type sell: after the customers, by
       expect(heads()).toEqual([expect.stringMatching(/^Customers.* · 5 of 207$/), 'Product categories · 3'])
       expect(textOf(graph, card)).toBe('Trochoid pumps\n210 products · INR 8 Cr')
       expect(box).toHaveTextContent('280 products in 3 categories')
-      const facts = screen.getByRole('region', { name: 'Top card details' })                 // the panel: the same counts
+      const facts = screen.getByRole('region', { name: 'Middle card details' })                 // the panel: the same counts
       expect(facts).toHaveTextContent('Customers207')
       expect(facts).toHaveTextContent('Products280')
       act(() => graph.click(card))
@@ -1051,7 +592,7 @@ describe('what a sales person, state and sale type sell: after the customers, by
 
     it(`${seller.type}: 25 products or fewer come directly, without 'Bought' beside the heading`, () => {
       const few = { ...sells(PUMPS.slice(0, 8), 8) }
-      const view = byCategory(acrossView(few, seller.id), few, seller.id)
+      const view = byCategory(acrossView(few, seller.id), few, seller.id, {}, () => undefined)
       expect(view.groups.map((one) => [one.title, one.link, one.total])).toEqual([['Products', '', 8]])
     })
   }
@@ -1062,7 +603,7 @@ describe('a customer with many products: by category first', () => {
   const findUrl = (q: string) => `${nodeUrl(SAKURA)}&q=${q}`
   const card = (name: string) => `within|BOUGHT|product|${name}`
   const replies = (extra: Replies = {}) => acrossReplies({
-    [lifecycleUrl([SAKURA])]: { body: SAKURA_CHAIN }, [nodeUrl(SAKURA)]: { body: SAKURA_ACROSS },
+    [nodeUrl(SAKURA)]: { body: SAKURA_ACROSS },
     [inUrl('Trochoid pumps')]: { body: productsReply(PUMPS, 210) }, [inUrl('Hydraulic motors')]: { body: productsReply(MOTORS, 60) },
     ...extra,
   })
@@ -1072,20 +613,18 @@ describe('a customer with many products: by category first', () => {
   async function open(extra: Replies = {}) {
     const fetch = fakeFetch(replies(extra))
     window.localStorage.setItem('mi.graphView', '3d')
-    renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
+    renderAt(placeAddress(SAKURA.id), <GraphPage />)
     await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(SAKURA.id))
-    fireEvent.click(await screen.findByRole('button', { name: 'Show connections' }))
     await waitFor(() => expect(cards(lastGraph())).toContain(card('Trochoid pumps')))
     return { fetch, graph: lastGraph() }
   }
 
-  it('category cards, one opened in place by a click, "+5 more" within it, and back - never a chain', async () => {
+  it('category cards, one opened in place by a click, "+5 more" within it, and back - always the same place', async () => {
     const { fetch, graph } = await open()
     expect(headings(graph)[0]).toBe('Product categories · 3')
     expect(textOf(graph, card('Trochoid pumps'))).toBe('Trochoid pumps\n210 products · INR 8 Cr')
     expect(cards(graph).some((id: string) => id.startsWith('product:'))).toBe(false)
     expect(box()).toHaveTextContent('280 products in 3 categories')
-    expect(screen.getByText(/a category card opens its products/)).toBeInTheDocument()
     expect(within(box()).getByRole('searchbox')).toHaveAttribute('placeholder', 'Find a product, sales person…')
 
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -1158,280 +697,10 @@ describe('a customer with many products: by category first', () => {
   })
 })
 
-// 24-Dec (owner: "when I got no RM assigned, add a back button from there, because the main back came totally out -
-// it should go to the previous page"; "sometimes it goes stuck, blank comes when I click so many across")
-describe('Back from a chain opened out of the connections, and a drawing that stops', () => {
-  const STOPS = reply([SAKURA], null, [], { stage_index: 1, reason: { title: 'No RFQ for this customer', text: 'No RFQ with a bill of materials was recorded.' } })
-  const CONNECTIONS = `↩ Back to the connections of ${PUMP.label}`
-  /** The pump's connections, then the customer's chain from its card across. */
-  async function fromConnections(sakura: GraphLifecycleReply) {
-    const fetch = await pumpIn3d(acrossReplies({ [lifecycleUrl([SAKURA])]: { body: sakura } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-    fireEvent.doubleClick(within(customers).getByRole('button', { name: SAKURA.label }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    return fetch
-  }
-  const connectionsBack = async () => {
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-    expect(within(await waitFor(() => acrossBox())).getByRole('region', { name: 'Customers' })).toBeInTheDocument()
-    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
-    expect(screen.getAllByRole('button', { name: 'Back to chain' }).length).toBeGreaterThan(0)
-  }
-
-  it('the chain stops on its first card: Back returns to the connections it was opened from, asked once', async () => {
-    const fetch = await fromConnections(STOPS)
-    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
-    expect(within(card).getByRole('button', { name: 'Browse' })).toBeInTheDocument()
-    fireEvent.click(within(card).getByRole('button', { name: CONNECTIONS }))
-    await connectionsBack()
-    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
-    expect(asked(fetch, lifecycleUrl([PUMP]))).toBe(1)
-    // from there Back goes on as ever: the connections close, then the Browse start page
-    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
-    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
-  })
-
-  it('the page\'s own Back on that chain returns to the connections too, with "+5 more" as it was left', async () => {
-    const fetch = fakeFetch(acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS }, [lifecycleUrl([BUYERS[0]])]: { body: reply([BUYERS[0]], 'RFQS', [node('rfq', 'RFQ-9', 'RFQ-9')]) } }))
-    window.localStorage.setItem('mi.graphView', '3d')
-    renderAt(guidedAddress([PUMP.id]), <GraphPage />)
-    await waitFor(() => expect(lastGraph()?.ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-    fireEvent.click(within(customers).getByRole('button', { name: /^Show 5 more/ }))
-    await waitFor(() => expect(lastGraph().ids()).toContain(BUYERS[9].id))
-    fireEvent.doubleClick(within(customers).getByRole('button', { name: BUYERS[0].label }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([BUYERS[0].id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(BUYERS[0].id))
-    const back = screen.getByRole('button', { name: '↩ Back' })
-    expect(back).toHaveAttribute('title', `Back to the connections of ${PUMP.label}`)
-    fireEvent.click(back)
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-    await waitFor(() => expect(lastGraph().ids()).toContain(BUYERS[9].id))             // the 10 customers shown then
-    expect(acrossBox()).toBeInTheDocument()
-    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
-  })
-
-  it('28-Dec: a double-click on the card in the middle goes straight back to the connections it came from, also from its own connections; from none: they stay', async () => {
-    const wait = () => act(() => new Promise((done) => { window.setTimeout(done, 700) })) // (past the quiet time of a double-click)
-    const twice = (id: string) => act(() => { lastGraph().click(id); lastGraph().click(id) })
-    await fromConnections(reply([SAKURA], 'RFQS', [node('rfq', 'RFQ-9', 'RFQ-9')]))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([SAKURA.id, 'rfq:RFQ-9']))
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Back to chain' }).length).toBeGreaterThan(0))
-    await wait()
-    twice(SAKURA.id)
-    await connectionsBack()
-    expect(stepsInAddress()).toEqual([PUMP.id])
-    await wait()
-    twice(PUMP.id) // opened from no connections: they stay
-    await wait()
-    await connectionsBack()
-    expect(stepsInAddress()).toEqual([PUMP.id])
-  })
-
-  // 28-Dec (owner: "when I click the RFQ it is not going back"): one place back, to where the card was opened from
-  describe('a double-click on the card in the middle: one place back', () => {
-    const RFQ = node('rfq', 'RFQ-1', 'RFQ-1', { stage: 'rfq' })
-    const INSIDE = reply([SAKURA, RFQ], 'BOM_PARTS', [ROTOR], { stage_index: 1 })
-    const RFQ_ACROSS = { ...PUMP_ACROSS, node: RFQ, neighbours: [PUMP],
-      edges: [{ id: 'q1', source: RFQ.id, target: PUMP.id, type: 'ASKS_FOR', label: 'Asks for' }],
-      groups: [{ type: 'product', edge: 'ASKS_FOR', label: 'Products', shown: 1, total: 1 }] } as unknown as GraphNodeReply
-    const wait = (ms = 700) => act(() => new Promise((done) => { window.setTimeout(done, ms) })) // (past the quiet time)
-    const twice = (id: string) => act(() => { lastGraph().click(id); lastGraph().click(id) })
-    const shows = (label: string) => waitFor(() => expect(acrossBox(label)).toBeInTheDocument())
-    const chainOf = (...ids: string[]) => waitFor(() => {
-      expect(cards(lastGraph())).toEqual(ids)
-      expect(screen.queryByRole('region', { name: /^Connections of/ })).not.toBeInTheDocument()
-    })
-    const connect = () => fireEvent.click(screen.getAllByRole('button', { name: /^Show connections/ })[0])
-    async function start(steps: GraphNode[], extra: Replies = {}) {
-      fakeFetch(acrossReplies({ [lifecycleUrl([SAKURA])]: { body: SAKURA_CHAIN }, [lifecycleUrl([SAKURA, RFQ])]: { body: INSIDE },
-        [nodeUrl(RFQ)]: { body: RFQ_ACROSS }, ...extra }))
-      window.localStorage.setItem('mi.graphView', '3d')
-      renderAt(guidedAddress(steps.map((step) => step.id)), <GraphPage />)
-      await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(steps[steps.length - 1].id))
-    }
-    const openPump = async () => {
-      await waitFor(() => expect(cards(lastGraph())).toContain(PUMP.id))
-      fireEvent.doubleClick(within(acrossBox(RFQ.label)).getByRole('button', { name: PUMP.label }))
-      await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-      await waitFor(() => expect(lastGraph().ids()[0]).toBe(PUMP.id))
-      await wait()
-    }
-
-    it('customer > RFQ > its connections > a product, and home again; the browser\'s Back and going in again', async () => {
-      await start([SAKURA])
-      twice(RFQ.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id]))
-      await chainOf(RFQ.id, ROTOR.id)
-      connect()
-      await shows(RFQ.label)
-      await openPump()
-      twice(PUMP.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id]))
-      await shows(RFQ.label)
-      expect(screen.getByText(/Double-click the card in the middle to go back/)).toBeInTheDocument()
-      await wait()
-      twice(RFQ.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-      await chainOf(SAKURA.id, RFQ.id)
-      await wait()
-      twice(SAKURA.id)                                                                    // the first card: it stays
-      await wait()
-      expect(stepsInAddress()).toEqual([SAKURA.id])
-      await chainOf(SAKURA.id, RFQ.id)
-      act(() => window.history.back())                                                    // the page left: as it was
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id]))
-      await shows(RFQ.label)
-      act(() => window.history.forward())
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-      await chainOf(SAKURA.id, RFQ.id)
-      await wait()
-      twice(RFQ.id)                                                                       // in again: its chain only
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id]))
-      await chainOf(RFQ.id, ROTOR.id)
-    })
-
-    it('three levels: the pump\'s connections > customer > RFQ > its connections, each double-click one place', async () => {
-      await start([PUMP])
-      connect()
-      const customers = await within(await waitFor(() => acrossBox())).findByRole('region', { name: 'Customers' })
-      fireEvent.doubleClick(within(customers).getByRole('button', { name: SAKURA.label }))
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-      await chainOf(SAKURA.id, RFQ.id)
-      await wait()
-      twice(RFQ.id)
-      await chainOf(RFQ.id, ROTOR.id)
-      connect()
-      await shows(RFQ.label)
-      await openPump()
-      twice(PUMP.id)
-      await shows(RFQ.label)
-      await wait()
-      twice(RFQ.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-      await chainOf(SAKURA.id, RFQ.id)
-      await wait()
-      twice(SAKURA.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-      await shows(PUMP.label)
-    })
-
-    it('fast or slow clicks never go two places; without connections the top card still goes one step back', async () => {
-      await start([SAKURA, RFQ])
-      const before = window.history.length
-      connect()
-      await shows(RFQ.label)
-      act(() => lastGraph().click(RFQ.id))
-      await wait()                                                                        // too slow: two single clicks
-      act(() => lastGraph().click(RFQ.id))
-      await wait()
-      expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id])
-      await shows(RFQ.label)
-      act(() => { for (let i = 0; i < 4; i++) lastGraph().click(RFQ.id) })
-      await wait()
-      expect(stepsInAddress()).toEqual([SAKURA.id])
-      expect(window.history.length).toBe(before + 1)
-      await chainOf(SAKURA.id, RFQ.id)
-      twice(RFQ.id)
-      await chainOf(RFQ.id, ROTOR.id)
-      await wait()
-      twice(RFQ.id)
-      await wait()
-      expect(stepsInAddress()).toEqual([SAKURA.id])
-      expect(window.history.length).toBe(before + 3)
-    })
-
-    it('a connection that is also in the chain\'s own row goes inside: back to the connections it was opened from', async () => {
-      const inside = reply([SAKURA, RFQ, PUMP], 'BOM_PARTS', [ROTOR])
-      await start([SAKURA, RFQ], { [lifecycleUrl([SAKURA, RFQ])]: { body: reply([SAKURA, RFQ], 'PRODUCTS', [PUMP]) }, [lifecycleUrl([SAKURA, RFQ, PUMP])]: { body: inside } })
-      connect()
-      await shows(RFQ.label)
-      fireEvent.doubleClick(await within(acrossBox(RFQ.label)).findByRole('button', { name: PUMP.label }))
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id, PUMP.id]))
-      await chainOf(PUMP.id, ROTOR.id)
-      await wait()
-      twice(PUMP.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id, RFQ.id]))
-      await shows(RFQ.label)
-      await wait()
-      twice(RFQ.id)
-      await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-      await chainOf(SAKURA.id, RFQ.id)
-    })
-
-    it('the connections of a card under the top one go back to the chain they were shown from', async () => {
-      await start([SAKURA])
-      act(() => lastGraph().click(RFQ.id))
-      await wait()
-      connect()
-      await shows(RFQ.label)
-      await openPump()
-      twice(PUMP.id)
-      await shows(RFQ.label)
-      await wait()
-      twice(RFQ.id)
-      await chainOf(SAKURA.id, RFQ.id)
-      await wait()
-      expect(stepsInAddress()).toEqual([SAKURA.id])
-    })
-  })
-
-  it('the browser\'s Back returns to the connections as well; closed by the user they stay closed', async () => {
-    await fromConnections(SAKURA_CHAIN)
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    act(() => window.history.back())
-    await connectionsBack()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Back to chain' })[0])
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    act(() => window.history.forward())
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    act(() => window.history.back())
-    await waitFor(() => expect(stepsInAddress()).toEqual([PUMP.id]))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
-    expect(screen.queryByRole('region', { name: `Connections of ${PUMP.label}` })).not.toBeInTheDocument()
-  })
-
-  it('a step deeper and back to the first card: Back still returns to the connections', async () => {
-    const rfq = node('rfq', 'RFQ-1', 'RFQ-1', { stage: 'rfq' })
-    await fromConnections(SAKURA_CHAIN)
-    await waitFor(() => expect(lastGraph().ids()).toEqual([SAKURA.id, rfq.id]))
-    fakeFetch(acrossReplies({ [lifecycleUrl([SAKURA, rfq])]: { body: reply([SAKURA, rfq], null, [], { reason: { title: 'No order for this RFQ', text: 'Lost.' } }) } }))
-    act(() => lastGraph().props.onNodeClick(lastGraph().node(rfq.id), new MouseEvent('click')))
-    await new Promise((done) => setTimeout(done, 600))
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Go inside ›' }))
-    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
-    fireEvent.click(within(card).getByRole('button', { name: '↩ Back one step' }))
-    await waitFor(() => expect(stepsInAddress()).toEqual([SAKURA.id]))
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
-    await connectionsBack()
-  })
-
-  it('an address opened directly that stops: Back goes to Browse; a step not read offers the way back too', async () => {
-    fakeFetch(acrossReplies({ [lifecycleUrl([SAKURA])]: { body: STOPS }, [lifecycleUrl([OTHER])]: { status: 503, body: { detail: 'The data cannot be read right now.' } } }))
-    renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
-    const card = await screen.findByRole('region', { name: 'Why the chain stops here' })
-    expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['↩ Back to Browse'])
-    fireEvent.click(within(card).getByRole('button', { name: '↩ Back to Browse' }))
-    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
-    cleanup()
-    renderAt(guidedAddress([OTHER.id]), <GraphPage />)
-    const alert = await screen.findByRole('alert')
-    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
-    fireEvent.click(within(alert).getByRole('button', { name: '↩ Back to Browse' }))
-    expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
-  })
-
-  it('28-Dec: the item whose connections are shown has a strong card, a chain has none; the cards read a sharper copy', async () => {
+describe('a drawing that stops', () => {
+  it('28-Dec: the item whose connections are shown has a strong card; the cards read a sharper copy', async () => {
     await pumpIn3d()
     const cardOf = (id: string) => (drawnOf(lastGraph(), id).children as Sprite[]).find((one) => one.userData.kind === 'card')
-    expect(cardOf(PUMP.id)?.userData.strong).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
     await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
     await waitFor(() => expect(cardOf(PUMP.id)?.userData.strong).toBe(true))
     const chip = drawnOf(lastGraph(), SAKURA.id).children[0] as Sprite
@@ -1454,7 +723,7 @@ describe('Back from a chain opened out of the connections, and a drawing that st
     expect(graphs[before - 1].destroyed).toBe(true)
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(graphs.length).toBe(before + 1))
-    await waitFor(() => expect(lastGraph().ids()).toEqual([PUMP.id, ROTOR.id, SEAL.id]))
+    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     // leaving 3D lets the context go on purpose: no message then
     const left = lastGraph()
@@ -1465,10 +734,10 @@ describe('Back from a chain opened out of the connections, and a drawing that st
 
   it('the drawing throws: the message in its place (never a blank page), Try again draws it, Back leaves', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    await pumpIn3d()
+    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS } }))
     const broken = lastGraph()
     broken.graphData = () => { throw new Error('the drawing broke') }
-    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    fireEvent.click(within(acrossBox()).getByRole('button', { name: 'Show 5 more: Customers' }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The picture could not be drawn')
     expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()       // the rest of the page stays
@@ -1483,14 +752,14 @@ describe('Back from a chain opened out of the connections, and a drawing that st
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
-      renderAt(guidedAddress([SAKURA.id]), <GraphPage />)
-      expect(screen.getByText('Reading the next stage…')).toBeInTheDocument()
+      renderAt(placeAddress(SAKURA.id), <GraphPage />)
+      expect(screen.getByText('Reading the connections…')).toBeInTheDocument()
       await act(async () => { vi.advanceTimersByTime(READ_LIMIT + 10) })
       const alert = screen.getByRole('alert')
       expect(alert).toHaveTextContent('This is taking too long - please try again.')
       expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
       expect(within(alert).getByRole('button', { name: '↩ Back to Browse' })).toBeInTheDocument()
-      expect(screen.queryByText('Reading the next stage…')).not.toBeInTheDocument()
+      expect(screen.queryByText('Reading the connections…')).not.toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

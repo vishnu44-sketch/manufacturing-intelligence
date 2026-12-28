@@ -235,24 +235,23 @@ describe('One question on each page', () => {
     expect(box().value).toMatch(/^Cost Estimator, .*: Tell me about the part .* \(.*in one pump.*\)\.$/)
   })
 
-  it('Knowledge graph: a fact of the top card, then a card on the 2D graph (still selected as before)', async () => {
+  it('Knowledge graph: a fact of the middle card, then a card on the 2D graph (still selected as before)', async () => {
     const node = (type: string, key: string, label: string, sub: string) => ({ id: `${type}:${key}`, type, type_name: type === 'rfq' ? 'RFQ' : type, key, label, sub, amount: null, amount_text: '' })
-    const top = node('customer', '14', 'Sakura Pumps', 'Pune')
+    const top = { ...node('customer', '14', 'Sakura Pumps', 'Pune'), amount: 100, amount_text: '18,27,000.00' }
     const rfq = node('rfq', 'RFQ-1', 'RFQ-1', 'Won')
     await app('/graph?step=customer:14', {
       '/api/graph/types': { body: { types: [] } },
-      '/api/graph/lifecycle?step=customer%3A14': { body: {
-        mode: 'lifecycle', node: top, path: [top], period: { fy: '', label: 'All', from: '', to: '', so_far: true, text: 'All data' }, neighbours: [rfq],
-        edges: [{ id: 'e', source: top.id, target: rfq.id, type: 'RFQS' }], notes: [], state: 'open', groups: [{ edge: 'RFQS', band: 'RFQS', type: 'rfq', shown: 1, total: 1 }],
-        stage_index: 1, stages: [], next_band: 'RFQS', reason: null, top_facts: [{ label: 'RFQs won / lost', value: '18 / 27', source: 'real' }] } },
+      '/api/graph/node?type=customer&id=14&limit=25&connections=1': { body: {
+        node: top, period: { fy: '', label: 'All', from: '', to: '', so_far: true, text: 'All data' }, neighbours: [rfq],
+        edges: [{ id: 'e', source: top.id, target: rfq.id, type: 'RFQS' }], notes: [], groups: [{ edge: 'RFQS', band: 'RFQS', title: 'RFQs', type: 'rfq', shown: 1, total: 1 }] } },
     })
     await waitFor(() => expect(lastChart()?.on.mock.calls.some(([event]) => event === 'click')).toBe(true))
-    await waitFor(() => expect(document.querySelector('[data-ask*="won / lost"]')).not.toBeNull())
-    click(document.querySelector('[data-ask*="won / lost"]')!)
-    expect(box()).toHaveValue('Knowledge graph, customer Sakura Pumps: RFQs won / lost is 18 / 27. What does this mean?')
+    await waitFor(() => expect(document.querySelector('[data-ask*="Net sales"]')).not.toBeNull())
+    click(document.querySelector('[data-ask*="Net sales"]')!)
+    expect(box()).toHaveValue('Knowledge graph, customer Sakura Pumps: net sales are 18,27,000.00. What does this mean?')
     const pick = lastChart().on.mock.calls.find(([event]) => event === 'click')![1] as (p: unknown) => void
     act(() => pick({ dataType: 'node', data: { id: rfq.id } }))
     await waitFor(() => expect(box().value).toMatch(/^Knowledge graph: Tell me about the RFQ RFQ-1 \(Won\)\.$/))
-    expect(document.querySelector('[data-ask*="won / lost"]')).toBeNull() // the details are the picked card's now
+    expect(document.querySelector('[data-ask*="Net sales"]')).toBeNull() // the details are the picked card's now
   })
 })

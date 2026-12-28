@@ -28,14 +28,17 @@
 // them; their captions and a lifecycle top card carry the badge, never "See all"; a planned build's top card says
 // planned vs actual ('Planned 120 · made 118 · finish 10-Nov-2026 / 12-Nov-2026').
 import {
-  type GraphData, BAND_ORDER, BOM_BANDS, EDGE_NAMES, FULL_CHAIN, FULL_CHAIN_TITLE, type GraphLook, LIFECYCLE_BANDS, LOOK_COLOURS,
-  LOOK_NAMES, LOOK_ORDER, TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin, isFullChain, isLinkBand, isSimulatedType, lookOf,
+  type GraphData, BAND_ORDER, BOM_BANDS, EDGE_NAMES, type GraphLook, LIFECYCLE_BANDS, LOOK_COLOURS,
+  LOOK_NAMES, LOOK_ORDER, TYPE_ORDER, bandName, canBrowseInPath, canBrowseWithin, isLinkBand, isSimulatedType, lookOf,
   nameOf, planVsActual, subOf,
 } from '../components/graphData'
 import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, cutText, escapeHtml } from './chartOption'
 import type { EChartsCoreOption } from './echarts'
 import { type BandIn, type Rect, type Size, type Spot, SPACING, SPACING_NARROW, treeLayout } from './graphLayout'
+import { type AcrossGroup3D, acrossCaption } from './acrossLayout'
+import { shortIndian } from './pickChart'
+import { isCategoryCard } from '../components/graphAcrossData'
 import { ICON_BOX, LOOK_ICONS, bomWords, cutName, factLine, linkFact, linkWords } from './graphLook'
 
 export const MIN_SIZE = 12
@@ -65,6 +68,9 @@ export interface GraphView {
   expanded?: Iterable<string> // the bands whose "+N more" was opened
   totals?: Record<string, number> // how many links each band has in all (the top node's reply: groups)
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps ("See all" follows the path); none: the old rule
+  // 28-Dec: the connections' groups as the page has them (the same as the 3D picture's): their headings and order, a "+5
+  // more" card that asks for the next ones, and one before an open list's cards that goes back to all lists
+  groups?: AcrossGroup3D[]
 }
 
 /** A node's size on a log scale between the smallest and the biggest amount drawn (the 3D view's balls). */
@@ -98,9 +104,6 @@ export function nodeTip(node: GraphNode): string {
     (node.amount_text ? `<b>${escapeHtml(node.amount_text)}</b>` : '') + '</div>']
   const sub = subOf(node)
   if (sub) rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${escapeHtml(sub)}</span></div>`)
-  if (isFullChain(node)) {
-    rows.push(`<div class="chart-tip-row"><span class="chart-tip-name">${FULL_CHAIN} · ${FULL_CHAIN_TITLE}</span></div>`)
-  }
   return rows.join('')
 }
 
@@ -171,6 +174,7 @@ export interface Band {
   nodes: GraphNode[]
   links: Map<string, GraphEdge> // node id -> its link to the top card (none for 'other')
   total: number // how many there are in all (more than nodes when the server sent only the top ones)
+  caption?: string // 28-Dec: its heading, when the page gives it
 }
 
 /** The bands under the top node: every other node in the band of its kind, the bands in BAND_ORDER for the top
@@ -219,7 +223,25 @@ export function bandsOf(data: GraphData, top: GraphNode | undefined, totals: Rec
 export interface ShownBand extends Band {
   shown: GraphNode[]
   hidden: number // nodes of this band not drawn ("+N more")
-  extra: ('more' | 'less' | 'all')[]
+  extra: ('back' | 'more' | 'less' | 'all')[]
+  back?: string // the words of its card back to all lists
+}
+
+/** 28-Dec: the connections' groups as bands: their cards as the page ordered them, nothing folded here. */
+export function groupBands(data: GraphData, top: GraphNode | undefined, groups: AcrossGroup3D[]): ShownBand[] {
+  if (!top) return []
+  const byId = new Map(data.nodes.map((node) => [node.id, node]))
+  return groups.map((group) => {
+    const nodes = group.ids.map((id) => byId.get(id)).filter((node): node is GraphNode => Boolean(node))
+    const ids = new Set(group.ids)
+    const links = new Map(data.edges.flatMap((edge): [string, GraphEdge][] => {
+      const other = edge.source === top.id ? edge.target : edge.source
+      return ids.has(other) ? [[other, edge]] : []
+    }))
+    return { key: group.key ?? group.title, type: nodes[0]?.type ?? 'item', nodes, links, total: group.total ?? nodes.length,
+      caption: acrossCaption(group), shown: nodes, hidden: group.more ?? 0, back: group.back,
+      extra: [...(group.back ? ['back' as const] : []), ...(group.more ? ['more' as const] : [])] }
+  }).filter((band) => band.nodes.length > 0)
 }
 
 export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: Set<string>, narrow = false,
@@ -242,7 +264,8 @@ export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: 
 }
 
 /** The words on an extra card: [its line, its small line]. */
-export function extraWords(kind: 'more' | 'less' | 'all', band: ShownBand): [string, string] {
+export function extraWords(kind: 'back' | 'more' | 'less' | 'all', band: ShownBand): [string, string] {
+  if (kind === 'back') return [`‹ ${band.back}`, 'Close this list']
   const plural = bandName(band.key).toLowerCase()
   if (kind === 'more') return [`+${band.hidden.toLocaleString('en-IN')} more`, 'Show them here']
   if (kind === 'less') return ['Show fewer', 'Only the biggest ones']
@@ -266,7 +289,10 @@ function picture(svg: string): string {
 const fontAttr = `font-family="${FONT.replace(/"/g, "'")}"`
 const xml = (text: string) => escapeHtml(text)
 
-export type CardKind = 'top' | 'card' | 'more' | 'less' | 'all'
+/** A list card's second line, as in 3D: '118 RFQs · INR 4.8 Cr'. */
+const listFact = (node: GraphNode) => [node.sub, node.amount ? `INR ${shortIndian(node.amount)}` : ''].filter(Boolean).join(' · ')
+
+export type CardKind = 'top' | 'card' | 'back' | 'more' | 'less' | 'all'
 
 /** One card as an SVG picture ('image://…'), RING px wider on each side for its soft ring. kind 'top': the big
  *  top card (name, a line with its type and place, its numbers); 'card': a node under it (name and fact line);
@@ -286,7 +312,7 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
   if (ring) {
     parts.push(`<rect x="-3" y="-3" width="${w + 6}" height="${h + 6}" rx="${radius + 3}" fill="none" stroke="${colour}" stroke-opacity="${colours.dark ? 0.4 : 0.22}" stroke-width="5"/>`)
   }
-  if (kind === 'more' || kind === 'less' || kind === 'all') {
+  if (kind === 'back' || kind === 'more' || kind === 'less' || kind === 'all') {
     parts.push(`<rect x="0.75" y="0.75" width="${w - 1.5}" height="${h - 1.5}" rx="${radius}" fill="${colours.surface}" stroke="${colour}" stroke-opacity="0.7" stroke-width="1.5" stroke-dasharray="5 4"/>`)
     const big = narrowText(w) ? 12 : 13
     parts.push(`<text x="${w / 2}" y="${h / 2 - 2}" text-anchor="middle" ${fontAttr} font-size="${big}" font-weight="700" fill="${colour}">${xml(fitText(lines[0] ?? '', w - 20, big, true))}</text>`)
@@ -411,7 +437,7 @@ export function topLines(node: GraphNode): [string, string] {
 
 /** The words of a band's caption: 'Customers · 24' (the count in all, with Indian commas). */
 export function captionOf(band: Band): string {
-  return `${bandName(band.key)} · ${band.total.toLocaleString('en-IN')}`
+  return band.caption ?? `${bandName(band.key)} · ${band.total.toLocaleString('en-IN')}`
 }
 
 // ---------------------------------------------------------------- the plan: bands, places, sizes
@@ -431,13 +457,21 @@ export interface TreePlan {
 
 const LEGEND_ROOM = 40 // px for the legend over the tree (a phone: LEGEND_ROOM_NARROW)
 const LEGEND_ROOM_NARROW = 56
+/** 28-Dec: the connections can have 15 kinds of cards: as many rows as their names need. */
+function legendRoom(narrow: boolean, groups: boolean, looks: number, width: number): number {
+  const plain = narrow ? LEGEND_ROOM_NARROW : LEGEND_ROOM
+  if (!groups) return plain
+  const row = Math.max(1, Math.floor((width - (narrow ? 40 : 180)) / (narrow ? 80 : 88)))
+  return Math.max(plain, Math.ceil(looks / row) * 28 + 12)
+}
+const looksOf = (cards: { node: GraphNode | null }[]) => LOOK_ORDER.filter((look) => cards.some((card) => card.node && lookOf(card.node) === look))
 
 /** Where everything of the tree goes (at normal size). */
 export function planTree(data: GraphData, view: GraphView = {}): TreePlan {
   const narrow = Boolean(view.narrow)
   const byId = new Map(data.nodes.map((node) => [node.id, node]))
   const top = (view.center && byId.get(view.center)) || data.nodes[0]
-  const bands = shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow, view.pathTypes)
+  const bands = view.groups ? groupBands(data, top, view.groups) : shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow, view.pathTypes)
   const card = narrow ? CARD_NARROW : CARD
   const topCard = narrow ? TOP_CARD_NARROW : TOP_CARD
   const width = view.width || (narrow ? 360 : 900)
@@ -460,7 +494,7 @@ export function planTree(data: GraphData, view: GraphView = {}): TreePlan {
     return [idOf.get(from) ?? from, target, linkOf.get(target) ?? null]
   })
   const captions = bands.map((band, b) => ({ band, at: layout.bands[b].caption }))
-  const height = (narrow ? LEGEND_ROOM_NARROW : LEGEND_ROOM) + (layout.rect[3] - layout.rect[1]) + EDGE_ROOM + 2 * RING
+  const height = legendRoom(narrow, Boolean(view.groups), looksOf(cards).length, width) + (layout.rect[3] - layout.rect[1]) + EDGE_ROOM + 2 * RING
   return { top, bands, cards, captions, joints: layout.joints, lines, card, topCard, rect: layout.rect, height }
 }
 
@@ -498,7 +532,8 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
   const plan = planTree(data, view)
   const { top } = plan
   const box = { width: view.width || (narrow ? 360 : 900), height: view.height || Math.max(narrow ? 440 : 580, plan.height) }
-  const legendTop = narrow ? LEGEND_ROOM_NARROW : LEGEND_ROOM
+  const present = looksOf(plan.cards)
+  const legendTop = legendRoom(narrow, Boolean(view.groups), present.length, box.width)
   const muted = colours.muted
   const shadow = colours.dark ? 'rgba(0,0,0,.5)' : 'rgba(17,16,16,.12)'
 
@@ -511,7 +546,6 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
   const { scale, ...frame } = frameOf(points, plan.rect, box, legendTop)
   const sized = (size: Size) => [Math.round((size.width + 2 * RING) * scale * 10) / 10, Math.round((size.height + 2 * RING) * scale * 10) / 10]
 
-  const present = LOOK_ORDER.filter((look) => plan.cards.some((card) => card.node && lookOf(card.node) === look))
   const nodes = [
     ...plan.cards.map((card) => {
       const node = card.node
@@ -530,7 +564,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         const link = card.band?.links.get(node.id)
         return {
           id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('card', plan.card, lookOf(node), [node.label, linkFact(node, link)], colours, node.id === view.selected),
+          symbol: cardPicture('card', plan.card, lookOf(node), [node.label, isCategoryCard(node.id) ? listFact(node) : linkFact(node, link)], colours, node.id === view.selected),
           symbolSize: sized(plan.card),
         }
       }
@@ -559,7 +593,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
     ...plan.lines.map(([source, target, link]) => ({
       source, target, ...(link ? { edgeId: link.id, kind: link.type } : { tooltip: { show: false }, emphasis: { disabled: true } }),
       // a BOM or lifecycle link is a solid line too (a part of what is made / the chain); a document's or a "buys like" one is dashed
-      lineStyle: link && !MONEY_EDGES.has(link.type) && !isLinkBand(link.type) ? { type: 'dashed' } : {},
+      lineStyle: link && !MONEY_EDGES.has(link.type) && !isLinkBand(link.type) && !view.groups ? { type: 'dashed' } : {},
     })),
     // the links between two cards under the top one (a similar customer of a customer under it ...)
     ...data.edges.filter((edge) => !inTree.has(edge.id) && edge.source !== top?.id && edge.target !== top?.id
@@ -594,6 +628,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)]
         const band = plan.bands.find((b) => b.key === key)
         if (!band) return ''
+        if (view.groups) return ''
         const plural = bandName(band.key).toLowerCase()
         if (kind === 'more') return `Show the other ${band.hidden.toLocaleString('en-IN')} ${plural} here`
         if (kind === 'less') return `Show only the top ${narrow ? BAND_LIMIT_NARROW : BAND_LIMIT} ${plural}`

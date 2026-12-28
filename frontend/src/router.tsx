@@ -8,8 +8,8 @@
 //   /q/<id>      one saved answer with its rows              /data               Data (staff)
 //   /login       the sign-in page
 //   /graph       the Knowledge graph (every user)            /sql                SQL (staff)
-//   /graph?step=customer:14[&step=rfq:RFQ-..&...]  17-Dec: the guided chain - the steps picked so far, in the
-//                          lifecycle's order (it may start at any stage); an old ?mode=lifecycle is the same
+//   /graph?step=customer:14[&step=rfq:RFQ-..&...]  28-Dec: the card in the middle, its connections around it;
+//                          several steps (an old address of a chain): the last one; an old ?mode=lifecycle is the same
 //   /graph?trace=claim:CLM-00683[&dir=backward|forward][&open=<hop>...][&from=..&to=..]  19-Dec: the trace of a record
 //                          (where it came from / went), its groups opened and a supplier's / work centre's period;
 //                          /graph?trace=[&rank=supplier&measure=nc|claim&from=..&to=..] the trace start page (the ranking)
@@ -64,8 +64,8 @@ export type Route =
   | { kind: 'users' }
   | { kind: 'data' }
   | { kind: 'sql' }
-  // 17-Dec: the steps of the guided chain ('customer:14', ...); none: the Browse start page. 19-Dec: trace = the trace
-  // search (components/traceData.ts) - the chain's steps are not read then
+  // the card in the middle ('customer:14'; an old chain's address has several: the last one); none: the Browse start page. 19-Dec: trace = the trace
+  // search (components/traceData.ts) - the steps are not read then
   | { kind: 'graph'; steps?: string[]; trace?: TraceAddress }
   // 09-Dec: an old ML Insights address (?chat= / ?new=1) - only goes on to the Assistant (oldInsightsPath)
   | { kind: 'insights'; chat: number | null; fresh: boolean }
@@ -109,7 +109,7 @@ export function parseRoute(pathname: string, search = ''): Route {
   if (rest === '/graph') {
     // 19-Dec: the trace search (?trace=, also empty: its start page with the ranking)
     if (params.has('trace')) return { kind: 'graph', trace: parseTraceAddress(params) }
-    // 17-Dec: the guided chain's steps (an old ?mode=lifecycle address: the same - the mode is not read any more)
+    // the card in the middle (an old chain's address: several; an old ?mode=lifecycle address: the same - the mode is not read any more)
     const steps = params.getAll('step').map((step) => step.trim()).filter(Boolean)
     return steps.length ? { kind: 'graph', steps } : { kind: 'graph' }
   }

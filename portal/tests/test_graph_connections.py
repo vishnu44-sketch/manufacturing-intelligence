@@ -172,7 +172,7 @@ def test_the_pages_of_a_group_reach_every_card_once(signed_in, mysql):  # noqa: 
 @pytest.mark.parametrize("params, words", [
     ({"band": "supplier"}, "no such group"), ({"band": "customer; DROP"}, "no such group"), ({"offset": "25"}, "band"),
     ({"band": "customer", "offset": "-1"}, "offset"), ({"band": "customer", "offset": "x"}, "offset"),
-    ({"band": "customer", "offset": "10001"}, "offset"), ({"limit": "51"}, "limit"), ({"q": "x" * 101}, "too long"),
+    ({"band": "customer", "offset": "100001"}, "offset"), ({"limit": "51"}, "limit"), ({"q": "x" * 101}, "too long"),
 ])
 def test_a_bad_parameter_is_a_400_before_any_sql(signed_in, mysql, params, words):  # noqa: F811
     r = connections(signed_in, **params)
@@ -349,7 +349,7 @@ def test_real_mysql_the_groups_of_a_product_add_up(client, user):
     client.force_login(user)
     key = warehouse.run_select_params("SELECT product_id FROM dim_products WHERE product_code = %s", ["FG01429"])["rows"][0][0]
     body = connections(client, key=str(key), limit="50").json()
-    assert all(g["shown"] == g["total"] for g in body["groups"])
+    assert all(g["shown"] == g["total"] for g in body["groups"] if "band" not in g)  # (28-Dec: the others: test_graph_across.py)
     unknown = warehouse.run_select_params(
         "SELECT SUM(CASE WHEN customer_id = -1 THEN net_taxable_value ELSE 0 END), "
         "SUM(CASE WHEN sales_person_id = -1 THEN net_taxable_value ELSE 0 END) FROM fact_invoice_lines "
@@ -450,7 +450,7 @@ def test_real_mysql_the_products_of_a_sales_person_state_and_sale_type_add_up(cl
         f"FROM {kg.FACTS} WHERE f.invoice_date <= CURDATE() AND {keep} GROUP BY k ORDER BY amount DESC LIMIT 1", [])["rows"][0]
     client.force_login(user)
     body = connections(client, kind, str(key)).json()
-    assert [g["type"] for g in body["groups"]] == [other for _, other, _ in kg.CONNECTIONS[kind]]
+    assert [g["type"] for g in body["groups"] if "band" not in g] == [other for _, other, _ in kg.CONNECTIONS[kind]]
     group = next(g for g in body["groups"] if g["type"] == "product")
     assert group["total"] == products == sum(c["products"] for c in group["categories"])
     assert sum(c["amount"] for c in group["categories"]) == pytest.approx(float(amount) - float(unknown), abs=0.05)
@@ -544,7 +544,7 @@ def test_real_mysql_a_record_shows_only_its_own_product_and_customer(client, use
     for node in body["neighbours"]:
         by_type.setdefault(node["type"], []).append(node)
     assert len({g["edge"] for g in body["groups"]}) == len(body["groups"])
-    assert all(g["shown"] == g["total"] > 0 for g in body["groups"])
+    assert all(g["shown"] == min(g["total"], 25) > 0 for g in body["groups"])
     if kind == "shipment":
         lines = warehouse.run_select_params("SELECT DISTINCT product_id FROM fact_invoice_lines WHERE invoice_number = %s AND customer_id = %s "
                                             "AND product_id <> -1", [row["invoice_number"], row["customer_id"]])["rows"]
