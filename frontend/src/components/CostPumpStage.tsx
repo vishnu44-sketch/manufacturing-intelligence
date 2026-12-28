@@ -124,7 +124,7 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
           </Button>
         )}
       </DesignToolbar>
-      <div className={cn('grid min-w-0 grid-cols-1 gap-3', open && '@min-[760px]:grid-cols-[minmax(0,1fr)_280px]')}>
+      <div className={cn('grid min-w-0 grid-cols-1 gap-3', open && '@min-[680px]:grid-cols-[minmax(0,1fr)_240px]')}>
         <div className="relative h-[min(60vh,520px)] min-w-0 overflow-hidden rounded-xl border border-border bg-muted has-[canvas:focus-visible]:outline-2 has-[canvas:focus-visible]:outline-offset-2 has-[canvas:focus-visible]:outline-ring">
           <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
             <MeshViewer pump={viewed} label={pump.name} handle={views.viewer} onError={onError} onFree={views.free} />
@@ -132,16 +132,16 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
           <ViewName view={views.view} />
           <Button type="button" variant="outline" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => setOpen(!open)}
             data-parts-toggle="" className="absolute top-2 right-0 h-11 gap-1 rounded-r-none border-r-0 bg-card px-3 shadow-sm">
-            {open ? <ChevronRight aria-hidden="true" className="hidden size-4 @min-[760px]:block" /> : <ChevronLeft aria-hidden="true" className="hidden size-4 @min-[760px]:block" />}
-            {open ? <ChevronUp aria-hidden="true" className="size-4 @min-[760px]:hidden" /> : <ChevronDown aria-hidden="true" className="size-4 @min-[760px]:hidden" />}
+            {open ? <ChevronRight aria-hidden="true" className="hidden size-4 @min-[680px]:block" /> : <ChevronLeft aria-hidden="true" className="hidden size-4 @min-[680px]:block" />}
+            {open ? <ChevronUp aria-hidden="true" className="size-4 @min-[680px]:hidden" /> : <ChevronDown aria-hidden="true" className="size-4 @min-[680px]:hidden" />}
             {open ? 'Hide parts' : 'Show parts'}
           </Button>
         </div>
         {open && (
           // beside the picture it is as high as the picture and scrolls; on a narrow screen it stands below the picked part
-          <div className="relative order-3 min-w-0 @min-[760px]:order-none">
+          <div className="relative order-3 min-w-0 @min-[680px]:order-none">
             <ul id={listId} aria-label="Parts on the pump"
-              className="m-0 flex list-none flex-col gap-0.5 rounded-xl border border-border bg-card p-1.5 @min-[760px]:absolute @min-[760px]:inset-0 @min-[760px]:overflow-y-auto">
+              className="m-0 flex list-none flex-col gap-0.5 rounded-xl border border-border bg-card p-1.5 @min-[680px]:absolute @min-[680px]:inset-0 @min-[680px]:overflow-y-auto">
               {pump.parts.map((p) => (
                 <li key={p.seq}>
                   <button type="button" aria-pressed={p.seq === seq} onClick={() => pick(p.seq)} data-pick={p.seq}
@@ -157,7 +157,7 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
             </ul>
           </div>
         )}
-        <div className="order-2 min-w-0 @min-[760px]:order-none @min-[760px]:col-span-full">
+        <div className="order-2 min-w-0 @min-[680px]:order-none @min-[680px]:col-span-full">
           <PickedPart pump={pump} part={part} onClear={clear} />
         </div>
       </div>

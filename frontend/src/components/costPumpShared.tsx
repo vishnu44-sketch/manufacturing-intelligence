@@ -1,7 +1,7 @@
 // 23-Dec: small pieces of the Cost Estimator's whole pump (CostPumpPage.tsx, CostPumpPart.tsx): the Back button with the
 // clickable path, a colour per part, a number that saves when it is left (or on Enter), the Make / Buy badge and the "not complete" note. Theme colour names only.
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Fragment, useId, useState } from 'react'
+import { Fragment, type MouseEvent, useId, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,16 +15,31 @@ import { LABEL, WARN_BOX, num, paise } from './costShared'
 
 export interface Crumb { label: string; to?: string }
 
-/** The page a step was opened from goes along with its address, so Back is the browser's Back when it leads there. */
-export const cameFrom = () => ({ pumpFrom: window.location.pathname })
+/** 28-Dec: the pages of the pump that lie behind this one in the browser's history, the last one just before it. They go
+ *  along with every address (cameFrom), so Back is always the browser's Back, and a refresh keeps them. */
+export const pagesBehind = (state: unknown = window.history.state): string[] => {
+  const behind = (state as { pumpBehind?: unknown } | null)?.pumpBehind
+  return Array.isArray(behind) ? behind.filter((page) => typeof page === 'string') : []
+}
+export const cameFrom = () => ({ pumpBehind: [...pagesBehind(), window.location.pathname] })
 
 export const PATH_LINK = 'rounded-sm text-primary! no-underline! hover:underline! focus-visible:outline-2 focus-visible:outline-ring'
 
+/** Back = the browser's Back when a page of the pump lies behind this one; on an address opened directly it is the page
+ *  above, in the place of this one (so the browser's Back does not come down here again). A click on the path goes back
+ *  to that page when it lies behind; else it is a plain link. */
 export function PumpBar({ crumbs, parent }: { crumbs: Crumb[]; parent: string }) {
   const { navigate, state } = useRouter()
+  const behind = pagesBehind(state)
   const back = () => {
-    if ((state as { pumpFrom?: unknown } | null)?.pumpFrom === parent) window.history.back()
-    else navigate(parent, { state: cameFrom() })
+    if (behind.length) window.history.back()
+    else navigate(parent, { replace: true })
+  }
+  const up = (event: MouseEvent, to: string) => {
+    const at = behind.lastIndexOf(to)
+    if (at < 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    window.history.go(at - behind.length)
   }
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-pump-bar="">
@@ -35,7 +50,7 @@ export function PumpBar({ crumbs, parent }: { crumbs: Crumb[]; parent: string })
         {crumbs.map((c, i) => (
           <Fragment key={`${i}|${c.label}`}>
             {i > 0 && <ChevronRight aria-hidden="true" className="size-3.5 text-faint" />}
-            {c.to ? <Link to={c.to} state={cameFrom()} className={PATH_LINK}>{c.label}</Link>
+            {c.to ? <Link to={c.to} state={cameFrom()} onClick={(event) => up(event, c.to!)} className={PATH_LINK}>{c.label}</Link>
               : <span aria-current="page" className="font-medium text-heading [overflow-wrap:anywhere]">{c.label}</span>}
           </Fragment>
         ))}
@@ -43,6 +58,13 @@ export function PumpBar({ crumbs, parent }: { crumbs: Crumb[]; parent: string })
     </div>
   )
 }
+
+// ------------------------------------------------------------------------------------------------ the big cards
+
+/** A card that opens the next page, and the picture in it (the paper is white in both themes). */
+export const BIG_BUTTON = 'group flex min-h-[190px] min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-4 text-foreground! no-underline! '
+  + 'transition-colors hover:border-primary hover:bg-primary-soft/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+export const PICTURE = 'block w-full rounded-lg border border-border bg-white object-contain p-2'
 
 // ------------------------------------------------------------------------------------------------ a part's colour
 

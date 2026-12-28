@@ -109,13 +109,15 @@ export function ViewName({ view }: { view: ShownView }) {
   )
 }
 
-/** A single part's model with its view buttons. */
-function DesignStage({ mesh, code, onError }: { mesh: CostMesh; code: string; onError: (reason: string) => void }) {
+/** A single part's model with its view buttons (the popup's, and the 3D page of a pump's part). */
+export function DesignStage({ mesh, code, onError, className = 'h-[min(56vh,460px)]' }: {
+  mesh: CostMesh; code: string; onError: (reason: string) => void; className?: string
+}) {
   const views = useDesignViews(code)
   return (
     <>
       <DesignToolbar views={views} />
-      <div className="relative h-[min(56vh,460px)] w-full overflow-hidden rounded-xl border border-border bg-muted">
+      <div className={cn('relative w-full overflow-hidden rounded-xl border border-border bg-muted', className)}>
         <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
           <MeshViewer mesh={mesh} label={code} handle={views.viewer} onError={onError} onFree={views.free} />
         </Suspense>

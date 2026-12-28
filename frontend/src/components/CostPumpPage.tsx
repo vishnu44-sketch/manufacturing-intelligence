@@ -1,13 +1,14 @@
 // 23-Dec (owner: "we manufacture the whole pump, so the collection of STEP files is the pump"): a whole pump on the Cost
 // Estimator, one page per step, each with its own address, a Back button and the path:
 //   /cost/pump/<id>             the pump: two big buttons, "Full pump" and "Parts"
-//   /cost/pump/<id>/full        front, top, side and 3D views, the 3D model with its parts list (CostPumpStage.tsx), number
-//                               of parts, weight and cost
+//   /cost/pump/<id>/full        28-Dec: the choice "2D drawing" / "3D model" (CostPumpViews.tsx)
+//   /cost/pump/<id>/full/2d     front, top, side and 3D views with their sizes; the cost beside them
+//   /cost/pump/<id>/full/3d     the 3D model with its parts list (CostPumpStage.tsx); the cost beside it
 //   /cost/pump/<id>/parts       a card per different part: picture, name, how often, Make / Buy, unit and line cost
-//   /cost/pump/<id>/parts/<n>   one part (CostPumpPart.tsx)
+//   /cost/pump/<id>/parts/<n>[/2d|/3d]   one part: the same choice and the same two pages (CostPumpPart.tsx)
 // A pump is the person's own (GET /api/cost/pumps/<id>); the total is the sum of the parts' cost x quantity and says so
 // when it is not complete. PumpList is the Cost Estimator page's "Your pumps". No AI call.
-import { Box, Boxes, Component, IndianRupee, Trash2 } from 'lucide-react'
+import { Box, Boxes, Calculator, Component, IndianRupee, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -19,14 +20,15 @@ import { pumpLayout } from '../charts/pumpLayout'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { askAbout } from '../pageHelpClick'
-import { Link, pumpPath, useRouter } from '../router'
+import { Link, type PumpDraw, pumpPath, useRouter } from '../router'
 import { runText } from './MlDashboard'
 import CostPumpPartPage from './CostPumpPart'
 import { PartLinks, PumpStage } from './CostPumpStage'
+import { ASIDE, CostBox, CostLines, Fold, PictureAndCost, ViewChoice, ViewSwitch, drawName } from './CostPumpViews'
 import { sizeFrom } from './costDims'
 import { DrawingBox } from './costInsights'
 import {
-  type Crumb, KindBadge, NotComplete, NumberField, PumpBar, cameFrom, itemText, kindOf, partAsk,
+  BIG_BUTTON, type Crumb, KindBadge, NotComplete, NumberField, PATH_LINK, PICTURE, PumpBar, cameFrom, itemText, kindOf, pagesBehind, partAsk,
 } from './costPumpShared'
 import { PriceLabel, PriceNotes, pricesLine } from './costPrice'
 import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise, svgSource } from './costShared'
@@ -54,7 +56,16 @@ export function pumpHelpContext(pump: CostPump | null, view: string, part: CostP
 
 // ------------------------------------------------------------------------------------------------ the pump's numbers
 
-/** The tiles every page of the pump starts with: pieces, weight, the cost of one pump and of the batch. */
+function WeightTile({ pump }: { pump: CostPump }) {
+  const t = pump.totals
+  return (
+    <KpiTile label="Weight" value={t.weight_kg == null ? undefined : `${num(t.weight_kg, 2)} kg`}
+      sub={t.weight_known < t.parts ? `of ${num(t.weight_known, 0)} of ${num(t.parts, 0)} parts` : 'all parts'}
+      missing={t.weight_kg == null ? 'no part has a material yet' : undefined} />
+  )
+}
+
+/** The tiles the pump's page and its parts page start with: pieces, weight, the cost of one pump and of the batch. */
 function PumpTiles({ pump }: { pump: CostPump }) {
   const t = pump.totals
   const made = t.material + t.machining
@@ -62,9 +73,7 @@ function PumpTiles({ pump }: { pump: CostPump }) {
   return (
     <div className={TILE_GRID} role="group" aria-label="The pump at a glance" data-pump-tiles="">
       <KpiTile label="Parts" value={num(pump.bodies, 0)} sub={`${num(t.parts, 0)} different`} />
-      <KpiTile label="Weight" value={t.weight_kg == null ? undefined : `${num(t.weight_kg, 2)} kg`}
-        sub={t.weight_known < t.parts ? `of ${num(t.weight_known, 0)} of ${num(t.parts, 0)} parts` : 'all parts'}
-        missing={t.weight_kg == null ? 'no part has a material yet' : undefined} />
+      <WeightTile pump={pump} />
       <KpiTile label={t.complete ? 'Estimated cost per pump' : 'Estimated cost per pump so far'} strong data-pump-total={t.complete ? 'complete' : 'incomplete'}
         value={t.per_pump == null ? undefined : paise(t.per_pump)}
         sub={partly || `made ${paise(made)} · bought ${paise(t.bought)}`}
@@ -81,6 +90,8 @@ function PricesLine({ pump }: { pump: CostPump }) {
   const line = pricesLine(pump.totals.prices)
   return line ? <p className={cn(NOTE, 'm-0')} data-prices-line="">{line}</p> : null
 }
+
+const Warnings = ({ pump }: { pump: CostPump }) => pump.warnings.map((w) => <p key={w} className={cn(NOTE, 'm-0')}>{w}</p>)
 
 interface StepProps { pump: CostPump; onPump: (pump: CostPump) => void }
 
@@ -120,10 +131,6 @@ function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) 
 
 // ------------------------------------------------------------------------------------------------ the pump: two buttons
 
-const BIG_BUTTON = 'group flex min-h-[190px] min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-4 text-foreground! no-underline! '
-  + 'transition-colors hover:border-primary hover:bg-primary-soft/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
-const PICTURE = 'block w-full rounded-lg border border-border bg-white object-contain p-2'
-
 function PumpHome({ pump, drawing, pictures }: { pump: CostPump; drawing: CostDrawing | null; pictures: Record<string, string> | null }) {
   const picture = drawing?.views.find((v) => v.key === 'iso') ?? drawing?.views[0]
   const some = pump.parts.filter((p) => pictures?.[p.seq]).slice(0, 6)
@@ -150,37 +157,72 @@ function PumpHome({ pump, drawing, pictures }: { pump: CostPump; drawing: CostDr
 
 // ------------------------------------------------------------------------------------------------ the full pump
 
-function FullPump({ pump, drawing, error }: { pump: CostPump; drawing: CostDrawing | null; error: string }) {
-  const [model, setModel] = useState<CostPumpModel | null>(null)
-  const [reason, setReason] = useState('')
+/** The cost beside the drawing and the model: one pump, made and bought parts, and the batch with its size. */
+function PumpCostBox({ pump, onPump }: StepProps) {
+  const t = pump.totals
+  const soFar = t.complete ? '' : ' so far'
+  return (
+    <CostBox>
+      <KpiTile label={`Estimated cost per pump${soFar}`} strong value={t.per_pump == null ? undefined : paise(t.per_pump)}
+        missing={t.per_pump == null ? 'no part has a cost yet' : undefined} />
+      <CostLines lines={[['Made parts', paise(t.material + t.machining)], ['Bought parts', paise(t.bought)]]} />
+      {!t.complete && (
+        <p className="m-0 text-[13px] text-warning" data-cost-incomplete="">
+          Not complete: {num(t.costed, 0)} of {num(t.parts, 0)} parts costed.{' '}
+          <Link to={pumpPath(pump.id, 'parts')} state={cameFrom()} className={PATH_LINK}>See the parts</Link>
+        </p>
+      )}
+      <PumpInputs pump={pump} onPump={onPump} />
+      <KpiTile label={`Estimated cost for ${plural(pump.batch_qty, 'pump')}${soFar}`} value={t.batch_total == null ? undefined : paise(t.batch_total)}
+        missing={t.batch_total == null ? 'no part has a cost yet' : undefined} />
+    </CostBox>
+  )
+}
+
+/** Closed under the drawing and the model: the cost by kind, the prices' day, what is missing and the reader's notes. */
+function PumpCostDetails({ pump }: { pump: CostPump }) {
+  const t = pump.totals
+  return (
+    <Fold id="cost-details" icon={Calculator} title="Cost details" note="Material, machining and bought parts of one pump, and when the prices were read">
+      <div className={TILE_GRID}>
+        <KpiTile label="Material" value={paise(t.material)} sub="of the made parts" />
+        <KpiTile label="Machining" value={paise(t.machining)} sub="of the made parts" />
+        <KpiTile label="Bought parts" value={paise(t.bought)} />
+        <WeightTile pump={pump} />
+      </div>
+      <PricesLine pump={pump} />
+      <NotComplete pump={pump} />
+      <Warnings pump={pump} />
+      <Link to={pumpPath(pump.id, 'parts')} state={cameFrom()} className={cn(PATH_LINK, 'self-start text-[13px] font-medium')}>See the price of every part</Link>
+    </Fold>
+  )
+}
+
+function FullModel({ pump, model, onModel }: { pump: CostPump; model: CostPumpModel | null; onModel: (model: CostPumpModel) => void }) {
+  const [reason, setReason] = useState(model?.reason ?? '')
+  const known = model != null
   useEffect(() => {
+    if (known) return
     let gone = false
     costApi.pumpModel(pump.id)
-      .then((reply) => { if (!gone) { setModel(reply); setReason(reply.reason) } })
+      .then((reply) => { if (!gone) { onModel(reply); setReason(reply.reason) } })
       .catch((err) => { if (!gone && !(err instanceof AuthError)) setReason(problemText(err, 'the 3D model can\'t be read right now')) })
     return () => { gone = true }
-  }, [pump.id])
+  }, [pump.id, known, onModel])
   const built = useMemo(() => pumpLayout(model), [model])
   return (
-    <>
-      <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !error} reason={error || drawing?.reason || ''}
-        size={sizeFrom(pump.size_mm)} whole />
-      <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-3.5 py-3" data-pump-model={built && !reason ? 'ok' : reason ? 'unavailable' : 'loading'}>
-        <span className="flex items-center gap-2 text-[13px] font-semibold text-heading">
-          <Box aria-hidden="true" className="size-4 text-primary" />3D model
-        </span>
-        {reason ? (
-          <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
-            3D model unavailable - {reason.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}
-          </div>
-        ) : built ? <PumpStage pump={pump} layout={built} onError={setReason} />
-          : <Skeleton className="h-[min(60vh,520px)] w-full rounded-xl" />}
-        {reason && <PartLinks pump={pump} />}
-        {pump.source === 'files' && (
-          <p className={cn(NOTE, 'm-0')} data-side-by-side="">The parts lie side by side: separate part files do not say where each part sits in the pump.</p>
-        )}
-      </div>
-    </>
+    <div className="flex min-w-0 flex-col gap-3" data-pump-model={built && !reason ? 'ok' : reason ? 'unavailable' : 'loading'}>
+      {reason ? (
+        <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
+          3D model unavailable - {reason.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}
+        </div>
+      ) : built ? <PumpStage pump={pump} layout={built} onError={setReason} />
+        : <Skeleton className="h-[min(60vh,520px)] w-full rounded-xl" />}
+      {reason && <PartLinks pump={pump} />}
+      {pump.source === 'files' && (
+        <p className={cn(NOTE, 'm-0')} data-side-by-side="">The parts lie side by side: separate part files do not say where each part sits in the pump.</p>
+      )}
+    </div>
   )
 }
 
@@ -234,12 +276,15 @@ function PartList({ pump, pictures }: { pump: CostPump; pictures: Record<string,
 
 // ------------------------------------------------------------------------------------------------ the page
 
-export default function CostPumpPage({ id, view, seq }: { id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number }) {
+export default function CostPumpPage({ id, view, seq, draw }: {
+  id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number; draw?: PumpDraw
+}) {
   const [pump, setPump] = useState<CostPump | null>(null)
   const [error, setError] = useState<{ text: string; gone: boolean } | null>(null)
   const [tries, setTries] = useState(0)
   const [drawing, setDrawing] = useState<CostDrawing | null>(null)
   const [drawingError, setDrawingError] = useState('')
+  const [model, setModel] = useState<CostPumpModel | null>(null) // kept while 2D and 3D are changed
   const [pictures, setPictures] = useState<Record<string, string> | null>(null)
 
   useEffect(() => {
@@ -255,7 +300,7 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
     return () => { gone = true }
   }, [id, tries])
   // the pictures are read once, when a page needs them first
-  const needsDrawing = view === 'home' || view === 'full'
+  const needsDrawing = view === 'home' || (view === 'full' && draw !== '3d')
   const needsPictures = view === 'home' || view === 'parts'
   const known = pump != null
   useEffect(() => {
@@ -275,25 +320,31 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
 
   const onReply = useCallback((reply: CostPumpPartReply) => setPump(reply.pump), [])
   const part = view === 'part' ? pump?.parts.find((p) => p.seq === seq) ?? null : null
-  usePageHelpContext('cost', pumpHelpContext(pump, view === 'home' ? 'pump' : view === 'full' ? 'full pump' : view, part))
+  const where = view === 'home' ? 'pump' : view === 'full' ? 'full pump' : view
+  usePageHelpContext('cost', pumpHelpContext(pump, draw ? `${where}, ${drawName(draw)}` : where, part))
 
   const home = pumpPath(id)
-  // a part opened from the full pump goes back there; from anywhere else, to the parts
-  const { state } = useRouter()
-  const fromFull = (state as { pumpFrom?: unknown } | null)?.pumpFrom === pumpPath(id, 'full')
-  const above: Crumb = fromFull ? { label: 'Full pump', to: pumpPath(id, 'full') } : { label: 'Parts', to: pumpPath(id, 'parts') }
+  const full = pumpPath(id, 'full')
+  const own = view === 'part' ? pumpPath(id, seq) : full // the page with the choice
+  // a part opened from the full pump has it in its path (and Back goes there); from anywhere else, the parts
+  const behind = pagesBehind(useRouter().state)
+  const opener = view === 'part' ? (draw ? behind[behind.lastIndexOf(own) - 1] : behind.at(-1)) : undefined
+  const fromDraw = (['2d', '3d'] as const).find((d) => opener === pumpPath(id, 'full', d))
   const name = pump?.name ?? 'Pump'
-  const top: Crumb[] = [{ label: 'Cost Estimator', to: '/cost' }]
-  const crumbs: Record<typeof view, Crumb[]> = {
-    home: [...top, { label: name }],
-    full: [...top, { label: name, to: home }, { label: 'Full pump' }],
-    parts: [...top, { label: name, to: home }, { label: 'Parts' }],
-    part: [...top, { label: name, to: home }, above, { label: part?.name ?? `Part ${seq}` }],
-  }
-  const parent = view === 'home' ? '/cost' : view === 'part' ? above.to! : home
+  const steps: Crumb[] = [
+    { label: 'Cost Estimator', to: '/cost' }, { label: name, to: home },
+    ...(view === 'full' || fromDraw ? [{ label: 'Full pump', to: full }] : []),
+    ...(fromDraw ? [{ label: drawName(fromDraw), to: opener }] : []),
+    ...(view === 'parts' || (view === 'part' && !fromDraw) ? [{ label: 'Parts', to: pumpPath(id, 'parts') }] : []),
+    ...(view === 'part' ? [{ label: part?.name ?? `Part ${seq}`, to: own }] : []),
+    ...(draw ? [{ label: drawName(draw) }] : []),
+  ]
+  const crumbs = steps.map((c, i) => (i < steps.length - 1 ? c : { label: c.label }))
+  const parent = steps[steps.length - 2]?.to ?? '/cost'
+  const size = pump?.size_mm.length ? ` · ${pump.size_mm.map((v) => num(v, 0)).join(' × ')} mm` : ''
   return (
-    <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-pump-page={view}>
-      <PumpBar crumbs={crumbs[view]} parent={parent} />
+    <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-pump-page={view} data-pump-draw={draw}>
+      <PumpBar crumbs={crumbs} parent={parent} />
       {error ? (
         <ErrorBox action={error.gone ? undefined
           : <Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
@@ -306,22 +357,38 @@ export default function CostPumpPage({ id, view, seq }: { id: number; view: 'hom
           <Skeleton className="h-72 w-full rounded-xl" />
         </>
       ) : view === 'part' ? (
-        part ? <CostPumpPartPage key={seq} pump={pump} part={part} onReply={onReply} />
+        part ? <CostPumpPartPage key={seq} pump={pump} part={part} draw={draw} onReply={onReply} />
           : <ErrorBox>This pump has no part {num(seq, 0)}.</ErrorBox>
+      ) : view === 'full' ? (
+        <>
+          <Section id="pump-full" icon={Box} title="Full pump" note={`${pump.name}${size}`}
+            aside={draw && <span className={ASIDE}><ViewSwitch draw={draw} to={(d) => pumpPath(id, 'full', d)} /></span>}>
+            {!draw ? <ViewChoice views={drawing?.views ?? (drawingError ? [] : null)} to={(d) => pumpPath(id, 'full', d)} /> : (
+              <PictureAndCost cost={<PumpCostBox pump={pump} onPump={setPump} />}>
+                {draw === '2d'
+                  ? <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !drawingError} reason={drawingError || drawing?.reason || ''}
+                    size={sizeFrom(pump.size_mm)} whole large />
+                  : <FullModel pump={pump} model={model} onModel={setModel} />}
+              </PictureAndCost>
+            )}
+          </Section>
+          {draw && <PumpCostDetails pump={pump} />}
+        </>
       ) : (
         <Section id={`pump-${view}`} icon={view === 'parts' ? Component : Box}
-          title={view === 'home' ? pump.name : view === 'full' ? 'Full pump' : 'Parts'}
+          title={view === 'home' ? pump.name : 'Parts'}
           note={view === 'home' ? pump.files.slice(0, 3).join(', ') + (pump.files.length > 3 ? ` and ${num(pump.files.length - 3, 0)} more` : '')
-            : view === 'full' ? `${pump.name}${pump.size_mm.length ? ` · ${pump.size_mm.map((v) => num(v, 0)).join(' × ')} mm` : ''}`
-              : 'Open a part to choose its item, material and route or its price'}>
+            : 'Click a part to see its drawing, its 3D model and its cost'}>
           <PumpTiles pump={pump} />
           <PricesLine pump={pump} />
-          {view !== 'home' && <PumpInputs pump={pump} onPump={setPump} prices={view === 'parts'} />}
-          {view === 'home' && <PumpHome pump={pump} drawing={drawing ?? (drawingError ? NO_DRAWING : null)} pictures={pictures} />}
-          {view !== 'home' && <NotComplete pump={pump} />}
-          {view === 'full' && <FullPump pump={pump} drawing={drawing} error={drawingError} />}
-          {view === 'parts' && <PartList pump={pump} pictures={pictures} />}
-          {pump.warnings.map((w) => <p key={w} className={cn(NOTE, 'm-0')}>{w}</p>)}
+          {view === 'home' ? <PumpHome pump={pump} drawing={drawing ?? (drawingError ? NO_DRAWING : null)} pictures={pictures} /> : (
+            <>
+              <PumpInputs pump={pump} onPump={setPump} prices />
+              <NotComplete pump={pump} />
+              <PartList pump={pump} pictures={pictures} />
+            </>
+          )}
+          <Warnings pump={pump} />
         </Section>
       )}
     </section>

@@ -230,17 +230,17 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
 
 // ------------------------------------------------------------------------------------------------ the drawing
 
-function ViewCard({ view, code, dims, big, onToggle }: {
-  view: CostView; code: string; dims?: ViewDims; big: boolean; onToggle: () => void
+function ViewCard({ view, code, dims, big, large, onToggle }: {
+  view: CostView; code: string; dims?: ViewDims; big: boolean; large: boolean; onToggle: () => void
 }) {
   return (
     <figure className={cn('m-0 flex min-w-0 flex-col gap-1', big && 'col-span-full')} data-view={view.key}>
       <figcaption className={CAPTION}>{view.label}</figcaption>
       <button type="button" onClick={onToggle} aria-pressed={big} aria-label={`${view.label} view${dims ? `, ${dimsInWords(dims)}` : ''}${big ? ' (smaller)' : ' (larger)'}`}
         className="flex cursor-zoom-in items-center justify-center rounded-lg border border-border bg-white p-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
-        {dims ? <DimensionedView svg={view.svg} label={view.label} code={code} dims={dims} maxHeight={big ? 420 : 150} shrink={big} /> : (
+        {dims ? <DimensionedView svg={view.svg} label={view.label} code={code} dims={dims} maxHeight={big ? 420 : large ? 230 : 150} shrink={big} /> : (
           <img src={svgSource(view.svg)} alt={`${view.label} view of ${code}`} draggable={false}
-            className={cn('block w-full object-contain', big ? 'max-h-[420px]' : 'h-[150px]')} />
+            className={cn('block w-full object-contain', big ? 'max-h-[420px]' : large ? 'h-[230px]' : 'h-[150px]')} />
         )}
       </button>
     </figure>
@@ -282,9 +282,9 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
 
 /** The 2D drawing's box: the views (a click makes one larger) or the reason, and what goes under them. 24-Dec: the front,
  *  top and side views show their overall sizes when size (L x W x H, mm) is known; whole = a whole pump, its size in whole
- *  mm as its title says it. */
-export function DrawingBox({ views, code, loading, reason, size, whole = false, children }: {
-  views: CostView[]; code: string; loading: boolean; reason: string; size: Size3 | null; whole?: boolean; children?: ReactNode
+ *  mm as its title says it. 28-Dec: large = a page of its own (a whole pump's and its parts' 2D page): two views in a row. */
+export function DrawingBox({ views, code, loading, reason, size, whole = false, large = false, children }: {
+  views: CostView[]; code: string; loading: boolean; reason: string; size: Size3 | null; whole?: boolean; large?: boolean; children?: ReactNode
 }) {
   const [big, setBig] = useState('')
   const sizes = useMemo(() => viewSizes(views, size, { whole, places: whole ? 0 : 1 }), [views, size?.join(), whole]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -300,9 +300,9 @@ export function DrawingBox({ views, code, loading, reason, size, whole = false, 
       {loading ? (
         <Skeleton className="h-[150px] w-full rounded-lg" />
       ) : views.length ? (
-        <div className="grid grid-cols-2 gap-3 @min-[720px]:grid-cols-4">
+        <div className={cn('grid gap-3', large ? 'grid-cols-1 @min-[480px]:grid-cols-2' : 'grid-cols-2 @min-[720px]:grid-cols-4')}>
           {views.map((view) => (
-            <ViewCard key={view.key} view={view} code={code} dims={sizes[view.key]} big={big === view.key} onToggle={() => setBig(big === view.key ? '' : view.key)} />
+            <ViewCard key={view.key} view={view} code={code} dims={sizes[view.key]} large={large} big={big === view.key} onToggle={() => setBig(big === view.key ? '' : view.key)} />
           ))}
         </div>
       ) : (

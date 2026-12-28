@@ -103,11 +103,11 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
     line: 'See the estimated cost of this pump, in total and part by part.',
     what: 'The cost is an estimate of the material, the machining and the bought parts. Assembly, overheads, profit and GST are not included.',
     steps: [
-      'Open *Full pump* to see the drawings, the 3D model and the total cost.',
-      'Open *Parts* to see every part with its picture and its cost.',
-      'Open a part and choose *Make* or *Buy*. Your choice is saved by itself.',
-      'Type your own price over the one shown, if you know it.',
-      'On *Full pump* or *Parts*, change *Pumps made together* to see the cost for another batch size.',
+      'Open *Full pump* and choose *2D drawing* or *3D model*. The cost stands beside the picture.',
+      'Open *Parts* and click a part. It has the same two choices.',
+      'Press *Back* to go one page back. The path beside it shows where you are.',
+      'On a part, open *Change material or price* to choose *Make* or *Buy* or type your own price.',
+      'Change *Pumps made together* to see the cost for another batch size.',
     ],
     labels: {
       title: 'What the price labels mean',

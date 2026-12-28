@@ -32,8 +32,9 @@
 //                          type (its machines), a machine (its categories), a category (its runs) - a product's runs, or
 //                          one run (&category= from a category page: the run page's path shows it)
 //   /cost                  09-Dec: the Cost Estimator - CAD cost estimation from a STEP file (every user)
-//   /cost/pump/<id>[/full|/parts[/<n>]]  23-Dec: a whole pump someone uploaded there - its page with the two buttons, the
-//                          full pump, its parts, one part
+//   /cost/pump/<id>[/full|/parts[/<n>]][/2d|/3d]  23-Dec: a whole pump someone uploaded there - its page with the two
+//                          buttons, the full pump, its parts, one part. 28-Dec: the full pump and a part open with the
+//                          choice "2D drawing" / "3D model"; /2d and /3d behind them are those pages
 //   /catalog               21-Dec: the Data Catalog - what the office data catalog (OpenMetadata) holds (every user);
 //                          ?view=chat = its Chat tab (the page assistant drawn full size in the page)
 // 18-Dec: Production, Bill of materials (with its Product journey tab), Supply, Order to sale, Manufacturing insights,
@@ -47,6 +48,9 @@ import {
   type AnchorHTMLAttributes, type MouseEvent, type ReactNode, createContext, useCallback, useContext, useEffect,
   useMemo, useState,
 } from 'react'
+
+/** 28-Dec: how the full pump or a part of it is looked at. */
+export type PumpDraw = '2d' | '3d'
 
 export type Route =
   | { kind: 'home' }
@@ -71,7 +75,7 @@ export type Route =
   // 09-Dec: Machine Maintenance; 22-Dec: type (a machine type's page) and category (a machine's category page)
   | { kind: 'maintenance'; machine: string; product: string; run: string; type: string; category: string }
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
-  | { kind: 'costPump'; id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number } // 23-Dec: a whole pump
+  | { kind: 'costPump'; id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number; draw?: PumpDraw } // 23-Dec: a whole pump
   | { kind: 'catalog'; view?: 'chat' } // 21-Dec: the Data Catalog (?view=chat: its Chat tab)
   | { kind: 'catalogLineage'; fqn: string; type: string } // 22-Dec: a lineage full size (/catalog/lineage?fqn=&type=)
   // 19-Dec: Product Lifecycle - the scope (product, customer order, production order / serial / lot, date range) and
@@ -125,10 +129,10 @@ export function parseRoute(pathname: string, search = ''): Route {
     }
   }
   if (rest === '/cost') return { kind: 'cost' }
-  const pump = /^\/cost\/pump\/(\d{1,9})(?:\/(full|parts)(?:\/(\d{1,4}))?)?$/.exec(rest)
-  if (pump && !(pump[2] === 'full' && pump[3])) {
+  const pump = /^\/cost\/pump\/(\d{1,9})(?:\/(full|parts)(?:\/(\d{1,4}))?(?:\/(2d|3d))?)?$/.exec(rest)
+  if (pump && !(pump[2] === 'full' && pump[3]) && !(pump[2] === 'parts' && pump[4] && !pump[3])) {
     const view = pump[3] ? 'part' : (pump[2] as 'full' | 'parts' | undefined) ?? 'home'
-    return { kind: 'costPump', id: Number(pump[1]), view, seq: Number(pump[3] ?? 0) }
+    return { kind: 'costPump', id: Number(pump[1]), view, seq: Number(pump[3] ?? 0), ...(pump[4] ? { draw: pump[4] as PumpDraw } : {}) }
   }
   if (rest === '/catalog') return params.get('view') === 'chat' ? { kind: 'catalog', view: 'chat' } : { kind: 'catalog' }
   if (rest === '/catalog/lineage') return { kind: 'catalogLineage', fqn: (params.get('fqn') ?? '').trim(), type: (params.get('type') ?? '').trim() || 'table' }
@@ -144,9 +148,9 @@ export function parseRoute(pathname: string, search = ''): Route {
   return { kind: 'notfound' }
 }
 
-/** 23-Dec: a whole pump on the Cost Estimator: its page, 'full', 'parts' or one part. */
-export const pumpPath = (id: number, at?: 'full' | 'parts' | number) =>
-  `/cost/pump/${id}${at == null ? '' : typeof at === 'number' ? `/parts/${at}` : `/${at}`}`
+/** 23-Dec: a whole pump on the Cost Estimator: its page, 'full', 'parts' or one part; draw = the 2D or 3D page of it. */
+export const pumpPath = (id: number, at?: 'full' | 'parts' | number, draw?: PumpDraw) =>
+  `/cost/pump/${id}${at == null ? '' : typeof at === 'number' ? `/parts/${at}` : `/${at}`}${draw ? `/${draw}` : ''}`
 export const ASK_PATH = '/ask' // the Ask page (the latest chat); "/" is Home
 export const chatPath = (id: number) => `/c/${id}`
 export const questionPath = (id: number) => `/q/${id}`
@@ -202,15 +206,16 @@ export function useRouter(): Router {
 }
 
 /** A link inside the app: a plain click changes the screen without a page load; Ctrl / middle click
- *  opens a new tab as usual. `state` (23-Dec) goes along with the new address (navigate's state). */
-export function Link({ to, state, onClick, children, ...rest }:
-  { to: string; state?: unknown; children: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
+ *  opens a new tab as usual. `state` (23-Dec) goes along with the new address (navigate's state); `replace` (28-Dec) puts
+ *  the new address in the place of this one, so Back does not stop here. */
+export function Link({ to, state, replace, onClick, children, ...rest }:
+  { to: string; state?: unknown; replace?: boolean; children: ReactNode } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
   const { navigate } = useRouter()
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     onClick?.(event)
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return
     event.preventDefault()
-    navigate(to, state === undefined ? undefined : { state })
+    navigate(to, state === undefined && !replace ? undefined : { state, replace })
   }
   return <a href={to} onClick={follow} {...rest}>{children}</a>
 }

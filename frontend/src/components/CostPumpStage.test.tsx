@@ -37,7 +37,7 @@ const MODEL: CostPumpModel = {
 
 async function openPump(extra: Replies = {}) {
   fakeFetch(replies({ '/api/cost/pumps/5': { body: WHOLE }, '/api/cost/pumps/5/model': { body: MODEL }, ...extra }))
-  renderAt('/cost/pump/5/full', <App />)
+  renderAt('/cost/pump/5/full/3d', <App />)
   await screen.findByRole('button', { name: 'Show parts' })
   await waitFor(() => expect(renderers).toHaveLength(1))
 }
@@ -208,7 +208,7 @@ describe('the full pump\'s parts in 3D', () => {
     expect(window.location.pathname).toBe('/cost/pump/5/parts/1')
     expect(renderers[0].disposed).toBe(true)
     fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(window.location.pathname).toBe('/cost/pump/5/full'))
+    await waitFor(() => expect(window.location.pathname).toBe('/cost/pump/5/full/3d'))
     expect(await screen.findByRole('button', { name: 'Show parts' })).toBeInTheDocument()
   })
 
@@ -282,7 +282,7 @@ describe('the full pump\'s parts in 3D', () => {
   it('without WebGL, or without a model, the parts are links', async () => {
     noWebGL.next = true
     fakeFetch(replies({ '/api/cost/pumps/5/model': { body: MODEL } }))
-    renderAt('/cost/pump/5/full', <App />)
+    renderAt('/cost/pump/5/full/3d', <App />)
     const names = await screen.findByRole('list', { name: 'The parts by colour' })
     expect(screen.getByText(/3D model unavailable - this browser cannot draw 3D models/)).toBeInTheDocument()
     expect(within(names).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([1, 2, 3].map((n) => `/cost/pump/5/parts/${n}`))
@@ -291,7 +291,7 @@ describe('the full pump\'s parts in 3D', () => {
 
   it('a model that cannot be read leaves the links too', async () => {
     fakeFetch(replies({ '/api/cost/pumps/5/model': { status: 500, body: {} } }))
-    renderAt('/cost/pump/5/full', <App />)
+    renderAt('/cost/pump/5/full/3d', <App />)
     expect(within(await screen.findByRole('list', { name: 'The parts by colour' })).getAllByRole('link')).toHaveLength(3)
   })
 })

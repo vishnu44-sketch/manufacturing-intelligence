@@ -139,6 +139,7 @@
 @source "./components/CostPumpPage.tsx";
 @source "./components/CostPumpPart.tsx";
 @source "./components/CostPumpStage.tsx";
+@source "./components/CostPumpViews.tsx";
 @source "./components/costPumpShared.tsx";
 @source "./components/CostBoughtPart.tsx";
 @source "./components/costPrice.tsx";
