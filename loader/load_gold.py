@@ -737,7 +737,7 @@ INVOICE_LINES = Table("fact_invoice_lines", (
 ], foreign_keys=[("invoice_date_id", "dim_calendar"), ("note_date_id", "dim_calendar"),
                  ("customer_id", "dim_customers"), ("product_id", "dim_products"),
                  ("sales_person_id", "dim_sales_people"), ("fx_rate_id", "dim_fx_rates")],
-   indexes=["invoice_number", "so_number", "document_type"])
+   indexes=["invoice_number", "so_number", "document_type", "invoice_date"])
 
 STOCK_LEDGER = Table("fact_stock_ledger", (
     "Stock ledger (fact) from the Inventory Audit Report 'as on DDMMYY'. Per "

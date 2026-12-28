@@ -241,8 +241,8 @@ RFQS_TABLE = MlTable("sim_rfqs", (
      "otherwise."),
     SOURCE, SYNTHETIC,
 ], primary_key=["rfq_no", "rfq_line_no"],
-    indexes=["customer_id", "sales_person_id", "product_id", "product_code", "category", "so_number",
-             "sales_order_line_id", "status"])
+    indexes=["customer_id", ("customer_id", "product_id"), "sales_person_id", "product_id", "product_code", "category",
+             "so_number", "sales_order_line_id", "status"])
 
 PAYMENTS_TABLE = MlTable("sim_customer_payments", (
     "SYNTHETIC customer payments: one row per REAL invoice (document_type 'INVOICE'; credit and debit notes are left "

@@ -592,3 +592,43 @@ In `.env` (never in chat or git):
   host.docker.internal); `"token_refused"` = the token is wrong; `"forbidden"` = the bot's role lacks a view right.
   From the PC itself: `docker compose exec mi-web python -c "import httpx,os; print(httpx.get(os.environ['OM_URL'] +
   '/api/v1/system/version', timeout=10).status_code)"` (200 = reachable; it sends no token).
+
+## 13. The reduced demo data set (28-Dec, owner decision)
+
+The Knowledge graph and the Lifecycle page are slow on the full data, and a demo does not need all of it.
+`ml/small_data.py` reduces ss_gold itself (no second database, no setting to switch): at most 30,000 invoice / note
+lines (about 14,400 whole invoices), the customers and products of those invoices, and the stock ledger worked out again
+for them. Every month keeps the same share of its lines, so growth and season stay. The rest is DROPPED from ss_gold; the
+full data comes back only by loading `inputdata/` again (below). History, chats, users and reviews (`APP_DB_NAME`) are
+not touched.
+
+Before: `inputdata/` must be on this PC (it is the way back). Then, one after the other, each after the one before has
+finished (the pages show "not generated yet" until the generators have run; do it at a quiet time):
+
+    git pull
+    docker compose build
+    docker compose --profile load run --rm --entrypoint python loader ml/small_data.py --dry-run     (shows what stays, writes nothing)
+    docker compose --profile load run --rm --entrypoint python loader ml/small_data.py
+    docker compose --profile load run --rm --entrypoint python loader ml/bom_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py --only maintenance
+    docker compose --profile load run --rm --entrypoint python loader ml/production_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/supply_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py --only reorder_plan
+    docker compose --profile load run --rm --entrypoint python loader ml/order_to_sale_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/lifecycle_demo.py
+    docker compose --profile load run --rm --entrypoint python loader ml/assumptions_register.py
+    docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py
+    docker compose up -d
+    docker compose restart mi-web mi-mcp
+
+- The choice is the same on every PC with the same `inputdata/` (fixed seed). A second run is refused: `load_log` then
+  has a run of run_type 'REDUCED'. Data that is already at 30,000 lines or less is refused too.
+- Safe when it stops: the new tables are built as `<table>__new` and checked together, then one RENAME swaps them. An
+  error before the swap leaves the live tables as they were. Stopped after the swap: run the command once more (it drops
+  the left-over `__old` tables and says the data is already reduced), then go on with the generators.
+- It drops the sim_* and ml_* tables of the old data (not the run history `ml_run_log`): the steps after it make them
+  again. Then run `seed_production_documents` (section 10), so the document links name the new orders.
+- On the laptop the same commands with `venv\Scripts\python.exe ml\small_data.py` and so on; then restart the server.
+
+Back to the full data: section 6 (`docker compose --profile load run --rm loader`, and the batch if one was loaded), then
+the generators and `ml/run_ml.py` in the order above, without `ml/small_data.py`.

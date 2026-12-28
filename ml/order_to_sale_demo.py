@@ -472,8 +472,9 @@ ALLOCATIONS_TABLE = MlTable("sim_serial_allocations", (
     ("allocated_at", "DATETIME NOT NULL", "When the unit was picked and packed (= the shipment's packed_at) - event time."),
     ("shipment_no", "VARCHAR(12) NOT NULL", "-> sim_shipments.shipment_no."),
     SOURCE, SYNTHETIC,
-], primary_key=["allocation_id"], indexes=["invoice_line_id", "serial_no", "invoice_number", "product_code",
-                                           "customer_id"])
+], primary_key=["allocation_id"],
+    indexes=["invoice_line_id", "serial_no", "invoice_number", "product_code", "customer_id",
+             ("customer_id", "invoice_line_id", "serial_no", "shipment_no")])   # 28-Dec: the graph's customer cards
 
 SHIPMENTS_TABLE = MlTable("sim_shipments", (
     "SYNTHETIC shipments: one per REAL invoice with in-scope pump lines - packing, carrier, dispatch, delivery and "
