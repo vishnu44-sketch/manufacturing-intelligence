@@ -105,8 +105,8 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
     steps: [
       'Open *Full pump* and choose *2D drawing* or *3D model*. The cost stands beside the picture. In 3D, *Show sizes*, *Show numbers* and *Cut view* show more. The button with two arrows opens a picture full screen.',
       'Open *Parts* and click a part. It has the same two choices.',
-      'Press *Back* to go one page back. The path beside it shows where you are.',
-      'On a part, open *Change material or price* to choose *Make* or *Buy* or type your own price.',
+      'Press *Back* to go one page back.',
+      'On a part, open *Change material or price* to choose *Make* or *Buy* or type your own price. *Try a price* shows the cost with another price, without saving.',
       'Change *Pumps made together* to see the cost for another batch size.',
     ],
     labels: {

@@ -4,7 +4,7 @@
 import { ApiError, check, csrfToken, request } from './api'
 import type {
   CostDrawing, CostEstimate, CostEstimateRequest, CostHistoryReply, CostMeshReply, CostOperationsReply, CostOptions,
-  CostPartsReply, CostPump, CostPumpChoice, CostPumpModel, CostPumpPartReply, CostPumpShort, CostStepReply,
+  CostPartsReply, CostPump, CostPumpChoice, CostPumpModel, CostPumpPartReply, CostPumpShort, CostStepReply, CostTrialPrice,
 } from './costTypes'
 
 /** The biggest STEP file the server reads (20 MB): a bigger one is refused here, before it is sent. */
@@ -82,6 +82,9 @@ export const costApi = {
   pumpModel: (id: number) => request<CostPumpModel>('GET', `/api/cost/pumps/${id}/model`),
   pumpPictures: (id: number) => request<{ pictures: Record<string, string> }>('GET', `/api/cost/pumps/${id}/pictures`),
   pumpPrices: (id: number) => request<CostPump>('POST', `/api/cost/pumps/${id}/prices`),
+  // 28-Dec: the pump worked out with prices that are only tried: the server stores nothing. part = that part's page too
+  tryPrices: (id: number, prices: ({ seq: number } & CostTrialPrice)[], part?: number) =>
+    request<CostPump & { part?: CostPumpPartReply }>('POST', `/api/cost/pumps/${id}/trial`, { prices, part }),
   pumpPart: (id: number, seq: number) => request<CostPumpPartReply>('GET', `/api/cost/pumps/${id}/parts/${seq}`),
   choosePart: (id: number, seq: number, choice: CostPumpChoice) =>
     request<CostPumpPartReply>('POST', `/api/cost/pumps/${id}/parts/${seq}`, choice),

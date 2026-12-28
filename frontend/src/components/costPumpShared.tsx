@@ -121,11 +121,13 @@ export const itemText = (item: Pick<CostPumpItem, 'code' | 'name'>) => [item.cod
 
 export const kindOf = (part: CostPumpPart) => (part.make_or_buy === 'make' ? 'Make' : part.make_or_buy === 'buy' ? 'Buy' : 'Make or Buy?')
 
-/** 24-Dec: a part's card, and its pick on the 3D model, for a question to the page assistant (pageHelpClick.tsx). */
+/** 24-Dec: a part's card, and its pick on the 3D model, for a question to the page assistant (pageHelpClick.tsx). Always the
+ *  saved cost: a trial price stays in this tab, and a question is kept with the chat. */
 export const partAsk = (part: CostPumpPart) => ({
   card: `the part ${part.name}`,
-  value: `${num(part.quantity, 0)} in one pump, ${small(kindOf(part))}, ${part.unit_cost == null ? 'not costed yet' : paise(part.line_cost)}`,
+  value: `${num(part.quantity, 0)} in one pump, ${small(kindOf(part))}, ${costText(part.trial ? part.saved_line_cost : part.line_cost)}`,
 })
+const costText = (cost: number | null | undefined) => (cost == null ? 'not costed yet' : paise(cost))
 
 export function KindBadge({ part }: { part: CostPumpPart }) {
   return <Badge variant={part.make_or_buy === 'make' ? 'info' : part.make_or_buy === 'buy' ? 'secondary' : 'warning'}>{kindOf(part)}</Badge>

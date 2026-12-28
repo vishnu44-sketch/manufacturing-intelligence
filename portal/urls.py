@@ -95,6 +95,7 @@ urlpatterns = [
     path("api/cost/pumps/<int:pk>/drawing", cost_pump_api.drawing, name="api_cost_pump_drawing"),
     path("api/cost/pumps/<int:pk>/pictures", cost_pump_api.pictures, name="api_cost_pump_pictures"),
     path("api/cost/pumps/<int:pk>/prices", cost_pump_api.prices, name="api_cost_pump_prices"),
+    path("api/cost/pumps/<int:pk>/trial", cost_pump_api.trial, name="api_cost_pump_trial"),   # 28-Dec: nothing stored
     path("api/cost/pumps/<int:pk>/parts/<int:seq>", cost_pump_api.part, name="api_cost_pump_part"),
     path("api/cost/pumps/<int:pk>/parts/<int:seq>/mesh", cost_pump_api.part_mesh, name="api_cost_pump_part_mesh"),
     # 18-Dec: the Product Lifecycle page (8 stages RFQ -> Delivery and the raw material flow of a product or sales

@@ -16,7 +16,7 @@ not known is an "Estimate, to be confirmed", and the note says what was used. No
 
 info() = the price as the page shows it: {"kind", "label", "inr", "notes": [str], "name", "specification", "unit", "low",
   "high", "quantity", "gst", "price_date", "read_on", "basis", "sources": [{"title", "url", "price", "note"}]}
-kinds: market, estimate, own (typed), ours (the company's rate), company (a rate entered for real), recorded (the item's).
+kinds: market, estimate, own (typed; 28-Dec: a price only tried has the label TRIAL_LABEL), ours (the company's rate), company (a rate entered for real), recorded (the item's).
 """
 import datetime
 import json
@@ -27,6 +27,7 @@ from pathlib import Path
 FILE = Path(__file__).with_name("market_prices.json")
 LABELS = {"market": "Market price", "estimate": "Estimate, to be confirmed", "own": "Your price",
           "ours": "Our rate, to be confirmed", "company": "Company rate", "recorded": "Recorded price"}
+TRIAL_LABEL = "Trial price"             # an "own" price that is tried and never kept (cost_pump.trial)
 GOOD = ("high", "medium")               # a "low" one is an estimate; anything else has no usable price
 SOURCE_KEYS = ("title", "url", "price", "note")
 DETAIL_KEYS = ("name", "specification", "unit", "low", "high", "quantity", "price_date", "read_on", "basis")

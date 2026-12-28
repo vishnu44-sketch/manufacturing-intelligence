@@ -11,6 +11,10 @@ GET    /api/cost/pumps/<id>/model           its 3D model: the meshes and where e
 GET    /api/cost/pumps/<id>/pictures        {"pictures": {seq: svg}} for the part cards
 POST   /api/cost/pumps/<id>/prices          the market prices on the bought parts of an older pump that
                                             still have the recorded price; typed prices stay
+POST   /api/cost/pumps/<id>/trial           28-Dec: {"prices": [{"seq", "unit_price" (a bought part, INR a piece) |
+                                            "own_rate_inr_kg" (a made part, INR per kg)}], "part": seq (optional)} -> the
+                                            pump worked out with these prices + "trial", and "part" as the GET of that
+                                            part; nothing is stored (cost_pump.trial); 400 for a wrong price or part
 GET    /api/cost/pumps/<id>/parts/<seq>     one part with its estimate, drawing and operations; POST its choices
                                             (item_code, make_or_buy, material_grade, route_id, stock_weight_kg,
                                             unit_price, own_rate_inr_kg, motor_poles, unit_weight_kg, quantity);
@@ -99,6 +103,20 @@ def pictures(request, pk):
 def prices(request, pk):
     cost_pump.take_prices(_own(request, pk))
     return JsonResponse(cost_pump.reply(_own(request, pk)))
+
+
+@api_view(["POST"])
+def trial(request, pk):
+    found = _own(request, pk)
+    data = _body(request)
+    if data is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        return JsonResponse(cost_pump.trial(found, data.get("prices"), data.get("part")))
+    except BadInput as exc:
+        return _error(400, str(exc))
+    except OverflowError:       # a whole number of hundreds of digits
+        return _error(400, "The price is too large.")
 
 
 @api_view(["GET", "POST"])

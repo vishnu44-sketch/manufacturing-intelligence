@@ -16,6 +16,14 @@
 //     that lies outside the picture (zoomed in) has no circle.
 //   - A pump cut open (`cut`): only what is left of it counts. A part seen through the cut gets a full line, one that is
 //     still hidden a dashed one, and a part cut away completely has no circle (a line would end at nothing).
+// 28-Dec (owner: "in 3D can we add the price also"): with `prices` the label is a pill, number and price in one:
+// "8 · INR 32,500", what the part costs in one pump; "8 · not costed" without a cost; a price the person only tries has a
+// dashed border in the warning colour and the word "trial".
+//   - Places (`placeLabels`): all pills are as wide as the widest, so any two can change places. They stand in the cells of
+//     a grid that stays where it is while the pump turns: beside, above and below the pump; over the pump only along the
+//     picture's edge (zoomed in), and never over more than PILLS_OVER of it.
+//   - Many parts: the picked part, then the costliest get a pill, as many as leave room for the circles of the others
+//     (`placeNumbers`, which keep off the pills). While the view moves the number of pills only goes down.
 //
 // How to wire it (MeshViewer.tsx)
 //   1. Parent (CostPumpStage): `const [numbers, setNumbers] = useState(false)`, given on as `pump.numbers`. Button
@@ -34,6 +42,7 @@
 //      WebGL canvas on a 2D canvas of the same width and height (drawImage, before anything else is awaited), then
 //      `numbers.paint(ctx, canvas.width / width(), designColours(dark))`, and take that canvas' toDataURL().
 import type { PerspectiveCamera } from 'three'
+import { num } from '../components/costShared'
 import { inkOn } from './ink'
 import type { PumpLayout, Triple } from './pumpLayout'
 import type { Rect } from './pumpScene'
@@ -67,10 +76,21 @@ export interface Balloon extends At {
   /** The part cannot be seen at the line's end. */
   dashed: boolean
   thin: boolean
+  /** The part's price is one the person only tries. */
+  trial?: boolean
+  /** Number and price in one label of this width (`size` is its height); left out: a circle with the number. */
+  pill?: { width: number; text: string }
 }
+
+/** What a part costs in one pump; null: not costed. */
+export interface PartPrice { cost: number | null; trial: boolean }
+export type PartPrices = ReadonlyMap<number, PartPrice>
 
 /** What the next drawing needs to know so nothing jumps: the side and the place along the frame (0..1) of every circle. */
 export type Kept = Map<number, { side: Side; along: number }>
+
+/** The same for the labels with prices: also every pill's place, how many there were, and if the circles had a ring. */
+export interface KeptLabels { circles: Kept; pills: Map<number, At>; most: number; ring: boolean }
 
 export interface Placed { balloons: Balloon[]; kept: Kept; /** Parts without a circle for want of room. */ left: number[] }
 
@@ -87,6 +107,8 @@ export interface PartNumbersView {
   cut?: CutPlane | null
   /** Between the pump and the circles (OFF unless given: more when the sizes stand there). */
   off?: number
+  /** Show the prices beside the numbers (the same map between drawings while they do not change). */
+  prices?: PartPrices | null
 }
 export type CutPlane = readonly [number, number, number, number]
 
@@ -97,6 +119,11 @@ const MANY = 24
 const TOUCH = 44
 const EDGE = 3 // between a circle and the picture's edge
 const OFF = 16 // between the pump and the circles
+/** A pill's height, the free room between two, and the share of the pump that pills may cover. */
+export const PILL = 24
+const PILL_GAP = 8
+const PILLS_OVER = 0.12
+const PILL_FONT = 12
 const SIDES: Side[] = ['top', 'right', 'bottom', 'left']
 const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high))
 const far = (a: At, b: At) => Math.hypot(a.x - b.x, a.y - b.y)
@@ -619,6 +646,156 @@ export function placeNumbers(spots: Spot[], cover: Rect, picture: { width: numbe
   return { balloons: balloons.sort((a, b) => a.part - b.part), kept, left }
 }
 
+// ------------------------------------------------------------------------------------------------ the prices
+
+export const priceText = (cost: number | null) => (cost == null ? 'not costed' : `INR ${num(Math.round(cost), 0)}`)
+const pillText = (part: number, { cost }: PartPrice) => `${part} · ${priceText(cost)}`
+const TRIAL = ' trial'
+
+/** How wide a pill is: its words in the app's font (semibold Poppins, a wide one), measured by kind of letter. */
+export function pillWidth(text: string, trial: boolean): number {
+  let em = 0
+  for (const c of trial ? text + TRIAL : text) em += /[0-9]/.test(c) ? 0.68 : /[A-Z]/.test(c) ? 0.72 : /[a-z]/.test(c) ? 0.6 : 0.3
+  return Math.ceil(em * PILL_FONT) + 20
+}
+
+const meet = (a: Rect, b: Rect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+const rectOf = ({ x, y }: At, w: number, h: number): Rect => ({ left: x - w / 2, top: y - h / 2, right: x + w / 2, bottom: y + h / 2 })
+const wider = (r: Rect, by: number): Rect => ({ left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by })
+/** A line that runs through a rectangle (or ends in it). */
+const through = (a: At, b: At, r: Rect) => (a.x > r.left && a.x < r.right && a.y > r.top && a.y < r.bottom)
+  || crosses(a, b, { x: r.left, y: r.top }, { x: r.right, y: r.bottom }) || crosses(a, b, { x: r.left, y: r.bottom }, { x: r.right, y: r.top })
+
+type LabelPicture = Parameters<typeof placeNumbers>[2] & { prices: PartPrices }
+
+/** Pills for the first of `ranked`, as many as fit. `ring`: they leave the circles their place next to the pump. */
+function placePills(ranked: Spot[], cover: Rect, { width, height, keepOut = [], picked = null, off = OFF }: LabelPicture, wide: number,
+  ring: boolean, last: Map<number, At>): Map<number, At> {
+  const line = (all: number, one: number) => { // the middles of the cells: from edge to edge
+    const count = Math.floor((all - 2 * EDGE + PILL_GAP) / (one + PILL_GAP))
+    if (count < 2) return count ? [all / 2] : []
+    return Array.from({ length: count }, (_, i) => EDGE + one / 2 + (i * (all - 2 * EDGE - one)) / (count - 1))
+  }
+  const [columns, rows] = [line(width, wide), line(height, PILL)]
+  const taken = keepOut.map((k) => wider(k, 3))
+  const pump = wider(cover, ring ? off + SIZES[0] + 8 : off)
+  const cells = rows.flatMap((y, j) => columns.map((x, i) => {
+    const rect = rectOf({ x, y }, wide, PILL)
+    const edge = j === 0 || j === rows.length - 1 || (columns.length > 2 && (i === 0 || i === columns.length - 1))
+    return { x, y, rect, over: meet(rect, pump), edge }
+  })).filter((c) => (!c.over || c.edge || picked != null) && !taken.some((k) => meet(c.rect, k)))
+  const seen = { w: Math.min(cover.right, width) - Math.max(cover.left, 0), h: Math.min(cover.bottom, height) - Math.max(cover.top, 0) }
+  let over = Math.max(1, Math.floor((PILLS_OVER * Math.max(seen.w, 0) * Math.max(seen.h, 0)) / (wide * PILL)))
+  type Cell = (typeof cells)[number]
+  const free = new Set(cells)
+  const chosen = new Map<number, Cell>()
+  const take = (spot: Spot, cell: Cell) => {
+    chosen.set(spot.part, cell)
+    free.delete(cell)
+    if (cell.over) over -= 1
+  }
+  const can = (spot: Spot, c: Cell) => !c.over || (over > 0 && (c.edge || spot.part === picked))
+  const long = (spot: Spot, c: Cell) => Math.hypot(Math.max(c.rect.left - spot.x, 0, spot.x - c.rect.right), Math.max(c.rect.top - spot.y, 0, spot.y - c.rect.bottom))
+    + (c.over ? (c.edge ? 150 : 400) : 0)
+  // a pill that has a place keeps it unless another is clearly nearer
+  const held = new Set<Cell>()
+  for (const spot of ranked) {
+    const was = last.get(spot.part)
+    const now = was && cells.find((c) => Math.abs(c.x - was.x) < wide / 2 && Math.abs(c.y - was.y) < PILL / 2)
+    if (!now) continue
+    held.add(now)
+    if (!free.has(now) || !can(spot, now)) continue
+    const nearest = Math.min(...cells.filter((c) => can(spot, c)).map((c) => long(spot, c)))
+    if (long(spot, now) <= nearest * 1.6 + 60) take(spot, now)
+  }
+  const spotOf = new Map(ranked.map((s) => [s.part, s]))
+  for (const spot of ranked) {
+    if (chosen.has(spot.part)) continue
+    const lines = [...chosen].map(([part, cell]) => ({ from: spotOf.get(part)!, cell }))
+    let [best, least]: [Cell | null, number] = [null, Infinity]
+    for (const c of free) {
+      if (!can(spot, c)) continue
+      let cost = long(spot, c) + (held.has(c) ? 40 : 0)
+      if (cost >= least) continue
+      for (const { from, cell } of lines) {
+        if (crosses(spot, c, from, cell)) cost += 80
+        if (through(spot, c, cell.rect) || through(from, cell, c.rect)) cost += 250
+      }
+      if (cost < least) { best = c; least = cost }
+    }
+    if (best) take(spot, best)
+    else if (spot.part !== picked) break // the places are all taken: what follows is cheaper
+  }
+  // lines that cross change places; every change makes the lines shorter, so this ends
+  const own = [...chosen.keys()]
+  for (let changed = true, round = 0; changed && round < 100; round += 1) {
+    changed = false
+    for (let i = 0; i < own.length; i += 1) {
+      for (let j = i + 1; j < own.length; j += 1) {
+        const [a, b] = [chosen.get(own[i])!, chosen.get(own[j])!]
+        if (!crosses(spotOf.get(own[i])!, a, spotOf.get(own[j])!, b)) continue
+        chosen.set(own[i], b)
+        chosen.set(own[j], a)
+        changed = true
+      }
+    }
+  }
+  return new Map([...chosen].map(([part, { x, y }]) => [part, { x, y }]))
+}
+
+/** The labels with prices: pills for the picked and the costliest parts, circles for those without room for one, and only
+ *  then none. `still`: the view stands still, so there may be more pills than before. */
+export function placeLabels(spots: Spot[], cover: Rect, picture: LabelPicture, last?: KeptLabels | null, still = true): Omit<Placed, 'kept'> & { kept: KeptLabels } {
+  const { prices, picked = null, keepOut = [] } = picture
+  const priceOf = (part: number) => prices.get(part) ?? { cost: null, trial: false }
+  const wide = Math.max(0, ...[...prices].map(([part, price]) => pillWidth(pillText(part, price), price.trial)))
+  const rank = (s: Spot) => (s.part === picked ? Infinity : priceOf(s.part).cost ?? -1)
+  const ranked = spots.filter((s) => prices.has(s.part)).sort((a, b) => (rank(a) === rank(b) ? b.cells - a.cells || a.part - b.part : rank(b) - rank(a)))
+  const circles = last?.circles ?? new Map()
+  const place = (count: number, ring: boolean) => {
+    const at = placePills(ranked.slice(0, count), cover, picture, wide, ring, last?.pills ?? new Map())
+    const rest = spots.filter((s) => !at.has(s.part))
+    const numbers = placeNumbers(rest, cover, { ...picture, keepOut: [...keepOut, ...[...at.values()].map((p) => wider(rectOf(p, wide, PILL), 1))] }, circles)
+    return { at, numbers, ring }
+  }
+  const least = ranked[0]?.part === picked ? 1 : 0
+  const all = still || !last ? ranked.length : Math.min(ranked.length, Math.max(last.most, least))
+  let made = place(all, !still && !!last?.ring)
+  if (made.at.size < spots.length) {
+    const allowed = placeNumbers(spots, cover, picture).left.length // what the numbers alone would leave out
+    /** Fewer pills until every circle has room. */
+    const fewer = (first: typeof made) => {
+      let [one, most] = [first, all]
+      while (one.numbers.left.length > allowed && most > least) {
+        most = Math.max(least, Math.min(one.at.size, Math.floor(most * 0.8)) - (one.at.size === most ? 1 : 0))
+        one = place(most, first.ring)
+      }
+      return one
+    }
+    const own = fewer(made)
+    const other = still ? fewer(place(all, true)) : own
+    const lost = other.numbers.left.length - own.numbers.left.length
+    made = lost < 0 || (lost === 0 && other.at.size >= own.at.size) ? other : own // the more prices the better
+  }
+  const { at, numbers, ring } = made
+  const thin = spots.length > MANY
+  const balloons = numbers.balloons.map((b): Balloon => ({ ...b, thin, trial: priceOf(b.part).trial }))
+  for (const spot of ranked) {
+    const middle = at.get(spot.part)
+    if (!middle) continue
+    const price = priceOf(spot.part)
+    const text = pillText(spot.part, price)
+    const width = pillWidth(text, price.trial)
+    const [dx, dy] = [spot.x - middle.x, spot.y - middle.y]
+    const share = Math.min(width / 2 / (Math.abs(dx) || 1e-9), PILL / 2 / (Math.abs(dy) || 1e-9)) // where the line leaves the pill
+    balloons.push({
+      part: spot.part, ...middle, size: PILL, touch: PILL, dashed: !spot.seen && spot.part !== picked, thin, trial: price.trial, pill: { width, text },
+      line: share < 1 ? { from: { x: middle.x + dx * share, y: middle.y + dy * share }, to: { x: spot.x, y: spot.y } } : null,
+    })
+  }
+  return { balloons: balloons.sort((a, b) => a.part - b.part), left: numbers.left, kept: { circles: numbers.kept, pills: at, most: at.size, ring } }
+}
+
 // ------------------------------------------------------------------------------------------------ the drawing
 
 const lineWidth = (b: Balloon, picked: boolean) => (picked ? 1.75 : b.thin ? 0.75 : 1.1)
@@ -626,7 +803,7 @@ const fontSize = (size: number, part: number) => Math.round(size * (part > 99 ? 
 
 /** The circles on a 2D canvas (the "Download image" PNG). `scale`: canvas pixels for one pixel of the picture. */
 export function paintNumbers(ctx: CanvasRenderingContext2D, balloons: Balloon[], scale: number,
-  look: { colourOf: (part: number) => string; picked: number | null; edge: string; paper: string }): void {
+  look: { colourOf: (part: number) => string; picked: number | null; edge: string; paper: string; trial?: string }): void {
   ctx.save()
   ctx.scale(scale, scale)
   for (const b of balloons) {
@@ -651,14 +828,33 @@ export function paintNumbers(ctx: CanvasRenderingContext2D, balloons: Balloon[],
   for (const b of balloons) {
     const colour = look.colourOf(b.part)
     const picked = b.part === look.picked
+    const r = b.size / 2 - 0.75
     ctx.beginPath()
-    ctx.arc(b.x, b.y, b.size / 2 - 0.75, 0, 2 * Math.PI)
+    if (b.pill) { // two half circles and the straight sides between them
+      const side = b.pill.width / 2 - b.size / 2
+      ctx.arc(b.x - side, b.y, r, Math.PI / 2, 1.5 * Math.PI)
+      ctx.arc(b.x + side, b.y, r, -Math.PI / 2, Math.PI / 2)
+      ctx.closePath()
+    } else ctx.arc(b.x, b.y, r, 0, 2 * Math.PI)
     ctx.fillStyle = picked ? colour : look.paper
     ctx.fill()
-    ctx.strokeStyle = picked ? look.edge : colour
-    ctx.lineWidth = 1.5
+    ctx.strokeStyle = b.trial ? look.trial ?? look.edge : picked ? look.edge : colour
+    ctx.lineWidth = b.trial ? 2 : 1.5
+    if (b.trial) ctx.setLineDash([4, 3])
     ctx.stroke()
+    if (b.trial) ctx.setLineDash([])
     ctx.fillStyle = picked ? inkOn(colour) : look.edge
+    if (b.pill) {
+      ctx.font = `600 ${PILL_FONT}px Poppins, "Segoe UI", sans-serif`
+      if (!b.trial) { ctx.fillText(b.pill.text, b.x, b.y + 0.5); continue }
+      const [text, word] = [ctx.measureText(b.pill.text).width, ctx.measureText(TRIAL).width]
+      ctx.textAlign = 'left'
+      ctx.fillText(b.pill.text, b.x - (text + word) / 2, b.y + 0.5)
+      if (!picked) ctx.fillStyle = look.trial ?? look.edge
+      ctx.fillText(TRIAL, b.x + (text - word) / 2, b.y + 0.5)
+      ctx.textAlign = 'center'
+      continue
+    }
     ctx.font = `600 ${fontSize(b.size, b.part)}px system-ui, sans-serif`
     ctx.fillText(String(b.part), b.x, b.y + 0.5)
   }
@@ -670,7 +866,7 @@ export interface PartNumbers {
   update: (camera: PerspectiveCamera, view: PartNumbersView) => void
   /** Looks for the parts at once instead of when the view has been still (before a picture is saved). */
   settle: () => void
-  paint: (ctx: CanvasRenderingContext2D, scale: number, colours: { edge: string; paper: string }) => void
+  paint: (ctx: CanvasRenderingContext2D, scale: number, colours: { edge: string; paper: string; trial?: string }) => void
   dispose: () => void
 }
 
@@ -714,7 +910,7 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
     button.setAttribute('aria-label', `Part ${part}: ${nameOf(part)}`)
     button.addEventListener('click', () => onPick(part))
     const circle = document.createElement('span')
-    circle.className = 'flex items-center justify-center rounded-full border-[1.5px] border-solid bg-card leading-none font-semibold tabular-nums '
+    circle.className = 'flex items-center justify-center rounded-full border-[1.5px] border-solid bg-card whitespace-pre leading-none font-semibold tabular-nums '
       + 'text-heading shadow-sm group-hover:ring-2 group-hover:ring-ring/50 group-focus-visible:ring-2 group-focus-visible:ring-ring'
     circle.textContent = String(part)
     button.append(circle)
@@ -733,18 +929,42 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
   let anchors: Map<number, Anchor> | null = null
   let lookedAt = '' // the view the anchors were looked for in
   let kept: Kept = new Map()
+  let keptLabels: KeptLabels | null = null
   let balloons: Balloon[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
   const keyOf = (v: NonNullable<typeof now>) => [...v.view.map((n) => n.toPrecision(7)), v.width, v.height, v.share, ...(v.cut ?? [])].join()
 
+  /** The label's words, changed only when they are others. */
+  const write = (part: number, button: HTMLElement, circle: HTMLElement, b: Balloon, price: PartPrice | undefined) => {
+    const key = `${b.pill?.text ?? part}|${b.pill && b.trial ? TRIAL : ''}`
+    if (circle.dataset.words !== key) {
+      circle.dataset.words = key
+      circle.textContent = b.pill?.text ?? String(part)
+      if (b.pill && b.trial) {
+        const word = document.createElement('span')
+        word.textContent = TRIAL
+        circle.append(word)
+      }
+    }
+    const said = `Part ${part}: ${nameOf(part)}${price ? `, ${priceText(price.cost)}${price.trial ? ', trial price' : ''}` : ''}`
+    if (button.getAttribute('aria-label') !== said) button.setAttribute('aria-label', said)
+  }
+
   const draw = () => {
     if (!now || !anchors) return
-    const { view, eye, width, height, share, picked, keepOut, off } = now
+    const { view, eye, width, height, share, picked, keepOut, off, prices } = now
     const cover = coverOf(layout, view, width, height, share)
-    const placed = cover ? placeNumbers(spotsOf(layout, anchors, view, eye, now), cover, { width, height, keepOut, picked, off }, kept)
-      : { balloons: [], kept, left: [] }
-    kept = placed.kept
-    balloons = placed.balloons
+    const spots = cover ? spotsOf(layout, anchors, view, eye, now) : []
+    if (cover && prices) {
+      const placed = placeLabels(spots, cover, { width, height, keepOut, picked, off, prices }, keptLabels, keyOf(now) === lookedAt)
+      keptLabels = placed.kept
+      balloons = placed.balloons
+    } else if (cover) {
+      const placed = placeNumbers(spots, cover, { width, height, keepOut, picked, off }, kept)
+      kept = placed.kept
+      balloons = placed.balloons
+    } else balloons = []
+    if (!prices) keptLabels = null
     const shown = new Map(balloons.map((b) => [b.part, b]))
     for (const [part, { lines, line, dot, button, circle }] of drawings) {
       const b = shown.get(part)
@@ -754,15 +974,25 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
       if (!b) continue
       const on = part === picked
       const colour = colourOf(part)
-      button.style.width = button.style.height = `${b.touch}px`
-      button.style.transform = `translate(${(b.x - b.touch / 2).toFixed(1)}px, ${(b.y - b.touch / 2).toFixed(1)}px)`
+      write(part, button, circle, b, prices?.get(part))
+      button.dataset.label = b.pill ? 'price' : 'number'
+      button.dataset.trial = b.trial ? 'yes' : 'no'
+      const wide = b.pill?.width ?? b.touch
+      button.style.width = `${wide}px`
+      button.style.height = `${b.touch}px`
+      button.style.transform = `translate(${(b.x - wide / 2).toFixed(1)}px, ${(b.y - b.touch / 2).toFixed(1)}px)`
       button.style.zIndex = on ? '1' : ''
       button.setAttribute('aria-pressed', String(on))
-      circle.style.width = circle.style.height = `${b.size}px`
-      circle.style.fontSize = `${fontSize(b.size, part)}px`
-      circle.style.borderColor = on ? 'var(--head)' : colour
+      circle.style.width = `${b.pill?.width ?? b.size}px`
+      circle.style.height = `${b.size}px`
+      circle.style.fontSize = `${b.pill ? PILL_FONT : fontSize(b.size, part)}px`
+      circle.style.borderColor = b.trial ? 'var(--amber)' : on ? 'var(--head)' : colour
+      circle.style.borderStyle = b.trial ? 'dashed' : ''
+      circle.style.borderWidth = b.trial ? '2px' : ''
       circle.style.background = on ? colour : ''
       circle.style.color = on ? inkOn(colour) : ''
+      const word = circle.querySelector('span')
+      if (word) word.style.color = on ? '' : 'var(--amber)'
       if (!b.line) continue
       line.setAttribute('x1', b.line.from.x.toFixed(1))
       line.setAttribute('y1', b.line.from.y.toFixed(1))
@@ -791,7 +1021,7 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
   return {
     update(camera, view) {
       layer.hidden = !view.shown
-      if (!view.shown) { stop(); now = null; balloons = []; return }
+      if (!view.shown) { stop(); now = null; balloons = []; keptLabels = null; return }
       const matrix = viewOf(camera)
       const world = camera.matrixWorld.elements
       now = { ...view, view: matrix, eye: [world[12], world[13], world[14]] }

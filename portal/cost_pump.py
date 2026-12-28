@@ -30,6 +30,11 @@ row = {"seq", "name", "file", "quantity", "item": {"code", "name"} | null, "make
   | null, "own_price": it was typed, "auto_price": the one a reset brings back | null,
   "motor_poles": 2 | 4 chosen | null, "pole_choice": a motor whose records do not say its poles, "geometry",
   "weight_kg" (each) | null, "batch", "unit_cost" | null, "line_cost" | null, "needs": [str]}
+
+28-Dec: trial() = the same reply worked out with prices the person only tries. They are put on the rows in memory and
+never kept: no save, no estimate row, no log. It adds "trial": {"seqs": [int], "saved_per_pump" | null,
+"saved_batch_total" | null} and, in a tried row only, "trial": true, "saved_unit_cost" | null, "saved_line_cost" | null; its
+price has the kind "own" with the label "Trial price".
 """
 import itertools
 import json
@@ -445,6 +450,11 @@ def part_row(row, pumps, book):
     else:
         needs = ["Make or Buy"]
     line = None if unit is None else float(Decimal(repr(unit)) * row.quantity)
+    tried = getattr(row, "trial", {})       # set by trial() only, never a field of the record
+    if tried:
+        for typed in (price, ((found or {}).get("material") or {}).get("price")):
+            if typed:
+                typed["label"] = cost_prices.TRIAL_LABEL
     return {"seq": row.seq, "name": row.name, "file": row.file_name, "quantity": row.quantity,
             "item": ({"code": row.item_code, "name": item["name"] if item else ""} if row.item_code else None),
             "make_or_buy": row.make_or_buy, "material_grade": grade,
@@ -459,7 +469,7 @@ def part_row(row, pumps, book):
                          "stock_weight_kg": found["material"]["weight_kg"]
                          if found and found["material"] and found["material"]["weight_from"] == "stock weight" else None},
             "weight_kg": None if weight is None else round(weight, 4), "batch": pumps * row.quantity,
-            "unit_cost": unit, "line_cost": line, "needs": needs}, found
+            "unit_cost": unit, "line_cost": line, "needs": needs, **tried}, found
 
 
 def totals(rows, found, pumps):
@@ -487,33 +497,43 @@ def totals(rows, found, pumps):
             "prices": {**cost_prices.summary([row["price"] for row in rows]), "offered": sum(map(offered, rows))}}
 
 
+def pair_totals(pairs, pumps):
+    return totals([row for row, _ in pairs], {row["seq"]: found for row, found in pairs}, pumps)
+
+
 def offered(row):
     """A bought part that still has the price filled in from its record while there is a market price for it."""
     return bool(row["make_or_buy"] == "buy" and row["price"] and row["price"]["kind"] == "recorded"
                 and row["auto_price"]["kind"] != "recorded")
 
 
-def reply(pump, book=None):
+def part_rows(pump, book):
+    return [part_row(row, pump.batch_qty, book) for row in pump.parts.all()]
+
+
+def reply(pump, book=None, pairs=None):
+    """pairs = the part_rows() when they are worked out already."""
     book = book or Book(pump)
-    pairs = [part_row(row, pump.batch_qty, book) for row in pump.parts.all()]
+    pairs = pairs or part_rows(pump, book)
     rows = [row for row, _ in pairs]
     return {"id": pump.pk, "name": pump.name, "created_at": timezone.localtime(pump.created_at).isoformat(),
             "source": pump.source, "files": pump.file_names, "bodies": sum(row["quantity"] for row in rows),
             "size_mm": pump.size_mm, "batch_qty": pump.batch_qty, "warnings": pump.warnings, "parts": rows,
             "items": sorted(book.items.values(), key=lambda item: item["code"]),
-            "totals": totals(rows, {row["seq"]: found for row, found in pairs}, pump.batch_qty)}
+            "totals": pair_totals(pairs, pump.batch_qty)}
 
 
-def part_reply(pump, seq):
+def part_reply(pump, seq, book=None, pairs=None):
     """{"pump": reply, "part": row, "estimate": as /api/cost/estimate | null, "drawing", "operations"} or None."""
     row = next((row for row in pump.parts.all() if row.seq == seq), None)
     if row is None:
         return None
-    book = Book(pump)
-    shown, found = part_row(row, pump.batch_qty, book)
+    book = book or Book(pump)
+    pairs = pairs or part_rows(pump, book)
+    shown, found = next(pair for pair in pairs if pair[0]["seq"] == seq)
     operations = (cost_operations.for_upload(book.cad.get(row.item_code.upper()), row.geometry, row.features)["operations"]
                   if row.make_or_buy != "buy" else [])
-    return {"pump": reply(pump, book), "part": shown, "estimate": found, "operations": operations,
+    return {"pump": reply(pump, book, pairs), "part": shown, "estimate": found, "operations": operations,
             "drawing": cost_drawing.reply(_part_file(row).get("views") or [], "step", "This part could not be drawn.")}
 
 
@@ -595,6 +615,60 @@ def choose(row, data):
             raise BadInput("The quantity comes from the pump's STEP file.")
         row.quantity = _whole(data["quantity"], "The quantity", MAX_QUANTITY)
     row.save()
+
+
+def _trial_prices(rows, prices):
+    """[(row, field, price)] of the posted trial prices ({seq: row}); BadInput for a wrong one, in choose()'s words."""
+    from .cost_api import BadInput, own_rate
+    if not isinstance(prices, list) or not prices:
+        raise BadInput("Send at least one price to try.")
+    found = {}
+    for entry in prices:
+        seq = entry.get("seq") if isinstance(entry, dict) else None
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq not in rows:
+            raise BadInput("No such part in this pump.")
+        row = rows[seq]
+        if seq in found:
+            raise BadInput(f"{row.name}: send one price for a part.")
+        if row.make_or_buy not in ("make", "buy"):
+            raise BadInput(f"{row.name}: choose Make or Buy first.")
+        field, other = ("unit_price", "own_rate_inr_kg")[::1 if row.make_or_buy == "buy" else -1]
+        if other in entry:
+            raise BadInput(f"{row.name} is a bought part: try its price per piece." if row.make_or_buy == "buy" else
+                           f"{row.name} is a made part: try its material price per kg.")
+        price = _number(entry.get(field), "The unit price", MAX_PRICE) if field == "unit_price" else own_rate(entry.get(field))
+        if price is None:
+            raise BadInput(f"{row.name}: type a price to try.")
+        found[seq] = (row, field, round(price, 2))
+    return list(found.values())
+
+
+def trial(pump, prices, part=None):
+    """The reply() of a pump (its parts prefetched) with prices that are only tried, see the top of the file; with
+    part = a seq also "part": its part_reply(). The saved costs are worked out once, then only the tried parts again."""
+    from .cost_api import BadInput
+    rows = {row.seq: row for row in pump.parts.all()}
+    tried = _trial_prices(rows, prices)
+    if part is not None and (isinstance(part, bool) or not isinstance(part, int) or part not in rows):
+        raise BadInput("No such part in this pump.")
+    book = Book(pump)
+    pairs = part_rows(pump, book)
+    saved = pair_totals(pairs, pump.batch_qty)
+    before = {row["seq"]: row for row, _ in pairs}
+    for row, field, price in tried:         # in memory only: never save() these rows
+        setattr(row, field, price)
+        row.price_typed = row.price_typed or field == "unit_price"
+        row.trial = {"trial": True, "saved_unit_cost": before[row.seq]["unit_cost"],
+                     "saved_line_cost": before[row.seq]["line_cost"]}
+    changed = {row.seq: part_row(row, pump.batch_qty, book) for row, _, _ in tried}
+    pairs = [changed.get(pair[0]["seq"], pair) for pair in pairs]
+    summary = {"seqs": [row.seq for row, _, _ in tried], "saved_per_pump": saved["per_pump"],
+               "saved_batch_total": saved["batch_total"]}
+    if part is None:
+        return {**reply(pump, book, pairs), "trial": summary}
+    found = part_reply(pump, part, book, pairs)
+    found["pump"]["trial"] = summary
+    return {**found["pump"], "part": found}
 
 
 def take_prices(pump):

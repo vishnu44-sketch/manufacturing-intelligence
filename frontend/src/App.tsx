@@ -74,7 +74,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'oldAnalytics': return null // on its way to the Product Lifecycle
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} type={route.type} category={route.category} />
     case 'cost': return <CostPage />
-    case 'costPump': return <CostPumpPage key={route.id} id={route.id} view={route.view} seq={route.seq} draw={route.draw} />
+    case 'costPump': return <CostPumpPage key={route.id} id={route.id} user={me.username} view={route.view} seq={route.seq} draw={route.draw} />
     case 'catalog': return <CatalogPage view={route.view} />
     case 'catalogLineage': return <CatalogLineagePage fqn={route.fqn} type={route.type} />
     case 'lifecycle': {

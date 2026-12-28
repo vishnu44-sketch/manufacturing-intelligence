@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
-import type { CostOptions, CostPump, CostMeshReply, CostPumpChoice, CostPumpPart, CostPumpPartReply, CostView } from '../costTypes'
+import type { CostEstimate, CostOptions, CostPump, CostMeshReply, CostPumpChoice, CostPumpPart, CostPumpPartReply, CostView } from '../costTypes'
 import { type PumpDraw, pumpPath } from '../router'
 import type { ModelFaultKind } from '../charts/MeshViewer'
 import { DesignStage, ModelFault } from './CostDesignView'
@@ -22,23 +22,30 @@ import { DrawingBox, PartOperations } from './costInsights'
 import { ASIDE, CostBox, CostLines, Fold, PictureAndCost, ViewChoice, ViewSwitch } from './CostPumpViews'
 import { KindBadge, MakeOrBuy, NumberField, itemText } from './costPumpShared'
 import { PoleChoice, PriceLabel, PriceNotes, PriceUnderField } from './costPrice'
+import { TrialMark, TryPrice, lessOrMore, trialSub } from './CostTrial'
 import { DetailsToggle, ErrorBox, KpiTile, LABEL, MissingBox, NOTE, SELECT, Section, num, paise } from './costShared'
+import { useTrials } from './useTrialPrices'
 
 const PRICE_HINT = 'Type your own price over it; it is kept for this part of this pump'
 
 /** The part's cost in short, beside its drawing and its model: a piece, all of them in one pump, and what it is made of. */
-function PartCostBox({ reply }: { reply: CostPumpPartReply }) {
-  const { part: row, estimate, pump } = reply
+function PartCostBox({ row, estimate, pumps }: { row: CostPumpPart; estimate: CostEstimate | null; pumps: number }) {
   const made = row.make_or_buy === 'make'
   return (
     <CostBox>
       {row.unit_cost == null ? <MissingBox title="Not costed yet - this part still needs" missing={row.needs} /> : (
         <>
-          <KpiTile label="Estimated cost per piece" strong value={paise(row.unit_cost)} sub={made ? 'material + machining' : 'bought'} />
+          {row.trial && (
+            <KpiTile label="Estimated cost per piece" value={row.saved_unit_cost == null ? undefined : paise(row.saved_unit_cost)}
+              missing={row.saved_unit_cost == null ? 'it had no price' : undefined} />
+          )}
+          <KpiTile label={row.trial ? 'Your trial per piece' : 'Estimated cost per piece'} strong value={paise(row.unit_cost)}
+            sub={(row.trial && lessOrMore(row.unit_cost, row.saved_unit_cost)) || (made ? 'material + machining' : 'bought')} />
           {made && estimate?.ok && (
             <CostLines lines={[['Material', paise(estimate.material?.cost_per_part)], ['Machining', paise(estimate.machining_per_part)]]} />
           )}
-          {row.quantity > 1 && <KpiTile label="In one pump" value={paise(row.line_cost)} sub={`${paise(row.unit_cost)} × ${num(row.quantity, 0)}`} />}
+          {row.quantity > 1 && <KpiTile label="In one pump" value={paise(row.line_cost)}
+            sub={row.trial ? trialSub(row.line_cost, row.saved_line_cost) : `${paise(row.unit_cost)} × ${num(row.quantity, 0)}`} />}
         </>
       )}
       {row.price && (
@@ -50,7 +57,8 @@ function PartCostBox({ reply }: { reply: CostPumpPartReply }) {
           <PriceNotes price={row.price} />
         </div>
       )}
-      <span className={NOTE}>{num(pump.batch_qty, 0)} pumps × {num(row.quantity, 0)} per pump = a batch of {num(row.batch, 0)}</span>
+      <TryPrice part={row} />
+      <span className={NOTE}>{num(pumps, 0)} pumps × {num(row.quantity, 0)} per pump = a batch of {num(row.batch, 0)}</span>
     </CostBox>
   )
 }
@@ -106,6 +114,7 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
   const [problem, setProblem] = useState('') // a choice that could not be saved
   const [mesh, setMesh] = useState<CostMeshReply | null>(null) // kept while 2D and 3D are changed
   const id = useId()
+  const trials = useTrials()
   const [pumpId, seq] = [pump.id, part.seq]
 
   useEffect(() => {
@@ -143,7 +152,10 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
       </>
     )
   }
-  const row = reply.part
+  const row = reply.part // as saved: what "Change material or price" shows
+  // with a trial price: the row on screen has its costs; its estimate comes with the part's own trial reply
+  const shown = part.trial ? part : row
+  const shownEstimate = part.trial ? trials?.part?.estimate ?? null : reply.estimate
   const to = (d: PumpDraw) => pumpPath(pumpId, seq, d)
   const estimate = reply.estimate
   const made = row.make_or_buy === 'make'
@@ -160,14 +172,21 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
         {!draw ? (
           <>
             <ViewChoice views={reply.drawing.views} to={to} />
-            {row.unit_cost == null ? <MissingBox title="Not costed yet - this part still needs" missing={row.needs} /> : (
+            {shown.unit_cost == null ? <MissingBox title="Not costed yet - this part still needs" missing={shown.needs} /> : shown.trial ? (
+              <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground" data-part-cost-line="">
+                <TrialMark />
+                <span>Your trial <b className="font-semibold text-heading tabular-nums">{paise(shown.unit_cost)}</b> each{shown.quantity > 1 && <>, <b className="font-semibold text-heading tabular-nums">{paise(shown.line_cost)}</b> in one pump</>}</span>
+                <span>{trialSub(shown.unit_cost, shown.saved_unit_cost)}{shown.quantity > 1 && shown.saved_unit_cost != null && ' each'}</span>
+              </p>
+            ) : (
               <p className="m-0 text-[13px] text-muted-foreground" data-part-cost-line="">
                 Estimated cost <b className="font-semibold text-heading tabular-nums">{paise(row.unit_cost)}</b> each{row.quantity > 1 && <>, <b className="font-semibold text-heading tabular-nums">{paise(row.line_cost)}</b> in one pump</>}
               </p>
             )}
+            <TryPrice part={shown} />
           </>
         ) : (
-          <PictureAndCost cost={<PartCostBox reply={reply} />}>
+          <PictureAndCost cost={<PartCostBox row={shown} estimate={shownEstimate} pumps={(part.trial ? pump : reply.pump).batch_qty} />}>
             {draw === '2d'
               ? <DrawingBox views={reply.drawing.views} code={row.name} loading={false} reason={reply.drawing.reason} size={sizeOf(row.geometry)} large />
               : <PartModel pumpId={pumpId} part={row} drawing={reply.drawing.views} reply={mesh} onReply={setMesh} />}
@@ -178,7 +197,8 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
       {draw && (
         <Fold key="details" id="cost-details" icon={Calculator} title="Cost details"
           note={bought ? 'The size and the weight' : 'How the cost is made up, the operations, the size and the weight'}>
-          {made && estimate?.ok && <Breakdown key={JSON.stringify(estimate.inputs)} estimate={estimate} modelTrained={!!options.model} />}
+          {shown.trial && <span className={cn(NOTE, 'flex flex-wrap items-center gap-2')}><TrialMark />{made ? 'This cost is worked out with your trial price' : `Your trial ${paise(shown.unit_cost)} each`}</span>}
+          {made && shownEstimate?.ok && <Breakdown key={JSON.stringify(shownEstimate.inputs)} estimate={shownEstimate} modelTrained={!!options.model} title={shown.trial ? 'Your trial' : undefined} />}
           {!bought && <PartOperations operations={reply.operations} />}
           {made && <p className={cn(NOTE, 'm-0')}>The operations above are what the shape and the item need; the cost uses the chosen route.</p>}
           <GeometryTiles geometry={row.geometry} />

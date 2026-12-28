@@ -2,18 +2,20 @@
 // the parts list opens and closes; a part is picked in the list or on the pump (a drag never picks), the others turn
 // see-through, the arrow points at it; the same part, Show all and Escape bring the pump back; Open part and Back; the
 // parts apart and together (smoothly, at once with less motion, never for separate files); no WebGL: links instead.
-// 28-Dec: Show sizes, Show numbers and Cut view, alone and together, and in the PNG; 3D switched off or stopped: Try again.
+// 28-Dec: Show sizes, Show numbers, Show prices and Cut view, alone and together, and in the PNG; 3D switched off or stopped: Try again.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { type Group, Mesh, type MeshStandardMaterial, type PerspectiveCamera, type Scene, Vector3 } from 'three'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { LOST_MS } from '../charts/MeshViewer'
 import { type Triple, pumpLayout } from '../charts/pumpLayout'
-import type { CostPumpModel } from '../costTypes'
+import type { CostPump, CostPumpModel } from '../costTypes'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { controlsMade, noWebGL, renderers, resetThree } from '../test/fakeThree'
 import { PUMP, WHOLE, replies } from '../test/pumpReplies'
 import { renderAt } from '../test/render'
+import { PumpStage } from './CostPumpStage'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('three', async (importOriginal) => ({
@@ -372,6 +374,55 @@ describe('sizes, numbers and the cut on the pump (28-Dec)', () => {
     expect(circles()).toEqual(['1', '2', '3'])
     press('Hide numbers')
     expect(circles()).toEqual([])
+  })
+
+  const labels = () => [...document.querySelectorAll<HTMLElement>('[data-part-number]')].filter((b) => !b.hidden && !b.closest('[hidden]')).map((b) => b.textContent)
+
+  it('Show prices: number and price in one label, also without Show numbers; Hide numbers hides both', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: { ...WHOLE, parts: WHOLE.parts.map((p) => (p.seq === 3 ? { ...p, unit_cost: null, line_cost: null } : p)) } } })
+    const toggle = screen.getByRole('button', { name: 'Show prices' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: 'Hide prices' })).toHaveAttribute('aria-pressed', 'true')
+    expect(labels()).toEqual([expect.stringMatching(/^1 · INR [\d,]+$/), '2 · INR 842', '3 · not costed'])
+    fireEvent.click(screen.getByRole('button', { name: 'Part 2: Ball bearing, INR 842' }))
+    expect(picked()).toBe('2')
+    press('Hide prices')
+    expect(labels()).toEqual([])
+    press('Show numbers')
+    expect(labels()).toEqual(['1', '2', '3'])
+    press('Show prices')
+    press('Hide prices')
+    expect(labels()).toEqual(['1', '2', '3'])
+    press('Show prices')
+    press('Hide numbers')
+    expect(labels()).toEqual([])
+    expect(screen.getByRole('button', { name: 'Show prices' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(DATA_WORDS)
+  })
+
+  it('a tried price changes the label on the same canvas, with the camera where it was', async () => {
+    const layout = pumpLayout(MODEL)!
+    const pump = WHOLE as CostPump
+    let change: (next: CostPump) => void = () => {}
+    const Page = () => {
+      const [now, setNow] = useState(pump)
+      change = setNow
+      return <PumpStage pump={now} layout={layout} onError={() => {}} />
+    }
+    renderAt('/cost/pump/5/full/3d', <Page />)
+    await waitFor(() => expect(renderers).toHaveLength(1))
+    press('Show prices')
+    act(() => controlsMade[0].drag((camera) => { camera.position.z += 60 }))
+    const camera = drawn()[1].position.toArray()
+    act(() => change({ ...pump, parts: pump.parts.map((p) => (p.seq === 2 ? { ...p, unit_cost: 350, line_cost: 700, trial: true } : p)) }))
+    expect(labels()[1]).toBe('2 · INR 700 trial')
+    expect(document.querySelector('[data-part-number="2"]')).toHaveAttribute('data-trial', 'yes')
+    expect(renderers).toHaveLength(1)
+    expect(renderers[0].disposed).toBe(false)
+    expect(drawn()[1].position.toArray()).toEqual(camera)
+    act(() => change(pump))
+    expect(labels()[1]).toBe('2 · INR 842')
   })
 
   it('the cut: a part cut away has no number, no arrow and no click, and its box says so', async () => {

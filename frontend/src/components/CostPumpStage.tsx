@@ -11,10 +11,12 @@
 // part with its number in the parts list, a click picks it) and "Cut view" (the pump cut open; how deep and from which side
 // under the picture). "Reset view" also puts the cut back to where it started, but leaves it on. A picked part that the cut
 // has taken away has no arrow; its box says so.
+// 28-Dec (owner: "in 3D can we add the price also"): "Show prices", off at first: every circle becomes number and price (what
+// the part costs in one pump). It shows the numbers too; hiding the numbers hides both.
 // 28-Dec (owner: "add a full screen button"): the button beside "Download image" opens all of this full screen (buttons,
 // parts list, picked part; FullScreenFrame.tsx) around the same canvas, so its turn, pick and cut stay. Escape leaves the
 // full screen first; the next one shows the whole pump.
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FoldHorizontal, ListOrdered, UnfoldHorizontal, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FoldHorizontal, IndianRupee, ListOrdered, UnfoldHorizontal, X } from 'lucide-react'
 import { type KeyboardEvent, Suspense, useCallback, useId, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -33,6 +35,7 @@ import { FullScreenFrame } from './FullScreenFrame'
 import { sizeFrom } from './costDims'
 import { KindBadge, PATH_LINK, cameFrom, partAsk, partColour } from './costPumpShared'
 import { PriceLabel, PriceNotes } from './costPrice'
+import { TryPrice, trialSub } from './CostTrial'
 import { NOTE, num, paise } from './costShared'
 
 const Dot = ({ seq }: { seq: number }) => <span aria-hidden="true" className="size-3 flex-none rounded-full" style={{ background: partColour(seq) }} />
@@ -84,6 +87,7 @@ function PickedPart({ pump, part, cutAway, onClear }: { pump: CostPump; part: Co
         <span className="tabular-nums">
           <span className="text-muted-foreground">{paise(part.unit_cost)} each · </span>
           <b className="font-semibold text-heading">{paise(part.line_cost)}</b> in one pump
+          {part.trial && <span className="block text-xs text-muted-foreground" data-trial-line="">{trialSub(part.line_cost, part.saved_line_cost)}</span>}
         </span>
       )}
       {part.price && (
@@ -93,6 +97,7 @@ function PickedPart({ pump, part, cutAway, onClear }: { pump: CostPump; part: Co
           <PriceNotes price={part.price} />
         </span>
       )}
+      <TryPrice key={part.seq} part={part} />
       <span className="ml-auto flex items-center gap-3">
         <Link to={pumpPath(pump.id, part.seq)} state={cameFrom()} data-open-part={part.seq}
           className={cn(PATH_LINK, 'inline-flex min-h-9 items-center gap-0.5 font-semibold')}>
@@ -112,6 +117,7 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
   const [said, setSaid] = useState('')
   const [sizesOn, setSizesOn] = useState(false)
   const [numbers, setNumbers] = useState(false)
+  const [pricesOn, setPricesOn] = useState(false)
   const [cut, setCut] = useState(() => pumpCut(layout))
   const [full, setFull] = useState(false)
   const listId = useId()
@@ -141,10 +147,17 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
     setSizesOn(!sizesOn)
     setSaid(sizesOn || !labels ? 'The sizes are hidden' : sizesInWords(labels))
   }
+  const numbered = numbers || pricesOn
   const showNumbers = () => {
-    setNumbers(!numbers)
-    setSaid(numbers ? 'The part numbers are hidden' : 'The parts have their numbers from the parts list')
+    setNumbers(!numbered)
+    setPricesOn(false)
+    setSaid(numbered ? 'The part numbers are hidden' : 'The parts have their numbers from the parts list')
   }
+  const showPrices = () => {
+    setPricesOn(!pricesOn)
+    setSaid(pricesOn ? 'The prices are hidden' : 'The parts have their numbers and what each costs in one pump')
+  }
+  const prices = useMemo(() => (pricesOn ? new Map(pump.parts.map((p) => [p.seq, { cost: p.line_cost, trial: !!p.trial }])) : null), [pricesOn, pump.parts])
   const escape = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented || seq == null) return // an open price box closes first
     event.preventDefault()
@@ -152,8 +165,8 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
   }
   const name = part ? `${part.name}${times(part)}` : ''
   const nameOf = useCallback((n: number) => pump.parts.find((p) => p.seq === n)?.name ?? `Part ${n}`, [pump])
-  const viewed = useMemo(() => ({ layout, colourOf: partColour, selected: seq, name, apart, numbers, nameOf, onPick: pick }),
-    [layout, seq, name, apart, numbers, nameOf, pick])
+  const viewed = useMemo(() => ({ layout, colourOf: partColour, selected: seq, name, apart, numbers, prices, nameOf, onPick: pick }),
+    [layout, seq, name, apart, numbers, prices, nameOf, pick])
 
   return (
     <div className="min-w-0" onKeyDown={escape} data-pump-stage={apart ? 'apart' : 'together'}>
@@ -168,9 +181,13 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
             )}
             <DesignMarks>
               {labels && <SizesButton on={sizesOn && !apart} disabled={apart} onClick={showSizes} />}
-              <Button type="button" variant={numbers ? 'secondary' : 'outline'} className={cn(TARGET, 'w-[152px] gap-1.5')} onClick={showNumbers}
-                data-numbers-toggle={numbers ? 'on' : 'off'}>
-                <ListOrdered aria-hidden="true" className="size-4" />{numbers ? 'Hide numbers' : 'Show numbers'}
+              <Button type="button" variant={numbered ? 'secondary' : 'outline'} className={cn(TARGET, 'w-[152px] gap-1.5')} onClick={showNumbers}
+                data-numbers-toggle={numbered ? 'on' : 'off'}>
+                <ListOrdered aria-hidden="true" className="size-4" />{numbered ? 'Hide numbers' : 'Show numbers'}
+              </Button>
+              <Button type="button" variant={pricesOn ? 'secondary' : 'outline'} className={cn(TARGET, 'w-[132px] gap-1.5')} aria-pressed={pricesOn}
+                onClick={showPrices} data-prices-toggle={pricesOn ? 'on' : 'off'}>
+                <IndianRupee aria-hidden="true" className="size-4" />{pricesOn ? 'Hide prices' : 'Show prices'}
               </Button>
               <CutButton cut={cut} onChange={setCut} />
             </DesignMarks>

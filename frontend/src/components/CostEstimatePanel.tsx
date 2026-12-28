@@ -240,7 +240,7 @@ function Calculation({ estimate }: { estimate: CostEstimate }) {
 }
 
 /** 22-Dec: the estimate as KPI tiles and two charts; the calculation itself behind "Show how it was calculated". */
-export function Breakdown({ estimate, modelTrained = true }: { estimate: CostEstimate; modelTrained?: boolean }) {
+export function Breakdown({ estimate, modelTrained = true, title = 'Estimate' }: { estimate: CostEstimate; modelTrained?: boolean; title?: string }) {
   const [open, setOpen] = useState(false)
   const id = useId()
   if (!estimate.ok) {
@@ -261,7 +261,7 @@ export function Breakdown({ estimate, modelTrained = true }: { estimate: CostEst
     : model.machining_per_part == null ? (cleanText(model.note) || 'the model gave no estimate for this part') : undefined
   return (
     <div className="flex min-w-0 flex-col gap-4" data-breakdown="">
-      <h3 className="m-0 text-[14px] font-semibold text-heading">Estimate</h3>
+      <h3 className="m-0 text-[14px] font-semibold text-heading">{title}</h3>
       <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-3 @min-[1200px]:grid-cols-5">
         <KpiTile label="Total per part" value={paise(total)} sub="material + machining" strong
           missing={total == null ? 'the server gave no total' : undefined} />

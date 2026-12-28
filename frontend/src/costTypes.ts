@@ -330,6 +330,9 @@ export interface CostPumpPart {
   unit_cost: number | null
   line_cost: number | null
   needs: string[]
+  trial?: boolean // 28-Dec: costed with a price the person only tries (POST .../trial, nothing is saved)
+  saved_unit_cost?: number | null // then: the cost with the saved price
+  saved_line_cost?: number | null
 }
 
 export interface CostPumpTotals {
@@ -360,7 +363,14 @@ export interface CostPump {
   parts: CostPumpPart[]
   items: CostPumpItem[]
   totals: CostPumpTotals
+  trial?: CostPumpTrial // 28-Dec: some parts have a trial price
 }
+
+/** 28-Dec: which parts have a trial price, and the pump's cost without them. */
+export interface CostPumpTrial { seqs: number[]; saved_per_pump: number | null; saved_batch_total: number | null }
+
+/** One trial price: per piece (a bought part) or per kg of material (a made one). */
+export interface CostTrialPrice { unit_price?: number; own_rate_inr_kg?: number }
 
 export interface CostPumpPartReply {
   pump: CostPump

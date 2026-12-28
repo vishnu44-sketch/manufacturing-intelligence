@@ -23,6 +23,8 @@
 // switches on (all off at first, all of them in the PNG too; without them the PNG is the canvas as before):
 //   - `sizes` (modelSizes.ts): length, width and height with lines round the model put together, never while it is apart;
 //   - `pump.numbers` (partNumbers.ts): a circle with its number for every part of a pump, a click picks the part;
+//     with `pump.prices` its label is number and price (the picture then leaves room for the wider labels). Other prices
+//     only change the labels: nothing is built again and the camera stays;
 //   - `cut` (cutView.ts): the model cut open. The arrow, the numbers and a click then only see what is left of it.
 // No WebGL: onError('off'). The graphics stopped while the model was shown and did not come back within LOST_MS:
 // onError('stopped'); the parent then shows ModelFault (CostDesignView.tsx) with "Try again", which mounts a new viewer.
@@ -40,7 +42,7 @@ import type { CutState } from './cutState'
 import { createCutView } from './cutView'
 import { METAL, OUTLINE, freeSharedTable, lightModel, smoothNormals } from './modelLook'
 import { type SizeLabel, type SizeLine, layoutSizes, paintSizes, sizeOverlay, sizesRoom } from './modelSizes'
-import { createPartNumbers, stageCorners } from './partNumbers'
+import { type PartPrices, createPartNumbers, stageCorners } from './partNumbers'
 import type { PumpLayout } from './pumpLayout'
 import { type Aim, type Rect, boxDistance, buildPump } from './pumpScene'
 import useThemeName from './useThemeName'
@@ -129,15 +131,15 @@ export function axisEnds(quaternion: Quaternion): Record<Axis, { x: number; y: n
 }
 
 /** The theme's colours: the part, its edges and the PNG's paper (the app's variables when they are #rrggbb). */
-export function designColours(dark: boolean): { part: string; edge: string; paper: string } {
+export function designColours(dark: boolean): { part: string; edge: string; paper: string; trial: string } {
   const css = typeof window === 'undefined' ? null : getComputedStyle(document.documentElement)
   const token = (name: string, fallback: string) => {
     const value = css?.getPropertyValue(name).trim() ?? ''
     return HEX.test(value) ? value : fallback
   }
   return dark
-    ? { part: '#8C9AB0', edge: token('--ink', '#E6EAF2'), paper: token('--surface', '#171D2B') }
-    : { part: '#B4BFCC', edge: token('--head', '#32353A'), paper: token('--surface', '#FFFFFF') }
+    ? { part: '#8C9AB0', edge: token('--ink', '#E6EAF2'), paper: token('--surface', '#171D2B'), trial: token('--amber', '#F5C04A') }
+    : { part: '#B4BFCC', edge: token('--head', '#32353A'), paper: token('--surface', '#FFFFFF'), trial: token('--amber', '#946200') }
 }
 
 /** How far the camera stands so the whole part fits (its bounding sphere in the view's narrower angle). */
@@ -188,6 +190,8 @@ export interface PumpView {
   apart: boolean
   /** A numbered circle for every part. */
   numbers: boolean
+  /** What every part costs in one pump, shown with its number (also without `numbers`); null or left out: not shown. */
+  prices?: PartPrices | null
   nameOf: (part: number) => string
   onPick: (part: number) => void
 }
@@ -201,6 +205,13 @@ interface Actions {
 }
 const NUMBERS_OFF = 48 // between the pump and the circles while the sizes stand there
 const NUMBERS_ROOM = 34 // pixels kept free on every side for the circles
+/** Pixels kept free for the labels with prices: beside the pump, or above and below it - where it stays larger. */
+const PRICES_ROOM = [{ x: 150, y: 24 }, { x: 24, y: 84 }]
+/** The picture never gets smaller than this for the labels. */
+const LEAST = 0.55
+/** What is switched on over the model. */
+const marksOf = (sizes: SizeLabel[] | null, pump: PumpView | undefined) =>
+  ({ sizes, numbers: !!pump?.numbers || !!pump?.prices, prices: pump?.prices ?? null })
 
 export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cut = null, onError, onFree }: {
   /** A single part ... */
@@ -358,7 +369,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
     }
     // the sizes and the numbers, over the drawing
     let picture = { width: width(), height: height() } // from the last change of size
-    let marks = { sizes: sizesRef.current, numbers: !!pumpRef.current?.numbers } // what the camera left room for
+    let marks = marksOf(sizesRef.current, pumpRef.current) // what the camera left room for
     let sized: SizeLine[] | null = null
     const drawMarks = () => {
       const corners = stageCorners(picture.width, picture.height)
@@ -370,7 +381,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
       for (const { label: { x, y, w, h } } of sized ?? []) keepOut.push({ left: x - w / 2, top: y - h / 2, right: x + w / 2, bottom: y + h / 2 })
       const plane = cutting.plane()
       numbers.update(camera, {
-        ...picture, share: whole.share, picked: pumpRef.current?.selected ?? null, shown: marks.numbers, keepOut,
+        ...picture, share: whole.share, picked: pumpRef.current?.selected ?? null, shown: marks.numbers, prices: marks.prices, keepOut,
         cut: plane && [plane.normal.x, plane.normal.y, plane.normal.z, plane.constant], off: sized ? NUMBERS_OFF : undefined,
       })
     }
@@ -397,7 +408,15 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
       const withSizes = !!marks.sizes && !(layout && apart)
       if (!withSizes && !marks.numbers) return bare
       const inner = sizesRoom(FOV, picture.width, picture.height, marks.numbers ? (withSizes ? NUMBERS_ROOM : NUMBERS_ROOM - 16) : 0)
-      return Math.max(bare, boxDistance(size, from, inner.fov, inner.aspect))
+      const plain = Math.max(bare, boxDistance(size, from, inner.fov, inner.aspect))
+      if (!marks.prices) return plain
+      const more = withSizes ? NUMBERS_OFF - 16 : 0 // the labels stand outside the sizes
+      const priced = PRICES_ROOM.map(({ x, y }) => {
+        const [w, h] = [Math.max(picture.width - 2 * (x + more), picture.width * LEAST), Math.max(picture.height - 2 * (y + more), picture.height * LEAST)]
+        const fov = (Math.atan(Math.tan((FOV * Math.PI) / 360) * (h / picture.height)) * 360) / Math.PI
+        return boxDistance(size, from, fov, w / h)
+      })
+      return Math.max(plain, Math.min(...priced))
     }
     const fit = (from: Vector3) => {
       const distance = distanceFrom(from)
@@ -516,8 +535,13 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
       render()
     }
     const mark = () => {
-      const next = { sizes: sizesRef.current, numbers: !!pumpRef.current?.numbers }
-      if (next.sizes === marks.sizes && next.numbers === marks.numbers) return
+      const next = marksOf(sizesRef.current, pumpRef.current)
+      if (next.sizes === marks.sizes && next.numbers === marks.numbers && next.prices === marks.prices) return
+      if (next.sizes === marks.sizes && next.numbers === marks.numbers && next.prices && marks.prices) { // only other prices
+        marks = next
+        render()
+        return
+      }
       if (turn) place(turn.view)
       const before = distanceFrom(camera.position.clone().sub(new Vector3(controls.target.x, controls.target.y, controls.target.z)))
       marks = next
@@ -686,7 +710,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
   const apart = !!pump?.apart
   useEffect(() => { actions.current?.select(selected) }, [selected])
   useEffect(() => { actions.current?.spread(apart) }, [apart])
-  useEffect(() => { actions.current?.marks() }, [sizes, pump?.numbers])
+  useEffect(() => { actions.current?.marks() }, [sizes, pump?.numbers, pump?.prices])
   useEffect(() => { actions.current?.cut() }, [cut])
 
   useEffect(() => {

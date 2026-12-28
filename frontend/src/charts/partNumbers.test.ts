@@ -1,10 +1,11 @@
 // The numbers on the parts of the whole pump (partNumbers.ts): one circle per part, in the picture, never on each other,
 // lines that do not cross, steady while the pump turns; which point of a part a line ends at; the buttons and the PNG.
+// With prices: pills that never lie on anything, the costliest first, circles for the rest, trial prices marked.
 import { PerspectiveCamera } from 'three'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inkOn } from './ink'
 import {
-  type Balloon, type Kept, SETTLE_MS, SIZES, type Spot, coverOf, createPartNumbers, crosses, findAnchors, placeNumbers,
+  type Balloon, type Kept, type KeptLabels, type PartPrices, PILL, SETTLE_MS, SIZES, type Spot, coverOf, createPartNumbers, crosses, findAnchors, placeLabels, placeNumbers,
   spotsOf, spreadOut, stageCorners, viewOf,
 } from './partNumbers'
 import { type Triple, pumpLayout } from './pumpLayout'
@@ -185,6 +186,97 @@ describe('where the circles go', () => {
   })
 })
 
+describe('where the labels with prices go', () => {
+  const COVER = { left: 170, top: 110, right: 730, bottom: 410 }
+  const NAME = { left: 380, top: 60, right: 540, bottom: 92 } // the picked part's name, or a size
+  const pricesOf = (count: number): PartPrices => new Map(Array.from({ length: count }, (_, i) =>
+    [i + 1, { cost: i % 7 === 6 ? null : (i + 1) * 1375.4, trial: i % 5 === 0 }]))
+  const rect = (b: Balloon) => {
+    const w = b.pill?.width ?? b.size
+    return { left: b.x - w / 2, right: b.x + w / 2, top: b.y - b.size / 2, bottom: b.y + b.size / 2 }
+  }
+  const apart = (a: ReturnType<typeof rect>, b: ReturnType<typeof rect>) => a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top
+  function expectApart(balloons: Balloon[], width: number, height: number, keepOut: ReturnType<typeof rect>[]) {
+    balloons.forEach((b, i) => {
+      const own = rect(b)
+      expect(own.left >= 0 && own.top >= 0 && own.right <= width && own.bottom <= height).toBe(true)
+      for (const other of keepOut) expect(apart(own, other)).toBe(true)
+      for (const other of balloons.slice(i + 1)) { // two circles: by the distance of their middles
+        expect(b.pill || other.pill ? apart(own, rect(other)) : Math.hypot(b.x - other.x, b.y - other.y) >= b.size).toBe(true)
+      }
+    })
+  }
+
+  it.each([5, 12, 40])('%i parts: nothing lies on anything else; every part has a label, the costliest their price', (count) => {
+    const keepOut = [...stageCorners(W, H), NAME]
+    const prices = pricesOf(count)
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const spots = scatter(count, seed, COVER)
+      const { balloons, left } = placeLabels(spots, COVER, { width: W, height: H, keepOut, prices })
+      expect(left).toEqual([])
+      expect(balloons.map((b) => b.part)).toEqual(spots.map((s) => s.part))
+      expectApart(balloons, W, H, keepOut)
+      const pills = balloons.filter((b) => b.pill)
+      expect(pills.length).toBeGreaterThanOrEqual(Math.min(count, 12))
+      const cost = (b: Balloon) => prices.get(b.part)!.cost ?? -1
+      const rest = balloons.filter((b) => !b.pill)
+      if (rest.length) expect(Math.min(...pills.map(cost))).toBeGreaterThanOrEqual(Math.max(...rest.map(cost)))
+      const at = new Map(spots.map((s) => [s.part, s]))
+      pills.forEach((a, i) => pills.slice(i + 1).forEach((b) => expect(crosses(a, at.get(a.part)!, b, at.get(b.part)!)).toBe(false)))
+    }
+  })
+
+  it('the words: whole rupees with Indian grouping, not costed, and a trial price marked', () => {
+    const prices: PartPrices = new Map([[1, { cost: 132500.49, trial: false }], [2, { cost: null, trial: false }], [3, { cost: 30000, trial: true }]])
+    const { balloons } = placeLabels(scatter(3, 1, COVER), COVER, { width: W, height: H, prices })
+    expect(balloons.map((b) => b.pill?.text)).toEqual(['1 · INR 1,32,500', '2 · not costed', '3 · INR 30,000'])
+    expect(balloons.map((b) => b.trial)).toEqual([false, false, true])
+    expect(balloons.every((b) => b.size === PILL)).toBe(true)
+  })
+
+  it('too little room: price, then the circle, then nothing; the picked part always has its price', () => {
+    const [width, height] = [340, 400]
+    const keepOut = stageCorners(width, height)
+    const cover = { left: 20, top: 130, right: 320, bottom: 270 }
+    const spots = scatter(80, 5, cover)
+    const prices = pricesOf(80)
+    for (const picked of [null, 1, 7]) { // the cheapest and one without a cost
+      const { balloons, left } = placeLabels(spots, cover, { width, height, keepOut, prices, picked })
+      expectApart(balloons, width, height, keepOut)
+      expect(balloons.length + left.length).toBe(80)
+      expect(balloons.some((b) => !b.pill)).toBe(true)
+      expect(left.length).toBeLessThanOrEqual(placeNumbers(spots, cover, { width, height, keepOut, picked }).left.length)
+      if (picked) expect(balloons.find((b) => b.part === picked)).toMatchObject({ dashed: false, pill: { text: picked === 1 ? '1 · INR 1,375' : '7 · not costed' } })
+    }
+    const over = { left: -400, top: -300, right: 1300, bottom: 900 } // zoomed in: the pump is not covered up
+    const zoomed = placeLabels(scatter(12, 5, { left: 5, top: 5, right: 335, bottom: 395 }), over, { width, height, keepOut, prices: pricesOf(12), picked: 3 })
+    expectApart(zoomed.balloons, width, height, keepOut)
+    expect(zoomed.left).toEqual([])
+    expect(zoomed.balloons.find((b) => b.part === 3)!.pill).toBeDefined()
+    const covered = zoomed.balloons.filter((b) => b.pill).reduce((sum, b) => sum + b.pill!.width * PILL, 0)
+    expect(covered).toBeLessThan(0.15 * width * height)
+  })
+
+  it('a slow turn leaves the pills where they are, but for a few', () => {
+    let kept: KeptLabels | null = null
+    let before = new Map<number, Balloon>()
+    let jumps = 0
+    const { view, eye } = look(20)
+    const anchors = findAnchors(PUMP, view, eye, picture)
+    for (let degrees = 20; degrees <= 50; degrees += 0.5) {
+      const at = look(degrees)
+      const placed = placeLabels(spotsOf(PUMP, anchors, at.view, at.eye, picture), coverOf(PUMP, at.view, W, H, 0)!,
+        { width: W, height: H, keepOut: stageCorners(W, H), prices: pricesOf(4) }, kept, false)
+      expectApart(placed.balloons, W, H, stageCorners(W, H))
+      expect(placed.balloons.filter((b) => b.pill)).toHaveLength(4)
+      for (const b of placed.balloons) if (before.has(b.part) && Math.hypot(b.x - before.get(b.part)!.x, b.y - before.get(b.part)!.y) > 1) jumps += 1
+      kept = placed.kept
+      before = new Map(placed.balloons.map((b) => [b.part, b]))
+    }
+    expect(jumps).toBeLessThanOrEqual(6)
+  })
+})
+
 describe('a pump cut open', () => {
   const HALF = [0, 1, 0, 0] as const // the front half (y < 0) is cut away
   it('a part inside is seen on its cut face, a part cut away has no number, a hidden one stays dashed', () => {
@@ -269,6 +361,43 @@ describe('the buttons and the PNG', () => {
     expect(ctx.fillText.mock.calls.map((c) => c[0])).toEqual(['1', '2', '3', '4'])
     expect(ctx.setLineDash).toHaveBeenCalledWith([3, 3])
     expect(ctx.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('with prices a button says number and price, a trial price has its own look, and other prices change only the words', () => {
+    const { host, onPick, numbers, button, view } = start()
+    const prices = (casing: number, trial = false): PartPrices => new Map([[1, { cost: casing, trial }], [2, { cost: 842, trial: false }], [3, { cost: null, trial: false }], [4, { cost: 60, trial: false }]])
+    numbers.update(look(30).camera, { ...view, prices: prices(32500) })
+    expect([1, 2, 3, 4].map((p) => button(p).textContent)).toEqual(['1 · INR 32,500', '2 · INR 842', '3 · not costed', '4 · INR 60'])
+    expect(button(1).getAttribute('aria-label')).toBe('Part 1: Casing, INR 32,500')
+    const pill = button(1).firstElementChild as HTMLElement
+    expect(parseFloat(pill.style.fontSize)).toBeGreaterThanOrEqual(12)
+    expect(pill.style.borderStyle).toBe('')
+    const place = button(2).style.transform
+    numbers.update(look(30).camera, { ...view, prices: prices(30000, true) })
+    expect(button(1).textContent).toBe('1 · INR 30,000 trial')
+    expect(button(1).getAttribute('aria-label')).toBe('Part 1: Casing, INR 30,000, trial price')
+    expect([pill.style.borderStyle, pill.style.borderColor]).toEqual(['dashed', 'var(--amber)'])
+    expect(button(2).style.transform.split(',')[1]).toBe(place.split(',')[1]) // still in its row
+    button(1).click()
+    expect(onPick).toHaveBeenCalledWith(1)
+    numbers.update(look(30).camera, view) // the prices off: the plain numbers again
+    expect([1, 2, 3, 4].map((p) => button(p).textContent)).toEqual(['1', '2', '3', '4'])
+    expect(button(1).getAttribute('aria-label')).toBe('Part 1: Casing')
+    expect([pill.style.borderStyle, pill.style.borderColor]).toEqual(['', 'rgb(124, 147, 184)'])
+    expect(host.querySelectorAll('button')).toHaveLength(4)
+  })
+
+  it('paints the prices too, a trial one with a dashed edge in the warning colour', () => {
+    const { numbers, view } = start()
+    numbers.update(look(30).camera, { ...view, prices: new Map([[1, { cost: 30000, trial: true }], [2, { cost: 842, trial: false }], [3, { cost: null, trial: false }], [4, { cost: 60, trial: false }]]) })
+    const [texts, edges, dash]: [string[], string[], number[][]] = [[], [], []]
+    const ctx = { save() {}, restore() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, closePath() {}, fill() {}, strokeStyle: '',
+      setLineDash(d: number[]) { dash.push(d) }, stroke() { edges.push(this.strokeStyle) }, fillText(t: string) { texts.push(t) }, measureText: (t: string) => ({ width: t.length * 7 }) }
+    numbers.settle()
+    numbers.paint(ctx as unknown as CanvasRenderingContext2D, 2, { edge: '#32353A', paper: '#FFFFFF', trial: '#946200' })
+    expect(texts).toEqual(['1 · INR 30,000', ' trial', '2 · INR 842', '3 · not costed', '4 · INR 60'])
+    expect(edges.filter((e) => e === '#946200')).toHaveLength(1)
+    expect(dash).toContainEqual([4, 3])
   })
 
   it('the number on a colour can be read', () => {

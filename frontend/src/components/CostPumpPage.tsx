@@ -33,17 +33,20 @@ import {
   BIG_BUTTON, type Crumb, KindBadge, NotComplete, NumberField, PATH_LINK, PICTURE, PumpBar, cameFrom, itemText, kindOf, pagesBehind, partAsk,
 } from './costPumpShared'
 import { PriceLabel, PriceNotes, pricesLine } from './costPrice'
+import { TrialBar, TrialMark, newlyCosted, trialDifference, trialSub } from './CostTrial'
 import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise, svgSource } from './costShared'
+import { TrialContext, useTrialPrices } from './useTrialPrices'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${num(n, 0)} ${n === 1 ? one : many}`
 
 /** What the page assistant knows of the pump on screen: its totals, what is missing and its parts. */
-export function pumpHelpContext(pump: CostPump | null, view: string, part: CostPumpPart | null): PageHelpContext {
+export function pumpHelpContext(pump: CostPump | null, view: string, part: CostPumpPart | null, trials = 0): PageHelpContext {
   if (!pump) return { title: 'Cost Estimator', selection: {}, summary: [] }
   const t = pump.totals
   const selection: Record<string, unknown> = { pump: pump.name, page: view, pumps_in_batch: pump.batch_qty }
   if (part) selection.part = part.name
   const summary = [
+    ...(trials ? [`The page also shows trial prices on ${plural(trials, 'part')}; the numbers here are the saved estimate without them`] : []),
     `${plural(pump.bodies, 'piece')} of ${plural(t.parts, 'different part')}`,
     `Cost of one pump: ${paise(t.per_pump)}${t.complete ? '' : ` - not complete, ${t.costed} of ${t.parts} parts costed`}`,
     `Made parts: material ${paise(t.material)}, machining ${paise(t.machining)}; bought parts ${paise(t.bought)}`,
@@ -71,25 +74,30 @@ function WeightTile({ pump }: { pump: CostPump }) {
 function PumpTiles({ pump }: { pump: CostPump }) {
   const t = pump.totals
   const made = t.material + t.machining
+  const trial = pump.trial
+  const more = newlyCosted(pump)
   const partly = t.complete ? '' : `not complete: ${num(t.costed, 0)} of ${num(t.parts, 0)} parts costed`
   return (
     <div className={TILE_GRID} role="group" aria-label="The pump at a glance" data-pump-tiles="">
       <KpiTile label="Parts" value={num(pump.bodies, 0)} sub={`${num(t.parts, 0)} different`} />
       <WeightTile pump={pump} />
-      <KpiTile label={t.complete ? 'Estimated cost per pump' : 'Estimated cost per pump so far'} strong data-pump-total={t.complete ? 'complete' : 'incomplete'}
+      <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} per pump${t.complete ? '' : ' so far'}`} strong data-pump-total={t.complete ? 'complete' : 'incomplete'}
         value={t.per_pump == null ? undefined : paise(t.per_pump)}
-        sub={partly || `made ${paise(made)} · bought ${paise(t.bought)}`}
+        sub={trial ? <TrialSub text={trialSub(t.per_pump, trial.saved_per_pump, more)} partly={partly} /> : partly || `made ${paise(made)} · bought ${paise(t.bought)}`}
         missing={t.per_pump == null ? 'no part has a cost yet' : undefined} />
-      <KpiTile label={`Estimated cost for ${plural(pump.batch_qty, 'pump')}${t.complete ? '' : ' so far'}`} strong
-        value={t.batch_total == null ? undefined : paise(t.batch_total)} sub={partly || 'one batch'}
+      <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} for ${plural(pump.batch_qty, 'pump')}${t.complete ? '' : ' so far'}`} strong
+        value={t.batch_total == null ? undefined : paise(t.batch_total)}
+        sub={trial ? trialSub(t.batch_total, trial.saved_batch_total, more) : partly || 'one batch'}
         missing={t.batch_total == null ? 'no part has a cost yet' : undefined} />
     </div>
   )
 }
 
+const TrialSub = ({ text, partly }: { text: string; partly: string }) => <>{text}{partly && <span className="block">{partly}</span>}</>
+
 /** "Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed". */
 function PricesLine({ pump }: { pump: CostPump }) {
-  const line = pricesLine(pump.totals.prices)
+  const line = pricesLine(pump.totals.prices, pump.trial?.seqs.length)
   return line ? <p className={cn(NOTE, 'm-0')} data-prices-line="">{line}</p> : null
 }
 
@@ -160,12 +168,19 @@ function PumpHome({ pump, drawing, pictures }: { pump: CostPump; drawing: CostDr
 // ------------------------------------------------------------------------------------------------ the full pump
 
 /** The cost beside the drawing and the model: one pump, made and bought parts, and the batch with its size. */
-function PumpCostBox({ pump, onPump }: StepProps) {
+function PumpCostBox({ pump, saved, onPump }: StepProps & { saved: CostPump }) {
   const t = pump.totals
   const soFar = t.complete ? '' : ' so far'
+  const { trial } = pump
+  const more = newlyCosted(pump)
   return (
     <CostBox>
-      <KpiTile label={`Estimated cost per pump${soFar}`} strong value={t.per_pump == null ? undefined : paise(t.per_pump)}
+      {trial && (
+        <KpiTile label={`Estimated cost per pump${t.complete && !more ? '' : ' so far'}`} value={trial.saved_per_pump == null ? undefined : paise(trial.saved_per_pump)}
+          missing={trial.saved_per_pump == null ? 'no part has a cost yet' : undefined} />
+      )}
+      <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} per pump${soFar}`} strong value={t.per_pump == null ? undefined : paise(t.per_pump)}
+        sub={trial ? trialDifference(t.per_pump, trial.saved_per_pump, more) : undefined}
         missing={t.per_pump == null ? 'no part has a cost yet' : undefined} />
       <CostLines lines={[['Made parts', paise(t.material + t.machining)], ['Bought parts', paise(t.bought)]]} />
       {!t.complete && (
@@ -174,8 +189,9 @@ function PumpCostBox({ pump, onPump }: StepProps) {
           <Link to={pumpPath(pump.id, 'parts')} state={cameFrom()} className={PATH_LINK}>See the parts</Link>
         </p>
       )}
-      <PumpInputs pump={pump} onPump={onPump} />
-      <KpiTile label={`Estimated cost for ${plural(pump.batch_qty, 'pump')}${soFar}`} value={t.batch_total == null ? undefined : paise(t.batch_total)}
+      <PumpInputs pump={saved} onPump={onPump} />
+      <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} for ${plural(pump.batch_qty, 'pump')}${soFar}`} value={t.batch_total == null ? undefined : paise(t.batch_total)}
+        sub={trial ? trialSub(t.batch_total, trial.saved_batch_total, more) : undefined}
         missing={t.batch_total == null ? 'no part has a cost yet' : undefined} />
     </CostBox>
   )
@@ -186,6 +202,7 @@ function PumpCostDetails({ pump }: { pump: CostPump }) {
   const t = pump.totals
   return (
     <Fold id="cost-details" icon={Calculator} title="Cost details" note="Material, machining and bought parts of one pump, and when the prices were read">
+      {pump.trial && <span className={cn(NOTE, 'flex flex-wrap items-center gap-2')}><TrialMark />These costs are worked out with your trial prices</span>}
       <div className={TILE_GRID}>
         <KpiTile label="Material" value={paise(t.material)} sub="of the made parts" />
         <KpiTile label="Machining" value={paise(t.machining)} sub="of the made parts" />
@@ -280,10 +297,10 @@ function PartList({ pump, pictures }: { pump: CostPump; pictures: Record<string,
 
 // ------------------------------------------------------------------------------------------------ the page
 
-export default function CostPumpPage({ id, view, seq, draw }: {
-  id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number; draw?: PumpDraw
+export default function CostPumpPage({ id, user, view, seq, draw }: {
+  id: number; user: string; view: 'home' | 'full' | 'parts' | 'part'; seq: number; draw?: PumpDraw
 }) {
-  const [pump, setPump] = useState<CostPump | null>(null)
+  const [saved, setPump] = useState<CostPump | null>(null) // as the server has it
   const [error, setError] = useState<{ text: string; gone: boolean } | null>(null)
   const [tries, setTries] = useState(0)
   const [drawing, setDrawing] = useState<CostDrawing | null>(null)
@@ -306,7 +323,7 @@ export default function CostPumpPage({ id, view, seq, draw }: {
   // the pictures are read once, when a page needs them first
   const needsDrawing = view === 'home' || (view === 'full' && draw !== '3d')
   const needsPictures = view === 'home' || view === 'parts'
-  const known = pump != null
+  const known = saved != null
   useEffect(() => {
     if (!known || !needsDrawing || drawing) return
     let gone = false
@@ -322,10 +339,14 @@ export default function CostPumpPage({ id, view, seq, draw }: {
     return () => { gone = true }
   }, [id, known, needsPictures, pictures])
 
+  // 28-Dec: the pump to show: the saved one, or worked out with the prices the person tries in this tab
+  const trials = useTrialPrices(user, id, saved, view === 'part' ? seq : undefined)
+  const pump = trials.pump
   const onReply = useCallback((reply: CostPumpPartReply) => setPump(reply.pump), [])
   const part = view === 'part' ? pump?.parts.find((p) => p.seq === seq) ?? null : null
   const where = view === 'home' ? 'pump' : view === 'full' ? 'full pump' : view
-  usePageHelpContext('cost', pumpHelpContext(pump, draw ? `${where}, ${drawName(draw)}` : where, part))
+  // the page assistant hears the saved costs only: a trial price stays in this tab, its chats are kept
+  usePageHelpContext('cost', pumpHelpContext(saved, draw ? `${where}, ${drawName(draw)}` : where, saved?.parts.find((p) => p.seq === part?.seq) ?? null, trials.count))
 
   const home = pumpPath(id)
   const full = pumpPath(id, 'full')
@@ -347,14 +368,16 @@ export default function CostPumpPage({ id, view, seq, draw }: {
   const parent = steps[steps.length - 2]?.to ?? '/cost'
   const size = pump?.size_mm.length ? ` · ${pump.size_mm.map((v) => num(v, 0)).join(' × ')} mm` : ''
   return (
+    <TrialContext value={trials}>
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-pump-page={view} data-pump-draw={draw}>
       <PumpBar crumbs={crumbs} parent={parent} />
+      {saved && !error && <TrialBar />}
       {error ? (
         <ErrorBox action={error.gone ? undefined
           : <Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
           {error.text}
         </ErrorBox>
-      ) : !pump ? (
+      ) : !pump || !saved ? (
         <>
           <span className="sr-only" role="status">Loading…</span>
           <Skeleton className="h-24 w-full rounded-xl" />
@@ -368,7 +391,7 @@ export default function CostPumpPage({ id, view, seq, draw }: {
           <Section id="pump-full" icon={Box} title="Full pump" note={`${pump.name}${size}`}
             aside={draw && <span className={ASIDE}><ViewSwitch draw={draw} to={(d) => pumpPath(id, 'full', d)} /></span>}>
             {!draw ? <ViewChoice views={drawing?.views ?? (drawingError ? [] : null)} to={(d) => pumpPath(id, 'full', d)} /> : (
-              <PictureAndCost roomy={draw === '3d'} cost={<PumpCostBox pump={pump} onPump={setPump} />}>
+              <PictureAndCost roomy={draw === '3d'} cost={<PumpCostBox pump={pump} saved={saved} onPump={setPump} />}>
                 {draw === '2d'
                   ? <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !drawingError} reason={drawingError || drawing?.reason || ''}
                     size={sizeFrom(pump.size_mm)} whole large />
@@ -387,7 +410,7 @@ export default function CostPumpPage({ id, view, seq, draw }: {
           <PricesLine pump={pump} />
           {view === 'home' ? <PumpHome pump={pump} drawing={drawing ?? (drawingError ? NO_DRAWING : null)} pictures={pictures} /> : (
             <>
-              <PumpInputs pump={pump} onPump={setPump} prices />
+              <PumpInputs pump={saved} onPump={setPump} prices />
               <NotComplete pump={pump} />
               <PartList pump={pump} pictures={pictures} />
             </>
@@ -396,6 +419,7 @@ export default function CostPumpPage({ id, view, seq, draw }: {
         </Section>
       )}
     </section>
+    </TrialContext>
   )
 }
 

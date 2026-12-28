@@ -12,16 +12,16 @@ import type { CostPrice, CostPriceKind, CostPricesUsed } from '../costTypes'
 import { LABEL, num, paise } from './costShared'
 import { dayOf } from './maintenanceData'
 
-const TONE: Record<CostPriceKind, string> = {
+export const PRICE_TONE: Record<CostPriceKind, string> = {
   market: 'border-success/30 bg-success-soft text-success', estimate: 'border-warning/30 bg-warning-soft text-warning',
   ours: 'border-warning/30 bg-warning-soft text-warning', own: 'border-primary/30 bg-primary-soft text-primary',
   company: 'border-border bg-muted text-foreground', recorded: 'border-border bg-muted text-foreground',
 }
-const PILL = 'inline-flex w-fit items-center rounded-full border px-2 py-0.5 text-[11px] leading-snug font-medium whitespace-nowrap'
+export const PRICE_PILL = 'inline-flex w-fit items-center rounded-full border px-2 py-0.5 text-[11px] leading-snug font-medium whitespace-nowrap'
 
 /** The company's own machine rates per hour: not researched, so always to be confirmed. */
 export function OurRate() {
-  return <span className={cn(PILL, TONE.ours)} data-price="ours">Our rate, to be confirmed</span>
+  return <span className={cn(PRICE_PILL, PRICE_TONE.ours)} data-price="ours">Our rate, to be confirmed</span>
 }
 
 const OPEN_MS = 120 // the mouse rests this long before the details open
@@ -44,7 +44,7 @@ export function PriceLabel({ price, what }: { price: CostPrice; what: string }) 
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  if (!price.sources.length) return <span className={cn(PILL, TONE[price.kind])} data-price={price.kind}>{price.label}</span>
+  if (!price.sources.length) return <span className={cn(PRICE_PILL, PRICE_TONE[price.kind])} data-price={price.kind}>{price.label}</span>
 
   const hover = {
     onPointerEnter: (e: PointerEvent) => { if (e.pointerType !== 'touch') later(true, OPEN_MS) },
@@ -64,7 +64,7 @@ export function PriceLabel({ price, what }: { price: CostPrice; what: string }) 
       <PopoverAnchor asChild>
         <button ref={trigger} type="button" data-price={price.kind} aria-expanded={open} aria-controls={open ? id : undefined}
           aria-label={`${price.label}: ${what}, show the sources`}
-          className={cn(PILL, TONE[price.kind], 'cursor-pointer underline decoration-dotted underline-offset-2',
+          className={cn(PRICE_PILL, PRICE_TONE[price.kind], 'cursor-pointer underline decoration-dotted underline-offset-2',
             'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring')}
           {...hover} onPointerDown={() => { pressed.current = true }}
           onFocus={() => { if (!pressed.current && !quiet.current) now(true); quiet.current = false }}
@@ -155,13 +155,14 @@ export function PoleChoice({ value, disabled, onChoose }: { value: 2 | 4 | null;
   )
 }
 
-/** "Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed" - of the prices a pump uses; '' without any. */
-export function pricesLine(used: CostPricesUsed | undefined): string {
+/** "Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed" - of the prices a pump uses; '' without any.
+ *  trials = how many of them the person only tries (the server counts them as typed ones). */
+export function pricesLine(used: CostPricesUsed | undefined, trials = 0): string {
   if (!used) return ''
   const n = (count: number, one: string, many = `${one}s`) => (count ? [`${num(count, 0)} ${count === 1 ? one : many}`] : [])
   const counts = [
     ...n(used.market, 'market price'), ...n(used.estimate + used.ours, 'to be confirmed', 'to be confirmed'),
-    ...n(used.own, 'your price', 'your prices'), ...n(used.company, 'company rate'), ...n(used.recorded, 'recorded price'),
+    ...n(used.own - trials, 'your price', 'your prices'), ...n(trials, 'trial price'), ...n(used.company, 'company rate'), ...n(used.recorded, 'recorded price'),
   ].join(', ')
   if (!counts) return ''
   return `${used.read_on && used.market + used.estimate ? `Prices read on ${dayOf(used.read_on)} · ` : ''}${counts}`

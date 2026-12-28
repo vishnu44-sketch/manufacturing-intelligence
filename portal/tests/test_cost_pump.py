@@ -13,10 +13,12 @@ import httpx
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from portal import cost, cost_api, cost_links, cost_operations, cost_prices, cost_pump
-from portal.models import CadPart, CostOperation, CostPump, CostRoute, MaterialRate
+from portal.models import CadPart, CostEstimate, CostOperation, CostPump, CostPumpPart, CostRoute, MaterialRate
 from portal.rag import warehouse
 
 STEP_TEXT = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
@@ -207,6 +209,87 @@ def test_a_wrong_number_of_pumps_is_a_400(me, value):
     assert send(me, reverse("api_cost_pump", args=[make(me)]), {"batch_qty": value}).status_code == 400
 
 
+# ---------- 28-Dec: a price that is only tried ----------
+
+def trial_url(pk):
+    return reverse("api_cost_pump_trial", args=[pk])
+
+
+def test_a_trial_price_against_totals_worked_out_by_hand(me):
+    pk = make(me)
+    saved = send(me, reverse("api_cost_pump", args=[pk]), {"batch_qty": 10}).json()
+    assert saved["totals"]["per_pump"] == 1162                  # shaft 320 + bearings 2 x 421
+    pump = send(me, trial_url(pk), {"prices": [{"seq": 4, "unit_price": 12.35}, {"seq": 3, "unit_price": 400},
+                                               {"seq": 1, "own_rate_inr_kg": 120}]}).json()
+    assert pump["trial"] == {"seqs": [4, 3, 1], "saved_per_pump": 1162, "saved_batch_total": 11620}
+    shaft, cover, bearing, screw = pump["parts"]
+    # shaft 2 kg x 120 + 120 = 360, bearings 2 x 400 = 800, screws (no cost before) 4 x 12.35 = 49.40
+    assert [(p["trial"], p["saved_unit_cost"], p["saved_line_cost"], p["unit_cost"], p["line_cost"])
+            for p in (shaft, bearing, screw)] == [
+        (True, 320, 320, 360, 360), (True, 421, 842, 400, 800), (True, None, None, 12.35, 49.4)]
+    assert all((p["price"]["kind"], p["price"]["label"]) == ("own", "Trial price") for p in (shaft, bearing, screw))
+    assert cover == saved["parts"][1] and screw["needs"] == []
+    totals = pump["totals"]
+    assert (totals["material"], totals["machining"], totals["bought"]) == (240, 120, 849.4)
+    assert (totals["per_pump"], totals["batch_total"], totals["costed"]) == (1209.4, 12094, 3)
+    assert totals["complete"] is False and [m["seq"] for m in totals["missing"]] == [2]
+    assert set(pump) - set(saved) == {"trial"} and set(shaft) - set(cover) == {"trial", "saved_unit_cost", "saved_line_cost"}
+
+
+def test_a_trial_gives_the_same_cost_as_saving_the_price(me):
+    pk = make(me)
+    tried = send(me, trial_url(pk), {"prices": [{"seq": 1, "own_rate_inr_kg": 120.004}], "part": 1}).json()
+    found = tried.pop("part")
+    assert found["pump"] == tried and found["part"] == tried["parts"][0]
+    assert found["estimate"]["material"]["price"]["label"] == "Trial price"
+    kept = send(me, part_url(pk, 1), {"own_rate_inr_kg": 120.004}).json()
+    assert kept["part"]["price"]["label"] == "Your price" and set(kept) == set(found)
+    for row in (found["part"], found["estimate"]["material"]):
+        row["price"]["label"] = "Your price"
+    assert found["estimate"] == kept["estimate"] and found["operations"] == kept["operations"]
+    assert {key: found["part"][key] for key in kept["part"]} == kept["part"]
+    assert found["pump"]["totals"] == kept["pump"]["totals"]
+    # a part that is not tried can be asked for too; a saved price is what the trial is compared with
+    other = send(me, trial_url(pk), {"prices": [{"seq": 1, "own_rate_inr_kg": 100}], "part": 3}).json()
+    assert other["part"]["part"]["unit_cost"] == 421 and "trial" not in other["part"]["part"]
+    assert (other["parts"][0]["saved_unit_cost"], other["parts"][0]["unit_cost"]) == (330, 290)     # 2 kg x 20 INR less
+
+
+def test_a_trial_writes_nothing(me, caplog):
+    pk = make(me)
+    send(me, part_url(pk, 3), {"unit_price": 410})
+
+    def stored():
+        return (list(CostPump.objects.values()), list(CostPumpPart.objects.values()), list(CostEstimate.objects.values()),
+                list(MaterialRate.objects.values()))
+    before, page = stored(), me.get(reverse("api_cost_pump", args=[pk])).json()
+    caplog.clear()
+    with CaptureQueriesContext(connection) as ran:
+        assert send(me, trial_url(pk), {"prices": [{"seq": 3, "unit_price": 98765}, {"seq": 1, "own_rate_inr_kg": 120}],
+                                        "part": 1}).status_code == 200
+    assert ran.captured_queries and all(q["sql"].lstrip().upper().startswith("SELECT") for q in ran.captured_queries)
+    assert "98765" not in caplog.text
+    assert stored() == before and me.get(reverse("api_cost_pump", args=[pk])).json() == page
+
+
+@pytest.mark.parametrize("data, words", [
+    ({}, "at least one"), ({"prices": []}, "at least one"), ({"prices": {"seq": 3}}, "at least one"), ([], "JSON object"),
+    ({"prices": [{"seq": 99, "unit_price": 1}]}, "No such part"), ({"prices": [{"seq": True, "unit_price": 1}]}, "No such part"),
+    ({"prices": [{"seq": [3], "unit_price": 1}]}, "No such part"), ({"prices": [3]}, "No such part"),
+    ({"prices": [{"seq": 3, "unit_price": 1}, {"seq": 3, "unit_price": 2}]}, "one price"),
+    ({"prices": [{"seq": 3, "own_rate_inr_kg": 1}]}, "bought part"), ({"prices": [{"seq": 1, "unit_price": 1}]}, "made part"),
+    ({"prices": [{"seq": 2, "unit_price": 1}]}, "Make or Buy"), ({"prices": [{"seq": 3}]}, "type a price"),
+    ({"prices": [{"seq": 3, "unit_price": None}]}, "type a price"), ({"prices": [{"seq": 3, "unit_price": -1}]}, "0 or more"),
+    ({"prices": [{"seq": 3, "unit_price": "x"}]}, "must be a number"), ({"prices": [{"seq": 3, "unit_price": 1e12}]}, "too large"),
+    ({"prices": [{"seq": 3, "unit_price": 10 ** 400}]}, "too large"),
+    ({"prices": [{"seq": 1, "own_rate_inr_kg": 0}]}, "above 0"), ({"prices": [{"seq": 1, "own_rate_inr_kg": 1e7}]}, "at most"),
+    ({"prices": [{"seq": 3, "unit_price": 1}], "part": 99}, "No such part"),
+    ({"prices": [{"seq": 3, "unit_price": 1}], "part": "1"}, "No such part")])
+def test_a_wrong_trial_is_a_clear_400(me, data, words):
+    response = send(me, trial_url(make(me)), data)
+    assert response.status_code == 400 and words in response.json()["detail"]
+
+
 # ---------- the upload ----------
 
 def test_a_single_step_with_many_bodies_becomes_a_pump_and_one_body_stays_as_it_was(me, reader, monkeypatch):
@@ -284,9 +367,11 @@ def test_a_pump_is_only_its_owners_also_for_staff(me, client):
     assert client.delete(reverse("api_cost_pump", args=[pk])).status_code == 404
     assert client.post(reverse("api_cost_pump_prices", args=[pk])).status_code == 404
     assert send(client, part_url(pk, 1), {"unit_price": 1}).status_code == 404
+    assert send(client, trial_url(pk), {"prices": [{"seq": 3, "unit_price": 1}]}).status_code == 404
     assert client.get(reverse("api_cost_pumps")).json()["pumps"] == []
     client.logout()
     assert client.get(reverse("api_cost_pump", args=[pk])).status_code == 401
+    assert send(client, trial_url(pk), {"prices": [{"seq": 3, "unit_price": 1}]}).status_code == 401
 
 
 def test_the_pictures_and_models_are_kept_and_go_with_the_pump(me, isolated):
