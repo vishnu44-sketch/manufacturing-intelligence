@@ -1120,6 +1120,20 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
       onBrowse()
     }
   }
+  /** 28-Dec (owner: "I click that product two times to go back, it is not going"): a double-click on the card in the
+   *  middle of the 3D drawing goes straight back to the connections its chain was opened from ("it should stay on
+   *  connections only"): its own connections never close to the chain in between; opened from none: nothing changes. */
+  const openDrawn = (id: string) => {
+    const middle = anchor ? id === anchor.id : steps.length === 1 && id === reply?.node.id
+    if (!middle) {
+      openCard(id)
+      return
+    }
+    if (quiet(id) || !cameFrom?.shown) return
+    cancelOpen()
+    recent.current = { id, at: Date.now() }
+    onReturn?.(cameFrom)
+  }
   /** 24-Dec: the way back from a page that shows no chain (the chain stops, a step not read, a drawing that failed):
    *  one step back; from the first card to the page it was opened from (its connections shown again); none: Browse. */
   const previous = () => {
@@ -1224,7 +1238,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
               {!drawn3d.across && (
                 <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground">
                   <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
-                  {loading ? 'Reading the next stage…' : hint}{steps.length > 1 && !reason && !loading ? ' · Double-click the top card to go back' : ''}
+                  {loading ? 'Reading the next stage…' : hint}{(steps.length > 1 || (three && cameFrom?.shown)) && !reason && !loading ? ' · Double-click the top card to go back' : ''}
                 </span>
               )}
               {anchor && (
@@ -1290,7 +1304,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
               <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
                 {three ? (
                   <Graph3D key={redraw} data={drawn3d.data ?? graph} center={top.id} selected={selected3d} title={title} subtitle=""
-                    onSelect={(id) => clickCard(acrossCardId(id))} onOpen={(id) => openCard(acrossCardId(id))} onNoWebGL={lost3d}
+                    onSelect={(id) => clickCard(acrossCardId(id))} onOpen={(id) => openDrawn(acrossCardId(id))} onNoWebGL={lost3d}
                     onLost={() => setLost(key)}
                     guided={!isDoc} across={drawn3d.across} onMore={showMoreAcross} onBack={closeCategory}
                     panelRoom={panelHidden && window.innerWidth > PANEL_BESIDE ? PANEL_ROOM : 0} beside={beside}

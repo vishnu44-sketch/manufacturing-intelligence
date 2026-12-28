@@ -1215,6 +1215,24 @@ describe('Back from a chain opened out of the connections, and a drawing that st
     expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
   })
 
+  it('28-Dec: a double-click on the card in the middle goes straight back to the connections it came from, also from its own connections; from none: they stay', async () => {
+    const wait = () => act(() => new Promise((done) => { window.setTimeout(done, 700) })) // (past the quiet time of a double-click)
+    const twice = (id: string) => act(() => { lastGraph().click(id); lastGraph().click(id) })
+    await fromConnections(reply([SAKURA], 'RFQS', [node('rfq', 'RFQ-9', 'RFQ-9')]))
+    await waitFor(() => expect(lastGraph().ids()).toEqual([SAKURA.id, 'rfq:RFQ-9']))
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Back to chain' }).length).toBeGreaterThan(0))
+    await wait()
+    twice(SAKURA.id)
+    await connectionsBack()
+    expect(stepsInAddress()).toEqual([PUMP.id])
+    await wait()
+    twice(PUMP.id) // opened from no connections: they stay
+    await wait()
+    await connectionsBack()
+    expect(stepsInAddress()).toEqual([PUMP.id])
+  })
+
   it('the browser\'s Back returns to the connections as well; closed by the user they stay closed', async () => {
     await fromConnections(SAKURA_CHAIN)
     await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
