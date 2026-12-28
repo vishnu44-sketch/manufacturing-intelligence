@@ -3,7 +3,7 @@
 // node - full up to 15 around the middle one, short above that, full on hover / select; the first places keep the
 // cards clear of each other, the layout's forces grow with the count; pills on the hovered or selected node's
 // links, thin light lines, the three zoom buttons), a click
-// selects (the middle node too: its details), two quick clicks go in (on the middle node: back, 09-Dec), the balls can be dragged, the wheel zooms only near
+// selects (the middle node too: its details), two quick clicks go in (on the middle node: back, 09-Dec), the balls are locked in place, the wheel zooms only near
 // the nodes, Fit (the first picture back: each ball glides to where it was when the layout first settled, the
 // middle one pinned at the centre, nothing laid out again), full screen, Similar customers keeps the nodes in place,
 // the theme (light / dark: the scene's colours change, the balls stay), and leaving 3D takes the library apart.
@@ -259,7 +259,8 @@ describe('the 3D view: the drawing, and the page\'s switch', () => {
     expect(screen.getByRole('img', { name: /Knowledge graph around Aurora Hydraulics Private Limited: 4 nodes.*Drawn in 3D/ }))
       .toBeInTheDocument()
     expect(graph.config).toEqual({ controlType: 'orbit' })                     // drag turns it around the middle
-    expect(graph.props.enableNodeDrag).toBe(true)                               // a ball can be dragged
+    expect(graph.props.enableNodeDrag).toBe(false)                              // 28-Dec: the cards are locked in place
+    expect([graph.props.onNodeDrag, graph.props.onNodeDragEnd]).toEqual([undefined, undefined])
     expect(graph.props.backgroundColor).toBe('#F8F9FB')                         // the light box (bg-muted)
     first.unmount()                                                             // another page and back: 3D again
     expect(graph.destroyed).toBe(true)
@@ -468,13 +469,6 @@ describe('the 3D view: the drawing, and the page\'s switch', () => {
     frames.finish()
     for (const id of ids) at(graph.node(id)).forEach((value, i) => expect(value).toBeCloseTo(first.get(id)![i], 9))
     expect(graph.cam.position).toEqual(start)
-
-    // a ball dropped somewhere: its link as long as its new place asks
-    const pump = graph.node(ids[1])
-    Object.assign(pump, { x: 200, y: 50, z: 0 })
-    graph.props.onNodeDragEnd(pump, { x: 0, y: 0, z: 0 })
-    const link = graph.data.links.find((l: { edge: GraphEdge }) => l.edge.target === pump.id)
-    expect(graph.linkLength(link)).toBeCloseTo(Math.hypot(200, 50))
   })
 
   it('the first places keep every card clear of the others, up to 30 nodes on a laptop-sized drawing', () => {

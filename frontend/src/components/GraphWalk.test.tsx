@@ -1,11 +1,11 @@
 // 28-Dec (owner: "we don't want to control the user, they can go any place"): the Knowledge graph from card to card, in 2D and
 // 3D. A card with its connections at once (no chain); a click: its details, the picture stays; a double-click or Show
-// connections: that card in the middle; a list opens in its place; a double-click on the middle card, Back and the browser's
+// connections: that card in the middle; a list opens in a popup (GraphListPopup.test.tsx); a double-click on the middle card, Back and the browser's
 // Back: one place back, as it was left; the path; old addresses; a walk customer > RFQ > shipment > serial > product > part >
 // supplier and back. 3d-force-graph and ECharts are fakes; no server.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BACK, JUNCTION, MORE } from '../charts/Graph3D'
+import { JUNCTION, MORE } from '../charts/Graph3D'
 import { PERIOD, node } from '../test/acrossReplies'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
@@ -82,25 +82,28 @@ const quiet = () => act(() => new Promise((done) => { window.setTimeout(done, 60
 const address = () => new URLSearchParams(window.location.search).getAll('step')
 const panel = () => screen.getByRole('complementary', { name: 'Node details' })
 const pathText = () => within(screen.getByRole('navigation', { name: 'Path' })).getByRole('list').textContent
-const asked = (fetch: ReturnType<typeof fakeFetch>, url: string) => fetch.mock.calls.filter(([u]) => String(u) === url).length
+const popup = () => screen.findByRole('dialog', { name: 'Won RFQs of Sakura' })
+const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+/** The list popup over Sakura: a row picked. */
+const pickRow = async (label: string) => {
+  fireEvent.click(await within(await popup()).findByRole('button', { name: new RegExp(`^${label}`) }))
+}
 
-/** The drawing on the screen, 2D or 3D: the cards in it, a click, a double-click, its extra cards. */
+/** The drawing on the screen, 2D or 3D: the cards in it, a click, a double-click. */
 const VIEWS = {
   '3d': {
-    cards: () => (lastGraph()?.ids() ?? []).filter((id: string) => ![JUNCTION, MORE, BACK].some((head) => id.startsWith(head))),
+    cards: () => (lastGraph()?.ids() ?? []).filter((id: string) => ![JUNCTION, MORE].some((head) => id.startsWith(head))),
     click: (id: string) => act(() => { lastGraph().click(id) }),
     twice: (id: string) => act(() => { lastGraph().click(id); lastGraph().click(id) }),
-    more: `${MORE}RFQS||in|won`, back: `${BACK}RFQS||in|won`,
   },
   '2d': {
-    cards: () => ((lastChart()?.option?.series[0].data ?? []) as { id: string }[]).map((one) => one.id).filter((id) => !/^(j|cap|more|back):/.test(id)),
+    cards: () => ((lastChart()?.option?.series[0].data ?? []) as { id: string }[]).map((one) => one.id).filter((id) => !/^(j|cap|more):/.test(id)),
     click: (id: string) => act(() => { on('click')({ dataType: 'node', data: { id } }) }),
     twice: (id: string) => act(() => {
       on('click')({ dataType: 'node', data: { id } })
       on('click')({ dataType: 'node', data: { id } })
       on('dblclick')({ dataType: 'node', data: { id } })
     }),
-    more: 'more:RFQS||in|won', back: 'back:RFQS||in|won',
   },
 }
 const on = (name: string) => lastChart().on.mock.calls.find(([event]) => event === name)![1] as (p: unknown) => void
@@ -125,32 +128,17 @@ describe.each(['2d', '3d'] as const)('from card to card (%s)', (kind) => {
     expect(within(panel()).getByRole('button', { name: 'Show connections of Rekha' })).toBeInTheDocument()
   })
 
-  it('a list opens in its place: 5 of its cards, "+5 more", and back to all lists', async () => {
-    const { fetch, view } = await open(kind)
-    await waitFor(() => expect(view.cards()).toContain(card('won')))
-    view.click(card('won'))
-    await waitFor(() => expect(view.cards()).toEqual([SAKURA.id, ...WON.slice(0, 5).map((one) => one.id), REKHA.id]))
-    expect(address()).toEqual([SAKURA.id])
-    view.click(view.more)
-    await waitFor(() => expect(view.cards()).toHaveLength(12))
-    view.click(view.back)
-    await waitFor(() => expect(view.cards()).toContain(card('lost')))
-    view.click(card('won'))
-    await waitFor(() => expect(view.cards()).toContain(WON[0].id))
-    expect(asked(fetch, listUrl('won'))).toBe(1)
-  })
-
   it('customer > RFQ list > RFQ > shipment > serial > product > part > supplier, and all the way back by double-click', async () => {
     const { view } = await open(kind)
     await waitFor(() => expect(view.cards()).toContain(card('won')))
     view.click(card('won'))
-    await waitFor(() => expect(view.cards()).toContain(WON[0].id))
-    view.click(view.more)
-    await waitFor(() => expect(view.cards()).toHaveLength(12))
     const steps = [WON[0], SHIP, SERIAL, PUMP, SHAFT, MILL]
     for (const step of steps) {
-      await quiet()
-      view.twice(step.id)
+      if (step === WON[0]) await pickRow('RFQ-100')
+      else {
+        await quiet()
+        view.twice(step.id)
+      }
       await waitFor(() => expect(view.cards()[0]).toBe(step.id))
       expect(address()).toEqual([step.id])
     }
@@ -163,9 +151,12 @@ describe.each(['2d', '3d'] as const)('from card to card (%s)', (kind) => {
       view.twice(back.id)
       await waitFor(() => expect(view.cards()[0]).toBe(i < 5 ? steps[4 - i].id : SAKURA.id))
     }
-    // the first place as it was left: the list open with 10 cards, the RFQ selected
-    expect(view.cards()).toEqual([SAKURA.id, ...WON.slice(0, 10).map((one) => one.id), REKHA.id])
-    expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent('RFQ-100')
+    // the first place as it was left: its list open again over the same picture; closed: that card alone
+    expect(view.cards()).toEqual([SAKURA.id, card('won'), card('lost'), REKHA.id])
+    expect(await within(await popup()).findAllByRole('listitem')).toHaveLength(12)
+    fireEvent.click(within(await popup()).getByRole('button', { name: 'Close' }))
+    await closed()
+    expect(pathText()).toBe('BrowseSakura')
     // and no place before it: a double-click does nothing, Back goes to Browse
     await quiet()
     view.twice(SAKURA.id)
@@ -175,7 +166,7 @@ describe.each(['2d', '3d'] as const)('from card to card (%s)', (kind) => {
     fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
     expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('region', { name: 'Browse' })).getByRole('button', { name: /Back to Sakura/ }))
-    await waitFor(() => expect(view.cards()).toHaveLength(12))
+    await waitFor(() => expect(view.cards()).toHaveLength(4))
   }, 30_000)
 })
 
@@ -186,15 +177,17 @@ describe('back, the path and old addresses', () => {
     fireEvent.doubleClick(within(panel()).getByRole('button', { name: label }))
     await waitFor(() => expect(view.cards()[0]).toBe(id))
   }
-  const openList = async () => {
+  /** From the panel: the won RFQs, and the first of them. */
+  const throughList = async () => {
     fireEvent.click(await within(await screen.findByRole('complementary', { name: 'Node details' })).findByRole('button', { name: 'Won' }))
-    await within(panel()).findByRole('button', { name: WON[0].label })
+    await pickRow('RFQ-100')
+    await waitFor(() => expect(view.cards()[0]).toBe(WON[0].id))
+    await closed()
   }
 
   it('the browser\'s Back and the page\'s Back are the same place, a double press never goes two', async () => {
     await open('3d')
-    await openList()
-    await goTo(WON[0].label, WON[0].id)
+    await throughList()
     await goTo(SHIP.label, SHIP.id)
     act(() => window.history.back())
     await waitFor(() => expect(view.cards()[0]).toBe(WON[0].id))
@@ -206,13 +199,16 @@ describe('back, the path and old addresses', () => {
     await quiet()
     expect(address()).toEqual([WON[0].id])
     act(() => window.history.back())
-    await waitFor(() => expect(view.cards()).toContain(WON[4].id)) // the list still open
+    await waitFor(() => expect(view.cards()[0]).toBe(SAKURA.id))
+    await popup()                                                   // the list still open
+    act(() => window.history.back())
+    await closed()
+    expect(view.cards()[0]).toBe(SAKURA.id)
   })
 
   it('a click on a step of the path goes there', async () => {
     await open('3d')
-    await openList()
-    await goTo(WON[0].label, WON[0].id)
+    await throughList()
     await goTo(SHIP.label, SHIP.id)
     await goTo(SERIAL.label, SERIAL.id)
     expect(pathText()).toBe('BrowseSakuraRFQ-100SHP-1SN-1')
@@ -221,20 +217,21 @@ describe('back, the path and old addresses', () => {
     expect(pathText()).toBe('BrowseSakuraRFQ-100')
     fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
     await waitFor(() => expect(view.cards()[0]).toBe(SAKURA.id))
-    expect(pathText()).toBe('BrowseSakura')
+    await popup()
+    expect(screen.getByRole('navigation', { name: 'Path', hidden: true }).querySelector('ol')!.textContent).toBe('BrowseSakura')
   })
 
   it('after a refresh and from the menu: the same place, its open list and its way back', async () => {
     const { page } = await open('3d')
-    await openList()
-    await goTo(WON[0].label, WON[0].id)
+    await throughList()
     page.unmount()                                                  // a refresh: the entry's notes stay in the browser
     renderAt(window.location.pathname, <GraphPage />)               // (and the menu's /graph alone)
     await waitFor(() => expect(view.cards()[0]).toBe(WON[0].id))
     expect(address()).toEqual([WON[0].id])
     expect(pathText()).toBe('BrowseSakuraRFQ-100')
     fireEvent.click(screen.getByRole('button', { name: '↩ Back' }))
-    await waitFor(() => expect(view.cards()).toContain(WON[4].id))
+    await waitFor(() => expect(view.cards()[0]).toBe(SAKURA.id))
+    await popup()
     expect(address()).toEqual([SAKURA.id])
   })
 

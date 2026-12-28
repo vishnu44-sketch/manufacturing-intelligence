@@ -1,0 +1,17 @@
+/* 28-Dec: the list popup of the Knowledge graph (GraphListPopup.tsx): it grows out of the card that was clicked (--list-x /
+   --list-y: from the popup's middle to that card, --list-s: how small it starts) and goes back into it. Calm: no bounce. */
+.graph-list[data-state='open'] { animation: graph-list-in .23s cubic-bezier(.22, 1, .36, 1); }
+.graph-list[data-state='closed'] { animation: graph-list-out .18s ease-in forwards; pointer-events: none; }
+.graph-list-shade[data-state='open'] { animation: graph-list-fade .23s ease-out; }
+.graph-list-shade[data-state='closed'] { animation: graph-list-fade .18s ease-in reverse forwards; }
+.graph-list-row { animation: graph-list-fade .18s ease-out both; }
+@keyframes graph-list-in {
+  from { opacity: 0; transform: translate(var(--list-x, 0), var(--list-y, 0)) scale(var(--list-s, .95)); }
+}
+@keyframes graph-list-out {
+  to { opacity: 0; transform: translate(var(--list-x, 0), var(--list-y, 0)) scale(var(--list-s, .95)); }
+}
+@keyframes graph-list-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .graph-list[data-state], .graph-list-shade[data-state], .graph-list-row { animation: none; }
+}

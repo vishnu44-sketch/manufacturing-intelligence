@@ -42,10 +42,9 @@ export interface GraphChartProps {
   totals?: Record<string, number> // how many links each band of the top node has in all
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps
   height?: number // full screen: the graph as tall as the screen
-  // 28-Dec: the connections' groups (graphOption.groupBands), the next cards of one and the way back from an open list
+  // 28-Dec: the connections' groups (graphOption.groupBands), and all the cards of one (its list popup)
   groups?: AcrossGroup3D[]
   onMore?: (group: string) => void
-  onBack?: (group: string) => void
 }
 
 const NEAR = 110 // px around the cards' middles where the mouse wheel still zooms (about half a card)
@@ -62,10 +61,10 @@ function nodeId(params: unknown): string {
 
 /** What a click on this id is: a node of the graph, an extra card of a band ("+N more", "Show fewer", "See all")
  *  or a part of the drawing that does nothing (a caption, a joint of the lines). */
-export function clickTarget(id: string): { kind: 'node' | 'back' | 'more' | 'less' | 'all' | 'none'; band: string } {
+export function clickTarget(id: string): { kind: 'node' | 'more' | 'less' | 'all' | 'none'; band: string } {
   const at = id.indexOf(':')
   const head = at > 0 ? id.slice(0, at) : ''
-  if (head === 'back' || head === 'more' || head === 'less' || head === 'all') return { kind: head, band: id.slice(at + 1) }
+  if (head === 'more' || head === 'less' || head === 'all') return { kind: head, band: id.slice(at + 1) }
   if (!id || head === 'cap' || head === 'j') return { kind: 'none', band: '' }
   return { kind: 'node', band: '' }
 }
@@ -125,7 +124,7 @@ function dotsBox(chart: EChartsType): Box | null {
 interface Shown { data: GraphData; center: string | null; fits: number; width: number }
 
 export default function GraphChart({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height, groups, onMore, onBack,
+  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height, groups, onMore,
 }: GraphChartProps) {
   const theme = useThemeName()
   const colours = useMemo(() => readColours(theme), [theme])
@@ -139,8 +138,8 @@ export default function GraphChart({
     const bands = old.center === center ? old.bands.filter((key) => key !== band) : []
     return { center, bands: open ? [...bands, band] : bands }
   }), [center])
-  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand, groups, onMore, onBack })
-  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand, groups, onMore, onBack }
+  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand, groups, onMore })
+  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand, groups, onMore }
   // as tall as the tree needs, within the limits (full screen: the screen's height)
   const tall = useMemo(() => height ?? Math.min(groups ? MAX_TALL_GROUPS : narrow ? MAX_TALL_NARROW : MAX_TALL,
     Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes, groups }))),
@@ -203,7 +202,6 @@ export default function GraphChart({
     const id = nodeId(params)
     const { kind, band } = clickTarget(id)
     if (kind === 'node') handlers.current.onSelect(id)
-    else if (kind === 'back') handlers.current.onBack?.(band)
     else if (kind === 'more' && handlers.current.groups) handlers.current.onMore?.(band)
     else if (kind === 'more' || kind === 'less') handlers.current.toggleBand(band, kind === 'more')
     else if (kind === 'all') handlers.current.onSeeAll?.(band)
@@ -269,7 +267,7 @@ export default function GraphChart({
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
         {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details, double-click it to see its connections.
-        &quot;+N more&quot; adds the next cards of a group. Drag to move, scroll on the graph or pinch to zoom; Fit shows it all again.
+        A list card and &quot;+N more&quot; open a list to search in. Drag to move, scroll on the graph or pinch to zoom; Fit shows it all again.
       </div>
     </Card>
   )

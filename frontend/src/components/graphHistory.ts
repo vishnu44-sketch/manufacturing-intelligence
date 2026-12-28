@@ -2,13 +2,15 @@
 // any place"): the page shows one PLACE at a time - a card in the middle with its connections around it - and every
 // place the user goes to is one history entry (router.tsx). Its state keeps, under `graph`:
 //  - trail: the places before it, the first one first (the path at the top), each with what was done there (picks);
-//  - picks: what was done on THIS place (an open list, more cards, the search, the card selected): written at every
+//  - picks: what was done on THIS place (the search, the card selected, an open list popup): written at every
 //    change, so the page's Back, the browser's Back and Forward and a page refresh show the place as it was left;
 //  - linked: how many of the trail are the browser's entries directly before this one: Back then goes back in the
 //    browser's history (one place back is the same place for both). The others are opened in this entry's stead.
+// 28-Dec: an open list popup is an entry of its own: the same card again, its picks with `popup`. Back from a record picked in
+// it opens it as it was left, the next Back closes it. The path at the top names each card once (pathOf).
 // Kept in history.state (not in memory): another tab has its own. The last place of this tab is kept too (sessionStorage):
 // /graph alone (the menu) opens it again.
-import type { AcrossPicks } from './graphAcrossData'
+import { type AcrossPicks, NO_PICKS } from './graphAcrossData'
 
 /** A place the user came through: its card ('customer:14') and name, and what was done there. */
 export interface GraphPlace {
@@ -30,9 +32,12 @@ const PICKED = 12 // ... and how many of them with what was done there
 const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
 function isPicks(value: unknown): value is AcrossPicks {
-  return isObject(value) && isObject(value.more) && Array.isArray(value.found) && Array.isArray(value.out) && isObject(value.open)
-    && typeof value.find === 'string' && typeof value.selected === 'string'
+  return isObject(value) && Array.isArray(value.found) && typeof value.find === 'string' && typeof value.selected === 'string'
+    && (value.popup === undefined || isPopup(value.popup))
 }
+
+const isPopup = (value: unknown) => isObject(value) && [value.base, value.key, value.q].every((one) => typeof one === 'string')
+  && typeof value.pages === 'number' && typeof value.top === 'number'
 
 function isPlace(value: unknown): value is GraphPlace {
   return isObject(value) && typeof value.id === 'string' && value.id.includes(':') && typeof value.label === 'string'
@@ -57,13 +62,20 @@ export function graphEntry(): GraphEntry {
   }
 }
 
+/** The path at the top: each card once - a card with its list popup open is the same card (at: its place in the trail, the
+ *  last one of them: as it was left). now: the card in the middle. */
+export function pathOf(trail: GraphPlace[], now: string): { place: GraphPlace; at: number }[] {
+  return trail.map((place, at) => ({ place, at })).filter(({ place, at }) => place.id !== (trail[at + 1]?.id ?? now))
+}
+
 let made = 0
 
 /** The state of a new entry of the graph page (navigate's `state`). */
 export function entryState(trail: GraphPlace[] = [], linked = 0, picks?: AcrossPicks): { graph: GraphEntry } {
   made += 1
   const kept = trail.slice(-DEEP)
-  const places = kept.map((place, i) => (i < kept.length - PICKED ? { id: place.id, label: place.label } : place))
+  const places = kept.map((place, i) => (i >= kept.length - PICKED ? place : { id: place.id, label: place.label,
+    ...(place.picks?.popup ? { picks: { ...NO_PICKS, popup: place.picks.popup } } : {}) }))
   return { graph: { at: `${Date.now()}-${made}`, trail: places, linked: Math.min(linked, places.length), ...(picks ? { picks } : {}) } }
 }
 
@@ -81,7 +93,7 @@ export function keepPicks(at: string, picks: AcrossPicks): void {
     write(picks)
   } catch {
     try {
-      write({ ...picks, found: [], out: [] }) // too big to keep: without the cards the search added
+      write({ ...picks, found: [] }) // too big to keep: without the cards the search added
     } catch {
       // the browser keeps nothing: Back shows the place as at first
     }
@@ -91,13 +103,15 @@ export function keepPicks(at: string, picks: AcrossPicks): void {
 // ---------- the last place of this tab ----------
 const LAST_KEY = 'mi.graphPlace'
 
-/** The place shown last in this tab, with its path; null: none. */
+/** The place shown last in this tab, with its path; null: none. (A list popup open there: closed - the menu opens the card.) */
 export function lastPlace(): { id: string; trail: GraphPlace[]; picks?: AcrossPicks } | null {
   try {
     const kept: unknown = JSON.parse(window.sessionStorage.getItem(LAST_KEY) ?? 'null')
     if (!isObject(kept) || typeof kept.id !== 'string' || !kept.id.includes(':')) return null
-    return { id: kept.id, trail: Array.isArray(kept.trail) && kept.trail.every(isPlace) ? kept.trail : [],
-      ...(isPicks(kept.picks) ? { picks: kept.picks } : {}) }
+    const trail: GraphPlace[] = Array.isArray(kept.trail) && kept.trail.every(isPlace) ? kept.trail : []
+    const picks = isPicks(kept.picks) ? kept.picks : undefined
+    if (picks?.popup && trail[trail.length - 1]?.id === kept.id) trail.pop()
+    return { id: kept.id, trail, ...(picks ? { picks: { ...picks, popup: undefined } } : {}) }
   } catch {
     return null // storage blocked or a broken value: the Browse start page
   }

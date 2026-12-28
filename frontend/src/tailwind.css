@@ -126,6 +126,7 @@
    Tailwind classes were only built when a listed file happened to use the same class) */
 @source "./components/GraphConnections.tsx";
 @source "./components/GraphAcross.tsx";
+@source "./components/GraphListPopup.tsx";
 @source "./components/GraphTrace.tsx";
 @source "./charts/TraceChart.tsx";
 @source "./components/CostPage.tsx";

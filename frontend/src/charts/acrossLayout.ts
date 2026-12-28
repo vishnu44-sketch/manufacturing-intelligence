@@ -4,8 +4,6 @@
 // While the connections are shown everything in the drawing (chips, headings, tiles, the anchor's card) has a size in
 // the graph's own units, not on the screen: when the camera must stand further back all of it shrinks together, so
 // what does not overlap here never overlaps on the screen, at any zoom.
-import { searchWords } from '../components/graphAcrossData'
-
 /** 22-Dec: the cards across one card: the anchor (a card of the drawing), the ids of the cards beside it and their
  *  bands (each drawn as its own column with a heading; none given: one band per card type). */
 export interface Across3D {
@@ -15,7 +13,7 @@ export interface Across3D {
 }
 
 /** One band across the anchor: its heading ('Customers') and its cards' ids, in their order. 23-Dec: how many there
- *  are in all (total: 'Customers · 5 of 14'), and how many its "+N more" tile adds (more; none or 0: no tile). */
+ *  are in all (total: 'Customers · 5 of 14'), and how many its "+N more" tile stands for (more; none or 0: no tile). */
 export interface AcrossGroup3D {
   title: string
   ids: string[]
@@ -23,8 +21,6 @@ export interface AcrossGroup3D {
   key?: string
   total?: number
   more?: number
-  left?: number // a full band: this many are only found by the search (said in its heading)
-  back?: string // an open list: the words of a tile before its cards that goes back to all lists ('All categories')
   all?: number // 28-Dec: the number in its heading when its cards are lists ('RFQs · 900': Won, Lost, Open)
 }
 
@@ -32,22 +28,16 @@ export interface AcrossGroup3D {
 export function acrossCaption(group: AcrossGroup3D): string {
   if (group.all !== undefined) return `${group.title} · ${group.all.toLocaleString('en-IN')}`
   const count = group.ids.length
-  return `${group.title} · ${count.toLocaleString('en-IN')}${(group.total ?? 0) > count ? ` of ${(group.total as number).toLocaleString('en-IN')}` : ''}${group.left ? ` · ${searchWords(group.left)}` : ''}`
+  return `${group.title} · ${count.toLocaleString('en-IN')}${(group.total ?? 0) > count ? ` of ${(group.total as number).toLocaleString('en-IN')}` : ''}`
 }
 
-/** 23-Dec: the id start of a band's "+5 more" tile - a dashed card in the drawing, no node of the graph: a click asks
- *  for the next cards; no details, not in the legend, the counts or the text for screen readers. */
+/** 23-Dec: the id start of a band's "+9 more" tile - a dashed card in the drawing, no node of the graph: a click opens
+ *  the whole band as a list (28-Dec: GraphListPopup); no details, not in the legend, the counts or the text for screen readers. */
 export const MORE = 'more|'
-/** ... and of the "All categories" tile of an open category. */
-export const BACK = 'back|'
 
 /** The id of a band's "+N more" tile. */
 export function moreId(group: AcrossGroup3D): string {
   return `${MORE}${group.key ?? group.title}`
-}
-
-export function backId(group: AcrossGroup3D): string {
-  return `${BACK}${group.key ?? group.title}`
 }
 
 /** What one node takes, in px around its middle (y up): side = half its width, up / down = above / under its middle. */
@@ -71,8 +61,7 @@ export const ACROSS_JOIN = 11
 export const CHIPS = [{ w: 216, h: 56 }, { w: 184, h: 56 }]
 /** 24-Dec: with room to spare the camera comes this much nearer at most: the cards up to 1 / ZOOM_IN times as big. */
 export const ZOOM_IN = 0.8
-export const MORE_SIZE = { w: 92, h: 34 } // px: the tiles
-export const BACK_SIZE = { w: 128, h: 34 }
+export const MORE_SIZE = { w: 104, h: 34 } // px: the tile
 const TALL = 1000 // px: the drawing on the page grows up to this for its cards in full size ...
 const TALLEST = 1700 // ... and past it only while they would be smaller than SMALLEST
 const SMALLEST = 0.8
@@ -112,7 +101,7 @@ export interface AcrossPlan {
 export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossCard>, anchor: Room,
   view: { width: number; height: number; middle?: number }, headWidth: (caption: string) => number): AcrossPlan {
   const bands = groups.filter((group) => group.ids.length > 0).map((group, band) => {
-    const ids = [...(group.back ? [backId(group)] : []), ...group.ids, ...(group.more ? [moreId(group)] : [])]
+    const ids = [...group.ids, ...(group.more ? [moreId(group)] : [])]
     const sizes = ids.map((id) => cards.get(id) ?? { w: 0, up: 0, down: 0 })
     const caption = acrossCaption(group)
     return { ids, band, caption, head: headWidth(caption), w: Math.max(...sizes.map((one) => one.w)),
@@ -150,7 +139,7 @@ export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossC
         const headY = y - ACROSS_HEAD / 2
         plan.heads.push({ caption: block.band.caption, x: sign > 0 ? left : left + block.width - block.band.head, y: headY, width: block.band.head, band: block.band.band })
         block.band.ids.forEach((id, i) => {
-          const tile = id.startsWith(MORE) || id.startsWith(BACK)
+          const tile = id.startsWith(MORE)
           const wide = tile ? Math.min(cards.get(id)?.w ?? block.band.w, block.band.w) : block.band.w // (a tile is narrower than a card)
           plan.spots.set(id, { x: left + wide / 2 + (i % block.cols) * block.pitch, y: firstRow - Math.floor(i / block.cols) * rowH })
         })
@@ -191,11 +180,11 @@ export interface AcrossPicture {
   plan: AcrossPlan
 }
 
-/** Each card's room for one chip size, the tiles' too. */
+/** Each card's room for one chip size, the tile's too. */
 export function chipSizes(groups: AcrossGroup3D[], chip: { w: number; h: number }): Map<string, AcrossCard> {
   const of = ({ w, h }: { w: number; h: number }): AcrossCard => ({ w, up: h / 2, down: h / 2 })
   return new Map(groups.flatMap((group) => [...group.ids.map((id) => [id, of(chip)] as [string, AcrossCard]),
-    [moreId(group), of(MORE_SIZE)], [backId(group), of(BACK_SIZE)]]))
+    [moreId(group), of(MORE_SIZE)]]))
 }
 
 /** The best picture for a drawing this wide: at `height` when every card fits in full size, else as much taller as they

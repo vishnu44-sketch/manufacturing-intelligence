@@ -68,8 +68,8 @@ export interface GraphView {
   expanded?: Iterable<string> // the bands whose "+N more" was opened
   totals?: Record<string, number> // how many links each band has in all (the top node's reply: groups)
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps ("See all" follows the path); none: the old rule
-  // 28-Dec: the connections' groups as the page has them (the same as the 3D picture's): their headings and order, a "+5
-  // more" card that asks for the next ones, and one before an open list's cards that goes back to all lists
+  // 28-Dec: the connections' groups as the page has them (the same as the 3D picture's): their headings and order, and a "+9
+  // more" card that opens the whole group as a list
   groups?: AcrossGroup3D[]
 }
 
@@ -223,8 +223,8 @@ export function bandsOf(data: GraphData, top: GraphNode | undefined, totals: Rec
 export interface ShownBand extends Band {
   shown: GraphNode[]
   hidden: number // nodes of this band not drawn ("+N more")
-  extra: ('back' | 'more' | 'less' | 'all')[]
-  back?: string // the words of its card back to all lists
+  extra: ('more' | 'less' | 'all')[]
+  opens?: boolean // 28-Dec: its "+N more" opens a list (not the rest of the band here)
 }
 
 /** 28-Dec: the connections' groups as bands: their cards as the page ordered them, nothing folded here. */
@@ -239,8 +239,8 @@ export function groupBands(data: GraphData, top: GraphNode | undefined, groups: 
       return ids.has(other) ? [[other, edge]] : []
     }))
     return { key: group.key ?? group.title, type: nodes[0]?.type ?? 'item', nodes, links, total: group.total ?? nodes.length,
-      caption: acrossCaption(group), shown: nodes, hidden: group.more ?? 0, back: group.back,
-      extra: [...(group.back ? ['back' as const] : []), ...(group.more ? ['more' as const] : [])] }
+      caption: acrossCaption(group), shown: nodes, hidden: group.more ?? 0, opens: true,
+      extra: group.more ? ['more' as const] : [] }
   }).filter((band) => band.nodes.length > 0)
 }
 
@@ -264,10 +264,9 @@ export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: 
 }
 
 /** The words on an extra card: [its line, its small line]. */
-export function extraWords(kind: 'back' | 'more' | 'less' | 'all', band: ShownBand): [string, string] {
-  if (kind === 'back') return [`‹ ${band.back}`, 'Close this list']
+export function extraWords(kind: 'more' | 'less' | 'all', band: ShownBand): [string, string] {
   const plural = bandName(band.key).toLowerCase()
-  if (kind === 'more') return [`+${band.hidden.toLocaleString('en-IN')} more`, 'Show them here']
+  if (kind === 'more') return [`+${band.hidden.toLocaleString('en-IN')} more`, band.opens ? 'Open the list' : 'Show them here']
   if (kind === 'less') return ['Show fewer', 'Only the biggest ones']
   return [`See all ${band.total.toLocaleString('en-IN')}`, `Open the list of ${plural}`]
 }
@@ -292,7 +291,7 @@ const xml = (text: string) => escapeHtml(text)
 /** A list card's second line, as in 3D: '118 RFQs · INR 4.8 Cr'. */
 const listFact = (node: GraphNode) => [node.sub, node.amount ? `INR ${shortIndian(node.amount)}` : ''].filter(Boolean).join(' · ')
 
-export type CardKind = 'top' | 'card' | 'back' | 'more' | 'less' | 'all'
+export type CardKind = 'top' | 'card' | 'more' | 'less' | 'all'
 
 /** One card as an SVG picture ('image://…'), RING px wider on each side for its soft ring. kind 'top': the big
  *  top card (name, a line with its type and place, its numbers); 'card': a node under it (name and fact line);
@@ -312,7 +311,7 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
   if (ring) {
     parts.push(`<rect x="-3" y="-3" width="${w + 6}" height="${h + 6}" rx="${radius + 3}" fill="none" stroke="${colour}" stroke-opacity="${colours.dark ? 0.4 : 0.22}" stroke-width="5"/>`)
   }
-  if (kind === 'back' || kind === 'more' || kind === 'less' || kind === 'all') {
+  if (kind === 'more' || kind === 'less' || kind === 'all') {
     parts.push(`<rect x="0.75" y="0.75" width="${w - 1.5}" height="${h - 1.5}" rx="${radius}" fill="${colours.surface}" stroke="${colour}" stroke-opacity="0.7" stroke-width="1.5" stroke-dasharray="5 4"/>`)
     const big = narrowText(w) ? 12 : 13
     parts.push(`<text x="${w / 2}" y="${h / 2 - 2}" text-anchor="middle" ${fontAttr} font-size="${big}" font-weight="700" fill="${colour}">${xml(fitText(lines[0] ?? '', w - 20, big, true))}</text>`)

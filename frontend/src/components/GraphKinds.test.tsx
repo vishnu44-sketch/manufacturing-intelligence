@@ -108,7 +108,7 @@ describe('the headings of the connections', () => {
   it('many products by category keep the heading; the search box names the kinds', () => {
     const answer = connections(BEARING, [['USED_IN', 'Used in products', { product: 60 }, [PUMP]]])
     answer.groups[0].categories = [{ key: 'GCI', label: 'GCI', products: 60, amount: null, amount_text: '' }]
-    const [group] = byCategory(acrossView(answer, BEARING.id), answer, BEARING.id, {}, () => undefined).groups
+    const [group] = byCategory(acrossView(answer, BEARING.id), answer, BEARING.id).groups
     expect([group.title, group.looks]).toEqual(['Used in products, by category', ['category']])
     const used = connections(MACHINED, [['USED_IN', 'Used in assemblies', { assembly: 9 }, [HEAD]]])
     expect(findWords(acrossView(used, MACHINED.id).groups)).toBe('Find an assembly…')

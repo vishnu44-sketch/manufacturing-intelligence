@@ -4,25 +4,22 @@
 // listed when the reply has them, and the cards popping in one after another (Motion; nothing moves for people who
 // asked for less motion). One click on a card (Space): its details; a double-click (Enter): its own connections.
 // Nothing across: a short line, never an empty panel.
-// 23-Dec: a band lists its first 5 cards ("5 of 14"); "Show 5 more" adds the next ones, in step with the "+5 more"
-// tile of the drawing. A band with more than 5: a search box over ALL the connections (by name or code, asked on the
-// server a moment after the last key; a late answer to an older text is ignored) - its results take the place of the
-// bands until the box is empty; a click on one adds its card to the drawing and shows its details. A band has at
-// most 25 cards (the drawing's too): then a short line points to the search. A group with many cards comes as lists first
-// (products by category, RFQs won / lost / open ...): a click (Space, Enter) on one opens it in the band's place, "All
-// categories" / "All lists" goes back.
-import { ArrowLeftRight, ChevronLeft } from 'lucide-react'
+// 23-Dec: a band lists its first 5 cards ("5 of 14"); 28-Dec: "Show all 14" opens the whole band in the list popup
+// (GraphListPopup), as the "+9 more" tile of the drawing does, and so does a click (Space, Enter) on a list (products by
+// category, RFQs won / lost / open ...). A band with more than 5: a search box over ALL the connections (by name or code,
+// asked on the server a moment after the last key; a late answer to an older text is ignored) - its results take the place of
+// the bands until the box is empty; a click on one shows its details (and adds its card to the drawing).
+import { ArrowLeftRight } from 'lucide-react'
 import { motion } from 'motion/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { wantsMotion } from '../charts/chartOption'
 import { linkFact } from '../charts/graphLook'
 import { shortIndian } from '../charts/pickChart'
 import type { GraphNode } from '../types'
 import { AuthError, problemText } from '../api'
-import { ACROSS_STEP, type AcrossCard, type AcrossGroup, backWords, canDrillAcross, findWords, isCategoryCard, searchWords } from './graphAcrossData'
+import { ACROSS_STEP, type AcrossCard, type AcrossGroup, CATEGORY_CARD, canDrillAcross, findWords, isCategoryCard } from './graphAcrossData'
 import { lookOf } from './graphData'
 import LookDot from './LookDot'
 
@@ -39,10 +36,7 @@ interface GraphAcrossProps {
   selectedId: string | null
   onPick: (id: string) => void
   onOpen: (id: string, keyboard?: boolean) => void
-  onMore: (group: string) => void // the next cards of one band
-  opening: string // the list being read ('': none)
-  openError: string
-  onAllLists: (group: string) => void // back from a band's open list to its lists
+  onMore: (group: string) => void // all cards of one band: its list popup
   onFind: (q: string) => Promise<AcrossGroup[]> // every connection whose name or code holds the text, per band
   onFound: (group: string, card: AcrossCard) => void
   onOpenFound: (card: GraphNode) => void
@@ -65,12 +59,13 @@ function AcrossRow({ card, link, active, index, moving, onPick, onOpen }: { card
         active && 'bg-primary-soft hover:bg-primary-soft')}>
       <span className="flex min-w-0 items-baseline gap-1.5">
         <LookDot look={lookOf(card)} className="translate-y-[3px]" />
-        <button type="button" aria-current={active ? 'true' : undefined}
+        <button type="button" {...(isCategoryCard(card.id) ? { 'aria-haspopup': 'dialog' as const, 'data-opens-list': card.id.slice(CATEGORY_CARD.length) } : {})}
+          aria-current={active ? 'true' : undefined}
           title={`${card.label}: ${words}`}
           onClick={(event) => {
             window.clearTimeout(timer.current)
             if (event.detail >= 2) return // the 2nd click of a double-click: the dblclick goes to its connections
-            if (event.detail === 0) onPick(card.id)
+            if (event.detail === 0 || isCategoryCard(card.id)) onPick(card.id)
             else timer.current = window.setTimeout(() => onPick(card.id), CLICK_WAIT)
           }}
           onDoubleClick={() => {
@@ -125,10 +120,10 @@ function factOf({ node, edge }: AcrossCard): string {
 }
 
 /** One band: its name, how many are listed of how many, the net sales of the links listed, its cards. */
-function Band({ group, start, moving, selectedId, onPick, onOpen, before, children }: { group: AcrossGroup; start: number; moving: boolean;
-  selectedId: string | null; onPick: (card: AcrossCard) => void; onOpen: (card: AcrossCard, keyboard?: boolean) => void; before?: ReactNode; children?: ReactNode }) {
+function Band({ group, start, moving, selectedId, onPick, onOpen, children }: { group: AcrossGroup; start: number; moving: boolean;
+  selectedId: string | null; onPick: (card: AcrossCard) => void; onOpen: (card: AcrossCard, keyboard?: boolean) => void; children?: ReactNode }) {
   return (
-    <section aria-label={group.title} data-by-category={group.within?.base} className="mt-2 first:mt-0">
+    <section aria-label={group.title} className="mt-2 first:mt-0">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="inline-flex items-center gap-1.5">
           {group.looks.map((look) => <LookDot key={look} look={look} />)}
@@ -141,7 +136,11 @@ function Band({ group, start, moving, selectedId, onPick, onOpen, before, childr
           {group.amount ? ` · INR ${shortIndian(group.amount)}` : ''}
         </span>
       </div>
-      {before}
+      {group.within && (
+        <div className="mb-1 text-[11.5px] text-muted-foreground">
+          {group.within.words} in {group.within.categories.length.toLocaleString('en-IN')} {group.type === 'category' ? 'categories' : 'lists'} · click one to open it
+        </div>
+      )}
       <ul className={cn(LIST, 'm-0 list-none bg-card p-0')}>
         {group.cards.map((card, i) => (
           <AcrossRow key={card.node.id} card={card.node} link={factOf(card)} active={card.node.id === selectedId}
@@ -153,28 +152,16 @@ function Band({ group, start, moving, selectedId, onPick, onOpen, before, childr
   )
 }
 
-export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen, onMore, opening, openError, onAllLists, onFind, onFound,
+export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen, onMore, onFind, onFound,
   onOpenFound, text, onText }: GraphAcrossProps) {
   const [moving] = useState(wantsMotion)
   const count = groups.reduce((sum, group) => sum + group.cards.length, 0)
   const find = useFind(onFind, text)
   const searchable = groups.some((group) => group.within || group.total > ACROSS_STEP)
-  // a list opened or closed takes the pressed button away: the keyboard goes on from the band's first button
-  const box = useRef<HTMLElement>(null)
-  const openNow = groups.map((group) => group.within?.open ?? '').join('|')
-  const lastBand = useRef('')
-  const openBefore = useRef(openNow)
-  useEffect(() => {
-    if (openBefore.current === openNow) return
-    openBefore.current = openNow
-    if (document.activeElement !== document.body) return
-    const bands = [...(box.current?.querySelectorAll<HTMLElement>('[data-by-category]') ?? [])]
-    bands.find((band) => band.dataset.byCategory === lastBand.current)?.querySelector<HTMLElement>('button')?.focus()
-  }, [openNow])
   const finding = searchable && find.q !== ''
   const starts = (list: AcrossGroup[], at: number) => list.slice(0, at).reduce((sum, group) => sum + group.cards.length, 0)
   return (
-    <motion.section ref={box} aria-label={`Connections of ${anchor.label}`} data-across=""
+    <motion.section aria-label={`Connections of ${anchor.label}`} data-across=""
       initial={moving ? { opacity: 0, y: 10 } : false} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: EASE_OUT }}
       className="mt-4 rounded-lg border border-primary/25 bg-primary-soft/40 p-2.5">
       <div className="mb-1.5 flex items-center gap-2">
@@ -187,12 +174,6 @@ export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen
         </div>
       ) : (
         <>
-          {opening && (
-            <div className="mb-2 flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
-              <Spinner />Opening {opening}…
-            </div>
-          )}
-          {openError && <div className="mb-2 text-[12px] text-destructive" role="alert">{openError}</div>}
           {searchable && (
             <input type="search" value={text} maxLength={FIND_MOST} aria-label={`Find a connection of ${anchor.label} by name or code`}
               placeholder={findWords(groups)} onChange={(event) => onText(event.target.value)}
@@ -201,7 +182,7 @@ export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen
           {finding ? (
             <div data-across-found="">
               <div className="mb-1.5 text-[11.5px] text-muted-foreground" role="status">
-                {!find.answer ? 'Searching…' : find.answer.error ? '' : find.answer.groups.length ? 'Click a result to add it to the drawing'
+                {!find.answer ? 'Searching…' : find.answer.error ? '' : find.answer.groups.length ? 'Click a result for its details, double-click it for its connections'
                   : `No match for "${find.q}".`}
               </div>
               {find.answer?.error && <div className="text-[12px] text-destructive" role="alert">{find.answer.error}</div>}
@@ -227,34 +208,12 @@ export default function GraphAcross({ anchor, groups, selectedId, onPick, onOpen
             </div>
           ) : groups.filter((group) => group.cards.length > 0).map((group, i, list) => (
             <Band key={group.key} group={group} start={starts(list, i)} moving={moving} selectedId={selectedId}
-              onPick={(card) => {
-                lastBand.current = group.within?.base ?? ''
-                onPick(card.node.id)
-              }}
-              onOpen={(card, keyboard) => {
-                lastBand.current = group.within?.base ?? ''
-                onOpen(card.node.id, keyboard)
-              }}
-              before={group.within && (group.within.open ? (
-                <Button type="button" variant="outline" size="xs" className="mb-1.5" data-all-lists=""
-                  onClick={() => {
-                    lastBand.current = group.within?.base ?? ''
-                    onAllLists(group.key)
-                  }}>
-                  <ChevronLeft aria-hidden="true" />{backWords(group)}
-                </Button>
-              ) : (
-                <div className="mb-1 text-[11.5px] text-muted-foreground">
-                  {group.within.words} in {group.within.categories.length.toLocaleString('en-IN')} {group.type === 'category' ? 'categories' : 'lists'} · click one to open it
-                </div>
-              ))}>
-              {group.more > 0 ? (
+              onPick={(card) => onPick(card.node.id)} onOpen={(card, keyboard) => onOpen(card.node.id, keyboard)}>
+              {group.more > 0 && (
                 <Button type="button" variant="outline" size="xs" className="mt-1.5 w-full border-dashed" onClick={() => onMore(group.key)}
-                  aria-label={`Show ${group.more} more: ${group.title}`}>
-                  Show {group.more} more
+                  aria-haspopup="dialog" data-opens-list={`${group.key}|`} aria-label={`Show all ${group.total}: ${group.title}`}>
+                  Show all {group.total.toLocaleString('en-IN')}
                 </Button>
-              ) : group.left > 0 && (
-                <div className="mt-1 text-[11.5px] text-muted-foreground" data-across-left="">{searchWords(group.left)}</div>
               )}
             </Band>
           ))}

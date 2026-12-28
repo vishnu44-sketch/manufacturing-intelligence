@@ -494,7 +494,7 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
     expect(seriesData().map((n) => [n.x, n.y])).toEqual(before)
   })
 
-  it('the box grows with the tree; "+5 more" adds the next cards of the group, a double-click on it goes nowhere', async () => {
+  it('"+15 more" opens the whole group as a list, also by a double-click; the picture and its box stay', async () => {
     const rfqs = Array.from({ length: 20 }, (_, i) => node('rfq', `RFQ-${100 + i}`, `RFQ-${100 + i}`, null, { simulated: true }))
     fakeFetch(replies({ [connectionsUrl(AURORA.id)]: { body: connected(AURORA, 'RFQS', rfqs) } }))
     renderAt('/graph', <GraphPage />)
@@ -505,13 +505,10 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
     const folded = height()
 
     click('more:RFQS|')
-    await waitFor(() => expect(nodeIds()).toHaveLength(11))
-    expect(height()).toBeGreaterThanOrEqual(folded)
-    expect(screen.getByRole('complementary', { name: 'Node details' })).toHaveTextContent('Aurora Hydraulics') // the panel stays
     dblclick('more:RFQS|')
-    await new Promise((done) => setTimeout(done, 20))
-    expect(screen.getByRole('navigation', { name: 'Path' })).not.toHaveTextContent('more:')
-    expect(nodeIds()[0]).toBe(AURORA.id)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('20 in all')
+    expect([nodeIds().length, height()]).toEqual([6, folded])
+    expect(new URLSearchParams(window.location.search).getAll('step')).toEqual([AURORA.id])
   })
 })
 
