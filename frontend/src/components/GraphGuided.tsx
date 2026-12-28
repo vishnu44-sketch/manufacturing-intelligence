@@ -609,7 +609,11 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
   useEffect(() => {
     setLost('')
     const kept = key ? graphEntry().shown : undefined
-    if (!kept) return
+    if (!kept) {
+      // 28-Dec: that chain step left (not only gone deeper from it): going into it again shows its chain, not its connections
+      setAcrossAt((now) => (now && (key === now.key || key.startsWith(`${now.key}\n`)) ? now : null))
+      return
+    }
     const { node, ...picks } = kept
     setAcrossAt({ key, node, ...picks })
     setPicked({ key, id: node.id })
@@ -1122,17 +1126,23 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
   }
   /** 28-Dec (owner: "I click that product two times to go back, it is not going"): a double-click on the card in the
    *  middle of the 3D drawing goes straight back to the connections its chain was opened from ("it should stay on
-   *  connections only"): its own connections never close to the chain in between; opened from none: nothing changes. */
+   *  connections only"): its own connections never close to the chain in between; opened from none: nothing changes.
+   *  Always one place back, to where that card was opened: the top card's connections inside a chain go to the step
+   *  before it, the connections of a card under the top one to the chain they were shown from. */
+  const under = anchor !== null && anchor.id !== top?.id
+  const goesBack = under || steps.length > 1 || Boolean(cameFrom?.shown)
   const openDrawn = (id: string) => {
     const middle = anchor ? id === anchor.id : steps.length === 1 && id === reply?.node.id
     if (!middle) {
       openCard(id)
       return
     }
-    if (quiet(id) || !cameFrom?.shown) return
+    if (quiet(id) || !goesBack) return
     cancelOpen()
     recent.current = { id, at: Date.now() }
-    onReturn?.(cameFrom)
+    if (under) closeAcross()
+    else if (steps.length > 1) back(steps.length - 2)
+    else if (cameFrom) onReturn?.(cameFrom)
   }
   /** 24-Dec: the way back from a page that shows no chain (the chain stops, a step not read, a drawing that failed):
    *  one step back; from the first card to the page it was opened from (its connections shown again); none: Browse. */
@@ -1247,7 +1257,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
                   {acrossBusy ? `Reading the connections of ${anchor.label}…`
                     : acrossError ? `The connections of ${anchor.label} could not be read`
                       : acrossCards.length ? `Connections of ${anchor.label}: ${acrossWords} - click one for its details, double-click it to start a new chain there${acrossInfo?.groups.some((group) => group.within && !group.within.open) ? '; a category card opens its products' : ''}${opening ? ` · Opening ${opening}…` : ''}`
-                        : `No connections for ${anchor.label}`}
+                        : `No connections for ${anchor.label}`}{goesBack ? ' · Double-click the card in the middle to go back' : ''}
                 </span>
               )}
               {startingNow && !startingNow.error && (

@@ -53,7 +53,7 @@ from portal.models import CadPart, Document, DocumentLink, DocumentVersion
 PILOT_FAMILY = "TP"
 TEST_REPORT_PRODUCT = "FG00849"     # the test reports and travelers are made for this pump (the pilot)
 SOURCE = "seed_production_documents"
-MAX_ROWS = 50000
+MAX_ROWS = 2_000_000                # as validate_thread; 28-Dec: 50,000 was fewer than the orders and lots there are
 STEP_SOURCE = "Copied from the Cost Estimator"
 # the role that owns each kind of placeholder (synthetic role texts, not people)
 OWNER_ROLES = {
@@ -72,7 +72,7 @@ UNVERIFIED = "Limits: project assumption - not an approved specification (unveri
 
 
 class Missing(Exception):
-    """A sim_ table (or a column it needs) is not in ss_gold."""
+    """A sim_ table (or a column it needs) is not in ss_gold, or it has more rows than one read takes."""
 
 
 def _date(value):
@@ -198,7 +198,8 @@ class Command(BaseCommand):
         from portal.rag import warehouse
         result = warehouse.run_select_params(sql, params, MAX_ROWS)
         if result.get("truncated"):
-            self.skipped.append(f"more than {MAX_ROWS} rows in one read - only the first {MAX_ROWS} were used")
+            # never work on a part of the records: the links of the rows not read would be removed as outdated
+            raise Missing(f"a read of more than {MAX_ROWS} rows - nothing was made or removed from it")
         return [dict(zip(result["columns"], row)) for row in result["rows"]]
 
     def seed_from_warehouse(self):
@@ -220,7 +221,7 @@ class Command(BaseCommand):
             try:
                 self.descriptions = {r["item_code"]: r["description"] or "" for r in
                                      self.rows("SELECT item_code, description FROM sim_items")}
-            except (warehouse.WarehouseUnavailable, warehouse.QueryError):
+            except (Missing, warehouse.WarehouseUnavailable, warehouse.QueryError):
                 self.skipped.append("item descriptions (sim_items could not be read)")
         drawings = self.seed_drawings()
         for step in (self.seed_work_instructions, self.seed_certificates, self.link_orders, self.link_finished_lots,

@@ -16,7 +16,7 @@ Column meanings are the MySQL column COMMENTs (the source of truth). Amounts are
 - Customer lifecycle records (SIMULATED demo data made by `python ml/lifecycle_demo.py`, not real data; 17-Dec): `sim_rfqs` (RFQs and quotes: one won line per real sales order line plus made-up lost / open / not-quoted enquiries), `sim_customer_payments` (one simulated payment per real invoice), `sim_warranty_terms`, `sim_service_tickets` and `sim_warranty_claims` (the delivered units with simulated serials; 18-Dec: every family, before: the trochoid pumps).
 - Every fact key column is NOT NULL and has a real FOREIGN KEY to its dimension, so a plain JOIN never loses rows (Unknown keys point to the -1 row).
 - Questions about sales / revenue / invoice value use `fact_invoice_lines`; about orders, order intake or open orders use `fact_sales_order_lines`; about stock or inventory value use `fact_stock_ledger`.
-- The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). Loaded on 17-Nov-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 02-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
+- The data changes with every load, so never assume a last date: check it with MIN / MAX on the date columns (business rule 'Data coverage'). As of 28-Dec-2026: sales orders 01-Apr-2024 to 31-Oct-2026; invoices 03-Apr-2024 to 31-Oct-2026; calendar 01-Apr-2024 to 31-Mar-2027.
 
 ## How the ss_gold tables join (all foreign keys)
 
@@ -45,7 +45,7 @@ Every relationship is a real FOREIGN KEY (17 in total). Join on exactly these co
 - A fact row whose code or date was not found gets -1 and is NEVER dropped, so totals stay complete. Keep -1 rows in totals and show them as 'Unknown'.
 - -1 is also used where a date does not apply: fact_invoice_lines.note_date_id = -1 on invoice rows (not a note); fact_stock_ledger.posting_date_id = -1 on balance rows.
 - Facts keep the source codes in src_* columns (e.g. fact_sales_order_lines.src_customer_code) so a -1 row can be traced.
-- Service lines (no item code) always have product_id -1; sales orders dated before 21-Dec-2024 have fx_rate_id -1 (no exchange rate). How many -1 keys there are changes with each load: count them with SUM(customer_id = -1) etc.
+- Service lines (no item code) always have product_id -1; an order or invoice dated outside every rate window has fx_rate_id -1 (no exchange rate). How many -1 keys there are changes with each load: count them with SUM(customer_id = -1) etc.
 
 ## Date columns that join to dim_calendar.date_id
 
@@ -182,7 +182,7 @@ Columns:
 
 Table `dim_fx_rates` (dimension, incl. the -1 Unknown row). Primary key: `fx_rate_id`.
 What one row is: INR -> JPY exchange rates (dimension). One row per monthly rate window (21st of the previous month to the 20th = one sales month), plus the Unknown row -1. JPY value = INR value x exchange_rate.
-JPY value = INR value x dim_fx_rates.exchange_rate of the window holding the date: join fact_invoice_lines.fx_rate_id = dim_fx_rates.fx_rate_id (or fact_sales_order_lines.fx_rate_id). The first window starts on 21-Dec-2024 ('Jan 2025') and new months arrive with each load; the -1 row has exchange_rate NULL (no rate for that date).
+JPY value = INR value x dim_fx_rates.exchange_rate of the window holding the date: join fact_invoice_lines.fx_rate_id = dim_fx_rates.fx_rate_id (or fact_sales_order_lines.fx_rate_id). The first window starts on 01-Apr-2024 ('Apr 2024') and new months arrive with each load; the -1 row has exchange_rate NULL (no rate for that date).
 Joined from: fact_invoice_lines.fx_rate_id = dim_fx_rates.fx_rate_id; fact_sales_order_lines.fx_rate_id = dim_fx_rates.fx_rate_id.
 
 Columns:
@@ -624,7 +624,7 @@ Columns:
 ## ml_cross_sell_backtest - how accurate the cross-sell suggestions are (backtest against the best sellers)
 
 Table `ml_cross_sell_backtest` (ML results: the backtest of the cross-sell rules). Primary key: `method`.
-What one row is: one way of suggesting 5 products, checked on the invoices of the last 6 months (test_period, 01-May-2026 - 31-Oct-2026) after learning from the older invoices (train_period, 02-Apr-2024 - 30-Apr-2026): 'Cross-sell rules (top 5)' (used = 'Y', the method of ml_cross_sell) and 'Best sellers (top 5)' (used = 'N': always suggest the 5 best-selling products - the simple rule to beat). For every product of a test invoice with 2 or more products: were its 5 suggestions on that invoice?
+What one row is: one way of suggesting 5 products, checked on the invoices of the last 6 months (test_period, 01-May-2026 - 31-Oct-2026) after learning from the older invoices (train_period, 03-Apr-2024 - 30-Apr-2026): 'Cross-sell rules (top 5)' (used = 'Y', the method of ml_cross_sell) and 'Best sellers (top 5)' (used = 'N': always suggest the 5 best-selling products - the simple rule to beat). For every product of a test invoice with 2 or more products: were its 5 suggestions on that invoice?
 Use it for 'how accurate / how good / how reliable are the cross-sell suggestions', 'what is the hit rate', 'is the cross-sell model better than suggesting best sellers'. Give both rows (the rules and the best sellers) with the periods. The _pct columns are ALREADY percents.
 
 Columns:

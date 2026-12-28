@@ -27,7 +27,7 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
       'Type a name in *Search*, or press *Browse*, pick a list and click a card.',
       'A picture opens. Click a card in it to see its details.',
       'Double-click a card to go inside it and see what comes next.',
-      'Press *Back* to go one step back.',
+      'Press *Back*, or double-click the main card, to go back.',
       'Press *Full screen* for a bigger picture, or *Hide details* for more room.',
     ],
     labels: {

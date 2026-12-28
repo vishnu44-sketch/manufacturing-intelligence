@@ -257,6 +257,30 @@ def test_seed_again_after_new_records_moves_its_own_outdated_links_only(db, monk
     assert counts() == before and "Outdated links removed" not in again and "New links: none." in again
 
 
+class CountingGold(FakeGold):
+    """62,000 orders (28-Dec: more than the old limit of 50,000 rows per read); cuts the reply at max_rows as MySQL's
+    reader does. Only the last order has a drawing."""
+
+    total = 62000
+
+    def __call__(self, sql, params=(), max_rows=500):
+        if "FROM sim_production_orders" in sql:
+            rows = [[f"PO-TP-{n:05d}", "NO-DRAWING"] for n in range(1, self.total)] + [["PO-TP-99999", "FG00849"]]
+            return {"columns": ["order_no", "item_code"], "rows": rows[:max_rows], "truncated": len(rows) > max_rows}
+        return super().__call__(sql, params, max_rows)
+
+
+def test_seed_reads_every_order_and_never_removes_links_after_a_cut_read(db, monkeypatch):
+    monkeypatch.setattr(warehouse, "run_select_params", CountingGold(list(SIM_TABLES)))
+    run_seed()
+    last = DocumentLink.objects.filter(target_kind="production_order", target_key="PO-TP-99999")
+    assert last.count() == 1
+    monkeypatch.setattr("portal.management.commands.seed_production_documents.MAX_ROWS", 1000)
+    text = run_seed()
+    assert last.count() == 1 and "Outdated links removed" not in text
+    assert "Skipped: a read of more than 1000 rows - nothing was made or removed from it" in text
+
+
 # ---------- 15-Dec: more document types and link kinds, owner role, effective date, the seed's new documents ----------
 
 NEW_TYPES = ("requirement", "supplier_approval", "traveler", "nonconformance_report", "test_report", "release_record",

@@ -536,7 +536,8 @@ Run seed_cost_demo first, so the STEP files exist to copy in. Run the seed again
 written its sim_ tables, to add the work instructions, material certificates and the order and lot links. It is safe
 to repeat; after the records were generated again (14-Dec: all 77 trochoid pumps, the orders numbered anew) it moves
 its own order and lot links to the right drawing and says how many it removed. With all pumps it registers about
-1,100 placeholder documents and 16,000 links (a few minutes). --no-warehouse registers only the STEP files.
+1,100 placeholder documents and 16,000 links (a few minutes); with the records of every product (section 13) about
+23,000 documents and 153,000 links (about 45 minutes). --no-warehouse registers only the STEP files.
 
 ## 11. Page chat assistant (18-Dec)
 
@@ -620,14 +621,19 @@ finished (the pages show "not generated yet" until the generators have run; do i
     docker compose --profile load run --rm --entrypoint python loader ml/run_ml.py
     docker compose up -d
     docker compose restart mi-web mi-mcp
+    docker compose exec mi-web python manage.py ingest_docs
 
+- Optional: `docker compose exec mi-web python manage.py seed_production_documents` (section 10) makes the document
+  registry match the new orders. No page shows it today; `validate_thread` check 7 does. About 45 minutes on the laptop
+  (28-Dec: 19,400 new documents, 149,000 links), and it prints nothing until its summary at the end. The pages work
+  while it runs. If it stops, run it again: it goes on where it was.
 - The choice is the same on every PC with the same `inputdata/` (fixed seed). A second run is refused: `load_log` then
   has a run of run_type 'REDUCED'. Data that is already at 30,000 lines or less is refused too.
 - Safe when it stops: the new tables are built as `<table>__new` and checked together, then one RENAME swaps them. An
   error before the swap leaves the live tables as they were. Stopped after the swap: run the command once more (it drops
   the left-over `__old` tables and says the data is already reduced), then go on with the generators.
 - It drops the sim_* and ml_* tables of the old data (not the run history `ml_run_log`): the steps after it make them
-  again. Then run `seed_production_documents` (section 10), so the document links name the new orders.
+  again.
 - On the laptop the same commands with `venv\Scripts\python.exe ml\small_data.py` and so on; then restart the server.
 
 Back to the full data: section 6 (`docker compose --profile load run --rm loader`, and the batch if one was loaded), then
