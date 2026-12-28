@@ -19,19 +19,38 @@
 // picked - by the parent or by a click on it (a press that moved is a turn, never a pick) - then the others are see-through
 // and an arrow with its name points at it, following every turn; the parts move apart and together (APART_MS, at once with
 // less motion). The pump always fits its picture, also after the picture's size changed. A single part follows the theme.
+// 28-Dec: metal that reflects soft light, colours that stay the parts' own (modelLook.ts). And three things the parent
+// switches on (all off at first, all of them in the PNG too; without them the PNG is the canvas as before):
+//   - `sizes` (modelSizes.ts): length, width and height with lines round the model put together, never while it is apart;
+//   - `pump.numbers` (partNumbers.ts): a circle with its number for every part of a pump, a click picks the part;
+//   - `cut` (cutView.ts): the model cut open. The arrow, the numbers and a click then only see what is left of it.
+// No WebGL: onError('off'). The graphics stopped while the model was shown and did not come back within LOST_MS:
+// onError('stopped'); the parent then shows ModelFault (CostDesignView.tsx) with "Try again", which mounts a new viewer.
+//   Who gives way: the arrow's name is placed first, the sizes keep off it, the numbers keep off both. While sizes or
+//   numbers are on the model stands a little smaller, so they have room beside it.
 import { type RefObject, useEffect, useRef } from 'react'
 import {
-  AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry, LineBasicMaterial,
+  BufferAttribute, BufferGeometry, Color, EdgesGeometry, LineBasicMaterial,
   LineSegments, Mesh, MeshStandardMaterial, type Object3D, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { CostMesh } from '../costTypes'
 import { wantsMotion } from './chartOption'
+import type { CutState } from './cutState'
+import { createCutView } from './cutView'
+import { METAL, OUTLINE, freeSharedTable, lightModel, smoothNormals } from './modelLook'
+import { type SizeLabel, type SizeLine, layoutSizes, paintSizes, sizeOverlay, sizesRoom } from './modelSizes'
+import { createPartNumbers, stageCorners } from './partNumbers'
 import type { PumpLayout } from './pumpLayout'
-import { type Aim, boxDistance, buildPump } from './pumpScene'
+import { type Aim, type Rect, boxDistance, buildPump } from './pumpScene'
 import useThemeName from './useThemeName'
 
 export type DesignView = 'front' | 'top' | 'side' | 'iso'
+
+/** Why there is no picture: this browser cannot start 3D, or it stopped. */
+export type ModelFaultKind = 'off' | 'stopped'
+/** How long lost graphics may take to come back by themselves (the PC slept). */
+export const LOST_MS = 1500
 
 export interface MeshViewerHandle {
   show: (view: DesignView) => void
@@ -137,14 +156,15 @@ function buildPart(mesh: CostMesh) {
   geometry.setIndex(new BufferAttribute(count < 65535 ? new Uint16Array(mesh.indices) : new Uint32Array(mesh.indices), 1))
   const [min, max] = [mesh.bbox.min, mesh.bbox.max]
   geometry.translate(-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -(min[2] + max[2]) / 2)
-  geometry.computeVertexNormals()
-  const surface = new MeshStandardMaterial({
-    metalness: 0.35, roughness: 0.5, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-  })
+  smoothNormals(geometry)
+  const surface = new MeshStandardMaterial(METAL)
   const edges = new EdgesGeometry(geometry, 28)
-  const outline = new LineBasicMaterial({ transparent: true, opacity: 0.45 })
+  const outline = new LineBasicMaterial({ transparent: true, opacity: OUTLINE, toneMapped: false })
+  const body = new Mesh(geometry, surface)
+  const lines = new LineSegments(edges, outline)
   return {
-    objects: [new Mesh(geometry, surface), new LineSegments(edges, outline)] as Object3D[],
+    objects: [body, lines] as Object3D[],
+    pieces: [{ mesh: body, also: [lines] }],
     paint: (colours: { part: string; edge: string }) => {
       surface.color = new Color(colours.part)
       outline.color = new Color(colours.edge)
@@ -166,19 +186,33 @@ export interface PumpView {
   selected: number | null
   name: string
   apart: boolean
+  /** A numbered circle for every part. */
+  numbers: boolean
+  nameOf: (part: number) => string
   onPick: (part: number) => void
 }
 
-interface PumpActions { select: (part: number | null) => void; spread: (apart: boolean) => void }
+interface Actions {
+  select: (part: number | null) => void
+  spread: (apart: boolean) => void
+  /** The sizes or the numbers were switched on or off. */
+  marks: () => void
+  cut: () => void
+}
+const NUMBERS_OFF = 48 // between the pump and the circles while the sizes stand there
+const NUMBERS_ROOM = 34 // pixels kept free on every side for the circles
 
-export default function MeshViewer({ mesh, pump, label, handle, onError, onFree }: {
+export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cut = null, onError, onFree }: {
   /** A single part ... */
   mesh?: CostMesh
   /** ... or a whole pump. */
   pump?: PumpView
   label: string
   handle: RefObject<MeshViewerHandle | null>
-  onError?: (reason: string) => void
+  /** The sizes to show (the same list between renders); null: none. */
+  sizes?: SizeLabel[] | null
+  cut?: CutState | null
+  onError?: (fault: ModelFaultKind) => void
   /** The user turned the model away from the named view (it is a free view now). */
   onFree?: () => void
 }) {
@@ -189,10 +223,20 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
   const errorRef = useRef(onError)
   const freeRef = useRef(onFree)
   const pumpRef = useRef(pump)
-  const actions = useRef<PumpActions | null>(null)
+  const sizesRef = useRef(sizes)
+  const cutRef = useRef(cut)
+  const actions = useRef<Actions | null>(null)
+  const sizesBox = useRef<SVGSVGElement>(null)
+  const numbersBox = useRef<HTMLDivElement>(null)
   const callout = useRef<HTMLDivElement>(null)
   const leader = useRef<SVGSVGElement>(null)
-  useEffect(() => { errorRef.current = onError; freeRef.current = onFree; pumpRef.current = pump })
+  useEffect(() => {
+    errorRef.current = onError
+    freeRef.current = onFree
+    pumpRef.current = pump
+    sizesRef.current = sizes
+    cutRef.current = cut
+  })
   const layout = pump?.layout
   const colourOf = pump?.colourOf
 
@@ -201,9 +245,9 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
     if (!element || !(mesh || (layout && colourOf))) return
     let renderer: WebGLRenderer
     try {
-      renderer = new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false })
+      renderer = new WebGLRenderer({ antialias: true, alpha: true, stencil: true, preserveDrawingBuffer: false })
     } catch {
-      errorRef.current?.('this browser cannot draw 3D models')
+      errorRef.current?.('off')
       return
     }
     const width = () => element.clientWidth || 640
@@ -222,17 +266,17 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
     const single = mesh && !whole ? buildPart(mesh) : null
     const scene = new Scene()
     scene.add(...(whole ? [whole.root] : single?.objects ?? []))
+    const cutting = createCutView(renderer, scene, whole?.pieces ?? single?.pieces ?? [])
+    whole?.cutBy(cutting)
+    const overlay = sizeOverlay(sizesBox.current)
+    const numbers = whole && numbersBox.current ? createPartNumbers({
+      host: numbersBox.current, canvas, layout: layout!, colourOf: colourOf!,
+      nameOf: (part) => pumpRef.current?.nameOf(part) ?? '', onPick: (part) => pumpRef.current?.onPick(part),
+    }) : null
 
     const camera = new PerspectiveCamera(FOV, width() / height(), 1, 10)
     camera.up.set(0, 0, 1) // before the controls are made: they keep this "up"
-    const bright = whole ? 1.35 : 1 // the parts of a pump look like the colours beside their names
-    scene.add(camera, new AmbientLight(0xffffff, 0.75 * bright))
-    const key = new DirectionalLight(0xffffff, 1.6 * bright) // follows the camera: the side turned to the viewer is lit
-    key.position.set(0.6, 0.8, 1)
-    camera.add(key)
-    const fill = new DirectionalLight(0xffffff, 0.35)
-    fill.position.set(-1, 1, -0.6)
-    scene.add(fill)
+    const light = lightModel(renderer, scene, camera)
 
     const controls = new OrbitControls(camera, canvas)
     controls.enableDamping = false
@@ -265,6 +309,7 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
     let aside: number | null = null // the name's left edge right of a tall pump; null: above the pump
     let above = 0 // the name's top then
     let room = { w: 0, h: 0, width: 0, height: 0 } // the name's and the picture's size, read then too (not at every drawing)
+    let nameAt: Rect | null = null // where the name is now
     const calloutPlace = (at: { x: number; y: number }) => {
       const { w, h } = room
       const between = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high))
@@ -279,9 +324,11 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       const shown = aim != null
       callout.current.style.visibility = shown ? 'visible' : 'hidden'
       leader.current.style.visibility = shown ? 'visible' : 'hidden'
+      nameAt = null
       if (!aim) return
       const at = whole.whereIs(aim, camera, room.width, room.height)
       const { x, y, w, h } = calloutPlace(at)
+      nameAt = { left: x, top: y, right: x + w, bottom: y + h }
       callout.current.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`
       const from = { x: Math.max(x + Math.min(8, w / 2), Math.min(at.x, x + w - Math.min(8, w / 2))), y: Math.max(y, Math.min(at.y, y + h)) }
       if (from.y > y && from.y < y + h) from.x = at.x < x ? x : x + w
@@ -309,10 +356,29 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       const middle = (covers.top + covers.bottom) / 2
       aim = whole.aim(camera, width(), height(), aside == null ? { x: (covers.left + covers.right) / 2, y: 0 } : { x: aside, y: middle })
     }
+    // the sizes and the numbers, over the drawing
+    let picture = { width: width(), height: height() } // from the last change of size
+    let marks = { sizes: sizesRef.current, numbers: !!pumpRef.current?.numbers } // what the camera left room for
+    let sized: SizeLine[] | null = null
+    const drawMarks = () => {
+      const corners = stageCorners(picture.width, picture.height)
+      const keepOut = whole ? corners : [corners[0], corners[2]] // a single part has no parts button
+      if (nameAt) keepOut.push(nameAt)
+      sized = marks.sizes && !whole?.share ? layoutSizes({ labels: marks.sizes, size: layout?.size ?? mesh!.bbox.size, camera, ...picture, keepOut }) : null
+      overlay.update(sized)
+      if (!numbers || !whole) return
+      for (const { label: { x, y, w, h } } of sized ?? []) keepOut.push({ left: x - w / 2, top: y - h / 2, right: x + w / 2, bottom: y + h / 2 })
+      const plane = cutting.plane()
+      numbers.update(camera, {
+        ...picture, share: whole.share, picked: pumpRef.current?.selected ?? null, shown: marks.numbers, keepOut,
+        cut: plane && [plane.normal.x, plane.normal.y, plane.normal.z, plane.constant], off: sized ? NUMBERS_OFF : undefined,
+      })
+    }
     const render = () => {
       renderer.render(scene, camera)
       drawAxes()
       drawCallout()
+      drawMarks()
     }
 
     let named: DesignView | null = 'iso' // the view the camera is in (null: turned freely by the user)
@@ -325,8 +391,14 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       if (turn && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(turn.frame)
       turn = null
     }
-    const distanceFrom = (from: Vector3) => (layout ? boxDistance(apart ? layout.apartSize : layout.size, from, FOV, camera.aspect)
-      : fitDistance(mesh!.bbox.size, camera.aspect))
+    const distanceFrom = (from: Vector3) => {
+      const size = layout ? (apart ? layout.apartSize : layout.size) : mesh!.bbox.size
+      const bare = layout ? boxDistance(size, from, FOV, camera.aspect) : fitDistance(size, camera.aspect)
+      const withSizes = !!marks.sizes && !(layout && apart)
+      if (!withSizes && !marks.numbers) return bare
+      const inner = sizesRoom(FOV, picture.width, picture.height, marks.numbers ? (withSizes ? NUMBERS_ROOM : NUMBERS_ROOM - 16) : 0)
+      return Math.max(bare, boxDistance(size, from, inner.fov, inner.aspect))
+    }
     const fit = (from: Vector3) => {
       const distance = distanceFrom(from)
       camera.near = distance / 100
@@ -377,6 +449,17 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       }
       turn = { frame: requestAnimationFrame(step), view }
     }
+    /** The model needs another distance than `before`: the camera goes along its line, the user's own zoom is kept. */
+    const refit = (before: number) => {
+      const side = camera.position.clone().sub(new Vector3(controls.target.x, controls.target.y, controls.target.z))
+      const now = distanceFrom(side)
+      if (moving?.camera) moving.camera = { ...moving.camera, to: { ...moving.camera.to, radius: now } }
+      camera.position.sub(side).add(side.multiplyScalar(now / before))
+      ours = true
+      controls.update()
+      ours = false
+      if (aim) { scene.updateMatrixWorld(); point() }
+    }
     // the parts move apart or together; the camera keeps its side and moves back or closer, so all of the pump is seen
     const aimed = () => { if (pumpRef.current?.selected != null) point() }
     const spread = (next: boolean) => {
@@ -398,6 +481,7 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
         const last = moving
         moving = null
         whole.spread(next ? 1 : 0)
+        cutting.refresh()
         if (!last || last.camera) {
           put(orbitAt(from, to, 1))
           ours = true
@@ -416,6 +500,7 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
         if (share >= 1) { end(); return }
         const k = easeInOut(share)
         whole.spread(start + ((next ? 1 : 0) - start) * k)
+        cutting.refresh()
         if (moving.camera) put(orbitAt(moving.camera.from, moving.camera.to, k))
         render()
         moving.frame = requestAnimationFrame(step)
@@ -425,8 +510,27 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
     const select = (part: number | null) => {
       if (!whole) return
       whole.select(part)
+      cutting.refresh()
       aim = null
       if (part != null) point()
+      render()
+    }
+    const mark = () => {
+      const next = { sizes: sizesRef.current, numbers: !!pumpRef.current?.numbers }
+      if (next.sizes === marks.sizes && next.numbers === marks.numbers) return
+      if (turn) place(turn.view)
+      const before = distanceFrom(camera.position.clone().sub(new Vector3(controls.target.x, controls.target.y, controls.target.z)))
+      marks = next
+      refit(before)
+      render()
+    }
+    let cutNow: CutState | null = null
+    const cutOpen = () => {
+      const next = cutRef.current
+      if (next === cutNow || (!next?.on && !cutNow?.on)) return
+      cutNow = next
+      cutting.set(next ?? { on: false, direction: 'front', position: 50, flip: false })
+      aimed()
       render()
     }
     // a click on the pump: pressed and let go at (nearly) the same place, with one finger or the main button
@@ -455,8 +559,8 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       canvas.addEventListener('pointercancel', drop)
       whole.spread(apart ? 1 : 0)
       whole.select(pumpRef.current?.selected ?? null)
-      actions.current = { select, spread }
     }
+    actions.current = { select, spread, marks: mark, cut: cutOpen }
     // the user moved the view (a drag, the wheel, a pinch, the keys): a turn stops where it is; away from the named
     // view -> a free view
     const userMoved = () => {
@@ -478,8 +582,34 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       const colours = designColours(isDark)
       whole?.paint(colours.edge)
       single?.paint(colours)
+      cutting.refresh()
       render()
     }
+    /** The canvas, with the sizes and numbers that are shown painted on it (in the same tick as it was drawn). */
+    const withMarks = (): HTMLCanvasElement => {
+      if (!sized?.length && !marks.numbers) return canvas
+      const paper = document.createElement('canvas')
+      paper.width = canvas.width
+      paper.height = canvas.height
+      const ctx = paper.getContext('2d')
+      if (!ctx) return canvas
+      const colours = designColours(dark)
+      ctx.drawImage(canvas, 0, 0)
+      const ratio = canvas.width / picture.width
+      if (marks.numbers) numbers?.paint(ctx, ratio, colours)
+      paintSizes(ctx, sized, { line: colours.edge, paper: colours.paper }, ratio)
+      return paper
+    }
+    // the graphics were reset (the PC slept): three brings back the model, the reflections are made again
+    let lost: ReturnType<typeof setTimeout> | null = null
+    const notLost = () => {
+      if (lost != null) clearTimeout(lost)
+      lost = null
+    }
+    const restored = () => { notLost(); light.restore(); render() }
+    const stopped = () => { lost ??= setTimeout(() => errorRef.current?.('stopped'), LOST_MS) }
+    canvas.addEventListener('webglcontextlost', stopped)
+    canvas.addEventListener('webglcontextrestored', restored)
     controls.addEventListener('change', changed)
     controls.addEventListener('start', userMoved)
     handle.current = {
@@ -490,9 +620,10 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
         if (turn) place(turn.view) // a turn is finished first: the PNG is the pressed button's view
         scene.background = new Color(designColours(dark).paper) // a PNG on paper, not see-through
         render()
+        numbers?.settle()
         let url: string | null = null
         try {
-          url = canvas.toDataURL('image/png')
+          url = withMarks().toDataURL('image/png')
         } catch {
           url = null
         }
@@ -503,23 +634,17 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
     }
     paint.current(document.documentElement.getAttribute('data-theme') === 'dark')
     place('iso')
+    cutOpen()
     aimed()
     drawCallout()
 
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      const side = camera.position.clone().sub(new Vector3(controls.target.x, controls.target.y, controls.target.z))
-      const before = whole ? distanceFrom(side) : 1
+      const before = distanceFrom(camera.position.clone().sub(new Vector3(controls.target.x, controls.target.y, controls.target.z)))
+      picture = { width: width(), height: height() }
       camera.aspect = width() / height()
       camera.updateProjectionMatrix()
       renderer.setSize(width(), height())
-      if (whole) { // the pump fits the new picture as it did the old one (the user's own zoom is kept)
-        if (moving?.camera) moving.camera = { ...moving.camera, to: { ...moving.camera.to, radius: distanceFrom(side) } }
-        camera.position.sub(side).add(side.multiplyScalar(distanceFrom(side) / before))
-        ours = true
-        controls.update()
-        ours = false
-        if (aim) point()
-      }
+      refit(before) // the model fits the new picture as it did the old one
       render()
     })
     resize?.observe(element)
@@ -535,11 +660,22 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
       resize?.disconnect()
       handle.current = null
       paint.current = null
+      notLost()
+      canvas.removeEventListener('webglcontextlost', stopped)
+      canvas.removeEventListener('webglcontextrestored', restored)
       controls.removeEventListener('change', changed)
       controls.removeEventListener('start', userMoved)
+      // the controls take their key listener off the page the canvas is in; React has taken the canvas out by now, and the
+      // listener would keep this whole viewer in the memory: back in for a moment (it is removed for good below)
+      if (!canvas.isConnected) document.body.appendChild(canvas)
       controls.dispose()
+      numbers?.dispose()
+      overlay.dispose()
+      cutting.dispose()
+      freeSharedTable(renderer, (whole?.pieces ?? single?.pieces ?? []).flatMap(({ mesh: one }) => one.material))
       whole?.dispose()
       single?.dispose()
+      light.dispose()
       renderer.dispose()
       renderer.forceContextLoss?.()
       canvas.remove()
@@ -550,6 +686,8 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
   const apart = !!pump?.apart
   useEffect(() => { actions.current?.select(selected) }, [selected])
   useEffect(() => { actions.current?.spread(apart) }, [apart])
+  useEffect(() => { actions.current?.marks() }, [sizes, pump?.numbers])
+  useEffect(() => { actions.current?.cut() }, [cut])
 
   useEffect(() => {
     paint.current?.(theme === 'dark')
@@ -584,8 +722,12 @@ export default function MeshViewer({ mesh, pump, label, handle, onError, onFree 
             className="pointer-events-none absolute top-0 left-0 max-w-[min(240px,70%)] truncate rounded-md border border-border bg-card px-2.5 py-1.5 text-[12.5px] leading-tight font-semibold text-heading shadow-sm">
             {pump.name}
           </div>
+          <div ref={numbersBox} className="pointer-events-none absolute inset-0 overflow-hidden" />
         </>
       )}
+      {/* over the numbers: their lines do not run through a size */}
+      <svg ref={sizesBox} aria-hidden="true" data-model-sizes=""
+        className="pointer-events-none absolute inset-0 size-full overflow-hidden select-none" />
     </div>
   )
 }

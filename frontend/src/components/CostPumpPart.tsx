@@ -11,9 +11,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
-import type { CostOptions, CostPump, CostMeshReply, CostPumpChoice, CostPumpPart, CostPumpPartReply } from '../costTypes'
+import type { CostOptions, CostPump, CostMeshReply, CostPumpChoice, CostPumpPart, CostPumpPartReply, CostView } from '../costTypes'
 import { type PumpDraw, pumpPath } from '../router'
-import { DesignStage } from './CostDesignView'
+import type { ModelFaultKind } from '../charts/MeshViewer'
+import { DesignStage, ModelFault } from './CostDesignView'
 import { Breakdown, materialText } from './CostEstimatePanel'
 import { GeometryTiles } from './CostPartPicker'
 import { sizeOf } from './costDims'
@@ -55,10 +56,11 @@ function PartCostBox({ reply }: { reply: CostPumpPartReply }) {
 }
 
 /** The part's 3D model in the page; without one, the reason (the drawing is one click away at the top). */
-function PartModel({ pumpId, part, reply, onReply }: {
-  pumpId: number; part: CostPumpPart; reply: CostMeshReply | null; onReply: (reply: CostMeshReply) => void
+function PartModel({ pumpId, part, drawing, reply, onReply }: {
+  pumpId: number; part: CostPumpPart; drawing: CostView[]; reply: CostMeshReply | null; onReply: (reply: CostMeshReply) => void
 }) {
   const [failed, setFailed] = useState('')
+  const [fault, setFault] = useState<ModelFaultKind | null>(null)
   const known = reply != null
   useEffect(() => {
     if (known) return
@@ -76,11 +78,13 @@ function PartModel({ pumpId, part, reply, onReply }: {
       </div>
     )
   }
+  if (fault) return <ModelFault fault={fault} onRetry={() => setFault(null)} />
   if (!mesh) return <Skeleton className="h-[min(60vh,520px)] w-full rounded-xl" data-part-model="loading" />
   const faces = reply?.faces
   return (
     <>
-      <DesignStage mesh={mesh} code={part.name} onError={setFailed} className="h-[min(60vh,520px)]" />
+      <DesignStage mesh={mesh} code={part.name} drawing={drawing} size={sizeOf(part.geometry)} onError={setFault}
+        className="h-[min(60vh,520px)]" />
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5" data-part-model="ok">
         <span className="text-[13px] font-medium text-heading tabular-nums">{mesh.bbox.size.map((v) => num(v, 1)).join(' × ')} mm</span>
         <span className={NOTE}>Drag to turn, scroll to zoom</span>
@@ -166,7 +170,7 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
           <PictureAndCost cost={<PartCostBox reply={reply} />}>
             {draw === '2d'
               ? <DrawingBox views={reply.drawing.views} code={row.name} loading={false} reason={reply.drawing.reason} size={sizeOf(row.geometry)} large />
-              : <PartModel pumpId={pumpId} part={row} reply={mesh} onReply={setMesh} />}
+              : <PartModel pumpId={pumpId} part={row} drawing={reply.drawing.views} reply={mesh} onReply={setMesh} />}
           </PictureAndCost>
         )}
       </Section>

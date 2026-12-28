@@ -14,7 +14,7 @@
 // CNC lathe is a "Turning centre". The operations come from /api/cost/operations; an uploaded file brings its own
 // (its SAP item's and what its shape says); typed geometry without an item falls back to what its size says.
 import { Cog, PenTool, Wrench } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -25,7 +25,7 @@ import { costApi } from '../costApi'
 import type { CostDrawing, CostGeometry, CostOperationsReply, CostPart, CostPartOperation, CostView } from '../costTypes'
 import { CAPTION, type CostChartSpec, ChartCard, DetailsToggle, KpiTile, NOTE, Section, TILE_GRID, num, svgSource } from './costShared'
 import { DesignViewButton } from './CostDesignView'
-import { DimensionedView } from './CostDimView'
+import { DimensionedView, FullView, FullViewButton } from './CostDimView'
 import { type Size3, type ViewDims, dimsInWords, sizeOf, viewSizes } from './costDims'
 import { type Subject, geometryOf, partOf } from './CostPartPicker'
 
@@ -230,17 +230,20 @@ export function OperationsOverview({ data, error, chosen, onRetry }: {
 
 // ------------------------------------------------------------------------------------------------ the drawing
 
-function ViewCard({ view, code, dims, big, large, onToggle }: {
-  view: CostView; code: string; dims?: ViewDims; big: boolean; large: boolean; onToggle: () => void
+function ViewCard({ view, code, dims, large, onOpen }: {
+  view: CostView; code: string; dims?: ViewDims; large: boolean; onOpen: (from: HTMLElement) => void
 }) {
   return (
-    <figure className={cn('m-0 flex min-w-0 flex-col gap-1', big && 'col-span-full')} data-view={view.key}>
-      <figcaption className={CAPTION}>{view.label}</figcaption>
-      <button type="button" onClick={onToggle} aria-pressed={big} aria-label={`${view.label} view${dims ? `, ${dimsInWords(dims)}` : ''}${big ? ' (smaller)' : ' (larger)'}`}
+    <figure className="m-0 flex min-w-0 flex-col gap-1" data-view={view.key}>
+      <div className="flex items-center justify-between gap-2">
+        <figcaption className={CAPTION}>{view.label}</figcaption>
+        <FullViewButton view={view} onOpen={onOpen} />
+      </div>
+      <button type="button" onClick={(e) => onOpen(e.currentTarget)} aria-label={`${view.label} view${dims ? `, ${dimsInWords(dims)}` : ''} (open full screen)`}
         className="flex cursor-zoom-in items-center justify-center rounded-lg border border-border bg-white p-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
-        {dims ? <DimensionedView svg={view.svg} label={view.label} code={code} dims={dims} maxHeight={big ? 420 : large ? 230 : 150} shrink={big} /> : (
+        {dims ? <DimensionedView svg={view.svg} label={view.label} code={code} dims={dims} maxHeight={large ? 230 : 150} /> : (
           <img src={svgSource(view.svg)} alt={`${view.label} view of ${code}`} draggable={false}
-            className={cn('block w-full object-contain', big ? 'max-h-[420px]' : large ? 'h-[230px]' : 'h-[150px]')} />
+            className={cn('block w-full object-contain', large ? 'h-[230px]' : 'h-[150px]')} />
         )}
       </button>
     </figure>
@@ -280,13 +283,15 @@ export function PartDrawing({ subject, parts }: { subject: Subject; parts: CostP
   )
 }
 
-/** The 2D drawing's box: the views (a click makes one larger) or the reason, and what goes under them. 24-Dec: the front,
+/** The 2D drawing's box: the views (a click opens one full screen) or the reason, and what goes under them. 24-Dec: the front,
  *  top and side views show their overall sizes when size (L x W x H, mm) is known; whole = a whole pump, its size in whole
  *  mm as its title says it. 28-Dec: large = a page of its own (a whole pump's and its parts' 2D page): two views in a row. */
 export function DrawingBox({ views, code, loading, reason, size, whole = false, large = false, children }: {
   views: CostView[]; code: string; loading: boolean; reason: string; size: Size3 | null; whole?: boolean; large?: boolean; children?: ReactNode
 }) {
-  const [big, setBig] = useState('')
+  const [full, setFull] = useState<{ key: string; from: HTMLElement } | null>(null) // the view that is open full screen, and its button
+  const shown = views.find((view) => view.key === full?.key)
+  const show = useCallback((key: string) => setFull((now) => now && { ...now, key }), [])
   const sizes = useMemo(() => viewSizes(views, size, { whole, places: whole ? 0 : 1 }), [views, size?.join(), whole]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3" data-part-drawing={views.length ? 'ok' : loading ? 'loading' : 'unavailable'}>
@@ -295,14 +300,15 @@ export function DrawingBox({ views, code, loading, reason, size, whole = false, 
         <span className="text-[13px] font-semibold text-heading">2D drawing</span>
         {Object.keys(sizes).length > 0 && <span className={NOTE} data-dims-note="">Overall sizes in mm</span>}
         <DetailsToggle what="the 2D drawing"
-          text="Front, top and side views projected from the STEP file; grey dashed lines are hidden edges. Click a view to enlarge it." />
+          text="Front, top and side views projected from the STEP file; grey dashed lines are hidden edges. Click a view to open it full screen." />
       </div>
       {loading ? (
         <Skeleton className="h-[150px] w-full rounded-lg" />
       ) : views.length ? (
-        <div className={cn('grid gap-3', large ? 'grid-cols-1 @min-[480px]:grid-cols-2' : 'grid-cols-2 @min-[720px]:grid-cols-4')}>
+        <div className={cn('grid gap-3', large ? 'grid-cols-1 @min-[560px]:grid-cols-2' : 'grid-cols-2 @min-[720px]:grid-cols-4')}>
           {views.map((view) => (
-            <ViewCard key={view.key} view={view} code={code} dims={sizes[view.key]} large={large} big={big === view.key} onToggle={() => setBig(big === view.key ? '' : view.key)} />
+            <ViewCard key={view.key} view={view} code={code} dims={sizes[view.key]} large={large}
+              onOpen={(from) => setFull({ key: view.key, from })} />
           ))}
         </div>
       ) : (
@@ -312,6 +318,7 @@ export function DrawingBox({ views, code, loading, reason, size, whole = false, 
         </div>
       )}
       {children}
+      {shown && full && <FullView views={views} shown={shown} code={code} sizes={sizes} returnFocus={full.from} onShow={show} onClose={() => setFull(null)} />}
     </div>
   )
 }

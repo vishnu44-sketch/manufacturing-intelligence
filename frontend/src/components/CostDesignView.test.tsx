@@ -112,8 +112,8 @@ describe('Cost Estimator: View design (22-Dec)', () => {
     expect(((sent?.[1]?.body as FormData).get('file') as File).name).toBe('bracket.step')
 
     await waitFor(() => expect(renderers).toHaveLength(1), { timeout: 5000 })
-    const names = within(within(popup).getByRole('toolbar', { name: 'Views' })).getAllByRole('button').map((b) => b.textContent)
-    expect(names).toEqual(['Front', 'Top', 'Side', '3D', 'Reset view', 'Download image'])
+    const names = within(within(popup).getByRole('toolbar', { name: 'Views' })).getAllByRole('button').map((b) => b.textContent || b.getAttribute('aria-label'))
+    expect(names).toEqual(['Front', 'Top', 'Side', '3D', 'Reset view', 'Show sizes', 'Cut view', 'Download image', 'Full screen: 3D model'])
     expect(within(popup).getByRole('button', { name: '3D' })).toHaveAttribute('aria-pressed', 'true')
     expect(tile('Size (L × W × H)')).toHaveTextContent('120 × 80 × 10 mm')
     expect(tile('Faces')).toHaveTextContent('9')
@@ -215,8 +215,16 @@ describe('Cost Estimator: View design (22-Dec)', () => {
     fireEvent.click(await uploadFile())
     const popup = await dialog()
     expect(await within(popup).findByRole('status', {}, { timeout: 5000 })).toHaveTextContent(
-      '3D model unavailable - this browser cannot draw 3D models')
+      '3D is switched off in this browser. Restart the browser to turn it on.')
     expect(within(popup).getAllByRole('img')).toHaveLength(2)
+    noWebGL.next = true
+    fireEvent.click(within(popup).getByRole('button', { name: 'Try again' })) // still off
+    expect(await within(popup).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(renderers).toHaveLength(0)
+    fireEvent.click(within(popup).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(renderers).toHaveLength(1))
+    expect(within(popup).getByRole('img', { name: /^3D model of/ })).toBeInTheDocument()
+    expect(within(popup).queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
   it('typed geometry (no file) has no "View design"', async () => {
@@ -381,5 +389,72 @@ describe('Cost Estimator: View design turns, view name and axis sign (22-Dec)', 
     expect(axisEnd('x').x).toBeGreaterThan(15)
     expect(axisEnd('y').y).toBeLessThan(-15) // Y up on the screen
     expect(Math.hypot(axisEnd('z').x, axisEnd('z').y)).toBeLessThan(1) // Z towards the viewer
+  })
+})
+
+describe('Cost Estimator: sizes and cut on a single part (28-Dec)', () => {
+  const sizes = () => [...document.querySelectorAll('[data-model-sizes] g[visibility="visible"] text')].map((t) => t.textContent)
+
+  it('Show sizes puts the three sizes on the model and Hide sizes takes them off', async () => {
+    const popup = await openDesign()
+    expect(sizes()).toEqual([])
+    const near = lastCamera()
+    fireEvent.click(within(popup).getByRole('button', { name: 'Show sizes' }))
+    expect(sizes().sort()).toEqual(['10 mm', '120 mm', '80 mm'])
+    expect(document.querySelector('[data-design-said]')).toHaveTextContent('Length 120 mm, width 80 mm, height 10 mm')
+    expect(Math.hypot(lastCamera().x, lastCamera().y, lastCamera().z)).toBeGreaterThanOrEqual(Math.hypot(near.x, near.y, near.z))
+    fireEvent.click(within(popup).getByRole('button', { name: 'Hide sizes' }))
+    expect(sizes()).toEqual([])
+    expect(lastCamera().x).toBeCloseTo(near.x, 6)
+  })
+
+  it('Cut view opens its controls; Reset view puts the depth back and leaves the cut on', async () => {
+    const popup = await openDesign()
+    expect(within(popup).queryByRole('slider')).toBeNull()
+    fireEvent.click(within(popup).getByRole('button', { name: 'Cut view' }))
+    const slider = within(popup).getByRole('slider', { name: 'Cut depth' })
+    expect(slider).toHaveValue('50')
+    const drawn = renderers[0].render.mock.calls.length
+    fireEvent.change(slider, { target: { value: '80' } })
+    expect(renderers[0].render.mock.calls.length).toBe(drawn + 1)
+    fireEvent.click(within(popup).getByRole('button', { name: 'Reset view' }))
+    expect(within(popup).getByRole('slider')).toHaveValue('50')
+    fireEvent.click(within(popup).getByRole('button', { name: 'Cut view' }))
+    expect(within(popup).queryByRole('slider')).toBeNull()
+  })
+})
+
+describe('Cost Estimator: View design full screen (28-Dec)', () => {
+  it('the model goes full screen and back on the same canvas; Escape closes the full screen, not the popup', async () => {
+    await openPage({ '/api/cost/step': { body: stepReply(VIEWS) }, '/api/cost/mesh': { body: meshReply() } })
+    fireEvent.click(await uploadFile())
+    const popup = await dialog()
+    await waitFor(() => expect(renderers).toHaveLength(1))
+    const canvas = popup.querySelector('canvas')!
+    const button = within(popup).getByRole('button', { name: 'Full screen: 3D model' })
+    button.focus() // as a real click does
+    fireEvent.click(button)
+    const frame = screen.getByRole('dialog', { name: '3D model · bracket.step' })
+    expect(frame).toContainElement(canvas)
+    fireEvent.click(within(frame).getByRole('button', { name: 'Show sizes' }))
+    fireEvent.keyDown(canvas, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: /^3D model/ })).toBeNull()
+    expect(within(await dialog()).getByRole('button', { name: 'Hide sizes' })).toBeInTheDocument()
+    expect(button).toHaveFocus()
+    expect(popup.querySelector('canvas')).toBe(canvas)
+    expect(renderers).toHaveLength(1)
+  })
+
+  it('without a 3D model the small 2D views open full screen, and Escape comes back to the popup', async () => {
+    await openPage({ '/api/cost/step': { body: stepReply(VIEWS) }, '/api/cost/mesh': { body: UNAVAILABLE } })
+    fireEvent.click(await uploadFile())
+    const popup = await dialog()
+    fireEvent.click(await within(popup).findByRole('button', { name: 'Full screen: Front view' }))
+    expect(screen.getByRole('dialog', { name: /^Front view · / })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next: 3D view' }))
+    const shown = screen.getByRole('dialog', { name: /^3D view · / })
+    fireEvent.keyDown(shown, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: /view · / })).toBeNull()
+    expect(await dialog()).toBeInTheDocument()
   })
 })

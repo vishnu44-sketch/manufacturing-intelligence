@@ -108,9 +108,9 @@ describe('the places of the lines and numbers', () => {
   it.each<[string, Size3]>([['long and thin', [2000, 3, 3]], ['upright and thin', [3, 3, 2000]], ['very flat', [70, 32, 0.5]],
     ['a cube', [50, 50, 50]], ['long numbers', [1234.5, 1111.1, 999.9]]])('%s: all inside the box, none over the drawing', (_, size) => {
     for (const width of [118, 240, 1200]) {
-      for (const [height, shrink] of [[150, false], [420, true]] as const) {
+      for (const height of [150, 420, 900]) {
         for (const dims of Object.values(viewSizes(block(size), size))) {
-          const at = layoutDims(dims, width, height, shrink)
+          const at = layoutDims(dims, width, height)
           const half = Math.max(textWidth(dims.across.text) / 2, at.across.outside ? at.part.w / 2 + 14 : at.part.w / 2)
           expect(at.part.x).toBeGreaterThanOrEqual(0)
           expect(at.part.y - (at.up!.outside ? 14 : 0)).toBeGreaterThanOrEqual(0)
@@ -119,8 +119,7 @@ describe('the places of the lines and numbers', () => {
           expect(at.up!.x).toBeGreaterThan(at.part.x + at.part.w)
           expect(at.up!.textX + textWidth(dims.up!.text)).toBeLessThanOrEqual(width)
           expect(at.across.y).toBeGreaterThan(at.part.y + at.part.h)
-          expect(at.across.textY).toBeLessThan(at.height)
-          expect(at.height).toBeLessThanOrEqual(height)
+          expect(at.across.textY).toBeLessThan(height)
           expect(at.part.w / at.part.h).toBeCloseTo(dims.read.w / dims.read.h, 3)
         }
       }
@@ -139,10 +138,12 @@ describe('on the page', () => {
     expect(texts(cardOf('side'))).toEqual(['90', '56'])
     expect(texts(cardOf('iso'))).toEqual([])
     expect(screen.getByText('Overall sizes in mm')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '3D view (larger)' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Front view, 200 by 56 mm (larger)' }))
-    expect(screen.getByRole('button', { name: 'Front view, 200 by 56 mm (smaller)' })).toBeInTheDocument()
-    expect(texts(cardOf('front'))).toEqual(['200', '56'])
+    expect(screen.getByRole('button', { name: '3D view (open full screen)' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Front view, 200 by 56 mm (open full screen)' }))
+    const full = screen.getByRole('dialog', { name: 'Front view · RM0002' })
+    expect(texts(full)).toEqual(['200', '56'])
+    expect(within(full).getByRole('img', { name: 'Front view of RM0002, 200 by 56 mm' })).toBeInTheDocument()
+    expect(texts(cardOf('front'))).toEqual(['200', '56']) // the page keeps its own, unchanged
     // the drawing itself stays a picture: none of its lines are in the page
     expect(cardOf('front').querySelector('img')?.src).toMatch(/^data:image\/svg\+xml/)
     expect(document.querySelector('g[transform^="scale"]')).toBeNull()
@@ -152,7 +153,7 @@ describe('on the page', () => {
     render(<DrawingBox views={block(size)} code="RM0002" loading={false} reason="" size={null} />)
     expect(document.querySelector('[data-dims]')).toBeNull()
     expect(screen.queryByText('Overall sizes in mm')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Front view (larger)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Front view (open full screen)' })).toBeInTheDocument()
   })
 
   it('the design window shows them too when it falls back to the 2D drawing', async () => {

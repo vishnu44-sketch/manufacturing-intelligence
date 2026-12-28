@@ -2,10 +2,12 @@
 // the parts list opens and closes; a part is picked in the list or on the pump (a drag never picks), the others turn
 // see-through, the arrow points at it; the same part, Show all and Escape bring the pump back; Open part and Back; the
 // parts apart and together (smoothly, at once with less motion, never for separate files); no WebGL: links instead.
+// 28-Dec: Show sizes, Show numbers and Cut view, alone and together, and in the PNG; 3D switched off or stopped: Try again.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { type Group, Mesh, type MeshStandardMaterial, type PerspectiveCamera, type Scene, Vector3 } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
+import { LOST_MS } from '../charts/MeshViewer'
 import { type Triple, pumpLayout } from '../charts/pumpLayout'
 import type { CostPumpModel } from '../costTypes'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
@@ -95,7 +97,7 @@ describe('the full pump\'s parts in 3D', () => {
     expect(screen.queryByRole('list', { name: 'Parts on the pump' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Show parts' })).toHaveAttribute('aria-expanded', 'false')
     const rows = within(openList()).getAllByRole('button')
-    expect(rows.map((r) => r.textContent)).toEqual(['Drive shaft× 1', 'Ball bearing× 2', 'Part 3× 1'])
+    expect(rows.map((r) => r.textContent)).toEqual(['1Drive shaft× 1', '2Ball bearing× 2', '3Part 3× 1'])
     const toggle = screen.getByRole('button', { name: 'Hide parts' })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toBeNull()
@@ -204,9 +206,13 @@ describe('the full pump\'s parts in 3D', () => {
     await openPump()
     openList()
     fireEvent.click(rowOf('Drive shaft'))
+    const inPage: boolean[] = []
+    controlsMade[0].dispose.mockImplementation(() => { inPage.push(controlsMade[0].domElement.isConnected) })
     fireEvent.click(screen.getByRole('link', { name: 'Open part' }))
     expect(window.location.pathname).toBe('/cost/pump/5/parts/1')
     expect(renderers[0].disposed).toBe(true)
+    expect(inPage).toEqual([true]) // else three's key listener stays on the page and keeps the viewer in the memory
+    expect(document.querySelector('canvas')).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
     await waitFor(() => expect(window.location.pathname).toBe('/cost/pump/5/full/3d'))
     expect(await screen.findByRole('button', { name: 'Show parts' })).toBeInTheDocument()
@@ -284,15 +290,170 @@ describe('the full pump\'s parts in 3D', () => {
     fakeFetch(replies({ '/api/cost/pumps/5/model': { body: MODEL } }))
     renderAt('/cost/pump/5/full/3d', <App />)
     const names = await screen.findByRole('list', { name: 'The parts by colour' })
-    expect(screen.getByText(/3D model unavailable - this browser cannot draw 3D models/)).toBeInTheDocument()
+    expect(screen.getByText('3D is switched off in this browser. Restart the browser to turn it on.')).toBeInTheDocument()
     expect(within(names).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([1, 2, 3].map((n) => `/cost/pump/5/parts/${n}`))
     expect(screen.queryByRole('button', { name: 'Show parts' })).toBeNull()
+    noWebGL.next = true
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' })) // still off
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(renderers).toHaveLength(1))
+    expect(screen.getByRole('button', { name: 'Show parts' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'The parts by colour' })).toBeNull()
+  })
+
+  it('graphics that stop: a short stop comes back by itself, a longer one shows the message with Try again', async () => {
+    await openPump()
+    vi.useFakeTimers()
+    try {
+      const send = (type: string, ms: number) => act(() => { renderers[0].domElement.dispatchEvent(new Event(type)); vi.advanceTimersByTime(ms) })
+      send('webglcontextlost', LOST_MS - 100)
+      send('webglcontextrestored', LOST_MS * 2)
+      expect(screen.queryByText('The 3D picture stopped.')).toBeNull()
+      send('webglcontextlost', LOST_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByText('The 3D picture stopped.')).toBeInTheDocument()
+    expect(renderers[0].disposed).toBe(true)
+    expect(screen.getByRole('list', { name: 'The parts by colour' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(renderers).toHaveLength(2))
+    expect(screen.queryByText('The 3D picture stopped.')).toBeNull()
   })
 
   it('a model that cannot be read leaves the links too', async () => {
     fakeFetch(replies({ '/api/cost/pumps/5/model': { status: 500, body: {} } }))
     renderAt('/cost/pump/5/full/3d', <App />)
     expect(within(await screen.findByRole('list', { name: 'The parts by colour' })).getAllByRole('link')).toHaveLength(3)
+  })
+})
+
+describe('sizes, numbers and the cut on the pump (28-Dec)', () => {
+  const SIZED: Replies = { '/api/cost/pumps/5': { body: { ...WHOLE, size_mm: [200, 120, 120] } } }
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  const sizes = () => [...document.querySelectorAll('[data-model-sizes] g[visibility="visible"] text')].map((t) => t.textContent)
+  const circles = () => [...document.querySelectorAll<HTMLElement>('[data-part-number]')].filter((b) => !b.hidden && !b.closest('[hidden]')).map((b) => b.dataset.partNumber)
+  const settled = () => act(() => new Promise((r) => setTimeout(r, 220)))
+  const planes = () => (drawn()[0].children[0] as Group).children.map((g) => ((g.children[0] as Mesh).material as MeshStandardMaterial).clippingPlanes?.[0])
+
+  it('all are off at first; the sizes are the pump\'s, hidden and disabled while the parts are apart', async () => {
+    await openPump(SIZED)
+    expect([sizes(), circles(), planes().filter(Boolean)]).toEqual([[], [], []])
+    press('Show sizes')
+    expect(sizes().sort()).toEqual(['120 mm', '120 mm', '200 mm'])
+    expect(said()).toHaveTextContent('Length 200 mm, width 120 mm, height 120 mm')
+    press('Separate parts')
+    expect(sizes()).toEqual([])
+    expect(screen.getByRole('button', { name: 'Show sizes' })).toBeDisabled()
+    press('Put together')
+    expect(sizes()).toHaveLength(3)
+    expect(screen.getByRole('button', { name: 'Hide sizes' })).toBeEnabled()
+  })
+
+  it('no sizes for a pump of separate files, or when the known size is not the model\'s', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: { ...WHOLE, source: 'files', size_mm: [200, 120, 120] } } })
+    expect(screen.queryByRole('button', { name: 'Show sizes' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show numbers' })).toBeInTheDocument()
+  })
+
+  it('a number picks its part and is the number in the list; numbers stay while the parts are apart', async () => {
+    await openPump(SIZED)
+    press('Show numbers')
+    expect(circles()).toEqual(['1', '2', '3'])
+    fireEvent.click(screen.getByRole('button', { name: 'Part 2: Ball bearing' }))
+    expect(picked()).toBe('2')
+    expect(faded()).toEqual([true, false, false, true])
+    openList()
+    expect(rowOf('Ball bearing').querySelector('[data-dot]')).toHaveTextContent('2')
+    fireEvent.click(screen.getByRole('button', { name: 'Part 2: Ball bearing' }))
+    expect(picked()).toBe('')
+    press('Separate parts')
+    expect(circles()).toEqual(['1', '2', '3'])
+    press('Hide numbers')
+    expect(circles()).toEqual([])
+  })
+
+  it('the cut: a part cut away has no number, no arrow and no click, and its box says so', async () => {
+    await openPump(SIZED)
+    press('Show numbers')
+    press('Cut view')
+    expect(planes().every(Boolean)).toBe(true)
+    press('Side cut')
+    fireEvent.change(screen.getByRole('slider', { name: 'Cut depth' }), { target: { value: '100' } }) // only the shaft's far end is left
+    await settled()
+    expect(circles()).toEqual(['1'])
+    click(pixel(-20, -60, 0, 3)) // where the casing was
+    expect(picked()).toBe('')
+    openList()
+    fireEvent.click(rowOf('Ball bearing'))
+    expect(callout().style.visibility).toBe('hidden')
+    expect(document.querySelector('[data-cut-away]')).toHaveTextContent('Cut away in the picture')
+    fireEvent.click(rowOf('Drive shaft'))
+    expect(callout().style.visibility).toBe('visible')
+    expect(document.querySelector('[data-cut-away]')).toBeNull()
+  })
+
+  it('Reset view puts the cut back to its start and leaves it on; off again nothing is cut', async () => {
+    await openPump(SIZED)
+    press('Cut view')
+    press('Side cut')
+    fireEvent.change(screen.getByRole('slider', { name: 'Cut depth' }), { target: { value: '100' } })
+    press('Reset view')
+    expect(screen.getByRole('slider')).toHaveValue('50')
+    expect(screen.getByRole('button', { name: 'Front cut' })).toHaveAttribute('aria-pressed', 'true')
+    press('Cut view')
+    expect(planes().filter(Boolean)).toEqual([])
+    expect(document.body.textContent).not.toMatch(DATA_WORDS)
+  })
+
+  it('Download image has the sizes and the numbers painted on the model', async () => {
+    await openPump(SIZED)
+    press('Show sizes')
+    press('Show numbers')
+    const ctx = new Proxy({ drawImage: vi.fn(), fillText: vi.fn() } as Record<string, unknown>, { get: (o, k) => o[k as string] ?? (() => {}), set: () => true })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never)
+    const url = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,QUxM')
+    const saved: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.href) })
+    press('Download image')
+    expect(ctx.drawImage).toHaveBeenCalledWith(renderers[0].domElement, 0, 0)
+    expect((ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).sort()).toEqual(['1', '120 mm', '120 mm', '2', '200 mm', '3'])
+    expect(url).toHaveBeenCalledTimes(1)
+    expect(saved).toEqual(['data:image/png;base64,QUxM'])
+  })
+})
+
+describe('full screen (28-Dec)', () => {
+  it('keeps the canvas, the picked part, the cut and the camera; every button works in it; Escape leaves it first', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: { ...WHOLE, size_mm: [200, 120, 120] } } })
+    fireEvent.click(within(openList()).getByRole('button', { name: /^Ball bearing/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Front' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cut view' }))
+    const before = canvas()
+    const camera = drawn()[1].position.toArray()
+    const button = screen.getByRole('button', { name: 'Full screen: 3D model' })
+    button.focus() // as a real click does
+    fireEvent.click(button)
+    const frame = screen.getByRole('dialog', { name: '3D model · GX pump' })
+    expect(within(frame).getByRole('img', { name: /^3D model of GX pump/ })).toBe(before)
+    expect(renderers).toHaveLength(1)
+    expect(drawn()[1].position.toArray()).toEqual(camera)
+    expect(picked()).toBe('2')
+    expect(within(frame).getByRole('button', { name: 'Cut view' })).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Show sizes', 'Show numbers', 'Separate parts']) fireEvent.click(within(frame).getByRole('button', { name }))
+    for (const name of ['Front', 'Top', 'Side', '3D', 'Reset view', 'Hide numbers', 'Put together', 'Hide parts', 'Download image']) {
+      expect(within(frame).getByRole('button', { name })).toBeEnabled()
+    }
+    fireEvent.keyDown(before, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(picked()).toBe('2') // the page's own Escape did not run
+    expect(button).toHaveFocus()
+    expect(canvas()).toBe(before)
+    expect(renderers).toHaveLength(1)
+    expect(renderers[0].disposed).toBe(false)
+    fireEvent.keyDown(before, { key: 'Escape' })
+    expect(picked()).toBe('')
   })
 })
 

@@ -61,11 +61,15 @@ export function ViewSwitch({ draw, to }: { draw: PumpDraw; to: (draw: PumpDraw) 
   )
 }
 
-export function PictureAndCost({ children, cost }: { children: ReactNode; cost: ReactNode }) {
+/** The picture's column must never be a container of its own (@container): beside the cost box, Chrome and Edge then do not
+ *  make this row taller when the picture grows, and what is under it lies across the picture (28-Dec). So everything in
+ *  it asks for the room of the whole page. roomy = the picture needs a wide column (the 3D model with its parts list
+ *  beside it): the cost box goes under it sooner. */
+export function PictureAndCost({ children, cost, roomy = false }: { children: ReactNode; cost: ReactNode; roomy?: boolean }) {
   return (
-    <div className="grid min-w-0 grid-cols-1 items-start gap-4 @min-[820px]:grid-cols-[minmax(0,1fr)_270px]">
-      {/* its own container: the picture's parts look at the room they really have */}
-      <div className="@container flex min-w-0 flex-col gap-3">{children}</div>
+    <div className={cn('grid min-w-0 grid-cols-1 items-start gap-4',
+      roomy ? '@min-[1000px]:grid-cols-[minmax(0,1fr)_270px]' : '@min-[820px]:grid-cols-[minmax(0,1fr)_270px]')}>
+      <div className="flex min-w-0 flex-col gap-3">{children}</div>
       {cost}
     </div>
   )

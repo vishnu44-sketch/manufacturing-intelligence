@@ -10,7 +10,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACROSS_COPY, ACROSS_EDGE, acrossView, canDrillAcross, canStartChain, byCategory, findWords, isCategoryCard, makeRoom, shownAcross } from './graphAcrossData'
-import { Group, type Sprite } from 'three'
+import { Group, type Sprite, ShaderLib } from 'three'
 import { ACROSS_HEAD, ACROSS_MS, type AcrossCard, BACK, GATHER_TOTAL, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
 import { type AcrossGroup3D, ACROSS_JOIN, FIT_PAD, MORE_SIZE, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
 import type { GraphLifecycleReply, GraphNode, GraphNodeReply } from '../types'
@@ -1277,6 +1277,22 @@ describe('Back from a chain opened out of the connections, and a drawing that st
     expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     fireEvent.click(within(alert).getByRole('button', { name: '↩ Back to Browse' }))
     expect(await screen.findByRole('region', { name: 'Browse' })).toBeInTheDocument()
+  })
+
+  it('28-Dec: the item whose connections are shown has a strong card, a chain has none; the cards read a sharper copy', async () => {
+    await pumpIn3d()
+    const cardOf = (id: string) => (drawnOf(lastGraph(), id).children as Sprite[]).find((one) => one.userData.kind === 'card')
+    expect(cardOf(PUMP.id)?.userData.strong).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))
+    await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
+    await waitFor(() => expect(cardOf(PUMP.id)?.userData.strong).toBe(true))
+    const chip = drawnOf(lastGraph(), SAKURA.id).children[0] as Sprite
+    expect(chip.userData.kind).toBe('chip')
+    // three.js' own words must still be there to be replaced (another version: this fails, not the picture)
+    const shader = { fragmentShader: ShaderLib.sprite.fragmentShader }
+    chip.material.onBeforeCompile(shader as never, null as never)
+    expect(shader.fragmentShader).toContain('texture2D( map, vMapUv, -1.0 )')
+    expect(shader.fragmentShader).not.toContain('#include <map_fragment>')
   })
 
   it('the 3D picture stops (WebGL context lost): a short message with Try again and Back - Try again draws it anew', async () => {

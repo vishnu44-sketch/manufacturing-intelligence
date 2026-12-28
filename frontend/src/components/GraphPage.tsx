@@ -589,7 +589,7 @@ function BrowseList({ type, within, fy, onPick, onStart, onWithin, back }: Brows
 }
 
 const VIEW_KEY = 'mi.graphView' // '3d' when the user picked the 3D view
-export const NO_WEBGL = '3D needs WebGL, which this browser does not have.'
+export const NO_WEBGL = '3D is switched off in this browser. Restart the browser to turn it on.'
 
 /** Does this browser have WebGL? (Checked before the 3D code is fetched; the test context is let go at once.) */
 export function hasWebGL(): boolean {

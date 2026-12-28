@@ -678,10 +678,10 @@ describe('GraphPage 3D view', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '3D view' }))
     expect(screen.getByText(NO_WEBGL)).toBeInTheDocument()
-    expect(NO_WEBGL).toBe('3D needs WebGL, which this browser does not have.')
+    expect(NO_WEBGL).toBe('3D is switched off in this browser. Restart the browser to turn it on.')
     expect(screen.getByRole('button', { name: '3D view' })).toHaveAttribute('aria-pressed', 'false')
     expect(graphs).toHaveLength(0)
-    expect(window.localStorage.getItem('mi.graphView')).toBeNull()
+    expect(window.localStorage.getItem('mi.graphView')).toBe('3d')              // 28-Dec: asked for: back after a restart
     await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
   })
 
@@ -695,6 +695,34 @@ describe('GraphPage 3D view', () => {
     expect(screen.getByRole('button', { name: '3D view' })).toBeInTheDocument()
     await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
     expect(graphs).toHaveLength(0)
+    // 28-Dec: Try again while 3D is still off: the message stays; once it is back: the 3D view
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(screen.getByText(NO_WEBGL)).toBeInTheDocument()
+    webgl = true
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(screen.queryByText(NO_WEBGL)).toBeNull()
+    await waitFor(() => expect(graphs).toHaveLength(1))
+  })
+
+  it('3D fails while it starts: 2D with the message, the 3D choice stays; only picking 2D forgets it', async () => {
+    window.localStorage.setItem('mi.graphView', '3d')
+    const start = vi.spyOn(HTMLCanvasElement.prototype, 'addEventListener').mockImplementation(() => { throw new Error('no WebGL') })
+    fakeFetch(REPLIES)
+    const page = renderAt('/graph', <GraphPage />)
+    await drawAurora()
+    expect(await screen.findByText(NO_WEBGL)).toBeInTheDocument()
+    await waitFor(() => expect(lastChart()?.types()).toEqual(['graph']))
+    expect(window.localStorage.getItem('mi.graphView')).toBe('3d')
+    start.mockRestore()
+    page.unmount()
+
+    // the browser started again: 3D by itself, no message
+    window.sessionStorage.clear()
+    renderAt('/graph', <GraphPage />)
+    await drawAurora()
+    fireEvent.click(await screen.findByRole('button', { name: '2D view' }))
+    expect(screen.queryByText(NO_WEBGL)).toBeNull()
+    expect(window.localStorage.getItem('mi.graphView')).toBeNull()
   })
 
   it('a click selects, two quick clicks go in; on the middle node a click shows its details and two go back', async () => {

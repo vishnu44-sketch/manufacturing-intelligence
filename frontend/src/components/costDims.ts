@@ -156,7 +156,6 @@ const INSIDE = 3 * ARROW + 2 // a size at least this long has its arrows inside
 export const textWidth = (text: string) => text.length * 7.2
 
 export interface DimLayout {
-  height: number
   part: { x: number; y: number; w: number; h: number } // the drawn part
   image: { x: number; y: number; w: number; h: number } // the SVG's own image, with its margins
   across: { y: number; outside: boolean; textX: number; textY: number }
@@ -164,28 +163,26 @@ export interface DimLayout {
 }
 
 /** The picture as large as the box allows with its sizes beside it, all in the middle of the box. */
-export function layoutDims({ read, across, up }: ViewDims, width: number, maxHeight: number, shrink = false): DimLayout {
+export function layoutDims({ read, across, up }: ViewDims, width: number, height: number): DimLayout {
   const wide = textWidth(across.text)
   const right = up ? AWAY + SIDE + textWidth(up.text) + EDGE : EDGE
   const top = up ? TAIL + EDGE : EDGE // an outside arrow of a flat part stands above it
   const room = width - EDGE - right
   // a number wider than the part stands out left of it, and needs that room too
   const fitX = Math.max(10, room >= wide ? room : 2 * room - wide) / read.w
-  const fitY = (maxHeight - top - BELOW) / read.h
+  const fitY = (height - top - BELOW) / read.h
   let k = Math.min(fitX, fitY)
   // a part that is not flat has its arrows inside: it may use that room
-  if (up && read.h * k >= INSIDE) k = Math.min(fitX, (maxHeight - EDGE - BELOW) / read.h)
+  if (up && read.h * k >= INSIDE) k = Math.min(fitX, (height - EDGE - BELOW) / read.h)
   const [w, h] = [read.w * k, read.h * k]
   const upOutside = h < INSIDE
   const above = up && upOutside ? top : EDGE
-  const height = shrink ? Math.min(maxHeight, above + h + BELOW) : maxHeight
   const acrossOutside = w < INSIDE
   const over = Math.max(0, wide / 2 - w / 2, acrossOutside ? TAIL : 0) // what stands out left of a narrow part
   const x = Math.max((width - w - right + EDGE) / 2, over + EDGE)
   const y = above + (height - above - h - BELOW) / 2
   const zoom = k / read.scale
   return {
-    height,
     part: { x, y, w, h },
     image: { x: x - read.left * zoom, y: y - read.top * zoom, w: read.image.width * zoom, h: read.image.height * zoom },
     across: { y: y + h + AWAY, outside: acrossOutside, textX: x + w / 2, textY: y + h + AWAY + FONT + 1 },

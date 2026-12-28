@@ -1039,6 +1039,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
   const toggleView = () => {
     if (!three && !view.webgl()) {
       setNoWebGL(true)
+      view.keep(true) // 28-Dec: 3D is what the user asked for: it comes by itself once the browser has it again
       return
     }
     setNoWebGL(false)
@@ -1053,8 +1054,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
     stopStarting()
     keepShown(null)
     setThree(false)
-    setNoWebGL(true)
-    view.keep(false)
+    setNoWebGL(true) // 28-Dec: the 3D choice stays kept (the browser failed, the user did not pick 2D)
   }
 
   // 22-Dec: the Drill across button (3D only, on a chain): across the selected card of the drawing (the top card
@@ -1266,6 +1266,7 @@ export default function GraphGuided({ steps, onSteps, onBrowse, view, from = nul
               {noWebGL && (
                 <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">
                   <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{view.missing}
+                  <Button type="button" variant="outline" size="xs" className="flex-none" onClick={toggleView}>Try again</Button>
                 </span>
               )}
             </nav>

@@ -10,9 +10,9 @@ import Shell from './Shell'
 import { type GuideKey, PAGE_GUIDES } from './pageGuideTexts'
 
 const SOURCES = import.meta.glob(['./Graph*.tsx', './graph*.ts', './Lifecycle*.tsx', './lifecycle*.ts*', './Maintenance*.tsx',
-  './maintenance*.ts*', './Cost*.tsx', './cost*.ts*', '!./*.test.tsx'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+  './maintenance*.ts*', './Cost*.tsx', './cost*.ts*', './CutControl.tsx', '!./*.test.tsx'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
 const PREFIX: Record<GuideKey, RegExp> = {
-  graph: /\/graph/i, lifecycle: /\/lifecycle/i, maintenance: /\/maintenance/i, cost: /\/cost/i, costPump: /\/cost/i,
+  graph: /\/graph/i, lifecycle: /\/lifecycle/i, maintenance: /\/maintenance/i, cost: /\/cost/i, costPump: /\/(cost|CutControl)/i,
 }
 /** The page's code without its comments. */
 const codeOf = (key: GuideKey) => Object.entries(SOURCES).filter(([file]) => PREFIX[key].test(file)).map(([, text]) => text).join('\n')

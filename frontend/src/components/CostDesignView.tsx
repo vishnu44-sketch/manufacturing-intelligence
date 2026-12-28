@@ -6,24 +6,34 @@
 //     the model smoothly to its view (instant with less motion); the view's name sits top-left in the drawing ("Front
 //     view" ..., "Free view" once the model is turned by hand; read out by screen readers), an X / Y / Z sign bottom-left;
 //   - the part's size (L x W x H mm) and its faces (all, flat, round) as small tiles; a "Details" toggle (closed).
+//   - 28-Dec: "Show sizes" (length, width and height in mm on the model) and "Cut view" (the part cut open; how deep and
+//     from which side under the picture), both off at first and both in the PNG. "Reset view" also puts the cut back to
+//     where it started, but leaves it on. DesignMarks holds these buttons; the full pump's page has them too.
+//   - 28-Dec (owner: "add a full screen button"): the button beside "Download image" opens the model with all its buttons
+//     full screen (FullScreenFrame.tsx); it stays the same canvas, turned, cut and marked as it was. The popup's small 2D
+//     views have the button too.
 // An upload's file is sent again (POST /api/cost/mesh). When no 3D
 // model can be shown, the popup shows the 2D drawing's views when there are any (with the reason), else "Design view
 // unavailable - <reason>". A shadcn-style dialog (Radix): Esc, the X or a click outside closes it; every button is
 // focusable and at least 44 px high.
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
-import { Box, Download, RotateCcw, X } from 'lucide-react'
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { Box, Download, Maximize2, RotateCcw, RulerDimensionLine, X } from 'lucide-react'
+import { type ReactNode, Suspense, lazy, useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
-import type { DesignView, MeshViewerHandle } from '../charts/MeshViewer'
+import type { DesignView, MeshViewerHandle, ModelFaultKind } from '../charts/MeshViewer'
+import { partCut } from '../charts/cutState'
+import { roundAlong, sizeLabels, sizesInWords } from '../charts/modelSizes'
 import { costApi } from '../costApi'
 import type { CostMesh, CostMeshReply, CostView } from '../costTypes'
-import { DimensionedView } from './CostDimView'
+import { DimensionedView, FullView, FullViewButton } from './CostDimView'
 import { type Size3, viewSizes } from './costDims'
 import { CAPTION, DetailsToggle, KpiTile, num, svgSource } from './costShared'
 import type { Subject } from './CostPartPicker'
+import { CutButton, CutControl } from './CutControl'
+import { FullScreenFrame } from './FullScreenFrame'
 
 export const MeshViewer = lazy(() => import('../charts/MeshViewer'))
 
@@ -33,6 +43,13 @@ const VIEW_NAMES: Record<ShownView, string> = {
   front: 'Front view', top: 'Top view', side: 'Side view', iso: '3D view', free: 'Free view',
 }
 export const TARGET = 'h-11 min-w-11'
+/** The column round a model's buttons and picture in full screen: it asks for its own room, no longer for the page's, and
+ *  scrolls when the window is too low for all of it (a phone on its side). */
+export const FULL_COLUMN = '@container h-full overflow-y-auto max-sm:pb-[72px]'
+/** The picture's height there: what the buttons leave. */
+export const FULL_PICTURE = 'min-h-[260px] flex-1'
+/** What stands under it leaves the corner to the page assistant's round button (on a phone the column's end does). */
+export const FULL_UNDER = 'sm:pr-[72px]'
 
 /** How the design of a subject is asked for: an uploaded file is sent again; null without a file (typed geometry). */
 export function designSource(subject: Subject): { load: () => Promise<CostMeshReply>; code: string } | null {
@@ -80,20 +97,63 @@ export function useDesignViews(code: string) {
 }
 
 /** Front / Top / Side / 3D / Reset view, then the page's own buttons, then Download image. */
-export function DesignToolbar({ views, children }: { views: ReturnType<typeof useDesignViews>; children?: ReactNode }) {
+export function DesignToolbar({ views, onReset, full, onFull, children }: {
+  views: ReturnType<typeof useDesignViews>
+  /** What else goes back to its start with "Reset view". */
+  onReset?: () => void
+  /** The model is full screen: its button is away until it is back. */
+  full: boolean
+  onFull: () => void
+  children?: ReactNode
+}) {
   const { view, show, reset, download } = views
   return (
-    <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
+    <div className="flex flex-none flex-wrap items-center gap-1.5" role="toolbar" aria-label="Views">
       {VIEWS.map(([key, name]) => (
         <Button key={key} type="button" variant={view === key ? 'secondary' : 'outline'} className={TARGET}
           aria-pressed={view === key} onClick={() => show(key)} data-design-view={key}>{name}</Button>
       ))}
-      <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={reset} data-design-reset="">
+      <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={() => { reset(); onReset?.() }} data-design-reset="">
         <RotateCcw aria-hidden="true" className="size-4" />Reset view
       </Button>
       {children}
-      <Button type="button" variant="outline" className={cn(TARGET, 'ml-auto gap-1.5')} onClick={download} data-design-download="">
-        <Download aria-hidden="true" className="size-4" />Download image
+      <span className="ml-auto flex items-center gap-1.5">
+        <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={download} data-design-download="">
+          <Download aria-hidden="true" className="size-4" />Download image
+        </Button>
+        <Button type="button" variant="outline" className={cn(TARGET, 'px-0', full && 'hidden')} onClick={onFull} aria-label="Full screen: 3D model"
+          title="Full screen" data-design-full="">
+          <Maximize2 aria-hidden="true" className="size-4" />
+        </Button>
+      </span>
+    </div>
+  )
+}
+
+/** What can be shown on the model, kept together when the buttons wrap (on a phone they fill the rows with the others). */
+export function DesignMarks({ children }: { children: ReactNode }) {
+  return <div role="group" aria-label="Show on the model" className="contents flex-wrap items-center gap-1.5 sm:flex">{children}</div>
+}
+
+export function SizesButton({ on, disabled, onClick }: { on: boolean; disabled?: boolean; onClick: () => void }) {
+  return (
+    <Button type="button" variant={on ? 'secondary' : 'outline'} className={cn(TARGET, 'w-[128px] gap-1.5')} disabled={disabled} onClick={onClick}
+      data-sizes-toggle={on ? 'on' : 'off'}>
+      <RulerDimensionLine aria-hidden="true" className="size-4" />{on ? 'Hide sizes' : 'Show sizes'}
+    </Button>
+  )
+}
+
+/** In the picture's place when the browser cannot draw it; "Try again" lets the page start the 3D picture anew. */
+export function ModelFault({ fault, onRetry }: { fault: ModelFaultKind; onRetry: () => void }) {
+  return (
+    <div data-model-fault={fault}
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-foreground">
+      <span role="status">
+        {fault === 'off' ? '3D is switched off in this browser. Restart the browser to turn it on.' : 'The 3D picture stopped.'}
+      </span>
+      <Button type="button" variant="outline" className={cn(TARGET, 'gap-1.5')} onClick={onRetry} data-model-retry="">
+        <RotateCcw aria-hidden="true" className="size-4" />Try again
       </Button>
     </div>
   )
@@ -110,20 +170,49 @@ export function ViewName({ view }: { view: ShownView }) {
 }
 
 /** A single part's model with its view buttons (the popup's, and the 3D page of a pump's part). */
-export function DesignStage({ mesh, code, onError, className = 'h-[min(56vh,460px)]' }: {
-  mesh: CostMesh; code: string; onError: (reason: string) => void; className?: string
+export function DesignStage({ mesh, code, drawing, size, onError, className = 'h-[min(56vh,460px)]' }: {
+  mesh: CostMesh
+  code: string
+  /** The part's 2D views and its known size: the sizes on the model are then the 2D drawing's. */
+  drawing: CostView[]
+  size: Size3 | null
+  onError: (fault: ModelFaultKind) => void
+  className?: string
 }) {
   const views = useDesignViews(code)
+  const [sizesOn, setSizesOn] = useState(false)
+  const [cut, setCut] = useState(() => partCut(mesh.bbox.size))
+  const [said, setSaid] = useState('')
+  const [full, setFull] = useState(false)
+  const labels = useMemo(() => sizeLabels(mesh.bbox.size, { known: size, round: roundAlong(viewSizes(drawing, size)) }),
+    [mesh, drawing, size?.join()]) // eslint-disable-line react-hooks/exhaustive-deps
+  const showSizes = () => {
+    setSizesOn(!sizesOn)
+    setSaid(sizesOn || !labels ? 'The sizes are hidden' : sizesInWords(labels))
+  }
   return (
-    <>
-      <DesignToolbar views={views} />
-      <div className={cn('relative w-full overflow-hidden rounded-xl border border-border bg-muted', className)}>
-        <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
-          <MeshViewer mesh={mesh} label={code} handle={views.viewer} onError={onError} onFree={views.free} />
-        </Suspense>
-        <ViewName view={views.view} />
+    <FullScreenFrame open={full} title={`3D model · ${code}`} onClose={() => setFull(false)}>
+      <div className={cn('flex min-w-0 flex-col gap-3', full && FULL_COLUMN)}>
+        <DesignToolbar views={views} full={full} onFull={() => setFull(true)}
+          onReset={() => setCut((now) => ({ ...partCut(mesh.bbox.size), on: now.on }))}>
+          <DesignMarks>
+            {labels && <SizesButton on={sizesOn} onClick={showSizes} />}
+            <CutButton cut={cut} onChange={setCut} />
+          </DesignMarks>
+        </DesignToolbar>
+        <div className={cn('relative w-full overflow-hidden rounded-xl border border-border bg-muted', full ? FULL_PICTURE : className)}>
+          <div className="absolute inset-0">
+            <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
+              <MeshViewer mesh={mesh} label={code} handle={views.viewer} sizes={sizesOn ? labels : null} cut={cut} onError={onError}
+                onFree={views.free} />
+            </Suspense>
+          </div>
+          <ViewName view={views.view} />
+        </div>
+        <CutControl cut={cut} onChange={setCut} className={cn('flex-none', full && FULL_UNDER)} />
+        <span className="sr-only" aria-live="polite" data-design-said="">{said}</span>
       </div>
-    </>
+    </FullScreenFrame>
   )
 }
 
@@ -141,7 +230,9 @@ export function DesignPopup({ code, load, views, size, onClose }: {
   const closeRef = useRef(onClose)
   useEffect(() => { closeRef.current = onClose })
   const [asked, setAsked] = useState<Asked | null>(null)
-  const [drawFailed, setDrawFailed] = useState('')
+  const [fault, setFault] = useState<ModelFaultKind | null>(null)
+  const [full, setFull] = useState<{ key: string; from: HTMLElement } | null>(null) // the 2D view that is open full screen
+  const showFull = useCallback((key: string) => setFull((now) => now && { ...now, key }), [])
 
   useEffect(() => {
     let gone = false
@@ -155,10 +246,11 @@ export function DesignPopup({ code, load, views, size, onClose }: {
     return () => { gone = true }
   }, [])
 
-  const mesh = asked?.reply?.status === 'ok' && !drawFailed ? asked.reply.mesh : null
-  const reason = drawFailed || asked?.reason || ''
+  const mesh = asked?.reply?.status === 'ok' && !fault ? asked.reply.mesh : null
+  const reason = asked?.reason || ''
   const faces = asked?.reply?.faces ?? null
   const flat = asked != null && !mesh // the 2D drawing is shown
+  const fullView = flat ? views.find((v) => v.key === full?.key) : undefined
   const sizes = useMemo(() => (flat ? viewSizes(views, size) : {}), [flat, views, size?.join()]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -188,7 +280,7 @@ export function DesignPopup({ code, load, views, size, onClose }: {
               <Skeleton className="h-[min(56vh,460px)] w-full rounded-xl" data-design-loading="" />
             ) : mesh ? (
               <>
-                <DesignStage mesh={mesh} code={code} onError={setDrawFailed} />
+                <DesignStage mesh={mesh} code={code} drawing={views} size={size} onError={setFault} />
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <KpiTile label="Size (L × W × H)" value={`${mesh.bbox.size.map((v) => num(v, 1)).join(' × ')} mm`} />
                   {faces ? (
@@ -207,18 +299,21 @@ export function DesignPopup({ code, load, views, size, onClose }: {
                     text="Drag to turn, scroll or pinch to zoom, right-drag or two fingers to pan. Built from the STEP file." />
                 </div>
               </>
-            ) : views.length ? (
+            ) : views.length || fault ? (
               <>
-                <div className="rounded-lg border border-dashed border-border px-3.5 py-2.5 text-[13px] text-muted-foreground" role="status"
+                {fault ? <ModelFault fault={fault} onRetry={() => setFault(null)} /> : <div className="rounded-lg border border-dashed border-border px-3.5 py-2.5 text-[13px] text-muted-foreground" role="status"
                   data-design-unavailable="3d">
                   3D model unavailable{reason ? ` - ${lower(reason)}` : ''}. The 2D drawing is shown instead.
-                </div>
+                </div>}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {views.map((v) => {
                     const dims = sizes[v.key]
                     return (
                     <figure key={v.key} className="m-0 flex min-w-0 flex-col gap-1" data-design-2d={v.key}>
-                      <figcaption className={CAPTION}>{v.label}</figcaption>
+                      <div className="flex items-center justify-between gap-2">
+                        <figcaption className={CAPTION}>{v.label}</figcaption>
+                        <FullViewButton view={v} onOpen={(from) => setFull({ key: v.key, from })} />
+                      </div>
                       {dims ? (
                         <div className="rounded-lg border border-border bg-white p-2">
                           <DimensionedView svg={v.svg} label={v.label} code={code} dims={dims} maxHeight={162} />
@@ -231,6 +326,9 @@ export function DesignPopup({ code, load, views, size, onClose }: {
                     )
                   })}
                 </div>
+                {fullView && full && (
+                  <FullView views={views} shown={fullView} code={code} sizes={sizes} returnFocus={full.from} onShow={showFull} onClose={() => setFull(null)} />
+                )}
               </>
             ) : (
               <div className="flex items-center rounded-lg border border-dashed border-border px-3.5 py-6 text-[13px] text-muted-foreground"

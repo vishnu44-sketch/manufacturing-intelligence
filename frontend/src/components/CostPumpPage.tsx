@@ -23,6 +23,8 @@ import { askAbout } from '../pageHelpClick'
 import { Link, type PumpDraw, pumpPath, useRouter } from '../router'
 import { runText } from './MlDashboard'
 import CostPumpPartPage from './CostPumpPart'
+import type { ModelFaultKind } from '../charts/MeshViewer'
+import { ModelFault } from './CostDesignView'
 import { PartLinks, PumpStage } from './CostPumpStage'
 import { ASIDE, CostBox, CostLines, Fold, PictureAndCost, ViewChoice, ViewSwitch, drawName } from './CostPumpViews'
 import { sizeFrom } from './costDims'
@@ -200,6 +202,7 @@ function PumpCostDetails({ pump }: { pump: CostPump }) {
 
 function FullModel({ pump, model, onModel }: { pump: CostPump; model: CostPumpModel | null; onModel: (model: CostPumpModel) => void }) {
   const [reason, setReason] = useState(model?.reason ?? '')
+  const [fault, setFault] = useState<ModelFaultKind | null>(null)
   const known = model != null
   useEffect(() => {
     if (known) return
@@ -211,14 +214,15 @@ function FullModel({ pump, model, onModel }: { pump: CostPump; model: CostPumpMo
   }, [pump.id, known, onModel])
   const built = useMemo(() => pumpLayout(model), [model])
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-pump-model={built && !reason ? 'ok' : reason ? 'unavailable' : 'loading'}>
+    <div className="flex min-w-0 flex-col gap-3" data-pump-model={built && !reason && !fault ? 'ok' : reason || fault ? 'unavailable' : 'loading'}>
       {reason ? (
         <div className="rounded-lg border border-dashed border-border px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
           3D model unavailable - {reason.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}
         </div>
-      ) : built ? <PumpStage pump={pump} layout={built} onError={setReason} />
+      ) : fault ? <ModelFault fault={fault} onRetry={() => setFault(null)} />
+        : built ? <PumpStage pump={pump} layout={built} onError={setFault} />
         : <Skeleton className="h-[min(60vh,520px)] w-full rounded-xl" />}
-      {reason && <PartLinks pump={pump} />}
+      {(reason || fault) && <PartLinks pump={pump} />}
       {pump.source === 'files' && (
         <p className={cn(NOTE, 'm-0')} data-side-by-side="">The parts lie side by side: separate part files do not say where each part sits in the pump.</p>
       )}
@@ -364,7 +368,7 @@ export default function CostPumpPage({ id, view, seq, draw }: {
           <Section id="pump-full" icon={Box} title="Full pump" note={`${pump.name}${size}`}
             aside={draw && <span className={ASIDE}><ViewSwitch draw={draw} to={(d) => pumpPath(id, 'full', d)} /></span>}>
             {!draw ? <ViewChoice views={drawing?.views ?? (drawingError ? [] : null)} to={(d) => pumpPath(id, 'full', d)} /> : (
-              <PictureAndCost cost={<PumpCostBox pump={pump} onPump={setPump} />}>
+              <PictureAndCost roomy={draw === '3d'} cost={<PumpCostBox pump={pump} onPump={setPump} />}>
                 {draw === '2d'
                   ? <DrawingBox views={drawing?.views ?? []} code={pump.name} loading={!drawing && !drawingError} reason={drawingError || drawing?.reason || ''}
                     size={sizeFrom(pump.size_mm)} whole large />

@@ -395,6 +395,17 @@ function spriteOf(canvas: HTMLCanvasElement, order: number, fixed: boolean): Spr
   return sprite
 }
 
+const SHARPER = -1 // steps of the picture's smaller copies (each half the size): one finer than the usual
+
+/** 28-Dec: a picture drawn much bigger than it is shown gets blurred, thin letters from its smaller copies (mipmaps):
+ *  the next bigger copy is read instead, so the words stay sharp at every zoom. */
+function sharpen(sprite: Sprite) {
+  sprite.material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>',
+      `diffuseColor *= texture2D( map, vMapUv, ${SHARPER.toFixed(1)} );`)
+  }
+}
+
 /** A node's disc: a circle in its colour with a thin rim in the card's colour (so two discs that overlap can be
  *  told apart) and its type's icon in white, as a sprite - it always faces the camera. */
 function iconSprite(type: GraphLook, colour: string, colours: Colours): Sprite | null {
@@ -429,16 +440,19 @@ const UP = { x: 0, y: 1, z: 0 }
 const CARD_SCALE = 2 // the cards are drawn at twice their size: sharp on every screen
 const NAME_FONT = `600 ${12 * CARD_SCALE}px ${FONT}`
 const FACT_FONT = `400 ${10.5 * CARD_SCALE}px ${FONT}`
+// 28-Dec: the card of the item whose connections are shown (strong): as bold and dark as the cards beside it
+const STRONG_NAME_FONT = `700 ${12 * CARD_SCALE}px ${FONT}`
+const STRONG_FACT_FONT = `600 ${10.5 * CARD_SCALE}px ${FONT}`
 
 /** A card's size on the screen (px): as wide as its longest line and a margin; a short card (the name only) is a
  *  little slimmer. null where the browser has no canvas. */
-function cardSize(name: string, fact: string, short: boolean): CardSize | null {
+function cardSize(name: string, fact: string, short: boolean, strong = false): CardSize | null {
   const probe = drawing(1, 1)
   if (!probe) return null
-  probe.ctx.font = NAME_FONT
+  probe.ctx.font = strong ? STRONG_NAME_FONT : NAME_FONT
   let wide = probe.ctx.measureText(name).width
   if (fact) {
-    probe.ctx.font = FACT_FONT
+    probe.ctx.font = strong ? STRONG_FACT_FONT : FACT_FONT
     wide = Math.max(wide, probe.ctx.measureText(fact).width)
   }
   return { w: (Math.ceil(wide) + (short ? 14 : 20) * CARD_SCALE) / CARD_SCALE, h: fact ? 40 : short ? 24 : 26 }
@@ -447,10 +461,10 @@ function cardSize(name: string, fact: string, short: boolean): CardSize | null {
 /** A label card: the name in bold and the fact line under it (muted), on a rounded box in the card's colour with a
  *  thin border; a short card has the name only. A sprite that keeps its size on the screen (scaled in `mark`) and
  *  sits just under its disc, also when the graph is turned (userData.below = how far under the node's middle, set
- *  in `mark`). */
-function cardSprite(name: string, fact: string, short: boolean, colours: Colours): Sprite | null {
+ *  in `mark`). strong: bolder and darker (the item whose connections are shown). */
+function cardSprite(name: string, fact: string, short: boolean, colours: Colours, strong = false): Sprite | null {
   const scale = CARD_SCALE
-  const size = cardSize(name, fact, short)
+  const size = cardSize(name, fact, short, strong)
   if (!size) return null
   const width = Math.round(size.w * scale)
   const height = size.h * scale
@@ -466,17 +480,17 @@ function cardSprite(name: string, fact: string, short: boolean, colours: Colours
   ctx.stroke()
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.font = NAME_FONT
+  ctx.font = strong ? STRONG_NAME_FONT : NAME_FONT
   ctx.fillStyle = colours.ink
   ctx.fillText(name, width / 2, (fact ? 14 : height / scale / 2 + 0.5) * scale)
   if (fact) {
-    ctx.font = FACT_FONT
-    ctx.fillStyle = colours.muted
+    ctx.font = strong ? STRONG_FACT_FONT : FACT_FONT
+    ctx.fillStyle = strong ? colours.head : colours.muted
     ctx.fillText(fact, width / 2, 28.5 * scale)
   }
   const sprite = spriteOf(canvas, 3, true)
   sprite.center.set(0.5, 1 + (CARD_GAP * scale) / height) // under the disc, a small gap above the card
-  sprite.userData = { kind: 'card', width: width / scale, height: height / scale, text: `${name}\n${fact}`, name, fact, short, below: 0 }
+  sprite.userData = { kind: 'card', width: width / scale, height: height / scale, text: `${name}\n${fact}`, name, fact, short, strong, below: 0 }
   // "under" is down on the screen: when the graph is turned, the card moves with the camera's own up
   sprite.onBeforeRender = (_renderer, _scene, camera: Camera) => {
     sprite.position.set(UP.x, UP.y, UP.z).applyQuaternion(camera.quaternion).multiplyScalar(-Number(sprite.userData.below))
@@ -488,8 +502,10 @@ const CHIP_SCALE = 3 // a chip is drawn at three times its size: sharp also when
 const CHIP_DISC = 28 // px: its disc
 const CHIP_PAD = 8 // px: around the disc and the words
 const CHIP_SHADE = 3 // px kept free under the box (2 at its sides, 1 above): its soft shadow
-const CHIP_NAME_FONT = `600 ${12.5 * CHIP_SCALE}px ${FONT}`
-const CHIP_FACT_FONT = `500 ${11 * CHIP_SCALE}px ${FONT}`
+// 28-Dec (owner: "the letters are not bold, they show in a light colour"): the name bold and as dark as the anchor's, the
+// numbers semibold and dark too
+const CHIP_NAME_FONT = `700 ${12.5 * CHIP_SCALE}px ${FONT}`
+const CHIP_FACT_FONT = `600 ${11 * CHIP_SCALE}px ${FONT}`
 
 /** 23-Dec: the numbers of a chip, the longest first (the first that fits is shown): a category card's products and
  *  their net sales; any other card's amount with its invoices, or its second line. */
@@ -554,10 +570,11 @@ function chipSprite(node: GraphNode, size: CardSize, chosen: boolean, colours: C
   rows.forEach((text, i) => {
     const small = i >= name.length
     ctx.font = small ? CHIP_FACT_FONT : CHIP_NAME_FONT
-    ctx.fillStyle = small ? colours.muted : colours.head
+    ctx.fillStyle = small ? colours.head : colours.ink
     ctx.fillText(text, at * scale, (mid + (i - (rows.length - 1) / 2) * pitch) * scale)
   })
   const sprite = spriteOf(canvas, 3, false)
+  sharpen(sprite)
   sprite.userData = { kind: 'chip', width: size.w, height: size.h, text: `${name.join(' ')}\n${fact}`, name: node.label, fact, chosen,
     key: chipKey(node, size, chosen) }
   return sprite
@@ -976,7 +993,7 @@ export default function Graph3D({
     const types = new Map(drawn.map((node) => [node.id, node.type]))
     const groups = acrossGroups(drawn.filter((node) => node !== anchor).map((node) => node.id), (id) => types.get(id), across.groups)
     const text = cardText(anchor, false, layWidth > 0 && layWidth < NARROW)
-    const card = cardSize(text.name, text.fact, false) ?? { w: 0, h: 0 }
+    const card = cardSize(text.name, text.fact, false, true) ?? { w: 0, h: 0 }
     const disc = MIDDLE_DISC / 2 // (a card of the band as the anchor: its disc is smaller)
     const room: Room = { side: Math.max(disc * HALO, card.w / 2), up: disc * HALO, down: disc * MIDDLE_BELOW + CARD_GAP + card.h }
     return { groups, ...acrossPicture(groups, room, { width: layWidth || 800, height: layHeight, screen: layScreen }, headWidth) }
@@ -1057,12 +1074,13 @@ export default function Graph3D({
     for (const key of ['label', 'full'] as const) {
       const text = cardText(item.node, key === 'label' && short, small)
       const before = made[key]
-      if (before && (before.userData.text !== `${text.name}\n${text.fact}` || before.userData.short !== text.short)) {
+      if (before && (before.userData.text !== `${text.name}\n${text.fact}` || before.userData.short !== text.short
+        || before.userData.strong !== isAnchor)) {
         drop(made.group, before)
         made[key] = null
       }
       if (!made[key] && (key === 'label' || open)) {
-        made[key] = cardSprite(text.name, text.fact, text.short, tint.current)
+        made[key] = cardSprite(text.name, text.fact, text.short, tint.current, isAnchor)
         if (made[key]) made.group.add(made[key])
       }
       const card = made[key]

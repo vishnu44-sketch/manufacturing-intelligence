@@ -2,15 +2,17 @@
 // taken apart, which part a click hits, and where the arrow of the picked part points. Pieces that share a shape share
 // its geometry. See-through parts: their depth is drawn first and then only their front surface, once - so nothing
 // depends on the drawing order (no flicker while turning) and the picked part shows through one thin layer.
+// 28-Dec: a pump cut open (cutView.ts, `cutBy`): what is cut away is not hit by a click and the arrow does not point at it.
 import {
-  BufferAttribute, BufferGeometry, Color, DoubleSide, EdgesGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  BufferAttribute, BufferGeometry, Color, EdgesGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Mesh,
   MeshStandardMaterial, type PerspectiveCamera, Raycaster, Vector2, Vector3,
 } from 'three'
+import { type CutPiece, type CutView, keptHits, keptMiddle } from './cutView'
+import { OUTLINE, PAINTED, smoothNormals } from './modelLook'
 import type { PumpLayout, Triple } from './pumpLayout'
 
 const FADED = 0.13 // how much of a see-through part is left
 const FADED_EDGE = 0.1
-const EDGE = 0.45
 
 interface Body { part: number; place: Matrix4; home: Vector3; apart: Vector3; group: Group; mesh: Mesh; depth: Mesh; lines: LineSegments }
 /** A point on a piece, in the piece's own coordinates. */
@@ -35,26 +37,25 @@ export function boxDistance(size: Triple, from: Vector3, fov: number, aspect: nu
 }
 
 export function buildPump(layout: PumpLayout, colourOf: (part: number) => string) {
-  const shine = { metalness: 0, roughness: 0.7, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }
   const used = new Set(layout.pieces.map((p) => p.mesh))
   const shapes = layout.meshes.map((mesh, i) => {
     if (!used.has(i)) return null
     const geometry = new BufferGeometry()
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(mesh.vertices), 3))
     geometry.setIndex(new BufferAttribute(mesh.vertices.length / 3 < 65535 ? new Uint16Array(mesh.indices) : new Uint32Array(mesh.indices), 1))
-    geometry.computeVertexNormals()
+    smoothNormals(geometry)
     return { geometry, edges: new EdgesGeometry(geometry, 28) }
   })
   const paints = new Map([...new Set(layout.pieces.map((p) => p.part))].map((part) => {
     const color = new Color(colourOf(part))
     return [part, {
-      solid: new MeshStandardMaterial({ ...shine, color }),
-      faded: new MeshStandardMaterial({ ...shine, color, transparent: true, opacity: FADED, depthWrite: false }),
+      solid: new MeshStandardMaterial({ ...PAINTED, color }),
+      faded: new MeshStandardMaterial({ ...PAINTED, color, transparent: true, opacity: FADED, depthWrite: false }),
     }]
   }))
-  const depthOnly = new MeshStandardMaterial({ ...shine, transparent: true, colorWrite: false })
-  const line = new LineBasicMaterial({ transparent: true, opacity: EDGE })
-  const fadedLine = new LineBasicMaterial({ transparent: true, opacity: FADED_EDGE, depthWrite: false })
+  const depthOnly = new MeshStandardMaterial({ ...PAINTED, transparent: true, colorWrite: false })
+  const line = new LineBasicMaterial({ transparent: true, opacity: OUTLINE, toneMapped: false })
+  const fadedLine = new LineBasicMaterial({ transparent: true, opacity: FADED_EDGE, depthWrite: false, toneMapped: false })
 
   const root = new Group()
   const bodies = layout.pieces.map((piece): Body => {
@@ -79,10 +80,11 @@ export function buildPump(layout: PumpLayout, colourOf: (part: number) => string
     new Vector3(...[0, 1, 2].map((k) => (i & (1 << k) ? box.max[k] : box.min[k])) as Triple)))
 
   let picked: Body[] = []
+  let cut: Pick<CutView, 'keeps' | 'plane'> | null = null
   const ray = new Raycaster()
   const hits = (camera: PerspectiveCamera, x: number, y: number, list: Body[]) => {
     ray.setFromCamera(new Vector2(x, y), camera)
-    return ray.intersectObjects(list.map((b) => b.mesh), false)
+    return keptHits(ray.intersectObjects(list.map((b) => b.mesh), false), cut)
   }
   const onScreen = (point: Vector3, camera: PerspectiveCamera, width: number, height: number) => {
     const at = point.project(camera)
@@ -91,6 +93,9 @@ export function buildPump(layout: PumpLayout, colourOf: (part: number) => string
 
   return {
     root,
+    /** Every body as the cut view needs it. */
+    pieces: bodies.map(({ mesh, depth, lines }): CutPiece => ({ mesh, also: [depth, lines] })),
+    cutBy(next: Pick<CutView, 'keeps' | 'plane'>) { cut = next },
     /** Where the parts are: 0 = put together, 1 = apart. */
     share: 0,
     spread(k: number) {
@@ -135,37 +140,44 @@ export function buildPump(layout: PumpLayout, colourOf: (part: number) => string
       })
       return rect
     },
-    /** A point on the picked part turned to the viewer, on its piece nearest to `label` (pixels). */
+    /** A point on the picked part turned to the viewer, on its piece nearest to `label` (pixels); null when the cut has
+     *  taken the part away. */
     aim(camera: PerspectiveCamera, width: number, height: number, label: { x: number; y: number }): Aim | null {
       const away = (at: { x: number; y: number }, to: { x: number; y: number }) => Math.hypot(at.x - to.x, at.y - to.y)
+      const plane = cut?.plane() ?? null
       const near = picked.map((body) => {
         const box = boxes[bodies.indexOf(body)]
         const middle = box[0].clone().add(box[7]).multiplyScalar(0.5)
         return { body, at: onScreen(middle.clone().add(body.group.position), camera, width, height), middle }
-      }).sort((a, b) => away(a.at, label) - away(b.at, label))[0]
-      if (!near) return null
-      const { body } = near
-      const place = body.mesh.matrixWorld
-      const position = body.mesh.geometry.getAttribute('position')
-      const index = body.mesh.geometry.getIndex()!
-      const [a, b, c] = [new Vector3(), new Vector3(), new Vector3()]
-      const found: { point: Vector3; score: number }[] = []
-      for (let i = 0; i < index.count; i += 3) {
-        a.fromBufferAttribute(position, index.getX(i)).applyMatrix4(place)
-        b.fromBufferAttribute(position, index.getX(i + 1)).applyMatrix4(place)
-        c.fromBufferAttribute(position, index.getX(i + 2)).applyMatrix4(place)
-        const point = a.clone().add(b).add(c).divideScalar(3)
-        const facing = b.sub(a).cross(c.sub(a)).normalize().dot(camera.position.clone().sub(point).normalize())
-        if (facing > 0.25) found.push({ point, score: away(onScreen(point.clone(), camera, width, height), near.at) })
+      }).sort((a, b) => away(a.at, label) - away(b.at, label))
+      let hidden: Aim | null = null // of a part cut open: a point that lies behind another side of it
+      for (const { body, at, middle } of plane ? near : near.slice(0, 1)) {
+        const place = body.mesh.matrixWorld
+        const position = body.mesh.geometry.getAttribute('position')
+        const index = body.mesh.geometry.getIndex()!
+        const [a, b, c] = [new Vector3(), new Vector3(), new Vector3()]
+        const found: { point: Vector3; score: number }[] = []
+        for (let i = 0; i < index.count; i += 3) {
+          a.fromBufferAttribute(position, index.getX(i)).applyMatrix4(place)
+          b.fromBufferAttribute(position, index.getX(i + 1)).applyMatrix4(place)
+          c.fromBufferAttribute(position, index.getX(i + 2)).applyMatrix4(place)
+          const point = keptMiddle([a, b, c], plane)
+          if (!point) continue
+          const facing = b.sub(a).cross(c.sub(a)).normalize().dot(camera.position.clone().sub(point).normalize())
+          // cut open, the inner sides are seen too
+          if ((plane ? Math.abs(facing) : facing) > 0.25) found.push({ point, score: away(onScreen(point.clone(), camera, width, height), at) })
+        }
+        found.sort((x, y) => x.score - y.score)
+        const local = place.clone().invert()
+        for (const { point } of found.slice(0, 40)) { // the first one that is not behind another side of the part
+          const on = point.clone().project(camera)
+          const hit = hits(camera, on.x, on.y, picked)[0]
+          if (hit && hit.point.distanceTo(point) < 0.01 * camera.position.length()) return { body, point: point.applyMatrix4(local) }
+        }
+        const point = found[0]?.point ?? (plane ? null : middle.clone().add(body.group.position))
+        if (point) hidden ??= { body, point: point.clone().applyMatrix4(local) }
       }
-      found.sort((x, y) => x.score - y.score)
-      const local = place.clone().invert()
-      for (const { point } of found.slice(0, 40)) { // the first one that is not behind another side of the part
-        const at = point.clone().project(camera)
-        const hit = hits(camera, at.x, at.y, picked)[0]
-        if (hit && hit.point.distanceTo(point) < 0.01 * camera.position.length()) return { body, point: point.applyMatrix4(local) }
-      }
-      return { body, point: (found[0]?.point ?? near.middle.clone().add(body.group.position)).applyMatrix4(local) }
+      return hidden
     },
     whereIs(aim: Aim, camera: PerspectiveCamera, width: number, height: number) {
       return onScreen(aim.point.clone().applyMatrix4(aim.body.mesh.matrixWorld), camera, width, height)

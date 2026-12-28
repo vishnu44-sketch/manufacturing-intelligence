@@ -136,6 +136,7 @@
 @source "./components/costInsights.tsx";
 @source "./components/CostDesignView.tsx";
 @source "./components/CostDimView.tsx";
+@source "./components/FullScreenFrame.tsx";
 @source "./components/CostPumpPage.tsx";
 @source "./components/CostPumpPart.tsx";
 @source "./components/CostPumpStage.tsx";
@@ -144,6 +145,9 @@
 @source "./components/CostBoughtPart.tsx";
 @source "./components/costPrice.tsx";
 @source "./charts/MeshViewer.tsx";
+@source "./charts/modelSizes.ts";
+@source "./charts/partNumbers.ts";
+@source "./components/CutControl.tsx";
 @source "./components/MaintenancePage.tsx";
 @source "./components/maintenanceParts.tsx";
 @source "./charts/MaintenanceChart.tsx";
