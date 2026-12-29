@@ -1,218 +1,199 @@
-// 23-Dec: where the cards of Show connections stand (Graph3D): pure px, no three.js. Every card is one CHIP - its disc
-// on the left, its name (up to two lines) and its numbers beside it - of one size, so the bands are tidy grids:
-// acrossLayout puts the bands around the anchor, acrossPicture picks the chip size and the height of the drawing.
-// While the connections are shown everything in the drawing (chips, headings, tiles, the anchor's card) has a size in
-// the graph's own units, not on the screen: when the camera must stand further back all of it shrinks together, so
-// what does not overlap here never overlaps on the screen, at any zoom.
-/** 22-Dec: the cards across one card: the anchor (a card of the drawing), the ids of the cards beside it and their
- *  bands (each drawn as its own column with a heading; none given: one band per card type). */
+// Where the cards of the Knowledge graph's one picture stand, in 2D (graphOption) and 3D (Graph3D), and the lines to them: pure
+// px, y up, the card in the middle at 0, 0. 28-Dec (owner: "too many, not able to see"): one card for each group, all of one
+// size, in a column on each side of the middle card (left, right, left ...: the sides differ by one card at most), both centred
+// on it, and it in the centre of the drawing; the drawing is only as tall as they need. 28-Dec (owner: "that line is not
+// good"): the lines are those of a mind map - out of the left and the right of the middle card's circle, level past its name
+// (so its name and buttons stay free), then one soft S-bend into the middle of the card's side. The lines of a side bend at
+// the same place and end in the order they start in, so they never cross. On a phone the cards stand in two columns under the
+// middle card: the lines leave the circle's sides, go down behind its name and between the columns. Everything has a size in
+// the graph's own units: when it is too big for the drawing all of it shrinks together, so what does not overlap here never
+// overlaps on the screen.
+import { NARROW } from './chartOption'
+
+/** The cards around one card: the card in the middle (its id) and those around it, in their order. */
 export interface Across3D {
   anchor: string
   ids: string[]
-  groups?: AcrossGroup3D[]
 }
 
-/** One band across the anchor: its heading ('Customers') and its cards' ids, in their order. 23-Dec: how many there
- *  are in all (total: 'Customers · 5 of 14'), and how many its "+N more" tile stands for (more; none or 0: no tile). */
-export interface AcrossGroup3D {
-  title: string
-  ids: string[]
-  look?: string // 23-Dec: what its cards are, all the same (graphData.lookOf); 'item' (a neutral grey): a mix
-  key?: string
-  total?: number
-  more?: number
-  all?: number // 28-Dec: the number in its heading when its cards are lists ('RFQs · 900': Won, Lost, Open)
-}
-
-/** 23-Dec: a band's heading: 'Customers · 5 of 14' while some are not shown, else 'Customers · 14'. */
-export function acrossCaption(group: AcrossGroup3D): string {
-  if (group.all !== undefined) return `${group.title} · ${group.all.toLocaleString('en-IN')}`
-  const count = group.ids.length
-  return `${group.title} · ${count.toLocaleString('en-IN')}${(group.total ?? 0) > count ? ` of ${(group.total as number).toLocaleString('en-IN')}` : ''}`
-}
-
-/** 23-Dec: the id start of a band's "+9 more" tile - a dashed card in the drawing, no node of the graph: a click opens
- *  the whole band as a list (28-Dec: GraphListPopup); no details, not in the legend, the counts or the text for screen readers. */
-export const MORE = 'more|'
-
-/** The id of a band's "+N more" tile. */
-export function moreId(group: AcrossGroup3D): string {
-  return `${MORE}${group.key ?? group.title}`
-}
-
-/** What one node takes, in px around its middle (y up): side = half its width, up / down = above / under its middle. */
+/** What one node takes, in px around its middle (y up): side = half its width, up / down = above / under its middle. ring: the
+ *  radius of the middle card's circle, its name under it (none: the card is a box, as in 2D). */
 export interface Room {
   side: number
   up: number
   down: number
+  ring?: number
 }
 
 export const FIT_PAD = 24 // px kept free around the nodes and their cards, in the first picture and after Fit
-export const ZOOM_ROOM = 28 // px more on the right: the zoom buttons stand there
-const ACROSS_COL_GAP = 12 // px between two cards side by side
-const ACROSS_ROW_GAP = 8 // px between two rows of cards
-const ACROSS_BLOCK_GAP = 22 // px between two bands, one above the other
-export const ACROSS_HEAD = 20 // px: a band's heading line, above its cards
-const ACROSS_TRUNK = 60 // px between the anchor (its disc or card) and the bands: the trunks run there
-/** 24-Dec: a band's one line from the anchor ends in a small dot this far before the band's heading, at the heading's
- *  height (no box around the band, no line to a card): it runs only in the room between the anchor and the bands. */
-export const ACROSS_JOIN = 11
-/** The chips' sizes, the one with the longest names first. */
-export const CHIPS = [{ w: 216, h: 56 }, { w: 184, h: 56 }]
-/** 24-Dec: with room to spare the camera comes this much nearer at most: the cards up to 1 / ZOOM_IN times as big. */
+const PHONE_PAD = 8
+const ZOOM_ROOM = 44 // px kept free at both sides: the zoom buttons stand at the right (a phone: over the middle card's row)
+const LEAST_TALL = 340 // px: the lowest drawing (the middle card, its name and its buttons)
+const TRUNK = 60 // px between the middle card and the cards beside it: the lines bend there; up to TRUNK_WIDE with room
+const TRUNK_WIDE = 120
+const NAME_ROOM = 4 // px a line keeps from the middle card's name
+const EDGE_IN = 2 // px: the box of a card is this much inside its place (connectionBox.BOX_EDGE)
+const START_GAP = 8 // px between two lines where they leave the circle (less for many: START_SPAN of its radius each way)
+const START_SPAN = 0.42
+const CORNER = 14 // px: a phone's round corners
+const STEPS = 96 // a line is this many short pieces
+const ROW_GAP = 16 // px between two cards, one above the other
+const UNDER = 42 // px under the middle card's name on a phone: its button stands there
+const GUTTER = 36 // px between the two columns under the middle card (a phone)
+/** The cards' sizes, the one with the longest names first (wider when a list's name and count need it: acrossPlan's need). */
+export const CHIPS = [{ w: 240, h: 62 }, { w: 208, h: 62 }]
+export const CHIP_PHONE = { w: 150, h: 78 }
+/** With room to spare the camera comes this much nearer at most: the cards up to 1 / ZOOM_IN times as big. */
 export const ZOOM_IN = 0.8
-export const MORE_SIZE = { w: 104, h: 34 } // px: the tile
-const TALL = 1000 // px: the drawing on the page grows up to this for its cards in full size ...
-const TALLEST = 1700 // ... and past it only while they would be smaller than SMALLEST
-const SMALLEST = 0.8
-// 28-Dec: a product has up to 12 groups and the page scrolls: the card in the middle stays in sight, near the top
-const MIDDLE_DOWN = 340
 
-/** One card across, in px: its width (disc or card, the wider), above and under its middle (as Room). */
-export interface AcrossCard {
-  w: number
-  up: number
-  down: number
-}
+export interface Point { x: number; y: number }
 
-/** Where the cards across go, in px from the anchor's middle (y up): each card's middle, each band's heading (its
- *  left end, its line's middle) and junction (24-Dec: the end of the band's line - just before its heading, on the
- *  anchor's side, at the heading's height), the box around all of them with the anchor, and how much too big that
- *  box is for the drawing (scale <= 1: it fits). */
+/** The picture: the cards' size, their middles (spots) and their lines (from the middle card to the card's near side), the box
+ *  around all of it, how tall the drawing must be, and how much too big it is for the drawing (scale <= 1: it fits). */
 export interface AcrossPlan {
-  spots: Map<string, { x: number; y: number }>
-  heads: { caption: string; x: number; y: number; width: number; band: number }[]
-  junctions: { x: number; y: number; band: number }[]
+  chip: { w: number; h: number }
+  spots: Map<string, Point>
+  lines: Map<string, Point[]>
   box: { left: number; right: number; top: number; bottom: number }
+  height: number
   scale: number
 }
 
-/** 22-Dec: the cards across their anchor (px, the anchor at 0, 0): each band one block - its heading on top, its
- *  cards in rows under it (each column as wide as the band's widest card and ACROSS_COL_GAP, each row as tall as
- *  the tallest card and ACROSS_ROW_GAP; at least as wide as its heading), the blocks one above the other right of
- *  the anchor (ACROSS_TRUNK px clear of it), the stack centred on the anchor's row. When that does not fit the
- *  drawing (less FIT_PAD), each next band goes on the shorter side (right or left of the anchor). Of every number of
- *  columns tried, the layout that fits (one side first), else the one that is the least too big. Each band's
- *  junction sits ACROSS_JOIN px before its block on the anchor's side, at its heading's height: the trunks (anchor to
- *  junction) stay between the anchor and the blocks and pass no card and no words. A band left of the anchor has its
- *  heading at its right end (next to its junction). 23-Dec: a band with more has its tile (moreId, its size in cards
- *  too) after its last card. 24-Dec: a tile stands at the left of its place (right after the card before it, not in the
- *  middle of an empty place). 28-Dec: view.middle = the anchor at most this far under the top of its bands. */
-export function acrossLayout(groups: AcrossGroup3D[], cards: Map<string, AcrossCard>, anchor: Room,
-  view: { width: number; height: number; middle?: number }, headWidth: (caption: string) => number): AcrossPlan {
-  const bands = groups.filter((group) => group.ids.length > 0).map((group, band) => {
-    const ids = [...group.ids, ...(group.more ? [moreId(group)] : [])]
-    const sizes = ids.map((id) => cards.get(id) ?? { w: 0, up: 0, down: 0 })
-    const caption = acrossCaption(group)
-    return { ids, band, caption, head: headWidth(caption), w: Math.max(...sizes.map((one) => one.w)),
-      up: Math.max(...sizes.map((one) => one.up)), down: Math.max(...sizes.map((one) => one.down)) }
+type Cubic = [Point, Point, Point, Point]
+
+/** A smooth line of STEPS equal pieces along these curves (and straight parts: two points), one after the other. */
+function trace(parts: (Cubic | [Point, Point])[]): Point[] {
+  const fine: Point[] = []
+  for (const part of parts) {
+    const [a, b, c, d] = part.length === 4 ? part : [part[0], part[0], part[1], part[1]]
+    for (let i = fine.length ? 1 : 0; i <= 48; i += 1) {
+      const t = i / 48
+      const [p, q, r, s] = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3]
+      fine.push({ x: p * a.x + q * b.x + r * c.x + s * d.x, y: p * a.y + q * b.y + r * c.y + s * d.y })
+    }
+  }
+  const far = [0]
+  for (let i = 1; i < fine.length; i += 1) far.push(far[i - 1] + Math.hypot(fine[i].x - fine[i - 1].x, fine[i].y - fine[i - 1].y))
+  let k = 0
+  return Array.from({ length: STEPS + 1 }, (_, i) => {
+    const want = (far[far.length - 1] * i) / STEPS
+    while (k < far.length - 2 && far[k + 1] < want) k += 1
+    const share = Math.min(1, (want - far[k]) / (far[k + 1] - far[k] || 1))
+    return { x: fine[k].x + (fine[k + 1].x - fine[k].x) * share, y: fine[k].y + (fine[k + 1].y - fine[k].y) * share }
   })
-  const empty: AcrossPlan = { spots: new Map(), heads: [], junctions: [], scale: 0,
-    box: { left: -anchor.side, right: anchor.side, top: anchor.up, bottom: -anchor.down } }
-  if (!bands.length) return empty
-  const up = Math.max(...bands.map((band) => band.up))
-  const rowH = up + Math.max(...bands.map((band) => band.down)) + ACROSS_ROW_GAP
-  const inner = anchor.side + ACROSS_TRUNK // how far from the anchor's middle the blocks start
-  const roomW = Math.max(1, view.width - 2 * FIT_PAD)
-  const roomH = Math.max(1, view.height - 2 * FIT_PAD)
-  const laid = (sides: number, most: number): AcrossPlan => {
-    const blocks = bands.map((band) => {
-      const rows = Math.ceil(band.ids.length / most)
-      const cols = Math.ceil(band.ids.length / rows)
-      const pitch = band.w + ACROSS_COL_GAP
-      return { band, rows, cols, pitch, width: Math.max(cols * pitch - ACROSS_COL_GAP, band.head), height: ACROSS_HEAD + rows * rowH - ACROSS_ROW_GAP }
-    })
-    const stacks: (typeof blocks)[] = [[], []]
-    const tall = [0, 0]
-    for (const block of blocks) {
-      const side = sides === 1 || tall[0] <= tall[1] ? 0 : 1
-      tall[side] += (stacks[side].length ? ACROSS_BLOCK_GAP : 0) + block.height
-      stacks[side].push(block)
+}
+
+const at = (x: number, y: number): Point => ({ x, y })
+/** A round corner from a to b, its corner at c. */
+const corner = (a: Point, c: Point, b: Point): Cubic => [a, at(a.x + (c.x - a.x) * 0.55, a.y + (c.y - a.y) * 0.55), at(b.x + (c.x - b.x) * 0.55, b.y + (c.y - b.y) * 0.55), b]
+/** An S from a to b, level (or, down: upright) at both ends. */
+const bend = (a: Point, b: Point, down = false): Cubic => (down
+  ? [a, at(a.x, (a.y + b.y) / 2), at(b.x, (a.y + b.y) / 2), b] : [a, at((a.x + b.x) / 2, a.y), at((a.x + b.x) / 2, b.y), b])
+
+/** Where line i of n leaves the middle card: evenly spread around its middle, the first one on top. */
+function startOf(middle: Room, i: number, n: number): Point {
+  const most = (middle.ring ?? middle.up) * START_SPAN
+  const y = ((n - 1) / 2 - i) * Math.min(START_GAP, (2 * most) / Math.max(1, n - 1))
+  return at(middle.ring ? Math.sqrt(middle.ring ** 2 - y ** 2) : middle.side, y)
+}
+
+/** Where the lines of a side bend (x > 0): as near the circle as the lowest one can without touching the name under it. */
+function bendAt(middle: Room, n: number, end: Point): number {
+  const start = startOf(middle, n - 1, n)
+  if (!middle.ring) return middle.side
+  const past = middle.side + NAME_ROOM
+  for (let x = middle.ring + NAME_ROOM; x < past; x += 2) {
+    const line = trace([bend(at(x, start.y), end)])
+    if (!line.some((p) => p.x < past && p.y < NAME_ROOM - middle.ring!)) return x
+  }
+  return past
+}
+
+/** The line to a card beside the middle one (side -1: left), to `end` (as on the right side: x > 0); lowest: that of the side. */
+function sideLine(middle: Room, i: number, n: number, end: Point, lowest: Point, side: number): Point[] {
+  const start = startOf(middle, i, n)
+  const turn = at(bendAt(middle, n, lowest), start.y)
+  return trace([...(turn.x > start.x ? [[start, turn] as [Point, Point]] : []), bend(turn, end)]).map(({ x, y }) => at(side * x, y))
+}
+
+/** A phone: the line to the card in row i of n under the middle card: out of the circle's side, down behind its name, along its
+ *  own lane between the columns (the first row's the outermost), round into the card. (No circle: straight down.) */
+function lowLine(middle: Room, i: number, n: number, end: Point, side: number): Point[] {
+  const lane = n > 1 ? 3 + (end.x - 6) * (1 - i / (n - 1)) : end.x / 2
+  const turn = Math.min(CORNER, end.x - lane)
+  const parts: (Cubic | [Point, Point])[] = []
+  let from = at(lane, -middle.down)
+  if (middle.ring) {
+    const start = startOf(middle, i, n)
+    const out = middle.ring + 9 + (n - 1 - i) * 2
+    const down = at(out, start.y - (out - start.x))
+    parts.push(corner(start, at(out, start.y), down))
+    const top = at(out, -middle.ring - 6)
+    if (top.y < down.y) parts.push([down, top])
+    parts.push(bend(parts[parts.length - 1][parts[parts.length - 1].length - 1] as Point, from, true))
+  }
+  const low = at(lane, end.y + turn)
+  parts.push([from, low], corner(low, at(lane, end.y), at(lane + turn, end.y)))
+  from = at(lane + turn, end.y)
+  if (from.x < end.x) parts.push([from, end])
+  return trace(parts).map(({ x, y }) => at(side * x, y))
+}
+
+/** screen: full screen - the drawing is as tall as the view; else only as tall as the cards need. need: the width the cards' words
+ *  take on one line. */
+export function acrossPlan(ids: string[], middle: Room, view: { width: number; height: number; screen?: boolean; need?: number }): AcrossPlan {
+  const phone = view.width < NARROW
+  const pad = phone ? PHONE_PAD : FIT_PAD
+  const room = Math.max(1, view.width - 2 * (phone ? PHONE_PAD : ZOOM_ROOM))
+  const laid = (chip: { w: number; h: number }): AcrossPlan => {
+    const spots = new Map<string, Point>()
+    const lines = new Map<string, Point[]>()
+    const box = { left: -middle.side, right: middle.side, top: middle.up, bottom: -middle.down }
+    const pitch = chip.h + ROW_GAP
+    const put = (id: string, x: number, y: number, line: Point[]) => {
+      spots.set(id, { x, y })
+      lines.set(id, line)
+      box.left = Math.min(box.left, x - chip.w / 2)
+      box.right = Math.max(box.right, x + chip.w / 2)
+      box.top = Math.max(box.top, y + chip.h / 2)
+      box.bottom = Math.min(box.bottom, y - chip.h / 2)
     }
-    const plan: AcrossPlan = { spots: new Map(), heads: [], junctions: [], scale: 0, box: { ...empty.box } }
-    stacks.forEach((stack, side) => {
-      const sign = side === 0 ? 1 : -1
-      let y = Math.min(tall[side] / 2, view.middle ?? Infinity)
-      for (const block of stack) {
-        const left = sign > 0 ? inner : -inner - block.width
-        const firstRow = y - ACROSS_HEAD - up
-        const headY = y - ACROSS_HEAD / 2
-        plan.heads.push({ caption: block.band.caption, x: sign > 0 ? left : left + block.width - block.band.head, y: headY, width: block.band.head, band: block.band.band })
-        block.band.ids.forEach((id, i) => {
-          const tile = id.startsWith(MORE)
-          const wide = tile ? Math.min(cards.get(id)?.w ?? block.band.w, block.band.w) : block.band.w // (a tile is narrower than a card)
-          plan.spots.set(id, { x: left + wide / 2 + (i % block.cols) * block.pitch, y: firstRow - Math.floor(i / block.cols) * rowH })
+    if (phone) {
+      const top = -middle.down - UNDER - chip.h / 2
+      if (ids.length === 1) put(ids[0], 0, top, trace([[at(0, -(middle.ring ?? middle.down)), at(0, top + chip.h / 2)]]))
+      else ids.forEach((id, i) => {
+        const side = i % 2 ? 1 : -1
+        const y = top - Math.floor(i / 2) * pitch
+        put(id, (side * (GUTTER + chip.w)) / 2, y, lowLine(middle, Math.floor(i / 2), Math.ceil((ids.length - (i % 2)) / 2), at(GUTTER / 2 + EDGE_IN, y), side))
+      })
+      box.left = Math.min(box.left, -box.right) // (the middle card in the centre)
+      box.right = -box.left
+    } else {
+      const columns: [string[], string[]] = [ids.filter((_, i) => i % 2 === 0), ids.filter((_, i) => i % 2 === 1)]
+      if (ids.length === 1) columns.reverse() // (one card: at the right)
+      const inner = middle.side + Math.max(TRUNK, Math.min(TRUNK_WIDE, room / 2 - middle.side - chip.w))
+      columns.forEach((column, c) => {
+        const side = c ? 1 : -1
+        column.forEach((id, i) => {
+          const y = ((column.length - 1) / 2 - i) * pitch
+          put(id, side * (inner + chip.w / 2), y, sideLine(middle, i, column.length, at(inner + EDGE_IN, y), at(inner + EDGE_IN, (-(column.length - 1) / 2) * pitch), side))
         })
-        plan.junctions.push({ x: sign * (inner - ACROSS_JOIN), y: headY, band: block.band.band })
-        const box = plan.box
-        plan.box = { left: Math.min(box.left, left), right: Math.max(box.right, left + block.width),
-          top: Math.max(box.top, y), bottom: Math.min(box.bottom, y - block.height) }
-        y -= block.height + ACROSS_BLOCK_GAP
-      }
-    })
-    plan.junctions.sort((a, b) => a.band - b.band)
-    plan.heads.sort((a, b) => a.band - b.band)
-    plan.scale = Math.max((plan.box.right - plan.box.left) / roomW, (plan.box.top - plan.box.bottom) / roomH)
-    return plan
-  }
-  let best: { plan: AcrossPlan; sides: number } | null = null
-  const most = Math.max(...bands.map((band) => band.ids.length))
-  for (const sides of [1, 2]) {
-    for (let cols = 1; cols <= most; cols++) {
-      const plan = laid(sides, cols)
-      const fits = plan.scale <= 1
-      const bestFits = best ? best.plan.scale <= 1 : false
-      // one that fits beats one that does not; of two that fit, one side first, then the one with the most room
-      // left around it (its shape nearest the drawing's); of two that do not, the less too big
-      const better = !best || (fits && !bestFits)
-        || (fits && bestFits && (sides < best.sides || (sides === best.sides && plan.scale < best.plan.scale)))
-        || (!fits && !bestFits && plan.scale < best.plan.scale)
-      if (better) best = { plan, sides }
+      })
+      // the middle card in the centre of the drawing, both ways
+      box.right = Math.max(inner + chip.w, box.right)
+      box.left = -box.right
+      box.top = Math.max(box.top, -box.bottom)
+      box.bottom = -box.top
     }
+    const [wide, tall] = [(box.right - box.left) / room, box.top - box.bottom]
+    // as tall as the cards are drawn: a little nearer when there is room for it at the sides
+    const height = view.screen ? view.height : Math.ceil(Math.max(phone ? 0 : LEAST_TALL,
+      Math.min(tall / Math.max(ZOOM_IN, wide) + 2 * pad, Math.max(view.height, tall + 2 * pad))))
+    return { chip, spots, lines, box, height, scale: Math.max(wide, tall / Math.max(1, height - 2 * pad)) }
   }
-  return best?.plan ?? empty
-}
-
-/** The connections' picture: the chips' size, the drawing's height and the places in it. */
-export interface AcrossPicture {
-  chip: { w: number; h: number }
-  height: number
-  plan: AcrossPlan
-}
-
-/** Each card's room for one chip size, the tile's too. */
-export function chipSizes(groups: AcrossGroup3D[], chip: { w: number; h: number }): Map<string, AcrossCard> {
-  const of = ({ w, h }: { w: number; h: number }): AcrossCard => ({ w, up: h / 2, down: h / 2 })
-  return new Map(groups.flatMap((group) => [...group.ids.map((id) => [id, of(chip)] as [string, AcrossCard]),
-    [moreId(group), of(MORE_SIZE)]]))
-}
-
-/** The best picture for a drawing this wide: at `height` when every card fits in full size, else as much taller as they
- *  need, up to TALL (screen: full screen - never taller for that). Only when the cards would still be smaller than
- *  SMALLEST it grows up to TALLEST (the page scrolls); past that the camera stands further back and all shrink alike. */
-export function acrossPicture(groups: AcrossGroup3D[], anchor: Room, view: { width: number; height: number; screen?: boolean },
-  headWidth: (caption: string) => number): AcrossPicture {
-  const width = view.width - ZOOM_ROOM
-  const at = (chip: { w: number; h: number }, height: number): AcrossPicture =>
-    ({ chip, height, plan: acrossLayout(groups, chipSizes(groups, chip), anchor,
-      { width, height, middle: view.screen ? undefined : MIDDLE_DOWN }, headWidth) })
-  // the lowest drawing from `from` to `to` px where the cards are at most `enough` too big, else where they are the least
-  const grow = (first: AcrossPicture, to: number, enough: number): AcrossPicture => {
-    let best = first
-    for (let height = first.height + 30; best.plan.scale > enough && height < to + 30; height += 30) {
-      const next = at(first.chip, Math.min(height, to))
-      if (next.plan.scale < best.plan.scale - 0.005) best = next // (too wide, not too tall: more height does not help)
-    }
-    return best
-  }
-  /** The first chip size (the longest names) with which it fits, else the one with the biggest cards. */
-  const pick = (tries: AcrossPicture[], enough: number) => tries.find((one) => one.plan.scale <= enough)
-    ?? tries.reduce((best, one) => (one.plan.scale < best.plan.scale - 0.005 ? one : best))
-  const tall = view.screen ? view.height : Math.max(view.height, TALL)
-  const tries = CHIPS.map((chip) => grow(at(chip, view.height), tall, 1))
-  const full = pick(tries, 1)
-  if (full.plan.scale <= 1 / SMALLEST) return full
-  return pick(tries.map((one) => grow(one, Math.max(tall, TALLEST), 1 / SMALLEST)), 1 / SMALLEST)
+  if (phone) return laid(CHIP_PHONE)
+  const tries = CHIPS.map(({ w, h }) => laid({ w: Math.max(w, view.need ?? 0), h }))
+  return tries.find((one) => one.scale <= 1) ?? tries.reduce((best, one) => (one.scale < best.scale - 0.005 ? one : best))
 }
 
 /** A name on at most `most` lines (fits: is this text narrow enough?), broken between words - a word too long for a

@@ -387,6 +387,20 @@ describe('the buttons and the PNG', () => {
     expect(host.querySelectorAll('button')).toHaveLength(4)
   })
 
+  it('a click on a price label is onPrice, on a plain number onPick', () => {
+    const { host, onPick, view } = start()
+    const onPrice = vi.fn()
+    host.innerHTML = ''
+    const numbers = createPartNumbers({ host, layout: PUMP, colourOf: () => '#7C93B8', nameOf: String, onPick, onPrice })
+    const click = () => host.querySelector<HTMLElement>('[data-part-number="1"]')!.click()
+    numbers.update(look(30).camera, { ...view, prices: new Map([[1, { cost: 5, trial: false }]]) })
+    click()
+    expect([onPrice.mock.calls, onPick.mock.calls]).toEqual([[[1]], []])
+    numbers.update(look(30).camera, view)
+    click()
+    expect([onPrice.mock.calls, onPick.mock.calls]).toEqual([[[1]], [[1]]])
+  })
+
   it('paints the prices too, a trial one with a dashed edge in the warning colour', () => {
     const { numbers, view } = start()
     numbers.update(look(30).camera, { ...view, prices: new Map([[1, { cost: 30000, trial: true }], [2, { cost: 842, trial: false }], [3, { cost: null, trial: false }], [4, { cost: 60, trial: false }]]) })

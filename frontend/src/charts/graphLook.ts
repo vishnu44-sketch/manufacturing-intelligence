@@ -14,6 +14,9 @@ import type { GraphEdge, GraphNode } from '../types'
 import type { GraphKind, GraphLook } from '../components/graphData'
 import { shortIndian } from './pickChart'
 
+/** The text with a full stop after it - none after a name that ends in one ("Co., Ltd."). */
+export const fullStop = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`)
+
 export const ICON_BOX = 24 // the icons are drawn on a 24 x 24 box
 
 export const TYPE_ICONS: Record<GraphNode['type'], string> = {

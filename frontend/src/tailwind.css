@@ -146,6 +146,8 @@
 @source "./components/costPumpShared.tsx";
 @source "./components/CostBoughtPart.tsx";
 @source "./components/costPrice.tsx";
+@source "./components/PriceListPage.tsx";
+@source "./components/PriceListPanel.tsx";
 @source "./charts/MeshViewer.tsx";
 @source "./charts/modelSizes.ts";
 @source "./charts/partNumbers.ts";

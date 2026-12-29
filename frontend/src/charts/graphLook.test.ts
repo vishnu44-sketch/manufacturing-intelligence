@@ -3,13 +3,17 @@
 import { describe, expect, it } from 'vitest'
 import { LOOK_ORDER } from '../components/graphData'
 import type { GraphNode } from '../types'
-import { ICON_BOX, LINK_WORDS, LOOK_ICONS, cutName, factLine, invoiceWords, linkFact, linkWords } from './graphLook'
+import { ICON_BOX, LINK_WORDS, LOOK_ICONS, cutName, factLine, fullStop, invoiceWords, linkFact, linkWords } from './graphLook'
 
 const node = (extra: Partial<GraphNode> = {}): GraphNode =>
   ({ id: 'customer:1', type: 'customer', type_name: 'Customer', key: '1', label: 'Aurora', sub: '', amount: null, amount_text: '', ...extra })
 
 /** Every number of a path, in the order it is written. */
 const numbers = (d: string) => (d.match(/-?\d*\.?\d+/g) ?? []).map(Number)
+
+it('fullStop: one full stop, also after a name that ends in one', () => {
+  expect(['Selected: Sakura Pump Japan Co., Ltd.', 'Selected: Japan'].map(fullStop)).toEqual(['Selected: Sakura Pump Japan Co., Ltd.', 'Selected: Japan.'])
+})
 
 describe('LOOK_ICONS', () => {
   it('has one icon for every node type and every kind of item', () => {

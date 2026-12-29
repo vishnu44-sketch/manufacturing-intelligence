@@ -1,35 +1,41 @@
 """23-Dec: market prices for the Cost Estimator (owner: "it should be a price people can trust").
 
-The prices are DATA: portal/market_prices.json, one list of entries read from the web on one day, each with low / typical /
-high, specification, unit, GST, confidence, how it was chosen and its sources (title, link, price, note, read on).
-Nothing here fetches a price. To refresh them: replace that file (same shape and kind of keys), then run
-seed_cost_demo (the material prices go into MaterialRate). check() says what is wrong with a file.
+28-Dec: the prices are in the app's database: PriceListEntry, first filled by migration 0035 with the prices read from the
+web on 23-Dec, each with low / high, specification, unit, GST, confidence, how it was chosen and its sources. Staff change
+and confirm them on the Price list page (price_list.py). Nothing here fetches a price. A process keeps the list for
+CACHE_SECONDS; a change clears it (clear_cache), so another process shows it a few seconds later.
 
 What an entry is comes from its key, so a new size only needs its entry:
   <grade>_<form>  a material per kg: fc200_casting, adc12_die_casting, sus304_bar, sus304_plate, spcc_sheet
   bearing_6206 · motor_7k5_4p · coupling_7k5 · hex_m12x40 · shcs_m10x30 · relief_valve_20mm · oil_seal · mech_seal ·
   carbon_vane · nameplate;  rate_* (machine hours) are kept for reference only: the rates stay the company's own.
 
-Which price a part gets: the size is read from its name, its item's text and its measured shape. The typical price is used
+Which price a part gets: the size is read from its name, its item's text and its measured shape. The entry's price is used
 as it is. An exact match of a well-sourced entry is a "Market price"; a weak entry, another size or form, or a size that is
-not known is an "Estimate, to be confirmed", and the note says what was used. No close size: no market price.
+not known is an "Estimate, to be confirmed", and the note says what was used. No close size: no market price. An exact match
+of an entry staff confirmed is a "Confirmed price"; one they changed and did not confirm says "Price list".
 
 info() = the price as the page shows it: {"kind", "label", "inr", "notes": [str], "name", "specification", "unit", "low",
-  "high", "quantity", "gst", "price_date", "read_on", "basis", "sources": [{"title", "url", "price", "note"}]}
-kinds: market, estimate, own (typed; 28-Dec: a price only tried has the label TRIAL_LABEL), ours (the company's rate), company (a rate entered for real), recorded (the item's).
+  "high", "quantity", "gst", "price_date", "read_on", "basis", "sources": [{"title", "url", "price", "note"}],
+  "list": {"group", "id"} of its row in the price list (price_list.py) | null for a typed or a recorded price}
+kinds: market, confirmed, listed, estimate, own (typed; 28-Dec: a price only tried has the label TRIAL_LABEL), ours (the company's rate), company (a rate entered for real), recorded (the item's).
 """
-import datetime
-import json
 import re
-from functools import lru_cache
-from pathlib import Path
+import threading
+import time
 
-FILE = Path(__file__).with_name("market_prices.json")
-LABELS = {"market": "Market price", "estimate": "Estimate, to be confirmed", "own": "Your price",
+from django.utils import timezone
+
+from .models import PriceChange, PriceListEntry
+
+CACHE_SECONDS = 5
+LABELS = {"market": "Market price", "confirmed": "Confirmed price", "listed": "Price list", "estimate": "Estimate, to be confirmed", "own": "Your price",
           "ours": "Our rate, to be confirmed", "company": "Company rate", "recorded": "Recorded price"}
 TRIAL_LABEL = "Trial price"             # an "own" price that is tried and never kept (cost_pump.trial)
 GOOD = ("high", "medium")               # a "low" one is an estimate; anything else has no usable price
 SOURCE_KEYS = ("title", "url", "price", "note")
+FIELDS = ("id", "key", "name", "specification", "unit", "low", "high", "quantity", "gst_included", "price_date", "read_on",
+          "confidence", "basis", "sources", "status", "updated_at", "price", "market_price")
 DETAIL_KEYS = ("name", "specification", "unit", "low", "high", "quantity", "price_date", "read_on", "basis")
 
 MATERIAL_KEY = re.compile(r"([a-z]+\d*)_(casting|die_casting|bar|plate|sheet)")
@@ -43,63 +49,88 @@ BEARINGS = {"6203": (17, 40, 12), "6204": (20, 47, 14), "6205": (25, 52, 15), "6
             "6307": (35, 80, 21), "6308": (40, 90, 23)}
 HEX_HEAD = {6: 4.0, 8: 5.3, 10: 6.4, 12: 7.5, 16: 10.0}      # head height by thread (ISO 4017); a cap screw's = its thread
 
-
-# ---------- the file ----------
-
-def check(entries):
-    """What is wrong with a price list, in words ([] = nothing)."""
-    wrong, seen = [], set()
-
-    def day(text):
-        try:
-            return bool(datetime.date.fromisoformat(text))
-        except (TypeError, ValueError):
-            return False
-    if not isinstance(entries, list) or not entries:
-        return ["the price list is empty"]
-    for entry in entries:
-        key = entry.get("key") or "?"
-        if key == "?" or key in seen:
-            wrong.append(f"{key}: a key is missing or there twice")
-        seen.add(key)
-        if not entry.get("name") or not entry.get("unit") or not day(entry.get("read_on")):
-            wrong.append(f"{key}: name, unit or read-on date is missing")
-        sources = entry.get("sources") or []
-        if not sources or any(not s.get("title") or not re.match(r"https?://\S+$", s.get("url") or "")
-                              or not day(s.get("read_on")) for s in sources):
-            wrong.append(f"{key}: every price needs a source with a title, a web link and the day it was read")
-        prices = [entry.get(k) for k in ("low", "typical", "high")]
-        if entry.get("confidence") in (*GOOD, "low"):
-            if not all(isinstance(p, (int, float)) and p > 0 for p in prices) or not prices[0] <= prices[1] <= prices[2]:
-                wrong.append(f"{key}: low, typical and high must be numbers in this order")
-        elif prices != [None] * 3:
-            wrong.append(f"{key}: a price without a known confidence")
-    return wrong
+_cache = {}
+_lock = threading.Lock()
 
 
-@lru_cache(maxsize=1)
+# ---------- the list ----------
+
+def _read():
+    """{key: entry} of the prices that can be used, in plain numbers and texts; "typical" = the price a cost uses."""
+    found = {}
+    for entry in PriceListEntry.objects.filter(price__isnull=False).order_by("pk").values(*FIELDS):
+        price, changed = entry.pop("price"), entry.pop("updated_at")
+        found[entry["key"]] = {
+            **entry, "typical": float(price), "read_on": entry["read_on"].isoformat(),
+            **{key: None if entry[key] is None else float(entry[key]) for key in ("market_price", "low", "high")},
+            "changed_on": timezone.localtime(changed).date().isoformat() if changed else None}
+    return found
+
+
 def entries():
-    """{key: entry} of the prices that can be used."""
-    found = json.loads(FILE.read_text(encoding="utf-8"))
-    return {entry["key"]: entry for entry in found if entry.get("typical") is not None}
+    """_read(), kept for CACHE_SECONDS."""
+    with _lock:
+        hit = _cache.get("entries")
+    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    at, found = time.monotonic(), _read()
+    with _lock:
+        _cache["entries"] = (at, found)
+    return found
+
+
+def machine_rate(operation_id):
+    """What the page says about the hourly rate of a CostOperation: {"rate_status", "rate_label", "rate_list"}. Status:
+    ours (the company's, not confirmed) | listed (changed by staff, not confirmed) | confirmed."""
+    with _lock:
+        hit = _cache.get("machines")
+    if not hit or time.monotonic() - hit[0] >= CACHE_SECONDS:
+        first, hit = {}, (time.monotonic(), {})
+        for row_id, old, new, status in PriceChange.objects.filter(kind=PriceChange.MACHINE_RATE) \
+                .order_by("changed_at", "pk").values_list("row_id", "old_price", "new_price", "new_status"):
+            changed = first.setdefault(row_id, old) != new
+            hit[1][row_id] = "confirmed" if status == "confirmed" else "listed" if changed else "ours"
+        with _lock:
+            _cache["machines"] = hit
+    kind = hit[1].get(operation_id, "ours")
+    return {"rate_status": kind, "rate_label": LABELS[kind], "rate_list": {"group": "machine_rate", "id": operation_id}}
+
+
+def clear_cache():
+    with _lock:
+        _cache.clear()
 
 
 def read_on():
-    """The newest day a price of the file was read (ISO)."""
+    """The newest day a price of the list was read from the web (ISO)."""
     return max((entry["read_on"] for entry in entries().values()), default=None)
 
 
-def info(kind, inr, notes=(), entry=None):
+def info(kind, inr, notes=(), entry=None, row=None):
     entry = entry or {}
     gst = {True: "Includes GST", False: "Before GST"}.get(entry.get("gst_included"), "GST not stated by every source")
     return {"kind": kind, "label": LABELS[kind], "inr": inr, "notes": [note for note in notes if note],
             **{key: entry.get(key) for key in DETAIL_KEYS}, "gst": gst if entry else None,
-            "sources": [{key: s.get(key) or "" for key in SOURCE_KEYS} for s in entry.get("sources") or []]}
+            "sources": [{key: s.get(key) or "" for key in SOURCE_KEYS} for s in entry.get("sources") or []],
+            "list": row}
 
 
 def from_entry(entry, notes=(), exact=True):
-    good = exact and entry["confidence"] in GOOD
-    return info("market" if good else "estimate", entry["typical"], notes, entry)
+    row = {"group": "bought", "id": entry["id"]}
+    read = entry["typical"] == entry["market_price"]        # still the price the sources say
+    if not exact:
+        kind = "estimate"
+    elif entry["status"] == PriceListEntry.CONFIRMED:
+        kind = "confirmed"
+    elif not read:
+        kind = "listed"
+    else:
+        kind = "market" if entry["confidence"] in GOOD else "estimate"
+    if read:
+        return info(kind, entry["typical"], notes, entry, row)
+    # a price the staff set: the web sources, their range and GST say nothing about it
+    details = {**{key: entry[key] for key in ("name", "specification", "unit", "quantity")}, "read_on": entry["changed_on"]}
+    return {**info(kind, entry["typical"], notes, details, row), "gst": None}
 
 
 # ---------- materials ----------
@@ -150,8 +181,8 @@ class Rates(dict):
         forms = self.by_form.get((grade or "").upper(), {})
         real = {key: row for key, row in forms.items() if not row.simulated}
         market = {key: row for key, row in forms.items() if row.simulated and key}
-        for rows, keys in ((real, (form, "")), (market, (form,)), (real, DEFAULT_FORMS), (market, DEFAULT_FORMS)):
-            for key in keys:
+        for rows, keys in ((real, (form, "")), (market, (form,)), ({**market, **real}, DEFAULT_FORMS)):
+            for key in keys:            # 28-Dec: another form is casting, bar, plate in this order, whoever entered it
                 if key in rows:
                     return rows[key], bool(form) and key in (form, "")
         return forms.get(""), bool(form) and "" in forms
@@ -162,11 +193,12 @@ class Rates(dict):
         rate, exact = self.pick(grade, form)
         if rate is None:
             return None
+        row = {"group": "material_rate", "id": rate.pk}
         entry = next((e for g, f, e in materials() if (g, f) == (rate.grade.upper(), rate.form)
                       and e["typical"] == rate.inr_per_kg and rate.source.startswith("Market price")), None)
         if entry is None:
             details = {"name": rate.description, "unit": "INR/kg", "read_on": rate.rate_date.isoformat(), "sources": []}
-            return {**info("ours" if rate.simulated else "company", rate.inr_per_kg, (), details), "gst": None}
+            return {**info("ours" if rate.simulated else "company", rate.inr_per_kg, (), details, row), "gst": None}
         used = FORM_WORDS[rate.form]
         notes = []
         if not form:
@@ -175,7 +207,7 @@ class Rates(dict):
             notes.append(f"no price for {rate.grade} {FORM_WORDS[form]}: {used} price used")
         elif thickness:
             notes.append(f"recorded as {thickness[0]:g} mm sheet, this part is {thickness[1]:g} mm thick")
-        return from_entry(entry, notes, exact=not notes)
+        return {**from_entry(entry, notes, exact=not notes), "list": row}
 
 
 def sheet_thickness(form_text, geometry):
@@ -318,7 +350,8 @@ def _seal(text, sizes, kw):
         return None
     entry = entries().get("mech_seal")
     stated = re.search(r"\bmechanical\b", text, re.I)
-    return entry and from_entry(entry, [] if stated else ["seal type not stated: mechanical seal price used"])
+    return entry and from_entry(entry, [] if stated else ["seal type not stated: mechanical seal price used"],
+                                exact=bool(stated))
 
 
 def _plain(key):
@@ -350,5 +383,5 @@ def bought(name, item_name="", item_code="", geometry=None, pump_kw=None):
 def summary(prices):
     """{"read_on", "market", "estimate", "own", "company", "ours", "recorded"}: how many parts have which kind of price."""
     counts = {kind: sum(1 for price in prices if price and price["kind"] == kind) for kind in LABELS}
-    days = [price["read_on"] for price in prices if price and price["kind"] in ("market", "estimate")]
+    days = [price["read_on"] for price in prices if price and price["kind"] in ("market", "estimate") and price["sources"]]
     return {"read_on": max(days) if days else None, **counts}

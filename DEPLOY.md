@@ -480,15 +480,13 @@ part = material + machining; batch = per part x batch quantity. Direct costs onl
   and kept per person as `CostPump` + `CostPumpPart`, with the files in `cad_files/pumps/<user>/`. Only the person sees
   them; the newest 10 are kept. mi-cad and mi-web must be rebuilt together: an older mi-cad reads single parts only.
 
-- Market prices (23-Dec, migration `0031_market_prices`): `portal/market_prices.json` holds researched prices (materials
+- Market prices (23-Dec, migration `0031_market_prices`): the price list holds researched prices (materials
   per kg by stock form, bearings, motors, couplings, screws, seals, valves), each with its sources and the day it was
   read. The page labels them "Market price", "Estimate, to be confirmed" (a weak source, or the nearest size) or "Your
   price" (typed over it). Nothing is fetched from the web by the app. Machine rates per hour stay the company's own.
-- To refresh the prices: replace `portal/market_prices.json` with a newer file of the same shape and keys, run the tests
-  (`portal/tests/test_cost_prices.py`), rebuild mi-web (the file is part of the image; on the laptop restart the server),
-  then run `seed_cost_demo` - it checks the file first and puts the material prices into `MaterialRate`. A rate entered
-  for real (simulated = False) is never overwritten and always wins. Prices typed for a pump stay; saved estimates keep
-  their numbers; every pump shows the new prices the next time it is opened.
+- 28-Dec: all prices are in the History database (migrations `0034_price_list`, `0035_price_list_rows`, run when mi-web
+  starts); staff change and confirm them on the Price list page. `seed_cost_demo` never takes back a price changed there.
+  Prices typed for a pump stay; saved estimates keep their numbers.
 
 First time, and after pulling the market prices (office PC; the migrations run when mi-web starts):
 

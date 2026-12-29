@@ -1,14 +1,17 @@
 // The Knowledge graph's one picture, 28-Dec (owner: "we don't want to control the user, they can go any place"): a card in
-// the middle and everything linked to it around it, in groups (GET /api/graph/node?connections=1; the groups:
+// the middle and everything linked to it around it, one card for each group (GET /api/graph/node?connections=1; the groups:
 // graphAcrossData.ts, the panel's list: GraphAcross.tsx) - the same for every kind of card, in 2D (GraphChart) and 3D
 // (Graph3D across). It replaces the guided chain (one next stage under the top card).
-//  - One click on a card (Space in the panel's list): its details in the panel; the picture stays.
-//  - A double-click (Enter), or Show connections at the card and in its details: that card in the middle, with ITS
-//    connections. They are read first: the picture stays, with the words "opening ...", until they are here; not read: the
+//  - A list card ("RFQs", "301"): a click opens all of them in a popup (GraphListPopup, with the group's lists as filters); the
+//    picture behind stays as it is. A record picked in it comes into the middle; Back from there opens the popup again as it
+//    was left (graphHistory.ts).
+//  - A record's card (a group of one): a click (Space) shows its details in the panel, a double-click (Enter), Go inside: that
+//    card in the middle, INSIDE the cards the user came through - only what is related to all of them ('Only for: Sakura'
+//    beside the title).
+//  - Show connections (under the middle card and beside 'Only for', only when the whole card holds more): ACROSS - that card whole,
+//    for everyone, a view of its own: 'Everything about ...', with 'Back to Sakura's view' under the card's name (3D) and beside the title. The path narrows from there on.
+//    The connections are read first: the picture stays, with the words "opening ...", until they are here; not read: the
 //    error with Try again, the picture still there.
-//  - A list card (Trochoid pumps, Won, In transit ...) and a group's "+9 more" open that list in a popup (GraphListPopup,
-//    28-Dec owner): the picture behind stays as it is. A record picked in it comes into the middle; Back from there opens the
-//    popup again as it was left (graphHistory.ts).
 //  - A double-click on the middle card and Back go ONE place back (GraphPage), to that place as it was left (its picks:
 //    graphHistory.ts); on the first place the double-click does nothing and Back opens Browse.
 //  - The path at the top: where the user has been; a click on a name goes there. A long one is shortened in the middle.
@@ -21,7 +24,7 @@ import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AuthError, api } from '../api'
-import type { GraphLifecycleFact, GraphNode, GraphNodeReply } from '../types'
+import type { GraphLifecycleFact, GraphNode, GraphNodeReply, GraphNodeType } from '../types'
 import { usePageHelpContext, usePageHelpHost } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { askAbout, offerAsk, small } from '../pageHelpClick'
@@ -30,11 +33,12 @@ import { Loading } from './common'
 import GraphAcross from './GraphAcross'
 import GraphListPopup, { type ListFrom } from './GraphListPopup'
 import {
-  ACROSS_MOST, type AcrossCard, type AcrossGroup, type AcrossPicks, type ListPopup, NO_PICKS, acrossCardId, acrossKey, acrossView, byCategory,
-  canDrillAcross, drawnIds, isCategoryCard, keptAcross, listBase, listOf, shownAcross, withFound, withFoundCategories,
+  ACROSS_MOST, RECORD_TYPES, type AcrossCard, type AcrossGroup, type AcrossPicks, type ListPopup, NO_PICKS, acrossCardId, acrossKey, acrossView,
+  canDrillAcross, drawnIds, groupCard, insideOf, isListCard, keptAcross, knownName, listOf, listOfId, sameConnections, splitView, viewKey, withFound, withFoundLists,
 } from './graphAcrossData'
-import { TYPE_COLOURS, bandName, guidedSourceTag, isSimulatedType, kindLine, lookOf, nameOf, planVsActual, splitId, subOf } from './graphData'
-import { type GraphPlace, keepPicks, pathOf } from './graphHistory'
+import { TYPE_COLOURS, TYPE_NAMES, guidedSourceTag, isSimulatedType, kindLine, lookOf, nameOf, planVsActual, splitId, subOf } from './graphData'
+import { wantsMotion } from '../charts/chartOption'
+import { type GraphPlace, keepPicks, pathOf, placeKey } from './graphHistory'
 import { failWords, readAcross } from './graphRead'
 import LookDot from './LookDot'
 
@@ -71,16 +75,17 @@ export interface GraphViewChoice {
 }
 
 interface GraphConnectionsProps {
-  id: string // the card in the middle ('customer:14')
+  view: string // the card in the middle ('customer:14') and the cards it is seen for (viewKey)
+  across: boolean // the user came here from a path by Show connections
   at: string // its history entry (graphHistory.ts)
   trail: GraphPlace[] // the places before it, the first one first
   picks?: AcrossPicks // what was done here before (Back, a refresh)
-  onOpen: (place: { id: string; label: string }) => void // another card in the middle (a new history entry)
+  onOpen: (place: Omit<GraphPlace, 'picks'>) => void // another card in the middle (a new history entry)
   onBack: (index: number) => void // to that place of the trail
   onBrowse: () => void
   onList: (popup: Pick<ListPopup, 'base' | 'key'>) => void // a list popup over this card (a history entry of its own)
   onCloseList: () => void
-  view: GraphViewChoice
+  choice: GraphViewChoice
 }
 
 /** 24-Dec (owner: "sometimes it is going stuck, blank coming"): what stands in the drawing's place when it cannot be
@@ -148,28 +153,27 @@ function cardKeyFacts(node: GraphNode): Fact[] {
 
 /** 23-Dec: the key numbers of a card around the middle one: its link to it (what this customer bought of this product),
  *  then its own total under its own name - the two are never mixed. A card whose link has no sales: its own numbers. */
-function acrossFacts({ own, edge }: AcrossCard): Fact[] {
+function acrossFacts({ own, edge }: AcrossCard, narrowed: boolean): Fact[] {
   if (isSimulatedType(own.type) || own.amount === null || own.amount === undefined) return cardKeyFacts(own)
-  const total = { label: 'Total net sales', value: own.amount_text || own.amount.toLocaleString('en-IN') }
+  // (inside a path both are the sales within it: said once)
+  const total = { label: narrowed ? 'Net sales' : 'Total net sales', value: own.amount_text || own.amount.toLocaleString('en-IN') }
   if (typeof edge?.amount !== 'number') return [total]
-  return [{ label: 'Net sales of this link', value: edge.amount_text || edge.amount.toLocaleString('en-IN') },
+  return [...(narrowed ? [] : [{ label: 'Net sales of this link', value: edge.amount_text || edge.amount.toLocaleString('en-IN') }]),
     ...(edge.quantity ? [{ label: 'Quantity', value: edge.quantity_text || String(edge.quantity) }] : []),
     ...(edge.invoices ? [{ label: 'Invoices', value: edge.invoices_text || String(edge.invoices) }] : []), total]
 }
 
-/** The facts of the card in the middle: its own record or totals, and how many of each group it has. */
+/** The facts of the card in the middle: its own record or totals (how many of each group: the connections' list). */
 export function middleFacts(reply: GraphNodeReply): Fact[] {
   const { node } = reply
   const record = node.lifecycle_facts?.length ? node.lifecycle_facts : node.facts ?? []
   if (isSimulatedType(node.type)) return record.length ? record : cardKeyFacts(node)
-  const own = cardKeyFacts(node).map((fact) => (fact.label === 'Amount' ? { ...fact, label: 'Net sales' } : fact))
-  return [...own, ...(reply.groups ?? []).filter((group) => group.total > 0)
-    .map((group) => ({ label: group.title || bandName(group.band ?? group.type), value: group.total.toLocaleString('en-IN') }))]
+  return cardKeyFacts(node).map((fact) => (fact.label === 'Amount' ? { ...fact, label: 'Net sales' } : fact))
 }
 
-const cardFacts = (card: AcrossCard): Fact[] => {
+const cardFacts = (card: AcrossCard, narrowed: boolean): Fact[] => {
   const { own } = card
-  return own.lifecycle_facts?.length ? own.lifecycle_facts : own.facts?.length ? own.facts : acrossFacts(card)
+  return own.lifecycle_facts?.length ? own.lifecycle_facts : own.facts?.length ? own.facts : acrossFacts(card, narrowed)
 }
 
 /** 24-Dec: a card for a question to the page assistant (pageHelpClick.tsx): its kind and name, its second line. */
@@ -177,7 +181,7 @@ const cardAsk = (node: GraphNode) => ({ item: '', card: `the ${small(nameOf(node
 
 /** What the page shows, for the page assistant (pageHelp.tsx): the path, the card whose details are shown with its
  *  facts, the card in the middle and its groups. */
-export function graphHelpContext(reply: GraphNodeReply | null, trail: GraphPlace[], picked: AcrossCard | null, groups: AcrossGroup[]): PageHelpContext {
+export function graphHelpContext(reply: GraphNodeReply | null, trail: GraphPlace[], picked: AcrossCard | null, groups: AcrossGroup[], only = ''): PageHelpContext {
   const title = 'Knowledge graph'
   if (!reply) return { title }
   const lines = (facts: Fact[]) => facts.map((f) => cleanText(`${f.label}: ${f.value}`)).filter(Boolean)
@@ -188,12 +192,12 @@ export function graphHelpContext(reply: GraphNodeReply | null, trail: GraphPlace
     selection: {
       path: [...pathOf(trail, middle.id).map(({ place }) => cleanText(place.label)), cleanText(middle.label)],
       selected_card: { type: nameOf(selected), name: cleanText(selected.label), sub: cleanText(selected.sub),
-        facts: lines(picked ? cardFacts(picked) : middleFacts(reply)).slice(0, 12) },
+        facts: lines(picked ? cardFacts(picked, Boolean(only)) : middleFacts(reply)).slice(0, 12) },
     },
     summary: [
-      `Card in the middle: ${cleanText(middle.label)} (${nameOf(middle)}), its connections around it`,
+      `Card in the middle: ${cleanText(middle.label)} (${nameOf(middle)}), its connections around it${only ? `, only those for ${cleanText(only)}` : ''}`,
       ...lines(middleFacts(reply)).slice(0, 8),
-      ...groups.slice(0, 12).map((group) => cleanText(`${group.title}: ${(group.all ?? group.total).toLocaleString('en-IN')}`)),
+      ...groups.slice(0, 12).map((group) => cleanText(`${group.title}: ${group.total.toLocaleString('en-IN')}`)),
     ],
   }
 }
@@ -300,10 +304,28 @@ function CardPanel({ node, facts, notes, middle, action, onMiddle, extra }: { no
   )
 }
 
+// px: the page's own top bar over the drawing (and a gap), the height of the drawing's title row
+const HEAD_TOP = 68
+const HEAD_HIGH = 56
+const cut = (text: string, most: number) => (text.length <= most ? text : text.slice(0, text.lastIndexOf(' ', most) > 8 ? text.lastIndexOf(' ', most) : most))
+/** 'Sakura Pump Japan Co., Ltd.' -> 'Sakura Pump Japan': a card's name on a button. */
+export function shortName(name: string): string {
+  const plain = name.replace(/([\s,.]+(co|company|ltd|limited|pvt|private|inc|llc|gmbh|corp))+[\s.,]*$/i, '')
+  return cut(plain, 24).replace(/[\s.,(&-]+$/, '') || name
+}
+/** 'Procon Pump PR-894-1B 7.5kW (415V 50Hz)' -> 'PR-894-1B' ('': no model in the name). */
+export const modelName = (name: string): string => /\b[A-Z]{2,4}-\d+(?:-\w+)*/.exec(name)?.[0] ?? ''
+/** 'Sakura Pump Japan's view': the place a whole card was opened from. */
+export function viewName(name: string): string {
+  const short = shortName(name)
+  return `${short}${short.endsWith('s') ? "'" : "'s"} view`
+}
+
 /** The path: where the user has been, each name a way back there; a long one shortened in the middle ("…" shows all). */
 function Path({ steps, middle, onBack, onBrowse }: { steps: ReturnType<typeof pathOf>; middle: ReactNode; onBack: (index: number) => void; onBrowse: () => void }) {
   const [whole, setWhole] = useState(false)
   const hidden = whole || steps.length <= PATH_MOST ? 0 : steps.length - 4 // the first and the last three stay
+  const named = (place: GraphPlace) => place.label || knownName(place.id) || typeWord(place.id)
   const between = <ChevronRight aria-hidden="true" className="size-3.5 flex-none text-faint" />
   return (
     <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1 p-0 text-[13px]">
@@ -312,12 +334,14 @@ function Path({ steps, middle, onBack, onBrowse }: { steps: ReturnType<typeof pa
         <li key="more" className="flex items-center gap-1">
           {between}
           <button type="button" onClick={() => setWhole(true)} className={PATH_LINK} aria-label={`Show ${hidden} more steps of the path`}
-            title={steps.slice(1, hidden + 1).map((one) => one.place.label).join(' > ')}>…</button>
+            title={steps.slice(1, hidden + 1).map((one) => named(one.place)).join(' > ')}>…</button>
         </li>
       )) : (
         <li key={i} className="flex min-w-0 items-center gap-1">
           {between}
-          <button type="button" onClick={() => onBack(at)} className={PATH_LINK} title={place.label}>{place.label || splitId(place.id)[1]}</button>
+          <button type="button" onClick={() => onBack(at)} className={PATH_LINK} title={place.across ? `Everything about ${named(place)}` : named(place)}>
+            {named(place)}
+          </button>
         </li>
       )))}
       <li className="flex min-w-0 items-center gap-1">{between}{middle}</li>
@@ -325,11 +349,20 @@ function Path({ steps, middle, onBack, onBrowse }: { steps: ReturnType<typeof pa
   )
 }
 
-export default function GraphConnections({ id, at, trail, picks: before, onOpen, onBack, onBrowse, onList, onCloseList, view }: GraphConnectionsProps) {
-  const [failure, setFailure] = useState<{ id: string; text: string } | null>(null)
+/** A card's name ('': not known yet): from the reply, the path, else any reply read before - never its key. */
+const nameOfCard = (id: string, reply: GraphNodeReply | null, trail: GraphPlace[]): string =>
+  reply?.only?.find((card) => card.id === id)?.label || trail.find((place) => place.id === id && place.label)?.label || knownName(id)
+const typeWord = (id: string) => TYPE_NAMES[splitId(id)[0] as GraphNodeType] ?? 'Card'
+/** The names of the cards a view is narrowed to (not known: what it is, "Customer"). */
+const namesOf = (only: string[], reply: GraphNodeReply | null, trail: GraphPlace[]): string =>
+  only.map((one) => nameOfCard(one, reply, trail) || typeWord(one)).join(', ')
+
+export default function GraphConnections({ view, across, at, trail, picks: before, onOpen, onBack, onBrowse, onList, onCloseList, choice }: GraphConnectionsProps) {
+  const { id } = splitView(view)
+  const [failure, setFailure] = useState<{ view: string; text: string } | null>(null)
   const [tries, setTries] = useState(0)
   const [, setRead] = useState(0) // a reply kept since: drawn now
-  const [startView] = useState(view.start)
+  const [startView] = useState(choice.start)
   const [three, setThree] = useState(startView.three)
   const [noWebGL, setNoWebGL] = useState(startView.missing)
   const [panelHidden, setPanelHidden] = useState(readPanelHidden)
@@ -338,7 +371,7 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
   const layout = useRef<HTMLDivElement>(null)
   const recent = useRef({ id: '', at: 0 }) // the last change of place: the rest of its double-click is ignored
   // the card whose connections are read to go there (the picture stays meanwhile)
-  const [opening, setOpening] = useState<{ at: string; card: GraphNode; error: string } | null>(null)
+  const [opening, setOpening] = useState<{ at: string; card: GraphNode; whole: boolean; error: string } | null>(null)
   const openTurn = useRef(0)
   // the list popup: where the last click was (it grows out of there), what opened it (the focus goes back there)
   const clicked = useRef({ x: 0, y: 0, at: 0 })
@@ -354,32 +387,34 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
   const latest = useRef({ at, picks: picksHere })
   if (latest.current.at !== at) latest.current = { at, picks: picksHere }
   const change = useCallback((next: (picks: AcrossPicks) => AcrossPicks) => {
-    if (latest.current.at !== at || !keptAcross(id)) return // (the picture still shown is of the place before)
+    if (latest.current.at !== at || !keptAcross(view)) return // (the picture still shown is of the place before)
     latest.current = { at, picks: next(latest.current.picks) }
     keepPicks(at, latest.current.picks) // (at once: a double-click leaves this place right after)
     setDone(latest.current)
-  }, [at, id])
+  }, [at, view])
 
-  const fresh = keptAcross(id) ?? null
-  const failed = !fresh && failure?.id === id ? failure.text : ''
+  const fresh = keptAcross(view) ?? null
+  const failed = !fresh && failure?.view === view ? failure.text : ''
   useEffect(() => {
-    if (keptAcross(id)) return
+    if (keptAcross(view)) return
     let gone = false
-    readAcross(id).then(() => {
+    readAcross(view).then(() => {
       if (gone) return
       setFailure(null)
       setRead((n) => n + 1)
-    }, (err) => { if (!gone && !(err instanceof AuthError)) setFailure({ id, text: failWords(err) }) })
+    }, (err) => { if (!gone && !(err instanceof AuthError)) setFailure({ view, text: failWords(err) }) })
     return () => { gone = true }
-  }, [id, tries])
+  }, [view, tries])
   // while a place is read (Browse's or the search's pick, Back after a refresh) the picture before it stays; clicks wait
-  const held = useRef<{ id: string; reply: GraphNodeReply; picks: AcrossPicks } | null>(null)
-  useEffect(() => { if (fresh) held.current = { id, reply: fresh, picks: picksHere } }, [id, fresh, picksHere])
+  const held = useRef<{ view: string; across: boolean; reply: GraphNodeReply; picks: AcrossPicks } | null>(null)
+  useEffect(() => { if (fresh) held.current = { view, across, reply: fresh, picks: picksHere } }, [view, across, fresh, picksHere])
   const loading = !fresh && !failed
-  const drawn = fresh ? { id, reply: fresh, picks: picksHere } : loading ? held.current : null
+  const drawn = fresh ? { view, across, reply: fresh, picks: picksHere } : loading ? held.current : null
   const reply = drawn?.reply ?? null
   const picks = drawn?.picks ?? NO_PICKS
-  const anchor = drawn?.id ?? id
+  const { id: anchor, only } = splitView(drawn?.view ?? view)
+  const onlyKey = only.join('\n') // (one text: the effects' dependency)
+  const names = namesOf(only, reply, trail)
   const middle = useMemo(() => (reply ? { ...reply.node, id: anchor } : null), [reply, anchor])
 
   // another place: what was still being read for the one before is given up
@@ -390,34 +425,31 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
       openTurn.current++
       setOpening(null)
     }
-  }, [id, at])
+  }, [id, view, at])
 
-  /** Every card there is of each group (one with many cards: its lists). */
-  const all = useMemo(() => (reply ? byCategory(acrossView(reply, anchor), reply, anchor) : null), [reply, anchor])
-  // (the same found cards: the same picture - a list popup opened or closed changes nothing in it)
-  const foundKey = picks.found.map(({ group, card }) => `${group} ${card.node.id}`).join('\n')
-  const info = useMemo(() => (all ? shownAcross(all, picks.found) : null), [all, foundKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const groups = useMemo(() => info?.groups.filter((group) => group.cards.length > 0) ?? [], [info])
-  const cards = useMemo(() => groups.flatMap((group) => group.cards), [groups])
+  /** The groups, and the one card of each. */
+  const groups = useMemo(() => (reply ? acrossView(reply, anchor) : []), [reply, anchor])
+  const cards = useMemo(() => groups.map((group) => groupCard(group, anchor)), [groups, anchor])
   const picked = picks.selected && picks.selected !== anchor ? cards.find((card) => card.node.id === picks.selected)
-    ?? picks.found.find((one) => one.card.node.id === picks.selected)?.card ?? null : null // (one found in a list: only its details)
-  const popup = fresh && all && middle && picksHere.popup ? picksHere.popup : null
-  const list = useMemo(() => (popup && all && middle ? listOf(all.groups, popup, middle) : null), [popup?.base, popup?.key, all, middle]) // eslint-disable-line react-hooks/exhaustive-deps
+    ?? picks.found.find((one) => one.card.node.id === picks.selected)?.card ?? null : null
+  const popup = fresh && middle && picksHere.popup ? picksHere.popup : null
+  const list = useMemo(() => (popup && middle ? listOf(groups, popup.base, middle, names) : null), [popup?.base, groups, middle, names]) // eslint-disable-line react-hooks/exhaustive-deps
   const selected = picked?.own ?? middle
   const selectedId = selected?.id ?? null
 
-  // the drawing: the middle card, its groups' cards (one in two groups: a copy) and their links
+  // the drawing: the middle card, the cards around it (a record in two groups: a copy) and their links
+  // under the middle card's name: what its numbers are for (Search, Browse: nothing)
+  const aboutText = !only.length ? drawn?.across ? 'Everything' : ''
+    : `Only for ${shortName(namesOf(only.slice(0, 1), reply, trail))}${only.length > 1 ? ` + ${only.length - 1} more` : ''}`
+  const aboutFull = only.length && aboutText !== `Only for ${names}` ? `Only for ${names}` : ''
   const picture = useMemo(() => {
     if (!middle) return null
-    const ids = drawnIds(groups)
-    const nodes = groups.flatMap((group, g) => group.cards.map((card, i) => ({ ...card.node, id: ids[g][i] })))
-    const edges = groups.flatMap((group, g) => group.cards.map(({ node, drawn: link }, i) => (ids[g][i] === node.id ? link
-      : { ...link, source: link.source === anchor ? anchor : ids[g][i], target: link.target === anchor ? anchor : ids[g][i] })))
-    // each group with its heading: 'Customers · 5 of 14', 'RFQs · 900' over Won, Lost and Open
-    const bands = groups.map((group, g) => ({ key: group.key, title: group.title, total: group.total, all: group.all, more: group.more,
-      look: group.looks.length === 1 ? group.looks[0] : 'item', ids: ids[g] }))
-    return { data: { nodes: [middle, ...nodes], edges }, across: nodes.length ? { anchor, ids: nodes.map((one) => one.id), groups: bands } : null }
-  }, [middle, groups, anchor])
+    const ids = drawnIds(cards)
+    const nodes = cards.map((card, i) => ({ ...card.node, id: ids[i] }))
+    const edges = cards.map(({ node, drawn: link }, i) => (ids[i] === node.id ? link
+      : { ...link, source: link.source === anchor ? anchor : ids[i], target: link.target === anchor ? anchor : ids[i] }))
+    return { data: { nodes: [aboutText ? { ...middle, about: { text: aboutText, full: aboutFull } } : middle, ...nodes], edges }, across: nodes.length ? { anchor, ids } : null }
+  }, [middle, cards, anchor, aboutText, aboutFull])
 
   const aside = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -428,41 +460,45 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
   const cancelOpen = () => window.clearTimeout(openPanel.current)
   const openingNow = opening?.at === at ? opening : null
 
-  /** That card in the middle with its connections: read first (the picture stays), then a new place. */
-  const goTo = (card: GraphNode, fromList = false) => {
+  /** That card in the middle: inside the cards the user came through, or (whole) across to all of it. Its connections are read
+   *  first (the picture stays), then it is a new place. */
+  const goTo = (card: GraphNode, { fromList = false, whole = false } = {}) => {
     cancelOpen()
     offerAsk(cardAsk(card)) // 24-Dec: also when a double-click / Enter goes straight there
-    if (card.id === anchor || !canDrillAcross(card)) {
+    if ((card.id === anchor && !(whole && only.length)) || !canDrillAcross(card)) {
       change((now) => ({ ...now, selected: card.id }))
       return
     }
     if (openingNow && !openingNow.error) return // one read at a time: more double-clicks wait
-    if (!fromList) change((now) => ({ ...now, selected: card.id }))
+    if (!fromList && card.id !== anchor) change((now) => ({ ...now, selected: card.id }))
     const to = `${card.type}:${acrossKey(card)}`
+    const for_ = whole ? [] : insideOf(anchor, only, to)
+    const next = viewKey(to, for_)
     const mine = ++openTurn.current
     const open = () => {
       setOpening(null)
-      onOpen({ id: to, label: card.label })
+      onOpen({ id: to, label: card.label, ...(for_.length ? { only: for_ } : {}), ...(whole ? { across: true } : {}) })
     }
-    if (keptAcross(to)) {
+    if (keptAcross(next)) {
       open()
       return
     }
-    setOpening({ at, card, error: '' })
-    readAcross(to).then(() => { if (mine === openTurn.current) open() }, (err) => {
-      if (mine === openTurn.current && !(err instanceof AuthError)) setOpening({ at, card, error: failWords(err) })
+    setOpening({ at, card, whole, error: '' })
+    readAcross(next).then(() => { if (mine === openTurn.current) open() }, (err) => {
+      if (mine === openTurn.current && !(err instanceof AuthError)) setOpening({ at, card, whole, error: failWords(err) })
     })
   }
 
-  /** A list in the popup: one of a group's lists (key), or the whole group (''). */
-  const openList = (base: string, key: string) => {
-    if (!fresh || !all || !middle || !listOf(all.groups, { base, key }, middle)) return
+  /** The list of that list card in the popup: a group with all its records (or one of its lists, found by the search). */
+  const openList = (card: string) => {
+    const { base, key } = listOfId(card)
+    if (!fresh || !middle || !listOf(groups, base, middle)) return
     cancelOpen()
     const element = document.activeElement === document.body ? null : document.activeElement
     const rect = element?.getBoundingClientRect()
     const mouse = clicked.current.at && Date.now() - clicked.current.at < 1000
     listFrom.current = mouse ? { x: clicked.current.x, y: clicked.current.y } : rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null
-    listOpener.current = { element, name: `${base}|${key}`, at: anchor }
+    listOpener.current = { element, name: `${base}|`, at: anchor }
     onList({ base, key })
   }
   /** The popup is gone: the focus goes back to that list in the details panel (else to what opened it); after a pick, to the
@@ -477,34 +513,24 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
     const to = row ?? (element instanceof HTMLElement && element.isConnected ? element : null)
     to?.focus({ preventScroll: true })
   }
-  const showMore = (group: string) => openList(group, '')
   /** The connections whose name or code holds q, of every group - also those not shown yet. */
   const find = useCallback((q: string) => {
-    if (!all) return Promise.resolve([])
     const [type, key] = splitId(anchor)
-    return api.graphConnections(type, key, ACROSS_MOST, { q })
-      .then((answer) => withFoundCategories(acrossView(answer, anchor).groups, all, anchor, q))
-  }, [anchor, all])
+    return api.graphConnections(type, key, ACROSS_MOST, { q, only: onlyKey ? onlyKey.split('\n') : undefined })
+      .then((answer) => withFoundLists(acrossView(answer, anchor), groups, anchor, q))
+  }, [anchor, onlyKey, groups])
   const pickFound = (group: string, card: AcrossCard) => {
     const one = card.node.id
-    if (isCategoryCard(one)) {
-      openList(listBase(one, all?.groups ?? []), card.node.key)
-      return
-    }
+    if (isListCard(one)) return openList(one)
     offerAsk(cardAsk(card.node))
-    const drawnNow = cards.some((each) => each.node.id === one)
-    change((now) => (drawnNow ? { ...now, selected: one } : withFound(now, group, card)))
+    change((now) => withFound(now, group, card))
   }
 
   /** One click (a card of the drawing or the list, Space): its details; a list card opens its popup. The picture stays. */
   const clickCard = (drawnId: string) => {
     const one = acrossCardId(drawnId)
     if (!fresh || !middle || (one === recent.current.id && Date.now() - recent.current.at < QUIET)) return
-    if (isCategoryCard(one)) {
-      const card = cards.find((each) => each.node.id === one)
-      if (card) openList(listBase(one, groups), card.node.key)
-      return
-    }
+    if (isListCard(one)) return openList(one)
     const node = one === anchor ? middle : cards.find((each) => each.node.id === one)?.node
     if (!node) return
     offerAsk(cardAsk(node)) // 24-Dec: a question about it for the page assistant's text box
@@ -517,10 +543,7 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
   /** A double-click (Enter): that card's connections; on the middle card one place back (the first place: nothing). */
   const openCard = (drawnId: string, keyboard = false) => {
     const one = acrossCardId(drawnId)
-    if (isCategoryCard(one)) {
-      clickCard(one)
-      return
-    }
+    if (isListCard(one)) return clickCard(one)
     if (!fresh || (!keyboard && Date.now() - recent.current.at < QUIET)) return
     if (one === anchor) {
       if (!trail.length) return
@@ -578,15 +601,15 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
     }
   }
   const toggleView = () => {
-    if (!three && !view.webgl()) {
+    if (!three && !choice.webgl()) {
       setNoWebGL(true)
-      view.keep(true) // 28-Dec: 3D is what the user asked for: it comes by itself once the browser has it again
+      choice.keep(true) // 28-Dec: 3D is what the user asked for: it comes by itself once the browser has it again
       return
     }
     setNoWebGL(false)
     setLost('')
     setThree(!three)
-    view.keep(!three)
+    choice.keep(!three)
   }
   const lost3d = () => {
     setThree(false)
@@ -603,31 +626,98 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
     }
   }
   const steps = pathOf(trail, id)
-  const backTitle = `Back to ${parent ? parent.label || 'the previous card' : 'Browse'}`
+  // where Back goes, in words: a whole card opened from another view (Show connections) says whose view that was - the first
+  // card a related view is for; else the card that was in the middle there. In the drawing, so that it is in sight there
+  const origin = [...trail].reverse().find((place) => placeKey(place) !== view) // (not itself with a list open)
+  const fromId = !origin ? '' : across && origin.id === id && origin.only?.length ? origin.only[0] : origin.id
+  const from = fromId && nameOfCard(fromId, null, trail)
+  const fromModel = splitId(fromId)[0] === 'product' ? modelName(from) : '' // (under the middle card there is little room)
+  const backTitle = `Back to ${parent ? parent.label || knownName(parent.id) || 'the previous card' : 'Browse'}`
   const backButton = <Button type="button" variant="outline" size="sm" data-back="" onClick={goBack}>↩ {backTitle}</Button>
   const drawAgain = () => {
     setLost('')
     setRedraw((n) => n + 1)
   }
 
-  // Show connections of the card clicked: at the card in the 3D picture and at the top of its details (the 2nd click of a
-  // double-click does nothing: the button is gone from under the mouse then)
-  const nearButton = (place: 'card' | 'panel') => (fresh && picked && canDrillAcross(picked.node) ? (
-    <Button type="button" variant="outline" size="xs" data-near={place} aria-label={`Show connections of ${picked.node.label}`}
-      title={`${picked.node.label} in the middle, with everything linked to it`}
-      onClick={(event) => { if (event.detail < 2) goTo(picked.own) }}>
-      <ArrowLeftRight aria-hidden="true" />Show connections
+  // Show connections (the whole card, for everyone) of the middle card, inside a path: only when that holds more. A single record's
+  // whole card is read quietly once its related view stands (kept: the button then opens it at once), and the button comes when
+  // there is more, or when it could not be read. Any other card: there, but when its whole card was read before and is the same
+  const record = RECORD_TYPES.includes(splitId(id)[0] as GraphNodeType)
+  const [unread, setUnread] = useState('') // the view whose whole card could not be read
+  const checking = Boolean(fresh && only.length && record && !keptAcross(id))
+  useEffect(() => {
+    if (!checking) return
+    let gone = false
+    readAcross(id).then(() => { if (!gone) setRead((n) => n + 1) }, (err) => { if (!gone && !(err instanceof AuthError)) setUnread(view) })
+    return () => { gone = true }
+  }, [checking, id, view])
+  const whole = fresh && only.length ? keptAcross(id) : undefined
+  const offered = Boolean(fresh && only.length && (whole ? !sameConnections(fresh, whole, anchor) : !record || unread === view))
+  const viewBack = (place: 'card' | 'header') => (origin ? (
+    <Button type="button" variant="outline" size="xs" data-view-back={place} title={from ? `Back to ${from}` : 'Back'} onClick={(event) => { if (fresh && event.detail < 2) goBack() }}>
+      <span aria-hidden="true">↩</span>Back{from && ` to ${(place === 'card' && fromModel) || (across ? viewName(from) : shortName(from))}`}
     </Button>
   ) : null)
-  const cardButton = nearButton('card')
-  const beside = cardButton && picked ? { id: picked.node.id, content: cardButton } : null
+  const wholeButton = (place: 'card' | 'header' | 'panel') => (offered && middle ? (
+    <Button type="button" variant="outline" size="xs" data-near={place} aria-label={place === 'header' ? undefined : `Show connections of ${middle.label}`}
+      title={`Everything about ${middle.label}, for everyone`} aria-disabled={Boolean(openingNow && !openingNow.error) || undefined}
+      onClick={(event) => { if (event.detail < 2) goTo(middle, { whole: true }) }}>
+      {place !== 'header' && <ArrowLeftRight aria-hidden="true" />}Show connections
+    </Button>
+  ) : null)
+  // under the middle card's name, one under the other when there is room (a record: the way back first - it stands there already
+  // when Show connections comes, and does not move)
+  const both = [wholeButton('card'), viewBack('card')]
+  const [first, more] = (record ? both.reverse() : both).filter(Boolean)
+  const beside = first ? [{ id: anchor, content: first, more: more ?? null }] : []
+  const inside = fresh && picked && canDrillAcross(picked.node) ? (
+    <Button type="button" variant="outline" size="xs" aria-label={`Go inside ${picked.node.label}`}
+      title={`${picked.node.label}, only for ${namesOf(insideOf(anchor, only, picked.own.id), null, [...trail, { id: anchor, label: middle?.label ?? '' }])}`}
+      onClick={(event) => { if (event.detail < 2) goTo(picked.own) }}>
+      Go inside
+    </Button>
+  ) : null
+  // beside the title of the drawing: what it is narrowed to, and the way to the whole card
+  const onlyWords = only.length ? `Only for: ${names}` : ''
+  const headerBack = viewBack('header')
+  const note = middle && (only.length > 0 || headerBack) ? (
+    <>
+    {only.length > 0 && <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted-foreground" data-only="">
+      <span className="max-w-[min(360px,70vw)] truncate" title={onlyWords}>Only for: <b className="font-semibold text-heading">{names}</b></span>
+      {!record && wholeButton('header')}
+    </span>}
+    {headerBack}
+    {record && wholeButton('header')}
+    </>
+  ) : null
 
-  const of = groups.reduce((sum, group) => sum + (group.within?.count ?? group.total), 0)
-  const count = cards.filter((card) => !isCategoryCard(card.node.id)).length
+  // the connection pointed at in the panel: its line in the drawing is stronger (the row may go while it is pointed at)
+  const [pointedAt, setPointed] = useState<{ view: string; id: string | null }>({ view: '', id: null })
+  const pointed = pointedAt.view === view ? pointedAt.id : null
+
+  // another view, its title out of sight (the page scrolled down to the middle card before): brought back into sight
+  const drawing = useRef<HTMLDivElement>(null)
+  const shownView = useRef('')
+  const freshView = fresh ? view : ''
+  useEffect(() => {
+    const el = drawing.current
+    if (!freshView || !el || shownView.current === freshView) return
+    const first = !shownView.current
+    shownView.current = freshView
+    const timer = window.setTimeout(() => { // (the browser puts its own scroll place back first, after Back)
+      const { top } = el.getBoundingClientRect()
+      if (top < HEAD_TOP - 12 || (!first && top + HEAD_HIGH > window.innerHeight)) el.scrollIntoView?.({ block: 'start', behavior: wantsMotion() ? 'smooth' : 'auto' })
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [freshView])
+
+  // (the hint: only what the cards drawn can do)
+  const lists = cards.some((card) => isListCard(card.node.id))
+  const records = cards.some((card) => !isListCard(card.node.id))
   const height = full ? Math.max(360, screenHeight - FULL_ROOM) : undefined
-  const title = middle?.label ?? ''
+  const title = middle ? `${drawn?.across ? 'Everything about ' : ''}${middle.label}` : ''
 
-  usePageHelpContext('graph', graphHelpContext(reply, trail, picked, groups))
+  usePageHelpContext('graph', graphHelpContext(reply, trail, picked, groups, names))
   // 19-Dec: in full screen (also the page-wide layer when the browser refuses its own) the assistant is drawn inside it
   usePageHelpHost(layout, full)
 
@@ -658,7 +748,7 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
               <Button type="button" variant="outline" size="sm" onClick={goBack} title={backTitle}>↩ Back</Button>
               <Path key={at} steps={steps} onBack={onBack} onBrowse={onBrowse} middle={(
                 <b aria-current="step" className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 font-semibold text-heading [overflow-wrap:anywhere]">
-                  <LookDot look={lookOf(middle)} />{middle.label}
+                  <LookDot look={lookOf(middle)} /><span title={title}>{middle.label}</span>
                 </b>
               )} />
               <span className="ml-auto flex flex-wrap gap-2">
@@ -676,21 +766,21 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
               <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" data-graph-hint="">
                 <MousePointerClick aria-hidden="true" className="size-3.5 flex-none" />
                 <span>
-                  {!groups.length ? `No connections for ${middle.label}`
-                    : `${count.toLocaleString('en-IN')} of ${of.toLocaleString('en-IN')} connections · click a card for its details, double-click it to see its connections`}
-                  {trail.length > 0 ? ' · Double-click the card in the middle to go back' : ''}
+                  {!groups.length ? only.length ? `Nothing of ${middle.label} is linked to ${names}` : `No connections for ${middle.label}`
+                    : [lists && 'Click a list to open it', records && `${lists ? 'click' : 'Click'} a single card for its details, double-click it to go inside`].filter(Boolean).join(' · ')}
+                  {trail.length > 0 ? ' · double-click the card in the middle to go back' : ''}
                 </span>
               </span>
               {openingNow?.error && !list && (
                 <div className={cn(ERROR_BOX, 'basis-full')} role="alert" data-opening="">
                   <CircleAlert aria-hidden="true" className="mt-px size-4 flex-none" />
                   <span className="flex-1">{openingNow.card.label}: {openingNow.error}</span>
-                  <Button type="button" variant="outline" size="xs" className="flex-none" onClick={() => goTo(openingNow.card)}>Try again</Button>
+                  <Button type="button" variant="outline" size="xs" className="flex-none" onClick={() => goTo(openingNow.card, { whole: openingNow.whole })}>Try again</Button>
                 </div>
               )}
               {noWebGL && (
                 <span className="flex basis-full items-center gap-1.5 text-xs text-muted-foreground" role="status">
-                  <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{view.missing}
+                  <Info aria-hidden="true" className="size-3.5 flex-none text-info" />{choice.missing}
                   <Button type="button" variant="outline" size="xs" className="flex-none" onClick={toggleView}>Try again</Button>
                 </span>
               )}
@@ -703,42 +793,45 @@ export default function GraphConnections({ id, at, trail, picks: before, onOpen,
                 </span>
               </div>
             )}
+            <div ref={drawing} className="scroll-mt-[68px]">
             {three && lost === anchor ? (
               <DrawingFallback lost back={backButton} onRetry={drawAgain} />
             ) : (
-              <DrawingGuard resetKey={`${anchor}|${three}`} back={backButton} onRetry={drawAgain}>
+              <DrawingGuard resetKey={`${drawn?.view}|${three}`} back={backButton} onRetry={drawAgain}>
                 <Suspense fallback={<Loading>{three ? 'Loading the 3D view…' : 'Drawing the graph…'}</Loading>}>
                   {three ? (
-                    <Graph3D key={redraw} data={picture.data} center={anchor} selected={selectedId} title={title} subtitle=""
+                    <Graph3D key={redraw} data={picture.data} center={anchor} selected={selectedId} title={title} subtitle={onlyWords} note={note}
                       onSelect={clickCard} onOpen={openCard} onNoWebGL={lost3d} onLost={() => setLost(anchor)}
-                      across={picture.across} onMore={showMore}
+                      across={picture.across} pointed={pointed}
                       panelRoom={panelHidden && window.innerWidth > PANEL_BESIDE ? PANEL_ROOM : 0} beside={beside} height={height} />
                   ) : (
-                    <GraphChart key={redraw} data={picture.data} center={anchor} selected={selectedId} title={title} subtitle=""
-                      onSelect={clickCard} onOpen={openCard} groups={picture.across?.groups ?? []} onMore={showMore} height={height} />
+                    <GraphChart key={redraw} data={picture.data} center={anchor} selected={selectedId} title={title} subtitle={onlyWords} note={note}
+                      onSelect={clickCard} onOpen={openCard} around pointed={pointed} height={height} />
                   )}
                 </Suspense>
               </DrawingGuard>
             )}
+            </div>
           </div>
           {!panelHidden && selected && (
             <aside ref={aside} tabIndex={-1} aria-label="Node details"
               className={cn('min-w-0 overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground outline-none shadow-[0_10px_26px_-24px_rgba(17,16,16,.35)] dark:shadow-none',
                 full ? 'max-h-[calc(100vh-28px)]' : 'max-h-[700px] max-[1100px]:max-h-none')}>
-              <CardPanel node={selected} facts={picked ? cardFacts(picked) : middleFacts(reply)} notes={picked ? [] : reply.notes ?? []}
-                middle={picked ? middle : null} onMiddle={() => change((now) => ({ ...now, selected: '' }))} action={nearButton('panel')}
+              <CardPanel node={selected} facts={picked ? cardFacts(picked, only.length > 0) : middleFacts(reply)} notes={picked || (only.length && !groups.length) ? [] : reply.notes ?? []}
+                middle={picked ? middle : null} onMiddle={() => change((now) => ({ ...now, selected: '' }))} action={inside ?? (!picked && !three ? wholeButton('panel') : null)}
                 extra={(
-                  <GraphAcross key={anchor} anchor={middle} groups={groups} onMore={showMore} onFind={find} onFound={pickFound} onOpenFound={goTo}
+                  <GraphAcross key={drawn?.view} onPoint={(id) => setPointed({ view, id })} anchor={middle} groups={groups} cards={cards} onFind={find} onFound={pickFound} onOpenFound={(card) => goTo(card)} only={names} more={offered} leftOut={reply.left_out}
                     text={picks.find} onText={(text) => change((now) => ({ ...now, find: text }))}
                     selectedId={selectedId} onPick={clickCard} onOpen={openCard} />
                 )} />
             </aside>
           )}
         </div>
-        <GraphListPopup card={middle} list={list} state={list ? popup : null} from={listFrom.current} host={full ? layout.current : null}
+        <GraphListPopup card={middle} view={drawn?.view ?? view} list={list} state={list ? popup : null} from={listFrom.current} host={full ? layout.current : null}
           opening={openingNow ? { id: openingNow.card.id, error: openingNow.error } : null}
           onState={(state) => change((now) => (now.popup ? { ...now, popup: state } : now))}
-          onPick={(card) => { listFrom.current = null; goTo(card.own, true) }} onClose={onCloseList} onClosed={listClosed} />
+          onPick={(card) => { listFrom.current = null; goTo(card.own, { fromList: true }) }} onWhole={(category) => { listFrom.current = null; goTo(category, { fromList: true, whole: true }) }}
+          onClose={onCloseList} onClosed={listClosed} />
         </>
       ) : null}
     </>

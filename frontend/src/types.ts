@@ -422,6 +422,9 @@ export interface GraphNode {
   data_to?: string
   ask?: string // a question for the Ask page about this node
   text?: string // a document page: its first words
+  line?: string // made by the page: what the panel says of a card around the middle one (graphAcrossData.groupCard) ...
+  box?: { small: string; count?: string } // ... and its box in the picture: the small line, and how many a list has
+  about?: { text: string; full: string } // made by the page: what the middle card's numbers are for; full: all the names, when text shortens them
   // a similar customer
   shared_products?: number
   products?: number
@@ -526,6 +529,7 @@ export interface GraphGroup {
   kinds?: Record<string, number> // 23-Dec: ... and how many of each kind it has in all (item_kind)
   simulated?: boolean
   categories?: GraphCategorySum[] // 23-Dec: more than 25 products (Show connections): all of them by category, the biggest first
+  same_for_all?: boolean // 28-Dec: inside a path - its cards are the same for everyone (a pump's parts)
   offset?: number // 17-Dec: the guided chain's band - where this page of it starts (shown cards from here, of total)
   // 17-Dec: a lifecycle band is keyed the same way (RFQS, PLANNED_BUILDS, SHIPPED, SERVICE, WARRANTY, BUILT, CARRIED,
   // BUILT_BY, SHIPPED_IN)
@@ -548,6 +552,11 @@ export interface GraphNodeReply {
   bom_moves?: string[]
   bom_left?: string[]
   lifecycle_left?: string[] // 17-Dec: the lifecycle bands offered at the top card
+  // 28-Dec, inside a path (&only=...): the cards these connections are narrowed to, how many the whole card has (null: not
+  // counted), and the groups that cannot be narrowed to them, with the reason
+  only?: Pick<GraphNode, 'id' | 'type' | 'type_name' | 'key' | 'label'>[]
+  whole?: { total: number | null }
+  left_out?: { type: string; name: string; why: string }[]
 }
 
 /** 17-Dec: one stage of the guided Lifecycle mode's stepper (GET /api/graph/lifecycle): the 10 stages in order. */

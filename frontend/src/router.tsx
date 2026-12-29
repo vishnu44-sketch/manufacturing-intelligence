@@ -10,6 +10,7 @@
 //   /graph       the Knowledge graph (every user)            /sql                SQL (staff)
 //   /graph?step=customer:14[&step=rfq:RFQ-..&...]  28-Dec: the card in the middle, its connections around it;
 //                          several steps (an old address of a chain): the last one; an old ?mode=lifecycle is the same
+//                          &only=customer:14[&only=...]: only what is related to those cards (the ones the user came through)
 //   /graph?trace=claim:CLM-00683[&dir=backward|forward][&open=<hop>...][&from=..&to=..]  19-Dec: the trace of a record
 //                          (where it came from / went), its groups opened and a supplier's / work centre's period;
 //                          /graph?trace=[&rank=supplier&measure=nc|claim&from=..&to=..] the trace start page (the ranking)
@@ -35,6 +36,8 @@
 //   /cost/pump/<id>[/full|/parts[/<n>]][/2d|/3d]  23-Dec: a whole pump someone uploaded there - its page with the two
 //                          buttons, the full pump, its parts, one part. 28-Dec: the full pump and a part open with the
 //                          choice "2D drawing" / "3D model"; /2d and /3d behind them are those pages
+//   /cost/prices[?q=..][&group=..]  28-Dec: the Price list, every price the costs use (staff); q = the search and
+//                          group = the group it opens with, "material_rate:5" = with this row open
 //   /catalog               21-Dec: the Data Catalog - what the office data catalog (OpenMetadata) holds (every user);
 //                          ?view=chat = its Chat tab (the page assistant drawn full size in the page)
 // 18-Dec: Production, Bill of materials (with its Product journey tab), Supply, Order to sale, Manufacturing insights,
@@ -66,7 +69,8 @@ export type Route =
   | { kind: 'sql' }
   // the card in the middle ('customer:14'; an old chain's address has several: the last one); none: the Browse start page. 19-Dec: trace = the trace
   // search (components/traceData.ts) - the steps are not read then
-  | { kind: 'graph'; steps?: string[]; trace?: TraceAddress }
+  // only: the cards the user came through (just what is related to them is shown; none: the whole card)
+  | { kind: 'graph'; steps?: string[]; only?: string[]; trace?: TraceAddress }
   // 09-Dec: an old ML Insights address (?chat= / ?new=1) - only goes on to the Assistant (oldInsightsPath)
   | { kind: 'insights'; chat: number | null; fresh: boolean }
   | { kind: 'mldashboard' }
@@ -75,6 +79,7 @@ export type Route =
   // 09-Dec: Machine Maintenance; 22-Dec: type (a machine type's page) and category (a machine's category page)
   | { kind: 'maintenance'; machine: string; product: string; run: string; type: string; category: string }
   | { kind: 'cost' } // 09-Dec: the Cost Estimator
+  | { kind: 'costPrices'; q: string; group: string } // 28-Dec: its Price list (staff)
   | { kind: 'costPump'; id: number; view: 'home' | 'full' | 'parts' | 'part'; seq: number; draw?: PumpDraw } // 23-Dec: a whole pump
   | { kind: 'catalog'; view?: 'chat' } // 21-Dec: the Data Catalog (?view=chat: its Chat tab)
   | { kind: 'catalogLineage'; fqn: string; type: string } // 22-Dec: a lineage full size (/catalog/lineage?fqn=&type=)
@@ -111,7 +116,8 @@ export function parseRoute(pathname: string, search = ''): Route {
     if (params.has('trace')) return { kind: 'graph', trace: parseTraceAddress(params) }
     // the card in the middle (an old chain's address: several; an old ?mode=lifecycle address: the same - the mode is not read any more)
     const steps = params.getAll('step').map((step) => step.trim()).filter(Boolean)
-    return steps.length ? { kind: 'graph', steps } : { kind: 'graph' }
+    const only = params.getAll('only').map((step) => step.trim()).filter(Boolean)
+    return steps.length ? { kind: 'graph', steps, ...(only.length ? { only } : {}) } : { kind: 'graph' }
   }
   if (rest === '/insights') {
     // 09-Dec: an old ML Insights chat address goes on to the Assistant; 18-Dec: nothing else is at /insights
@@ -129,6 +135,7 @@ export function parseRoute(pathname: string, search = ''): Route {
     }
   }
   if (rest === '/cost') return { kind: 'cost' }
+  if (rest === '/cost/prices') return { kind: 'costPrices', q: (params.get('q') ?? '').trim(), group: params.get('group') ?? '' }
   const pump = /^\/cost\/pump\/(\d{1,9})(?:\/(full|parts)(?:\/(\d{1,4}))?(?:\/(2d|3d))?)?$/.exec(rest)
   if (pump && !(pump[2] === 'full' && pump[3]) && !(pump[2] === 'parts' && pump[4] && !pump[3])) {
     const view = pump[3] ? 'part' : (pump[2] as 'full' | 'parts' | undefined) ?? 'home'
@@ -171,7 +178,7 @@ export const oldAnalyticsPath = (route: { product: string }) =>
 interface Router {
   route: Route
   state: unknown // what navigate() passed along (e.g. History's "Ask again", Machine Maintenance's page it came from)
-  navigate: (path: string, options?: { replace?: boolean; state?: unknown }) => void
+  navigate: (path: string, options?: { replace?: boolean; state?: unknown; keepScroll?: boolean }) => void
 }
 
 const RouterContext = createContext<Router | null>(null)
@@ -188,12 +195,12 @@ export function RouterProvider({ children }: { children: ReactNode }) {
     window.addEventListener('popstate', back)
     return () => window.removeEventListener('popstate', back)
   }, [])
-  const navigate = useCallback((path: string, options: { replace?: boolean; state?: unknown } = {}) => {
+  const navigate = useCallback((path: string, options: { replace?: boolean; state?: unknown; keepScroll?: boolean } = {}) => {
     const state = options.state ?? null
     if (options.replace) window.history.replaceState(state, '', path)
     else window.history.pushState(state, '', path)
     setWhere(current())
-    window.scrollTo?.(0, 0)
+    if (!options.keepScroll) window.scrollTo?.(0, 0)
   }, [])
   const value = useMemo(() => ({ ...where, navigate }), [where, navigate])
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>

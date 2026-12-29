@@ -94,6 +94,15 @@ def demo_data_is_over(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_price_list():
+    """28-Dec: no test sees the Cost Estimator's prices another test changed (cost_prices keeps them a few seconds)."""
+    from portal import cost_prices
+    cost_prices.clear_cache()
+    yield
+    cost_prices.clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def no_graph_data_check(monkeypatch):
     """19-Dec: no test reads the ss_gold data version (knowledge_graph.check_data_version): the fake warehouses of
     the page tests see only their own queries. test_graph_trace.py switches it on to test it."""

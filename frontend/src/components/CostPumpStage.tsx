@@ -1,7 +1,7 @@
 // 23-Dec (owner: "an icon with an arrow ... when I click it, it should show that spare"): the full pump's 3D model with its
 // parts. "Show parts" at the right edge opens the list beside the model (below it on a narrow screen). A part clicked in
 // the list or on the pump is picked: it stays in full colour, the others turn see-through, an arrow with its name points at
-// it, and the box under the picture gives its quantity, Make / Buy, cost, price label and "Open part". The same part
+// it, and the box under the picture gives its quantity, Make / Buy, cost and "Open part". The same part
 // again, "Show all" or Escape shows the whole pump again. "Separate parts" moves the parts apart along the pump's main axis
 // and "Put together" brings them back (not for a pump of separate files, whose parts lie side by side already).
 // "Download image" saves the model as it is shown (picked part, parts apart, sizes, numbers, cut), without the arrow. The
@@ -16,8 +16,11 @@
 // 28-Dec (owner: "add a full screen button"): the button beside "Download image" opens all of this full screen (buttons,
 // parts list, picked part; FullScreenFrame.tsx) around the same canvas, so its turn, pick and cut stay. Escape leaves the
 // full screen first; the next one shows the whole pump.
+// 28-Dec (owner: "see the estimated price without going to another page"): in full screen the pump's total stands under the
+// parts list, in the picture's corner while the list is hidden (the labels keep off it), on a phone as a line above the
+// picked part (FullTotal, CostTrial.tsx). A click on a price label opens "Try a price" for its part; Escape closes that first.
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FoldHorizontal, IndianRupee, ListOrdered, UnfoldHorizontal, X } from 'lucide-react'
-import { type KeyboardEvent, Suspense, useCallback, useId, useMemo, useState } from 'react'
+import { type KeyboardEvent, type Ref, Suspense, useCallback, useId, useLayoutEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
@@ -26,6 +29,7 @@ import { inkOn } from '../charts/ink'
 import { sizeLabels, sizesInWords } from '../charts/modelSizes'
 import type { ModelFaultKind } from '../charts/MeshViewer'
 import type { PumpLayout } from '../charts/pumpLayout'
+import type { Rect } from '../charts/pumpScene'
 import type { CostPump, CostPumpPart } from '../costTypes'
 import { offerAsk } from '../pageHelpClick'
 import { Link, pumpPath } from '../router'
@@ -34,9 +38,10 @@ import { CutButton, CutControl } from './CutControl'
 import { FullScreenFrame } from './FullScreenFrame'
 import { sizeFrom } from './costDims'
 import { KindBadge, PATH_LINK, cameFrom, partAsk, partColour } from './costPumpShared'
-import { PriceLabel, PriceNotes } from './costPrice'
-import { TryPrice, trialSub } from './CostTrial'
+import { PriceLine } from './costPrice'
+import { FullTotal, TryPrice, canTry, perPump, trialSub } from './CostTrial'
 import { NOTE, num, paise } from './costShared'
+import { useTrials } from './useTrialPrices'
 
 const Dot = ({ seq }: { seq: number }) => <span aria-hidden="true" className="size-3 flex-none rounded-full" style={{ background: partColour(seq) }} />
 /** The dot with the part's number, the same as the model's circles. */
@@ -65,7 +70,10 @@ export function PartLinks({ pump }: { pump: CostPump }) {
 }
 
 /** The picked part in short, with the way to its own page; without one, how to pick. */
-function PickedPart({ pump, part, cutAway, onClear }: { pump: CostPump; part: CostPumpPart | null; cutAway: boolean; onClear: () => void }) {
+function PickedPart({ pump, part, cutAway, asked, onAsk, fieldClass, fieldRef, onClear }: {
+  pump: CostPump; part: CostPumpPart | null; cutAway: boolean; asked: number; onAsk: (open: boolean) => void
+  fieldClass?: string; fieldRef: Ref<HTMLFormElement>; onClear: () => void
+}) {
   if (!part) {
     return (
       <p className={cn(NOTE, 'm-0 flex min-h-[62px] items-center rounded-lg border border-dashed border-border px-3.5 py-2.5')} data-picked-part="">
@@ -90,14 +98,8 @@ function PickedPart({ pump, part, cutAway, onClear }: { pump: CostPump; part: Co
           {part.trial && <span className="block text-xs text-muted-foreground" data-trial-line="">{trialSub(part.line_cost, part.saved_line_cost)}</span>}
         </span>
       )}
-      {part.price && (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {part.make_or_buy === 'make' && <span className="text-xs text-muted-foreground tabular-nums">Material {paise(part.price.inr)}/kg</span>}
-          <PriceLabel price={part.price} what={part.name} />
-          <PriceNotes price={part.price} />
-        </span>
-      )}
-      <TryPrice key={part.seq} part={part} />
+      <PriceLine part={part} />
+      <TryPrice key={part.seq} part={part} asked={asked} onAsk={onAsk} fieldClass={fieldClass} fieldRef={fieldRef} />
       <span className="ml-auto flex items-center gap-3">
         <Link to={pumpPath(pump.id, part.seq)} state={cameFrom()} data-open-part={part.seq}
           className={cn(PATH_LINK, 'inline-flex min-h-9 items-center gap-0.5 font-semibold')}>
@@ -107,6 +109,41 @@ function PickedPart({ pump, part, cutAway, onClear }: { pump: CostPump; part: Co
       </span>
     </div>
   )
+}
+
+const totalSaid = (pump: CostPump) => {
+  const { before, now, difference } = perPump(pump)
+  return before ? `${now.label} ${now.value ?? ''}, ${difference}` : ''
+}
+
+/** Where it scrolls it stays clear of the page assistant's round button: above it on a phone, left of it in a low window. */
+const OFF_HELP = 'max-sm:h-[calc(100%-68px)] max-sm:pb-0 sm:[@media(max-height:680px)]:pr-[72px]'
+const NOTHING: Rect[] = []
+/** In full screen the field lies over the picture's lower edge, right of the axis sign: the picture keeps its size. */
+const OVER = '@min-[680px]:absolute @min-[680px]:bottom-full @min-[680px]:left-[76px] @min-[680px]:z-20 @min-[680px]:mb-5 @min-[680px]:w-[300px] '
+  + '@min-[680px]:rounded-lg @min-[680px]:border @min-[680px]:border-border @min-[680px]:bg-card @min-[680px]:p-3 @min-[680px]:shadow-md'
+
+/** What of these lies over the picture, in the picture's own pixels; the same list while nothing moves. */
+function useTaken(picture: HTMLElement | null, over: (HTMLElement | null)[], when: unknown): Rect[] {
+  const [taken, setTaken] = useState(NOTHING)
+  const [one, two] = over
+  useLayoutEffect(() => {
+    if (!picture) return
+    const all = [one, two].filter((el) => el != null)
+    const measure = () => {
+      const own = picture.getBoundingClientRect()
+      const next = all.map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.left < own.right && r.right > own.left && r.top < own.bottom && r.bottom > own.top)
+        .map((r) => ({ left: Math.round(r.left - own.left), top: Math.round(r.top - own.top), right: Math.round(r.right - own.left), bottom: Math.round(r.bottom - own.top) }))
+      setTaken((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next.length ? next : NOTHING))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(measure)
+    for (const el of [picture, ...all]) watch.observe(el)
+    return () => watch.disconnect()
+  }, [picture, one, two, when])
+  return taken
 }
 
 export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: PumpLayout; onError: (fault: ModelFaultKind) => void }) {
@@ -120,18 +157,31 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
   const [pricesOn, setPricesOn] = useState(false)
   const [cut, setCut] = useState(() => pumpCut(layout))
   const [full, setFull] = useState(false)
+  const [asked, setAsked] = useState(0) // "Try a price" of the picked part: 0 = closed, a new number = the cursor in it
+  const [picture, setPicture] = useState<HTMLElement | null>(null)
+  const [total, setTotal] = useState<HTMLElement | null>(null)
+  const [field, setField] = useState<HTMLElement | null>(null)
+  const taken = useTaken(picture, [total, field], `${full}|${open}`)
+  const trying = useTrials() != null
   const listId = useId()
   const whole = pump.source !== 'files' // the parts of separate files lie side by side: no sizes of a pump, nothing to separate
   const labels = useMemo(() => (whole ? sizeLabels(layout.size, { known: sizeFrom(pump.size_mm), places: 0 }) : null), [whole, layout, pump.size_mm])
   const middles = useMemo(() => cutMiddles(layout, apart), [layout, apart])
   const part = pump.parts.find((p) => p.seq === seq) ?? null
 
-  const clear = () => setSeq(null)
+  const clear = () => { setSeq(null); setAsked(0) }
   const pick = useCallback((next: number) => {
     setSeq((now) => (now === next ? null : next))
+    setAsked(0)
     const one = next === seq ? null : pump.parts.find((p) => p.seq === next)
     if (one) offerAsk({ item: pump.name, ...partAsk(one) }) // the page assistant's text box
   }, [seq, pump])
+  const pickPrice = useCallback((next: number) => { // a price label: the field too; a picked part stays picked
+    const one = pump.parts.find((p) => p.seq === next)
+    const can = trying && !!one && canTry(one)
+    if (next !== seq || !can) pick(next)
+    if (can) setAsked((n) => n + 1)
+  }, [seq, pump, pick, trying])
   // what a screen reader hears: the picked part, or that all are back
   const [last, setLast] = useState<number | null>(null)
   if (last !== seq) {
@@ -158,20 +208,21 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
     setSaid(pricesOn ? 'The prices are hidden' : 'The parts have their numbers and what each costs in one pump')
   }
   const prices = useMemo(() => (pricesOn ? new Map(pump.parts.map((p) => [p.seq, { cost: p.line_cost, trial: !!p.trial }])) : null), [pricesOn, pump.parts])
+  const closeField = () => { setAsked(0); return asked > 0 }
   const escape = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || seq == null) return // an open price box closes first
+    if (event.key !== 'Escape' || event.defaultPrevented || seq == null) return // "Try a price" closes first
     event.preventDefault()
-    clear()
+    if (!closeField()) clear()
   }
   const name = part ? `${part.name}${times(part)}` : ''
   const nameOf = useCallback((n: number) => pump.parts.find((p) => p.seq === n)?.name ?? `Part ${n}`, [pump])
-  const viewed = useMemo(() => ({ layout, colourOf: partColour, selected: seq, name, apart, numbers, prices, nameOf, onPick: pick }),
-    [layout, seq, name, apart, numbers, prices, nameOf, pick])
+  const viewed = useMemo(() => ({ layout, colourOf: partColour, selected: seq, name, apart, numbers, prices, nameOf, onPick: pick, onPrice: pickPrice, taken }),
+    [layout, seq, name, apart, numbers, prices, nameOf, pick, pickPrice, taken])
 
   return (
     <div className="min-w-0" onKeyDown={escape} data-pump-stage={apart ? 'apart' : 'together'}>
-      <FullScreenFrame open={full} title={`3D model · ${pump.name}`} onClose={() => setFull(false)}>
-        <div className={cn('flex min-w-0 flex-col gap-3', full && FULL_COLUMN)}>
+      <FullScreenFrame open={full} title={`3D model · ${pump.name}`} onClose={() => setFull(false)} onEscape={closeField}>
+        <div className={cn('flex min-w-0 flex-col gap-3', full && FULL_COLUMN, full && OFF_HELP)}>
           <DesignToolbar views={views} full={full} onFull={() => setFull(true)} onReset={() => setCut((now) => ({ ...pumpCut(layout, apart), on: now.on }))}>
             {whole && (
               <Button type="button" variant="outline" className={cn(TARGET, 'w-[154px] gap-1.5')} onClick={separate} data-separate={apart ? 'together' : 'apart'}>
@@ -192,9 +243,10 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
               <CutButton cut={cut} onChange={setCut} />
             </DesignMarks>
           </DesignToolbar>
-          <div className={cn('grid min-w-0 grid-cols-1 gap-3', full && 'flex-[1_0_auto] grid-rows-[minmax(260px,1fr)]', open && '@min-[680px]:grid-cols-[minmax(0,1fr)_240px]')}>
-            <div className={cn('relative min-w-0 overflow-hidden rounded-xl border border-border bg-muted has-[canvas:focus-visible]:outline-2 has-[canvas:focus-visible]:-outline-offset-2 has-[canvas:focus-visible]:outline-ring',
-              !full && 'h-[min(60vh,520px)]')}>
+          <div className={cn('grid min-w-0 grid-cols-1 gap-3', full && 'flex-[1_0_auto] content-start @min-[680px]:grid-rows-[1fr] @min-[680px]:content-stretch', open && '@min-[680px]:grid-cols-[minmax(0,1fr)_240px]')}>
+            <div ref={setPicture} className={cn('relative min-w-0 overflow-hidden rounded-xl border border-border bg-muted has-[canvas:focus-visible]:outline-2 has-[canvas:focus-visible]:-outline-offset-2 has-[canvas:focus-visible]:outline-ring',
+              full ? 'h-[max(260px,42dvh)] @min-[680px]:h-auto @min-[680px]:min-h-[260px]' : 'h-[min(60vh,520px)]',
+              full && !open && '@min-[680px]:col-start-1 @min-[680px]:row-start-1')}>
               <div className="absolute inset-0">
                 <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
                   <MeshViewer pump={viewed} label={pump.name} handle={views.viewer} sizes={sizesOn && !apart ? labels : null} cut={cut} onError={onError}
@@ -209,32 +261,42 @@ export function PumpStage({ pump, layout, onError }: { pump: CostPump; layout: P
                 {open ? 'Hide parts' : 'Show parts'}
               </Button>
             </div>
-            {open && (
-              // beside the picture it is as high as the picture and scrolls; on a narrow screen it stands below the picked part
-              <div className="relative order-3 min-w-0 @min-[680px]:order-none">
-                <ul id={listId} aria-label="Parts on the pump"
-                  className="m-0 flex list-none flex-col gap-0.5 rounded-xl border border-border bg-card p-1.5 @min-[680px]:absolute @min-[680px]:inset-0 @min-[680px]:overflow-y-auto">
-                  {pump.parts.map((p) => (
-                    <li key={p.seq}>
-                      <button type="button" aria-pressed={p.seq === seq} onClick={() => pick(p.seq)} data-pick={p.seq}
-                        className={cn('flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-lg border border-transparent bg-transparent px-2.5 py-1.5 text-left text-[13px] text-foreground',
-                          'hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-                          p.seq === seq && 'border-primary/40 bg-primary-soft font-semibold text-heading hover:bg-primary-soft')}>
-                        <NumberDot seq={p.seq} />
-                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
-                        <span className="flex-none text-muted-foreground tabular-nums">× {num(p.quantity, 0)}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+            {(open || full) && (
+              // beside the picture the list and the total are as high as the picture, and the list scrolls; on a narrow
+              // screen the list stands below the picked part. The list hidden: the total in the picture's corner
+              <div className={cn('order-3 min-w-0 @min-[680px]:order-none @min-[680px]:flex @min-[680px]:flex-col @min-[680px]:gap-3',
+                !open && 'hidden @min-[680px]:z-10 @min-[680px]:col-start-1 @min-[680px]:row-start-1 @min-[680px]:m-2 @min-[680px]:w-[224px] @min-[680px]:self-end @min-[680px]:justify-self-end')}>
+                {open && (
+                  <div className={cn('relative min-w-0 @min-[680px]:flex-1', full && '@min-[680px]:min-h-[132px]')}>
+                    <ul id={listId} aria-label="Parts on the pump"
+                      className="m-0 flex list-none flex-col gap-0.5 rounded-xl border border-border bg-card p-1.5 @min-[680px]:absolute @min-[680px]:inset-0 @min-[680px]:overflow-y-auto">
+                      {pump.parts.map((p) => (
+                        <li key={p.seq}>
+                          <button type="button" aria-pressed={p.seq === seq} onClick={() => pick(p.seq)} data-pick={p.seq}
+                            className={cn('flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-lg border border-transparent bg-transparent px-2.5 py-1.5 text-left text-[13px] text-foreground',
+                              'hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+                              p.seq === seq && 'border-primary/40 bg-primary-soft font-semibold text-heading hover:bg-primary-soft')}>
+                            <NumberDot seq={p.seq} />
+                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
+                            <span className="flex-none text-muted-foreground tabular-nums">× {num(p.quantity, 0)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {full && <FullTotal ref={setTotal} pump={pump} onSay={setSaid} className={cn('hidden flex-none @min-[680px]:block', !open && 'rounded-lg bg-card shadow-md')} />}
               </div>
             )}
-            <div className={cn('order-2 min-w-0 @min-[680px]:order-none @min-[680px]:col-span-full', full && FULL_UNDER)}>
+            <div className={cn('order-2 min-w-0 @min-[680px]:order-none @min-[680px]:col-span-full', full && FULL_UNDER, full && 'relative')}>
               <CutControl cut={cut} onChange={setCut} middles={middles} className="mb-3" />
-              <PickedPart pump={pump} part={part} cutAway={seq != null && isCutAway(layout, cut, seq, apart)} onClear={clear} />
+              {full && <FullTotal line pump={pump} onSay={setSaid} className="mb-3 @min-[680px]:hidden" />}
+              <PickedPart pump={pump} part={part} cutAway={seq != null && isCutAway(layout, cut, seq, apart)} asked={asked} fieldRef={setField}
+                onAsk={(next) => setAsked(next ? 1 : 0)} fieldClass={full ? OVER : undefined} onClear={clear} />
             </div>
           </div>
           <span className="sr-only" role="status" data-pump-said="">{said}</span>
+          {full && <span className="sr-only" role="status" data-total-said="">{totalSaid(pump)}</span>}
         </div>
       </FullScreenFrame>
     </div>

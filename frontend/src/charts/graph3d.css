@@ -6,3 +6,12 @@
   max-width: 280px; white-space: normal; box-shadow: 0 8px 22px -12px rgba(17,16,16,.35); }
 :root[data-theme="dark"] .graph3d .float-tooltip-kap { box-shadow: 0 8px 22px -12px rgba(0,0,0,.7); }
 .graph3d canvas { display: block; }
+
+/* the mouse on a card's button: no hover box of what is behind it */
+.graph3d:has(.graph3d-beside :hover) .float-tooltip-kap { display: none !important; }
+
+/* the whole name of a card whose box cuts it, on the lower edge of that box */
+.graph3d-tip { position: absolute; top: 0; left: 0; z-index: 2; padding: 4px 9px; border: 1px solid var(--line, #E3E6EB); border-radius: 8px;
+  background: var(--surface, #fff); color: var(--ink, #212529); font: 500 12px/1.35 Poppins, 'Segoe UI', sans-serif; width: max-content;
+  overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 8px 22px -12px rgba(17,16,16,.35); }
+.graph3d-tip[hidden] { display: none; }

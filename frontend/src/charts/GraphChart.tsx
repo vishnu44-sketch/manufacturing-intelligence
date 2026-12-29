@@ -1,3 +1,4 @@
+// 28-Dec: the page now draws `around` (graphOption.planAround): the middle card, one card for each group beside it; no bands, no "+N more".
 // The Knowledge graph drawing (loaded lazily with ECharts, like the answer charts). 09-Dec: a tree from top to
 // bottom (graphOption.ts / graphLayout.ts): the selected node a big card at the top, under it one band of cards per
 // kind of link. A click selects a card (the top one too: its details); a double-click goes into a card, on the top
@@ -14,20 +15,21 @@
 // The colours follow the theme (light / dark): when it changes the option is built again and the view (the zoom,
 // what is in the middle) stays as the user left it - the same when a card is selected or a band opened.
 import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import type { GraphData } from '../components/graphData'
 import type { GraphNodeType } from '../types'
-import { NARROW, downloadPng, pngName, readColours } from './chartOption'
+import { NARROW, downloadPng, pngName, readColours, wantsMotion } from './chartOption'
+import ConnectionLines2D from './connectionLines2d'
 import EChart from './EChart'
 import type { EChartsType } from './echarts'
 import './echartsGraph'
-import { buildGraphOption, describeGraph, treeHeight } from './graphOption'
+import { fullStop } from './graphLook'
+import { buildGraphOption, describeGraph, planTree, treeHeight } from './graphOption'
 import useThemeName from './useThemeName'
-import type { AcrossGroup3D } from './acrossLayout'
 import './chart.css'
 
 export interface GraphChartProps {
@@ -35,23 +37,23 @@ export interface GraphChartProps {
   center: string | null
   selected: string | null
   title: string // above the graph and in the PNG
-  subtitle?: string // the period's dates, in the PNG
+  subtitle?: string // a second line in the PNG ('Only for: Sakura')
+  note?: ReactNode // beside the title: what the picture is narrowed to, and the way to the whole card
   onSelect: (id: string) => void
   onOpen: (id: string) => void
   onSeeAll?: (band: string) => void // "See all": the Browse list of that band within the top node
   totals?: Record<string, number> // how many links each band of the top node has in all
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps
   height?: number // full screen: the graph as tall as the screen
-  // 28-Dec: the connections' groups (graphOption.groupBands), and all the cards of one (its list popup)
-  groups?: AcrossGroup3D[]
-  onMore?: (group: string) => void
+  around?: boolean // 28-Dec: the center in the middle, the other cards beside it (graphOption.planAround)
+  pointed?: string | null // ... and the one pointed at outside the picture (the panel's row): its line is stronger
 }
 
 const NEAR = 110 // px around the cards' middles where the mouse wheel still zooms (about half a card)
 export const ZOOM_STEP = 1.25 // one press of + (and of -: 1 / 1.25)
 export const MAX_TALL = 1000 // px: the box grows with the tree up to this (then the tree is drawn smaller)
 export const MAX_TALL_NARROW = 680
-const MAX_TALL_GROUPS = 1700 // ... and with the connections' groups (as the 3D picture: the page scrolls)
+const LEAST_AROUND = 320 // px: the lowest box of a card with its connections
 
 /** The node id of an ECharts mouse event ('' for an edge or the background). */
 function nodeId(params: unknown): string {
@@ -124,7 +126,7 @@ function dotsBox(chart: EChartsType): Box | null {
 interface Shown { data: GraphData; center: string | null; fits: number; width: number }
 
 export default function GraphChart({
-  data, center, selected, title, subtitle = '', onSelect, onOpen, onSeeAll, totals, pathTypes, height, groups, onMore,
+  data, center, selected, title, subtitle = '', note = null, onSelect, onOpen, onSeeAll, totals, pathTypes, height, around, pointed = null,
 }: GraphChartProps) {
   const theme = useThemeName()
   const colours = useMemo(() => readColours(theme), [theme])
@@ -138,12 +140,12 @@ export default function GraphChart({
     const bands = old.center === center ? old.bands.filter((key) => key !== band) : []
     return { center, bands: open ? [...bands, band] : bands }
   }), [center])
-  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand, groups, onMore })
-  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand, groups, onMore }
-  // as tall as the tree needs, within the limits (full screen: the screen's height)
-  const tall = useMemo(() => height ?? Math.min(groups ? MAX_TALL_GROUPS : narrow ? MAX_TALL_NARROW : MAX_TALL,
-    Math.max(narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes, groups }))),
-  [height, data, center, narrow, width, expanded, totals, pathTypes, groups])
+  const handlers = useRef({ onSelect, onOpen, onSeeAll, toggleBand })
+  handlers.current = { onSelect, onOpen, onSeeAll, toggleBand }
+  // as tall as the tree needs, within the limits (full screen: the screen's height; around: no higher than its cards)
+  const tall = useMemo(() => height ?? Math.min(narrow ? MAX_TALL_NARROW : MAX_TALL,
+    Math.max(around ? LEAST_AROUND : narrow ? 440 : 580, treeHeight(data, { center, narrow, width, expanded, totals, pathTypes, around }))),
+  [height, data, center, narrow, width, expanded, totals, pathTypes, around])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [fits, setFits] = useState(0) // each Fit / reset: a new option (zoom 1, the whole tree framed)
@@ -156,10 +158,10 @@ export default function GraphChart({
     // nodes, another node at the top, another width and Fit start at normal zoom, the whole tree framed
     const sameView = last !== null && last.center === center && last.data === data && last.fits === fits && last.width === width
     return buildGraphOption(data, colours, {
-      center, narrow, width, height: tall, selected, expanded, totals, pathTypes, groups,
+      center, narrow, width, height: tall, selected, expanded, totals, pathTypes, around,
       ...(sameView ? viewOf(chart.current) : {}),
     })
-  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals, pathTypes, groups])
+  }, [data, colours, center, narrow, width, tall, fits, selected, expanded, totals, pathTypes, around])
 
   useEffect(() => {
     shown.current = { data, center, fits, width }
@@ -190,19 +192,51 @@ export default function GraphChart({
     }
   }, [])
 
+  // 28-Dec: the lines to the cards around the middle one: drawn on the chart's canvas once the option is given to it; they grow
+  // when another view opens. The line of the card under the mouse, pointed at in the panel or selected is stronger
+  const lines = useRef<ConnectionLines2D | null>(null)
+  const grownFor = useRef('')
+  const hovered = useRef<string | null>(null)
+  const mark = useRef(() => {})
+  mark.current = () => lines.current?.mark([hovered.current, pointed, selected].find((id) => id && id !== center) ?? null, wantsMotion())
+  useEffect(() => {
+    if (!around || !lines.current || !width) return
+    const { curves = [] } = planTree(data, { center, narrow, width, height: tall, around })
+    const view = [center, ...curves.map((one) => one.id)].join('|')
+    lines.current.set(curves, colours, grownFor.current !== view && wantsMotion())
+    grownFor.current = view
+    mark.current()
+  }, [option]) // eslint-disable-line react-hooks/exhaustive-deps -- drawn again with every option
+  useEffect(() => { mark.current() }, [pointed, selected])
+  // the box pointed at in the panel (the mouse or the keyboard on its row) is lifted too
+  useEffect(() => {
+    const made = chart.current
+    const dataIndex = around && pointed ? planTree(data, { center, narrow, width, around }).cards.findIndex((card) => card.id === pointed) : -1
+    if (!made || dataIndex < 0) return
+    made.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex })
+    return () => { if (chart.current === made) made.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex }) }
+  }, [pointed, option]) // eslint-disable-line react-hooks/exhaustive-deps -- (highlighted again with every option)
+
   const onReady = useCallback((made: EChartsType | null) => {
     chart.current = made
+    if (!made) lines.current?.dispose()
+    lines.current = made && around && typeof made.getZr === 'function' ? new ConnectionLines2D(made) : null
+    for (const [name, on] of [['mouseover', true], ['mouseout', false]] as const) {
+      made?.on(name, (params: unknown) => {
+        hovered.current = on ? nodeId(params) || null : null
+        mark.current()
+      })
+    }
     made?.on('dblclick', (params: unknown) => {
       const id = nodeId(params)
       if (clickTarget(id).kind === 'node') handlers.current.onOpen(id)
     })
-  }, [])
+  }, [around])
 
   const onClick = useCallback((params: unknown) => {
     const id = nodeId(params)
     const { kind, band } = clickTarget(id)
     if (kind === 'node') handlers.current.onSelect(id)
-    else if (kind === 'more' && handlers.current.groups) handlers.current.onMore?.(band)
     else if (kind === 'more' || kind === 'less') handlers.current.toggleBand(band, kind === 'more')
     else if (kind === 'all') handlers.current.onSeeAll?.(band)
   }, [])
@@ -234,6 +268,7 @@ export default function GraphChart({
     <Card className="px-4 pt-3 pb-3 max-[700px]:px-2.5">
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 text-[13.5px] font-semibold text-heading [overflow-wrap:anywhere]">{title}</div>
+        {note}
         <span className="ml-auto flex items-center gap-1.5 max-[700px]:ml-0">
           <Button type="button" variant="outline" size="sm" onClick={fit} title="The whole tree in the box again">
             <Maximize aria-hidden="true" />Fit
@@ -266,8 +301,7 @@ export default function GraphChart({
         <div className="mt-2 rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-[12.5px] text-destructive" role="alert">{saveError}</div>
       )}
       <div className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        {selectedLabel ? `Selected: ${selectedLabel}. ` : ''}Click a card for its details, double-click it to see its connections.
-        A list card and &quot;+N more&quot; open a list to search in. Drag to move, scroll on the graph or pinch to zoom; Fit shows it all again.
+        {selectedLabel ? `${fullStop(`Selected: ${selectedLabel}`)} ` : ''}Drag to move, scroll on the graph or pinch to zoom; Fit shows it all again.
       </div>
     </Card>
   )

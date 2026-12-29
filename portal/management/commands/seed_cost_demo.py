@@ -8,12 +8,11 @@ python manage.py seed_cost_demo --no-item-check    fill without reading ss_gold 
 Safe to run again (idempotent): the same rows are updated, never doubled; a row someone entered for real
 (simulated=False) is never overwritten. 23-Dec: a stored STEP file that differs from the one in portal/cost_samples/ is
 replaced by it (the old copy goes), so the file and the stored geometry always belong together.
-23-Dec: the material rates are the researched market prices of portal/market_prices.json (cost_prices.py), one per grade
-and stock form, dated the day they were read; an older rate stays as history. A price file with an entry that has no
-source or a wrong number stops the command before anything is written.
+23-Dec: the material rates are the researched market prices of the price list (cost_prices.py), one per grade and stock
+form, dated the day they were read; an older rate stays as history. 28-Dec: the list is in the database (migrate fills it;
+an empty one stops the command before anything is written), and a machine rate changed on the Price list page stays.
 """
 import datetime
-import json
 from pathlib import Path
 
 from django.core.files import File
@@ -22,7 +21,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from portal import cost_demo, cost_kept, cost_prices
-from portal.models import CadPart, CostOperation, CostRoute, MaterialRate
+from portal.models import CadPart, CostOperation, CostRoute, MaterialRate, PriceChange
 
 SAMPLES = Path(__file__).resolve().parents[2] / "cost_samples"
 
@@ -45,9 +44,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         records = cost_demo.part_records()
-        wrong = cost_prices.check(json.loads(cost_prices.FILE.read_text(encoding="utf-8")))
-        if wrong:
-            raise CommandError(f"{cost_prices.FILE.name} can't be used - " + "; ".join(wrong[:10]))
+        cost_prices.clear_cache()
+        if not cost_prices.materials():
+            raise CommandError("The price list is empty - run manage.py migrate first.")
         if options["no_item_check"]:
             items = {r["product_code"]: r["description"] for r in records}
         else:
@@ -83,6 +82,7 @@ class Command(BaseCommand):
 
     def seed_routes(self):
         routes = {}
+        changed = set(PriceChange.objects.filter(kind=PriceChange.MACHINE_RATE).values_list("row_id", flat=True))
         for key, (name, family, operations) in cost_demo.ROUTES.items():
             route = CostRoute.objects.filter(name=name).first()
             if route and not route.simulated:
@@ -92,9 +92,11 @@ class Command(BaseCommand):
                 "part_family": family, "simulated": True, "source": cost_demo.SIMULATED_ROUTE})
             seqs = []
             for seq, operation, centre, setup, run, rate in operations:
+                kept = CostOperation.objects.filter(route=route, seq=seq, pk__in=changed).first()
                 CostOperation.objects.update_or_create(route=route, seq=seq, defaults={
                     "operation": operation, "work_centre": centre, "setup_min_per_batch": setup,
-                    "run_min_per_part": run, "hourly_rate_inr": rate, "source": cost_demo.SIMULATED_ROUTE})
+                    "run_min_per_part": run, "hourly_rate_inr": kept.hourly_rate_inr if kept else rate,
+                    "source": cost_demo.SIMULATED_ROUTE})
                 seqs.append(seq)
             route.operations.exclude(seq__in=seqs).delete()
             routes[key] = route

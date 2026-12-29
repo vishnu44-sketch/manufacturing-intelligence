@@ -72,6 +72,7 @@ def _r(value, places=2):
 
 
 PAISE = Decimal("0.01")
+RATE_KEYS = ("rate_status", "rate_label", "rate_list")     # 28-Dec: who set an hourly rate; shown, never calculated with
 WEIGHT_PLACES = 6       # 16-Dec: a weight is kept to the milligram (kg, 6 decimals) - the material line uses it as shown
 
 
@@ -142,7 +143,7 @@ def estimate(material, operations, batch_qty, stock_weight_kg=None, volume_mm3=N
                      "work_centre": op.get("work_centre", ""),
                      "setup_min_per_batch": op["setup_min_per_batch"], "run_min_per_part": op["run_min_per_part"],
                      "hourly_rate_inr": op["hourly_rate_inr"], "setup_share_per_part": float(_paise(setup_share)),
-                     "cost_per_part": float(cost)})
+                     "cost_per_part": float(cost), **{key: op[key] for key in RATE_KEYS if key in op}})
     total = material_cost + machining
     assumptions = [
         f"Material: {weight:.{WEIGHT_PLACES}f} kg per part x {material['inr_per_kg']:g} INR/kg ({material['grade']})."

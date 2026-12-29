@@ -26,6 +26,8 @@
 //     with `pump.prices` its label is number and price (the picture then leaves room for the wider labels). Other prices
 //     only change the labels: nothing is built again and the camera stays;
 //   - `cut` (cutView.ts): the model cut open. The arrow, the numbers and a click then only see what is left of it.
+//   - `pump.taken`: what the parent lays over the picture; the arrow's name, the sizes and the numbers keep off it. A
+//     click on a label with a price is `pump.onPrice`.
 // No WebGL: onError('off'). The graphics stopped while the model was shown and did not come back within LOST_MS:
 // onError('stopped'); the parent then shows ModelFault (CostDesignView.tsx) with "Try again", which mounts a new viewer.
 //   Who gives way: the arrow's name is placed first, the sizes keep off it, the numbers keep off both. While sizes or
@@ -194,6 +196,10 @@ export interface PumpView {
   prices?: PartPrices | null
   nameOf: (part: number) => string
   onPick: (part: number) => void
+  /** A label with a price was clicked; left out: onPick. */
+  onPrice?: (part: number) => void
+  /** Places of the picture (pixels) the parent covers; the same list between renders while they stay. */
+  taken?: Rect[]
 }
 
 interface Actions {
@@ -202,6 +208,8 @@ interface Actions {
   /** The sizes or the numbers were switched on or off. */
   marks: () => void
   cut: () => void
+  /** Other places of the picture are covered. */
+  redraw: () => void
 }
 const NUMBERS_OFF = 48 // between the pump and the circles while the sizes stand there
 const NUMBERS_ROOM = 34 // pixels kept free on every side for the circles
@@ -283,6 +291,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
     const numbers = whole && numbersBox.current ? createPartNumbers({
       host: numbersBox.current, canvas, layout: layout!, colourOf: colourOf!,
       nameOf: (part) => pumpRef.current?.nameOf(part) ?? '', onPick: (part) => pumpRef.current?.onPick(part),
+      onPrice: (part) => (pumpRef.current?.onPrice ?? pumpRef.current?.onPick)?.(part),
     }) : null
 
     const camera = new PerspectiveCamera(FOV, width() / height(), 1, 10)
@@ -321,14 +330,21 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
     let above = 0 // the name's top then
     let room = { w: 0, h: 0, width: 0, height: 0 } // the name's and the picture's size, read then too (not at every drawing)
     let nameAt: Rect | null = null // where the name is now
+    /** Off what the parent covers: above it. */
+    const uncovered = (name: { x: number; y: number; w: number; h: number }) => {
+      for (const r of pumpRef.current?.taken ?? []) {
+        if (name.x < r.right + 6 && name.x + name.w > r.left - 6 && name.y < r.bottom + 6 && name.y + name.h > r.top - 6) name.y = Math.max(8, r.top - name.h - 8)
+      }
+      return name
+    }
     const calloutPlace = (at: { x: number; y: number }) => {
       const { w, h } = room
       const between = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high))
       const top = above
       const [left, right] = top >= 56 ? [8, 8] : [104, 146] // between the view's name and the parts button
-      if (aside != null) return { x: aside, y: between(at.y - h / 2 - 46, 62, room.height - h - 12), w, h }
+      if (aside != null) return uncovered({ x: aside, y: between(at.y - h / 2 - 46, 62, room.height - h - 12), w, h })
       const x = between(at.x - w / 2, left, room.width - w - right)
-      return { x, y: at.y > top + h + 22 ? top : Math.min(at.y + 56, room.height - h - 8), w, h }
+      return uncovered({ x, y: at.y > top + h + 22 ? top : Math.min(at.y + 56, room.height - h - 8), w, h })
     }
     const drawCallout = () => {
       if (!whole || !callout.current || !leader.current) return
@@ -374,6 +390,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
     const drawMarks = () => {
       const corners = stageCorners(picture.width, picture.height)
       const keepOut = whole ? corners : [corners[0], corners[2]] // a single part has no parts button
+      keepOut.push(...(pumpRef.current?.taken ?? []))
       if (nameAt) keepOut.push(nameAt)
       sized = marks.sizes && !whole?.share ? layoutSizes({ labels: marks.sizes, size: layout?.size ?? mesh!.bbox.size, camera, ...picture, keepOut }) : null
       overlay.update(sized)
@@ -584,7 +601,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
       whole.spread(apart ? 1 : 0)
       whole.select(pumpRef.current?.selected ?? null)
     }
-    actions.current = { select, spread, marks: mark, cut: cutOpen }
+    actions.current = { select, spread, marks: mark, cut: cutOpen, redraw: render }
     // the user moved the view (a drag, the wheel, a pinch, the keys): a turn stops where it is; away from the named
     // view -> a free view
     const userMoved = () => {
@@ -712,6 +729,7 @@ export default function MeshViewer({ mesh, pump, label, handle, sizes = null, cu
   useEffect(() => { actions.current?.spread(apart) }, [apart])
   useEffect(() => { actions.current?.marks() }, [sizes, pump?.numbers, pump?.prices])
   useEffect(() => { actions.current?.cut() }, [cut])
+  useEffect(() => { actions.current?.redraw() }, [pump?.taken])
 
   useEffect(() => {
     paint.current?.(theme === 'dark')

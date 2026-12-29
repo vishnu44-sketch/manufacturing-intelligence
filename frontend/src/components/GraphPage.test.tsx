@@ -32,7 +32,7 @@ const fakeFetch = (replies: Replies) => {
   const fetch = fakeFetchOnly(all)
   const given = fetch.getMockImplementation()!
   fetch.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (!(url in all) && url.startsWith('/api/graph/node?') && url.endsWith('&connections=1')) {
+    if (!(url in all) && url.startsWith('/api/graph/node?') && url.includes('&connections=1') && !url.includes('&band=')) {
       const asked = new URLSearchParams(url.slice(url.indexOf('?')))
       const top = node(asked.get('type') as GraphNode['type'], asked.get('id')!, asked.get('id')!, null)
       return new Response(JSON.stringify(connected(top, 'RFQS', [])), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -120,7 +120,7 @@ function connected(top: GraphNode, band: string, cards: GraphNode[], total = car
     groups: cards.length ? [{ edge: band, band, title: bandName(band), type: cards[0].type, shown: cards.length, total, simulated: true }] : [],
   }
 }
-const AURORA_LINKS = connected(AURORA, 'RFQS', [RFQ_A, RFQ_B])
+const AURORA_LINKS = connected(AURORA, 'RFQS', [RFQ_A])
 
 const SEARCH_URL = '/api/graph/search?q=Aurora'
 const AURORA_URL = '/api/graph/node?type=customer&id=3680&limit=25'
@@ -152,7 +152,6 @@ const handler = (name: string) => lastChart().on.mock.calls.find(([event]) => ev
 const seriesData = () => lastChart().option!.series[0].data as { id: string; x: number; y: number; symbol: string; symbolSize: number[] }[]
 // the cards of the graph's nodes (not the lines' joints, the captions or the "+N more" / "See all" cards), top first
 const nodeIds = () => seriesData().map((n) => n.id).filter((id) => !/^(j|cap|more|less|all):/.test(id))
-const extraIds = () => seriesData().map((n) => n.id).filter((id) => /^(more|less|all):/.test(id))
 // a card's picture as SVG text
 const svg = (symbol: string) => decodeURIComponent(symbol.slice(symbol.indexOf(',') + 1))
 const cardOf = (id: string) => svg(seriesData().find((n) => n.id === id)!.symbol)
@@ -184,11 +183,8 @@ describe('GraphPage', () => {
     expect(new URLSearchParams(window.location.search).getAll('step')).toEqual([AURORA.id])
 
     expect(chart.option!.series[0].layout).toBe('none')
-    expect(nodeIds()).toEqual([AURORA.id, RFQ_A.id, RFQ_B.id])                        // its RFQs
-    const [top, ...cards] = seriesData()
-    expect(top.id).toBe(AURORA.id)
-    for (const card of cards) expect(card.y, card.id).toBeGreaterThan(top.y)
-    expect(seriesData().filter((n) => n.id.startsWith('cap:')).map((n) => (n as unknown as { name: string }).name)).toEqual(['RFQs · 2'])
+    expect(nodeIds()).toEqual([AURORA.id, RFQ_A.id])                                  // its one RFQ: a card of its own
+    expect(seriesData().some((n) => /^(cap|more):/.test(n.id))).toBe(false)
     const panel = screen.getByRole('complementary', { name: 'Node details' })
     expect(within(panel).getByText('Aurora Hydraulics Private Limited')).toBeInTheDocument()
     expect(within(panel).getByRole('button', { name: RFQ_A.label })).toBeInTheDocument()   // as a list
@@ -479,35 +475,34 @@ describe('GraphChart zoom buttons (15-Nov): +, - and reset at the top right of t
 
   it('a click marks the card and keeps the zoom and the place', async () => {
     const TICKET = node('ticket', 'TKT-01', 'TKT-01', null, { simulated: true })
-    const TICKET2 = node('ticket', 'TKT-02', 'TKT-02', null, { simulated: true })
-    fakeFetch(replies({ [connectionsUrl(AURORA.id)]: { body: connected(AURORA, 'SERVICE', [TICKET, TICKET2]) } }))
+    fakeFetch(replies({ [connectionsUrl(AURORA.id)]: { body: connected(AURORA, 'SERVICE', [TICKET]) } }))
     renderAt('/graph', <GraphPage />)
     const chart = await drawAurora()
     Object.assign(chart, { getOption: () => ({ series: [{ zoom: 1.5, center: [10, 20] }] }) })
     const before = seriesData().map((n) => [n.x, n.y])
 
     click(TICKET.id)
-    await waitFor(() => expect(cardOf(TICKET.id)).toContain('stroke-width="2"'))
+    await waitFor(() => expect(cardOf(TICKET.id)).toContain('stroke-width="1.5"'))
     const series = chart.option!.series[0]
     expect(series.zoom).toBe(1.5)                                                    // the view stays as the user left it
     expect(series.center).toEqual([10, 20])
     expect(seriesData().map((n) => [n.x, n.y])).toEqual(before)
   })
 
-  it('"+15 more" opens the whole group as a list, also by a double-click; the picture and its box stay', async () => {
+  it('a list card opens the whole group, also by a double-click; the picture and its box stay', async () => {
     const rfqs = Array.from({ length: 20 }, (_, i) => node('rfq', `RFQ-${100 + i}`, `RFQ-${100 + i}`, null, { simulated: true }))
     fakeFetch(replies({ [connectionsUrl(AURORA.id)]: { body: connected(AURORA, 'RFQS', rfqs) } }))
     renderAt('/graph', <GraphPage />)
     await drawAurora()
     const height = () => Number.parseInt((document.querySelector('.echart') as HTMLElement).style.height, 10)
-    expect(nodeIds()).toHaveLength(6)
-    expect(extraIds()).toEqual(['more:RFQS|'])                                    // never "See all"
+    expect(nodeIds()).toEqual([AURORA.id, 'within|RFQS||'])
+    expect(cardOf('within|RFQS||')).toMatch(/RFQs.*20/s)
     const folded = height()
 
-    click('more:RFQS|')
-    dblclick('more:RFQS|')
+    click('within|RFQS||')
+    dblclick('within|RFQS||')
     expect(await screen.findByRole('dialog')).toHaveTextContent('20 in all')
-    expect([nodeIds().length, height()]).toEqual([6, folded])
+    expect([nodeIds().length, height()]).toEqual([2, folded])
     expect(new URLSearchParams(window.location.search).getAll('step')).toEqual([AURORA.id])
   })
 })
@@ -584,7 +579,7 @@ describe('GraphPage full screen and hide details (04-Nov)', () => {
     fakeFetch(replies())
     renderAt('/graph', <GraphPage />)
     await drawAurora()
-    expect(chartHeight()).toBe('580px')
+    expect(chartHeight()).toBe('320px')
 
     fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
     expect(screen.getByRole('dialog', { name: 'Knowledge graph, full screen' })).toHaveClass('full')
@@ -598,7 +593,7 @@ describe('GraphPage full screen and hide details (04-Nov)', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(chartHeight()).toBe('580px')
+    expect(chartHeight()).toBe('320px')
 
     fireEvent.click(screen.getByRole('button', { name: '⛶ Full screen' }))
     fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))

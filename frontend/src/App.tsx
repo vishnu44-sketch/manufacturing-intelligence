@@ -14,6 +14,7 @@ import CatalogPage from './components/CatalogPage' // 21-Dec: the Data Catalog (
 import CatalogLineagePage from './components/CatalogLineagePage' // 22-Dec: a lineage full size (/catalog/lineage)
 import CostPumpPage from './components/CostPumpPage' // 23-Dec: a whole pump on the Cost Estimator
 import CostPage from './components/CostPage' // 09-Dec: the Cost Estimator (/cost, every user)
+import PriceListPage from './components/PriceListPage' // 28-Dec: the Cost Estimator's prices (/cost/prices, staff)
 import DataPage from './components/DataPage'
 import DocumentsPage from './components/DocumentsPage'
 import GraphPage from './components/GraphPage'
@@ -32,11 +33,12 @@ import SystemPage from './components/SystemPage'
 import UsersPage from './components/UsersPage'
 import { NoAccess, NotFound } from './components/common'
 import { type Route, RouterProvider, oldAnalyticsPath, oldInsightsPath, useRouter } from './router'
+import { StaffContext } from './staff'
 import type { Me } from './types'
 
 type Auth = { state: 'loading' } | { state: 'out' } | { state: 'in'; me: Me } | { state: 'down'; message: string }
 
-const STAFF_PAGES = new Set<Route['kind']>(['users', 'documents', 'data', 'sql', 'audit', 'system'])
+const STAFF_PAGES = new Set<Route['kind']>(['users', 'documents', 'data', 'sql', 'audit', 'system', 'costPrices'])
 
 /** [title, lit menu item] of a page. */
 function pageOf(route: Route, me: Me): [string, MenuItem] {
@@ -48,6 +50,7 @@ function pageOf(route: Route, me: Me): [string, MenuItem] {
     case 'mldashboard': return ['ML Dashboard', 'mldashboard']
     case 'maintenance': return ['Machine Maintenance', 'maintenance']
     case 'cost': return ['Cost Estimator', 'cost']
+    case 'costPrices': return ['Part prices', 'cost']
     case 'costPump': return ['Cost Estimator', 'cost']
     case 'catalog': return ['Data Catalog', 'catalog'] // 21-Dec
     case 'catalogLineage': return ['Data Catalog', 'catalog'] // 22-Dec
@@ -74,6 +77,7 @@ function Page({ route, me }: { route: Route; me: Me }) {
     case 'oldAnalytics': return null // on its way to the Product Lifecycle
     case 'maintenance': return <MaintenancePage machine={route.machine} product={route.product} run={route.run} type={route.type} category={route.category} />
     case 'cost': return <CostPage />
+    case 'costPrices': return <PriceListPage key={`${route.q}|${route.group}`} q={route.q} start={route.group} />
     case 'costPump': return <CostPumpPage key={route.id} id={route.id} user={me.username} view={route.view} seq={route.seq} draw={route.draw} />
     case 'catalog': return <CatalogPage view={route.view} />
     case 'catalogLineage': return <CatalogLineagePage fqn={route.fqn} type={route.type} />
@@ -173,9 +177,11 @@ function Site() {
     // 18-Dec: the page assistant on every signed-in page but the Assistant's own chat pages; pages publish their
     // context to it (pageHelp.tsx), the conversation lives in the provider while moving between pages
     <PageHelpProvider user={auth.me.username}>
+      <StaffContext value={auth.me.is_staff}>
       <Shell me={auth.me} title={title} active={active} onSignOut={signOut} header={route.kind !== 'home' && active !== 'ask'}>
         <Page route={route} me={auth.me} />
       </Shell>
+      </StaffContext>
       <PageHelpWidget me={auth.me} title={title} hidden={active === 'ask'} />
     </PageHelpProvider>
   )

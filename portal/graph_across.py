@@ -212,9 +212,9 @@ def _rfq_base(kind, key):
 
 
 def _rfq_select(source):
+    """28-Dec (the list popup says "Top 5 by amount"): the biggest value first, won or not; without a quote at the end."""
     return ("SELECT r.rfq_no AS k, 'rfq' AS kind, MAX(r.status) AS part, SUM(r.qty * r.quoted_unit_price_inr) AS amount, "
-            "NULL AS units, MAX(CASE WHEN r.status = 'Won' THEN 1 ELSE 0 END) AS o1, "
-            "SUM(r.qty * r.quoted_unit_price_inr) AS o2, r.rfq_no AS f1, '' AS f2 "
+            "NULL AS units, SUM(r.qty * r.quoted_unit_price_inr) AS o1, 0 AS o2, r.rfq_no AS f1, '' AS f2 "
             f"FROM {source} GROUP BY r.rfq_no")
 
 

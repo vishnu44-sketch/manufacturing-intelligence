@@ -32,8 +32,8 @@ import { DrawingBox } from './costInsights'
 import {
   BIG_BUTTON, type Crumb, KindBadge, NotComplete, NumberField, PATH_LINK, PICTURE, PumpBar, cameFrom, itemText, kindOf, pagesBehind, partAsk,
 } from './costPumpShared'
-import { PriceLabel, PriceNotes, pricesLine } from './costPrice'
-import { TrialBar, TrialMark, newlyCosted, trialDifference, trialSub } from './CostTrial'
+import { PriceLine } from './costPrice'
+import { NO_COST, TrialBar, TrialMark, newlyCosted, perPump, trialSub } from './CostTrial'
 import { CAPTION, ErrorBox, KpiTile, NOTE, Section, TILE_GRID, num, paise, svgSource } from './costShared'
 import { TrialContext, useTrialPrices } from './useTrialPrices'
 
@@ -50,11 +50,10 @@ export function pumpHelpContext(pump: CostPump | null, view: string, part: CostP
     `${plural(pump.bodies, 'piece')} of ${plural(t.parts, 'different part')}`,
     `Cost of one pump: ${paise(t.per_pump)}${t.complete ? '' : ` - not complete, ${t.costed} of ${t.parts} parts costed`}`,
     `Made parts: material ${paise(t.material)}, machining ${paise(t.machining)}; bought parts ${paise(t.bought)}`,
-    ...(pricesLine(t.prices) ? [pricesLine(t.prices)] : []),
     ...(t.missing.length ? [`Not costed yet: ${t.missing.map((m) => `${m.name} (${m.needs.join(', ')})`).join('; ')}`] : []),
     ...(part ? [part, ...pump.parts.filter((p) => p !== part)] : pump.parts).slice(0, 15).map((p) =>
       `${p.name} x${p.quantity}: ${kindOf(p)}${p.item ? `, item ${itemText(p.item)}` : ''}, unit ${paise(p.unit_cost)}, line ${paise(p.line_cost)}`
-      + `${p.price ? `, ${p.make_or_buy === 'make' ? `material ${paise(p.price.inr)}/kg` : 'price'}: ${[p.price.label, ...p.price.notes].join(', ')}` : ''}`),
+      + (p.price && p.make_or_buy === 'make' ? `, material ${paise(p.price.inr)}/kg` : '') + (p.price?.notes ?? []).map((note) => `, ${note}`).join('')),
   ]
   return { title: 'Cost Estimator', selection, summary }
 }
@@ -95,17 +94,11 @@ function PumpTiles({ pump }: { pump: CostPump }) {
 
 const TrialSub = ({ text, partly }: { text: string; partly: string }) => <>{text}{partly && <span className="block">{partly}</span>}</>
 
-/** "Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed". */
-function PricesLine({ pump }: { pump: CostPump }) {
-  const line = pricesLine(pump.totals.prices, pump.trial?.seqs.length)
-  return line ? <p className={cn(NOTE, 'm-0')} data-prices-line="">{line}</p> : null
-}
-
 const Warnings = ({ pump }: { pump: CostPump }) => pump.warnings.map((w) => <p key={w} className={cn(NOTE, 'm-0')}>{w}</p>)
 
 interface StepProps { pump: CostPump; onPump: (pump: CostPump) => void }
 
-/** The number of pumps made together, and "Use the market price" for the bought parts of an older pump. */
+/** The number of pumps made together, and for an older pump the button that gives its bought parts the prices of the Part prices page. */
 function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -130,7 +123,7 @@ function PumpInputs({ pump, onPump, prices }: StepProps & { prices?: boolean }) 
         </div>
         {prices && n > 0 && (
           <Button type="button" variant="outline" disabled={busy} onClick={() => void run(costApi.pumpPrices(pump.id))} data-use-prices="">
-            <IndianRupee aria-hidden="true" />Use the market price for {plural(n, 'bought part')}
+            <IndianRupee aria-hidden="true" />Update the price of {plural(n, 'bought part')}
           </Button>
         )}
       </div>
@@ -172,36 +165,31 @@ function PumpCostBox({ pump, saved, onPump }: StepProps & { saved: CostPump }) {
   const t = pump.totals
   const soFar = t.complete ? '' : ' so far'
   const { trial } = pump
-  const more = newlyCosted(pump)
+  const { before, now, difference, partly } = perPump(pump)
   return (
     <CostBox>
-      {trial && (
-        <KpiTile label={`Estimated cost per pump${t.complete && !more ? '' : ' so far'}`} value={trial.saved_per_pump == null ? undefined : paise(trial.saved_per_pump)}
-          missing={trial.saved_per_pump == null ? 'no part has a cost yet' : undefined} />
-      )}
-      <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} per pump${soFar}`} strong value={t.per_pump == null ? undefined : paise(t.per_pump)}
-        sub={trial ? trialDifference(t.per_pump, trial.saved_per_pump, more) : undefined}
-        missing={t.per_pump == null ? 'no part has a cost yet' : undefined} />
+      {before && <KpiTile label={before.label} value={before.value} missing={before.value ? undefined : NO_COST} />}
+      <KpiTile label={now.label} strong value={now.value} sub={difference || undefined} missing={now.value ? undefined : NO_COST} />
       <CostLines lines={[['Made parts', paise(t.material + t.machining)], ['Bought parts', paise(t.bought)]]} />
-      {!t.complete && (
+      {partly && (
         <p className="m-0 text-[13px] text-warning" data-cost-incomplete="">
-          Not complete: {num(t.costed, 0)} of {num(t.parts, 0)} parts costed.{' '}
+          {partly}{' '}
           <Link to={pumpPath(pump.id, 'parts')} state={cameFrom()} className={PATH_LINK}>See the parts</Link>
         </p>
       )}
       <PumpInputs pump={saved} onPump={onPump} />
       <KpiTile label={`${trial ? 'Your trial' : 'Estimated cost'} for ${plural(pump.batch_qty, 'pump')}${soFar}`} value={t.batch_total == null ? undefined : paise(t.batch_total)}
-        sub={trial ? trialSub(t.batch_total, trial.saved_batch_total, more) : undefined}
+        sub={trial ? trialSub(t.batch_total, trial.saved_batch_total, newlyCosted(pump)) : undefined}
         missing={t.batch_total == null ? 'no part has a cost yet' : undefined} />
     </CostBox>
   )
 }
 
-/** Closed under the drawing and the model: the cost by kind, the prices' day, what is missing and the reader's notes. */
+/** Closed under the drawing and the model: the cost by kind, what is missing and the reader's notes. */
 function PumpCostDetails({ pump }: { pump: CostPump }) {
   const t = pump.totals
   return (
-    <Fold id="cost-details" icon={Calculator} title="Cost details" note="Material, machining and bought parts of one pump, and when the prices were read">
+    <Fold id="cost-details" icon={Calculator} title="Cost details" note="Material, machining and bought parts of one pump">
       {pump.trial && <span className={cn(NOTE, 'flex flex-wrap items-center gap-2')}><TrialMark />These costs are worked out with your trial prices</span>}
       <div className={TILE_GRID}>
         <KpiTile label="Material" value={paise(t.material)} sub="of the made parts" />
@@ -209,7 +197,6 @@ function PumpCostDetails({ pump }: { pump: CostPump }) {
         <KpiTile label="Bought parts" value={paise(t.bought)} />
         <WeightTile pump={pump} />
       </div>
-      <PricesLine pump={pump} />
       <NotComplete pump={pump} />
       <Warnings pump={pump} />
       <Link to={pumpPath(pump.id, 'parts')} state={cameFrom()} className={cn(PATH_LINK, 'self-start text-[13px] font-medium')}>See the price of every part</Link>
@@ -249,7 +236,7 @@ function FullModel({ pump, model, onModel }: { pump: CostPump; model: CostPumpMo
 
 // ------------------------------------------------------------------------------------------------ the parts
 
-/** The whole card opens the part (the name's link covers it); the price's label lies above that link. */
+/** The whole card opens the part (the name's link covers it). */
 function PartCard({ pump, part, picture, reading }: { pump: CostPump; part: CostPumpPart; picture?: string; reading: boolean }) {
   return (
     <li className={cn(BIG_BUTTON, 'relative h-full p-3 has-[a[data-pump-part]:focus-visible]:outline-2 has-[a[data-pump-part]:focus-visible]:outline-ring')}>
@@ -274,15 +261,7 @@ function PartCard({ pump, part, picture, reading }: { pump: CostPump; part: Cost
           </span>
         ) : <span className="text-right text-xs font-medium text-warning">Not costed yet</span>}
       </span>
-      {part.price && (
-        <div className="flex flex-col gap-1 border-t border-border pt-2" data-card-price="">
-          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-            {part.make_or_buy === 'make' && <span className="tabular-nums">Material {paise(part.price.inr)}/kg</span>}
-            <PriceLabel price={part.price} what={part.name} />
-          </span>
-          <PriceNotes price={part.price} />
-        </div>
-      )}
+      <PriceLine part={part} className="border-t border-border pt-2" />
     </li>
   )
 }
@@ -407,7 +386,6 @@ export default function CostPumpPage({ id, user, view, seq, draw }: {
           note={view === 'home' ? pump.files.slice(0, 3).join(', ') + (pump.files.length > 3 ? ` and ${num(pump.files.length - 3, 0)} more` : '')
             : 'Click a part to see its drawing, its 3D model and its cost'}>
           <PumpTiles pump={pump} />
-          <PricesLine pump={pump} />
           {view === 'home' ? <PumpHome pump={pump} drawing={drawing ?? (drawingError ? NO_DRAWING : null)} pictures={pictures} /> : (
             <>
               <PumpInputs pump={saved} onPump={setPump} prices />

@@ -9,6 +9,7 @@ import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { ASHA, renderAt } from '../test/render'
 import { boughtCost } from './CostBoughtPart'
 import { costHelpContext } from './CostPage'
+import { PRICE_LABELS } from '../test/priceWords'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -135,21 +136,21 @@ describe('Cost Estimator: Whole pump or Single part (23-Dec)', () => {
     expect(sent(fetch)).toHaveLength(1)
   })
 
-  it('a bearing is a bought part: its market price x quantity, no operations, machining or ML estimate', async () => {
+  it('a bearing is a bought part: its price x quantity, no operations, machining or ML estimate', async () => {
     await openSingle(BEARING, 'PP-BRG-L_Ball_bearing.step')
     const box = screen.getByRole('region', { name: /Bought part/ })
     expect(document.querySelector('[data-subject-item]')).toHaveTextContent('Item PP-BRG-L · Ball bearing, large frame')
     expect(screen.getByRole('button', { name: 'Buy' })).toHaveAttribute('aria-pressed', 'true')
     noMachining()
     expect(within(box).getByLabelText('Unit price (INR)')).toHaveValue(421)
-    expect(within(box).getByRole('button', { name: /^Market price/ })).toBeInTheDocument()
+    expect(box).not.toHaveTextContent(PRICE_LABELS)
     fireEvent.change(within(box).getByLabelText('Quantity'), { target: { value: '3' } })
     expect(box).toHaveTextContent('INR 1,263.00')
     fireEvent.change(within(box).getByLabelText('Unit price (INR)'), { target: { value: '' } })
     expect(box).toHaveTextContent('type the unit price')
     fireEvent.change(within(box).getByLabelText('Unit price (INR)'), { target: { value: '400' } })
-    expect(box).toHaveTextContent('Your price')
-    fireEvent.click(within(box).getByRole('button', { name: 'Use the market price, INR 421.00' }))
+    expect(box).not.toHaveTextContent(PRICE_LABELS)
+    fireEvent.click(within(box).getByRole('button', { name: 'Go back to INR 421.00' }))
     expect(box).toHaveTextContent('INR 1,263.00')
 
     // the person may still make it: then its shape's operations, marked as suggested

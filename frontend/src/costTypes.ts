@@ -2,6 +2,8 @@
 // material rates and operation routes, one estimate (material + each operation = the total per part and per batch),
 // the geometry read from a STEP file and the recent estimates. Units: mm, mm², mm³, kg, minutes, INR.
 
+import type { PriceGroup } from './priceListApi'
+
 /** The size and weight of a part (from its STEP file, or typed in). null = not known. */
 export interface CostGeometry {
   volume_mm3: number | null
@@ -139,10 +141,11 @@ export interface CostUsedIn {
 export interface CostPartsReply { parts: CostPart[] }
 
 /** 23-Dec: where a price comes from: researched (market / estimate), typed (own), or the company's records. */
-export type CostPriceKind = 'market' | 'estimate' | 'own' | 'ours' | 'company' | 'recorded'
+// 28-Dec: confirmed / listed = a bought part's price staff confirmed / changed in the Price list
+export type CostPriceKind = 'market' | 'estimate' | 'own' | 'ours' | 'company' | 'recorded' | 'confirmed' | 'listed'
 export interface CostPrice {
   kind: CostPriceKind
-  label: string // "Market price", "Estimate, to be confirmed", "Your price" ...
+  label: string // the kind in words; no page shows it (28-Dec)
   inr: number
   notes: string[] // what must be said beside it: "nearest size: 6206 (this one is 6207)"
   name?: string | null
@@ -156,7 +159,11 @@ export interface CostPrice {
   read_on?: string | null
   basis?: string | null
   sources: { title: string; url: string; price: string; note: string }[]
+  list?: PriceListRef | null // 28-Dec: its row in the Price list; null for a typed or a recorded price
 }
+
+/** 28-Dec: a row of the Price list. */
+export interface PriceListRef { group: PriceGroup; id: number }
 
 /** How many prices of each kind a pump uses; offered = bought parts still at an older recorded price. */
 export interface CostPricesUsed {
@@ -168,6 +175,8 @@ export interface CostPricesUsed {
   company: number
   recorded: number
   offered: number
+  confirmed?: number // 28-Dec
+  listed?: number
 }
 
 export interface CostMaterial {
@@ -188,6 +197,9 @@ export interface CostRouteOperation {
   setup_min_per_batch: number
   run_min_per_part: number
   hourly_rate_inr: number
+  rate_status?: 'ours' | 'listed' | 'confirmed' // 28-Dec: not confirmed | changed by staff | confirmed by staff
+  rate_label?: string
+  rate_list?: PriceListRef
 }
 
 export interface CostRoute {

@@ -941,8 +941,9 @@ def _related(kind, key):
     if kind == "rfq":  # 28-Dec: its own order lines (SO number AND date, customer, product): an SO number is used again
         from . import graph_across
         found["SHIPPED_IN"] = _rows(f"SELECT a.shipment_no AS k, NULL, COUNT(DISTINCT a.allocation_id) FROM {graph_across.RFQ_LINES} "
+                                    "LEFT JOIN sim_shipments sh ON sh.shipment_no = a.shipment_no "
                                     "WHERE r.rfq_no = %s AND r.status = 'Won' AND a.shipment_no IS NOT NULL "
-                                    "GROUP BY a.shipment_no ORDER BY k", [key])
+                                    "GROUP BY a.shipment_no ORDER BY MAX(sh.shipped_at) DESC, k", [key])
     if kind in ("ticket", "claim", "visit"):  # a build and a serial have it as a band
         found["SHIPPED_IN"] = _rows(f"SELECT a.shipment_no AS k, NULL, COUNT(*) FROM {ALLOCATIONS} a WHERE {where} "
                                     "GROUP BY a.shipment_no ORDER BY k", args)

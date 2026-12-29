@@ -72,6 +72,9 @@
 // to it and what was done there (graphHistory.ts), so the page's Back, a double-click on the middle card and the browser's
 // Back go one place back; a list popup open over the picture is an entry of its own (openList). An old address of a chain (several step=) opens its last card. /graph alone (the menu) opens the
 // last place of this tab again. The guided chain and the all-bands tree of the notes above are gone.
+// 28-Dec (owner: "when I select related it shows only related; when I click then only it shows whole"): a card gone into
+// (double-click, a row of a list) is shown only for the cards the user came through (&only=... in the address); Show
+// connections goes ACROSS: the whole card, for everyone, and the path narrows from there on. The two are two places.
 // The Period is the Browse lists' only. Only cards that can reach a bill of materials are offered by the search and Browse
 // (17-Dec): a hit / card the server marks has_bom: false is left out.
 // 19-Dec (the owner's traceability plan, step 3): "Trace" (next to Browse) opens the TRACE search (GraphTrace, the
@@ -96,12 +99,12 @@ import { CountText, ICON_POP, MotionCard, ShareBar } from './MotionCard'
 import type { GraphBrowseItem, GraphBrowseReply, GraphNode, GraphNodeType, GraphTypesReply } from '../types'
 import {
   BOM_CHECKED, type BrowseOrigin, bomAnswers, TYPE_COLOURS, TYPE_NAMES, bandName, guidedStepId, hasBom, lookOf, nameOf, placeAddress,
-  splitId, subOf,
+  splitId, subOf, viewAddress,
 } from './graphData'
 import LookDot from './LookDot'
-import { type ListPopup, NO_PICKS, keptAcross } from './graphAcrossData'
+import { LIST_FIRST, type ListPopup, NO_PICKS, keptAcross, splitView, viewKey } from './graphAcrossData'
 import GraphConnections, { DrawingGuard } from './GraphConnections'
-import { entryState, graphEntry, keepLastPlace, lastPlace } from './graphHistory'
+import { type GraphEntry, type GraphPlace, entryState, graphEntry, keepLastPlace, lastPlace, placeKey } from './graphHistory'
 import GraphTrace from './GraphTrace'
 import { type TraceAddress, NO_TRACE, traceAddressPath } from './traceData'
 
@@ -627,8 +630,14 @@ function keepView(is3d: boolean) {
 
 const VIEW = { start: readView, keep: keepView, webgl: hasWebGL, missing: NO_WEBGL }
 
-/** The name of a card whose connections were read ('' not known). */
-const labelOf = (id: string) => keptAcross(id)?.node.label ?? ''
+/** The name of a card whose connections were read ('' not known). view: its viewKey. */
+const labelOf = (view: string) => keptAcross(view)?.node.label ?? ''
+
+/** The place shown now, as it joins the path. */
+function placeNow(view: string, now: GraphEntry): GraphPlace {
+  const { id, only } = splitView(view)
+  return { id, label: labelOf(view), ...(only.length ? { only } : {}), ...(now.across ? { across: true } : {}), ...(now.picks ? { picks: now.picks } : {}) }
+}
 
 /** The Knowledge graph page: the search (every type) and the Browse start page / lists to begin; a hit or a card opens
  *  that card with its connections around it (GraphConnections). /graph alone after leaving the page: the last place. */
@@ -639,7 +648,10 @@ export default function GraphPage() {
   // the card in the middle; an old address of a chain has several steps: its last card
   const steps = route.kind === 'graph' && route.steps && !tracing ? route.steps : null
   const id = steps ? guidedStepId(steps[steps.length - 1]) : ''
-  const plain = !steps || placeAddress(id) === placeAddress(...steps)
+  // the cards it is shown for (the ones the user came through); none: the whole card
+  const only = id && route.kind === 'graph' && !tracing ? (route.only ?? []).map(guidedStepId).filter((one) => one !== id && one.includes(':')) : []
+  const view = viewKey(id, only) // (one text: the effects' dependency)
+  const plain = !steps || (steps.length === 1 && steps[0] === id && route.kind === 'graph' && (route.only ?? []).length === only.length)
   const entry = graphEntry() // (read with the address: the router draws the page again on every new entry, Back and Forward)
   const at = entry.at ?? ''
   const [fy, setFy] = useState('')
@@ -658,40 +670,41 @@ export default function GraphPage() {
       first.current = false
       const last = lastPlace()
       if (!id && last) {
-        navigate(placeAddress(last.id), { replace: true, state: entryState(last.trail, 0, last.picks) })
+        navigate(viewAddress(last.id, last.only), { replace: true, state: entryState(last.trail, 0, last.picks, last.across) })
         return
       }
     }
     setRestoring(false)
     if (!id) keepLastPlace(null)
     // an address opened directly (a link, a bookmark, an old chain): the entry gets its own notes, the address its card
-    else if (!at || !plain) navigate(placeAddress(id), { replace: true, state: entryState(now.trail, now.linked, now.picks) })
-    else keepLastPlace({ id, trail: now.trail, picks: now.picks }) // (what is done there since: keepPicks)
-  }, [id, at, plain, navigate, tracing])
+    else if (!at || !plain) navigate(viewAddress(id, splitView(view).only), { replace: true, state: entryState(now.trail, now.linked, now.picks, now.across) })
+    else keepLastPlace({ ...splitView(view), ...(now.across ? { across: true } : {}), trail: now.trail, picks: now.picks }) // (what is done there since: keepPicks)
+  }, [id, view, at, plain, navigate, tracing])
 
   const [, setOver] = useState(0) // the list popup opened over this card: a new entry of the same address (no page scroll)
   const openList = useCallback((popup: Pick<ListPopup, 'base' | 'key'>) => {
     const now = graphEntry()
     if (now.picks?.popup) return // (the 2nd click of a double-click)
-    const lists = { id, label: labelOf(id), ...(now.picks ? { picks: now.picks } : {}) }
-    window.history.pushState(entryState([...now.trail, lists], now.linked + 1, { ...(now.picks ?? NO_PICKS), popup: { ...popup, q: '', pages: 1, top: 0 } }), '')
+    window.history.pushState(entryState([...now.trail, placeNow(view, now)], now.linked + 1,
+      { ...(now.picks ?? NO_PICKS), popup: { ...popup, q: '', pages: 1, top: 0, most: LIST_FIRST } }, now.across), '')
     setOver((n) => n + 1)
-  }, [id])
+  }, [view])
 
-  /** Another card in the middle: a new history entry; the place left joins the path, with what was done there. */
-  const open = useCallback((place: { id: string }) => {
+  /** Another card in the middle - or the same one whole: a new history entry; the place left joins the path, with what was
+   *  done there. (A search hit, a Browse card: whole.) */
+  const open = useCallback((place: { id: string; only?: string[]; across?: boolean }) => {
     setBrowse(null)
     setRestoring(false)
-    if (place.id === id) return
+    if (placeKey(place) === view) return
     const now = graphEntry()
     // (a card that could not be read is no place to come back to)
-    const known = Boolean(id && keptAcross(id))
-    const trail = known ? [...now.trail, { id, label: labelOf(id), ...(now.picks ? { picks: now.picks } : {}) }] : id ? now.trail : []
-    navigate(placeAddress(place.id), { state: entryState(trail, known ? now.linked + 1 : 0) })
-  }, [navigate, id])
+    const known = Boolean(id && keptAcross(view))
+    const trail = known ? [...now.trail, placeNow(view, now)] : id ? now.trail : []
+    navigate(viewAddress(place.id, place.only), { state: entryState(trail, known ? now.linked + 1 : 0, undefined, place.across || place.id === id), keepScroll: Boolean(id) }) // (from card to card the page stays where it is)
+  }, [navigate, id, view])
 
   const leaving = useRef('') // the entry left by Back: a second press waits until the browser is there
-  useEffect(() => { leaving.current = '' }, [at, id])
+  useEffect(() => { leaving.current = '' }, [at, view])
   /** Back to a place of the path: in the browser's history when it is there, else in this entry's stead. */
   const backTo = useCallback((index: number) => {
     const now = graphEntry()
@@ -703,7 +716,7 @@ export default function GraphPage() {
       leaving.current = now.at ?? ''
       window.setTimeout(() => { if (leaving.current === now.at) leaving.current = '' }, 1000)
       window.history.go(-far)
-    } else navigate(placeAddress(place.id), { replace: true, state: entryState(now.trail.slice(0, index), 0, place.picks) })
+    } else navigate(viewAddress(place.id, place.only), { replace: true, state: entryState(now.trail.slice(0, index), 0, place.picks, place.across), keepScroll: true })
   }, [navigate])
 
   /** The list popup closed: the entry before it - the same card without it - or, not in the browser's history, in its stead. */
@@ -711,10 +724,11 @@ export default function GraphPage() {
     const now = graphEntry()
     if (!now.picks?.popup) return
     const last = now.trail[now.trail.length - 1]
-    if (last?.id === id && now.linked > 0) return backTo(now.trail.length - 1)
-    window.history.replaceState(entryState(last?.id === id ? now.trail.slice(0, -1) : now.trail, 0, { ...now.picks, popup: undefined }), '')
+    const same = Boolean(last && placeKey(last) === view)
+    if (same && now.linked > 0) return backTo(now.trail.length - 1)
+    window.history.replaceState(entryState(same ? now.trail.slice(0, -1) : now.trail, 0, { ...now.picks, popup: undefined }, now.across), '')
     setOver((n) => n + 1)
-  }, [backTo, id])
+  }, [backTo, view])
 
   const reset = () => {
     setBrowse(null)
@@ -723,7 +737,7 @@ export default function GraphPage() {
   const openBrowse = (type: GraphNodeType | null = null) => setBrowse({ type })
   const browsing = !id || browse !== null
   const browseType = browse?.type ?? null
-  const topLabel = labelOf(id)
+  const topLabel = labelOf(view)
   const backToGraph = id ? (
     <Button type="button" variant="outline" size="sm" onClick={() => setBrowse(null)} title="Back to the picture as you left it">
       <ArrowLeft aria-hidden="true" />Back to {topLabel ? (topLabel.length > 28 ? `${topLabel.slice(0, 27)}…` : topLabel) : 'the picture'}
@@ -738,7 +752,7 @@ export default function GraphPage() {
         onExplore={() => {
           setBrowse(null)
           const last = lastPlace()
-          navigate(placeAddress(...(last ? [last.id] : [])), last ? { state: entryState(last.trail, 0, last.picks) } : {})
+          navigate(last ? viewAddress(last.id, last.only) : placeAddress(), last ? { state: entryState(last.trail, 0, last.picks, last.across) } : {})
         }} />
     )
   }
@@ -777,10 +791,10 @@ export default function GraphPage() {
 
       {restoring && !id ? null : !browsing ? (
         // 24-Dec: an error anywhere in the page part shows a message with Try again and Back, never a blank page
-        <DrawingGuard resetKey={id} onRetry={() => {}}
+        <DrawingGuard resetKey={view} onRetry={() => {}}
           back={<Button type="button" variant="outline" size="sm" onClick={() => openBrowse()}>↩ Back to Browse</Button>}>
-          <GraphConnections id={id} at={at} trail={entry.trail} picks={entry.picks} onOpen={open} onBack={backTo} onList={openList} onCloseList={closeList}
-            onBrowse={() => openBrowse()} view={VIEW} />
+          <GraphConnections view={view} at={at} across={entry.across === true} trail={entry.trail} picks={entry.picks} onOpen={open} onBack={backTo} onList={openList} onCloseList={closeList}
+            onBrowse={() => openBrowse()} choice={VIEW} />
         </DrawingGuard>
       ) : browseType ? (
         <BrowseList key={browseType} type={browseType} within={[]} fy={fy} onPick={open}

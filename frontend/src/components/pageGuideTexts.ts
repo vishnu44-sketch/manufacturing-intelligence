@@ -25,8 +25,8 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
     what: 'Each card is one thing, such as a customer or a product. A line between two cards means they belong together.',
     steps: [
       'Type a name in *Search*, or press *Browse*, pick a list and click a card.',
-      'That card stands in the middle, with everything linked to it around it. Click a card for its details, or a list to open it.',
-      'Double-click a card, or press *Show connections*, to put it in the middle.',
+      'That card stands in the middle. Around it is one card for each list, such as RFQs or shipments: click it to see them all, then search or filter.',
+      'Click a row to go inside: only what is related to the cards you came through. *Show connections* (under the card in the middle) shows everything about it, for everyone - it is there when there is more to see.',
       'Press *Back*, or double-click the card in the middle, to go one place back.',
       'Press *Full screen* for a bigger picture, or *Hide details* for more room.',
     ],
@@ -90,14 +90,6 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
       'For one part, choose *Material*, *Route* and *Batch size*, then press *Estimate*.',
       'Pumps you added before are under *Your pumps*.',
     ],
-    labels: {
-      title: 'What the price labels mean',
-      items: [
-        { name: '*Market price*', text: 'found with sellers. Click it to see where and on which day.', tone: 'green' },
-        { name: '*Estimate, to be confirmed*', text: 'a careful guess. Ask your supplier before you use it.', tone: 'amber' },
-        { name: '*Your price*', text: 'a price you typed yourself.', tone: 'blue' },
-      ],
-    },
   },
   costPump: {
     line: 'See the estimated cost of this pump, in total and part by part.',
@@ -110,11 +102,9 @@ export const PAGE_GUIDES: Record<GuideKey, PageGuideText> = {
       'Change *Pumps made together* to see the cost for another batch size.',
     ],
     labels: {
-      title: 'What the price labels mean',
+      title: 'What the marks mean',
       items: [
-        { name: '*Market price*', text: 'found with sellers. Click it to see where and on which day.', tone: 'green' },
-        { name: '*Estimate, to be confirmed*', text: 'a careful guess. Ask your supplier before you use it.', tone: 'amber' },
-        { name: '*Your price*', text: 'a price you typed yourself.', tone: 'blue' },
+        { name: '*Trial price*', text: 'a price you try. Only you see it and it is not saved.', tone: 'blue' },
         { name: '*Not costed yet*', text: 'this part still needs a choice or a price, so the total is not complete.', tone: 'amber' },
       ],
     },

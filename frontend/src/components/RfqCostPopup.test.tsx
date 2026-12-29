@@ -16,6 +16,7 @@ import { OVERVIEW_ALL, STAGE_PRODUCTION } from '../test/lifecycleReplies'
 import { RFQ_COST_ALL, RFQ_COST_LINE, RFQ_COST_OPEN, RFQ_COST_PRODUCT, RFQ_COST_RFQ } from '../test/rfqCostReplies'
 import { renderAt } from '../test/render'
 import LifecyclePage from './LifecyclePage'
+import { PRICE_LABELS } from '../test/priceWords'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -177,6 +178,7 @@ describe('RFQ cost estimate popup', () => {
   it('has no demo / simulated / synthetic words outside the badges', async () => {
     const { dialog } = await openCost()
     expect(BANNED.test(shownText(dialog))).toBe(false)
+    expect(dialog.textContent).not.toMatch(PRICE_LABELS)
   })
 
   it('shows the server message when the estimate cannot be read', async () => {

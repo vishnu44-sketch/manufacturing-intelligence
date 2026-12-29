@@ -19,6 +19,7 @@ import CostPage from './CostPage'
 import { money } from './costShared'
 import { shortProductName } from './costProductLink'
 import { charts } from '../test/fakeEcharts'
+import { PRICE_LABELS } from '../test/priceWords'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 
@@ -146,12 +147,12 @@ describe('Cost Estimator: the material price (23-Dec)', () => {
   const shaft = { ...SHAFT, raw_material: { grade: 'EN8', grade_name: '', stock_form: 'Round bar 30 mm', name: 'EN8', form: 'bar' as const, usable: true } }
   const open = () => openPage({ '/api/cost/options': { body: options }, '/api/cost/parts': { body: { parts: [shaft, { ...BUSH, material_grade: 'SS304', raw_material: { ...shaft.raw_material, grade: 'SS304' } }] } } })
 
-  it('offers each material at the price of the part\'s stock form, with its label and sources', async () => {
+  it('offers each material at the price of the part\'s stock form, without a label', async () => {
     await open()
     await upload('shaft.step', 'FG01484')
     expect(screen.getByLabelText('Material')).toHaveTextContent('EN8 · INR 69.00/kg')
-    fireEvent.click(screen.getByRole('button', { name: /^Market price: EN8/ }))
-    expect(await screen.findByRole('link', { name: /Steel dealer list/ })).toHaveAttribute('href', 'https://example.com/en8')
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
+    expect(screen.queryByRole('link', { name: /Steel dealer list|Open in Part prices/ })).toBeNull()
   })
 
   it('sends a typed price with this estimate and its batch sizes, never with the second material, and drops it on a reset', async () => {
@@ -162,9 +163,11 @@ describe('Cost Estimator: the material price (23-Dec)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
     expect(screen.getByText(/a material price above 0/)).toBeInTheDocument()
     fireEvent.change(field, { target: { value: '100' } })
-    expect(screen.getByText('Your price')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
     fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
     await estimated()
+    fireEvent.click(screen.getByRole('button', { name: /^Show how it was calculated/ }))
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
     fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
     await screen.findByRole('table', { name: 'What-if comparison' })
     fireEvent.change(screen.getByLabelText('Second material (optional)'), { target: { value: 'SS304' } })
@@ -173,7 +176,7 @@ describe('Cost Estimator: the material price (23-Dec)', () => {
     const sent = callsTo(fetch, '/api/cost/estimate') as CostEstimateRequest[]
     expect(sent.map((b) => [b.material_grade, b.inr_per_kg])).toEqual([
       ...Array.from({ length: 5 }, () => ['EN8', 100]), ['SS304', undefined], ['SS304', undefined]])
-    fireEvent.click(screen.getByRole('button', { name: 'Use the market price, INR 69.00' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Go back to INR 69.00' }))
     expect(field).toHaveValue(null)
   })
 })

@@ -21,7 +21,7 @@ import { sizeOf } from './costDims'
 import { DrawingBox, PartOperations } from './costInsights'
 import { ASIDE, CostBox, CostLines, Fold, PictureAndCost, ViewChoice, ViewSwitch } from './CostPumpViews'
 import { KindBadge, MakeOrBuy, NumberField, itemText } from './costPumpShared'
-import { PoleChoice, PriceLabel, PriceNotes, PriceUnderField } from './costPrice'
+import { PoleChoice, PriceLine, PriceUnderField } from './costPrice'
 import { TrialMark, TryPrice, lessOrMore, trialSub } from './CostTrial'
 import { DetailsToggle, ErrorBox, KpiTile, LABEL, MissingBox, NOTE, SELECT, Section, num, paise } from './costShared'
 import { useTrials } from './useTrialPrices'
@@ -48,15 +48,7 @@ function PartCostBox({ row, estimate, pumps }: { row: CostPumpPart; estimate: Co
             sub={row.trial ? trialSub(row.line_cost, row.saved_line_cost) : `${paise(row.unit_cost)} × ${num(row.quantity, 0)}`} />}
         </>
       )}
-      {row.price && (
-        <div className="flex flex-col gap-1" data-box-price="">
-          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-            {made && <span className="tabular-nums">Material {paise(row.price.inr)}/kg</span>}
-            <PriceLabel price={row.price} what={row.name} />
-          </span>
-          <PriceNotes price={row.price} />
-        </div>
-      )}
+      <PriceLine part={row} />
       <TryPrice part={row} />
       <span className={NOTE}>{num(pumps, 0)} pumps × {num(row.quantity, 0)} per pump = a batch of {num(row.batch, 0)}</span>
     </CostBox>
@@ -251,7 +243,7 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <NumberField label="Material price (INR/kg)" value={row.price.inr} found hint={PRICE_HINT}
                     onSave={(value) => void choose({ own_rate_inr_kg: value })} />
-                  <PriceUnderField price={row.price} auto={row.auto_price} what={row.material_grade} disabled={busy}
+                  <PriceUnderField price={row.price} auto={row.auto_price} disabled={busy}
                     onReset={() => void choose({ own_rate_inr_kg: null })} />
                 </div>
               )}
@@ -262,7 +254,7 @@ export default function CostPumpPartPage({ pump, part, draw, onReply }: {
               <div className="flex w-[230px] flex-col gap-1.5">
                 <NumberField label="Unit price (INR)" value={row.unit_price} found hint={row.price ? PRICE_HINT : 'No price is known: type yours'}
                   onSave={(value) => void choose({ unit_price: value })} />
-                <PriceUnderField price={row.price} auto={row.auto_price} what={row.name} disabled={busy}
+                <PriceUnderField price={row.price} auto={row.auto_price} disabled={busy}
                   onReset={() => void choose({ unit_price: null })} />
               </div>
               {row.pole_choice && !row.own_price && (

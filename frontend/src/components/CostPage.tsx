@@ -19,7 +19,7 @@
 // charts, the top 3 parts and "Show N more") is its own section (costInsights.tsx, /api/cost/operations).
 // It reads /api/cost/options, /api/cost/parts and /api/cost/history (costApi.ts); no AI call. Tailwind + shadcn/ui in
 // the theme's colour names only, so it follows the light and the dark theme; the grids fold to one column on a phone.
-import { Boxes, History } from 'lucide-react'
+import { Boxes, History, IndianRupee } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -29,7 +29,9 @@ import { cn } from '@/lib/utils'
 import { AuthError, problemText } from '../api'
 import { costApi } from '../costApi'
 import type { CostHistoryItem, CostOperationsReply, CostOptions, CostPart } from '../costTypes'
-import { pumpPath, useRouter } from '../router'
+import { priceListPath } from '../priceListApi'
+import { Link, pumpPath, useRouter } from '../router'
+import { useStaff } from '../staff'
 import { usePageHelpContext } from '../pageHelp'
 import type { PageHelpContext } from '../pageHelpApi'
 import { runText } from './MlDashboard'
@@ -164,6 +166,7 @@ export function costHelpContext(data: { options: CostOptions; parts: CostPart[] 
 
 export default function CostPage() {
   const { navigate } = useRouter()
+  const staff = useStaff()
   const [data, setData] = useState<{ options: CostOptions; parts: CostPart[] } | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
@@ -221,6 +224,11 @@ export default function CostPage() {
   const chosenOps = data && !isBought ? operationsOf(shown, data.parts, operations) : []
   return (
     <section aria-label="Cost Estimator" className="ui-scope @container flex min-w-0 flex-col gap-4" data-cost-page="">
+      {staff && ( // 28-Dec: every price the costs use, in one list
+        <Button asChild variant="outline" size="sm" className="self-end text-foreground! no-underline!">
+          <Link to={priceListPath()} state={cameFrom()} data-price-list-link=""><IndianRupee aria-hidden="true" />Part prices</Link>
+        </Button>
+      )}
       {error ? (
         <ErrorBox action={<Button type="button" variant="outline" size="xs" onClick={() => setTries((n) => n + 1)}>Try again</Button>}>
           {error}

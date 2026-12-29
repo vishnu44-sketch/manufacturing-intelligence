@@ -163,6 +163,67 @@ def test_the_pages_reach_every_card_once(cards, at, band):
     assert paged == whole and len(set(paged)) == len(paged) > 0
 
 
+def listed(reply, band):
+    """The cards of a group in the order the page lists them."""
+    me = reply["node"]["id"]
+    return [e["target"] if e["source"] == me else e["source"] for e in reply["edges"] if e["type"] == band]
+
+
+def paged(at, band, **params):
+    found = []
+    while len(found) < 50:
+        more = listed(of(at, band=band, offset=str(len(found)), limit="1", **params), band)
+        if not more:
+            break
+        found += more
+    return found
+
+
+def test_rfqs_the_biggest_amount_first_whole_related_and_filtered(cards):
+    cards.db.execute("UPDATE sim_rfqs SET qty = 90 WHERE rfq_no = 'RFQ-0002'")          # a lost one bigger than every won one
+    cards.db.execute("UPDATE sim_rfqs SET qty = 7, quoted_unit_price_inr = 200 WHERE rfq_no = 'RFQ-0005'")  # as much as RFQ-0004
+    kg.clear_cache()
+    order = ["rfq:RFQ-0002", "rfq:RFQ-0001", "rfq:RFQ-0004", "rfq:RFQ-0005"]
+    assert listed(of("customer:1"), "RFQS") == paged("customer:1", "RFQS") == order
+    assert paged("customer:1", "RFQS", category="won") == order[1:]
+    assert listed(of("customer:1", q="rfq-000"), "RFQS") == order
+    inside = dict(only=["product:10"])
+    assert listed(of("customer:1", **inside), "RFQS") == paged("customer:1", "RFQS", **inside) == ["rfq:RFQ-0002", "rfq:RFQ-0005", "rfq:RFQ-0001"]
+
+
+def test_an_rfq_without_a_quote_comes_last(cards):
+    cards.db.execute("UPDATE sim_rfqs SET quoted_unit_price_inr = NULL, status = 'No quote' WHERE rfq_no = 'RFQ-0001'")
+    kg.clear_cache()
+    assert paged("customer:1", "RFQS")[-1] == "rfq:RFQ-0001"
+
+
+DAYS = {"shipment": ("sim_shipments", "shipment_no", "shipped_at"), "plan": ("sim_production_orders", "order_no", "planned_finish"),
+        "ticket": ("sim_service_tickets", "ticket_no", "opened_at"), "claim": ("sim_warranty_claims", "claim_no", "claim_date"),
+        "visit": ("sim_service_visits", "visit_no", "visit_date")}
+
+
+@pytest.mark.parametrize("only", [[], ["customer:1"]])
+def test_shipments_orders_and_service_the_newest_first_on_every_card(cards, only):
+    cards.db.execute("UPDATE sim_shipments SET shipped_at = '2024-06-20 15:00:00' WHERE shipment_no = 'SHP-3'")  # not the order of the numbers
+    kg.clear_cache()
+    seen = set()
+    for at in walk("customer:1"):
+        reply = of(at, only=only)
+        for group in reply["groups"]:
+            if group["type"] not in DAYS or group["total"] < 2:
+                continue
+            band = group["edge"]
+            found = listed(reply, band)
+            days = []
+            for one in found:
+                table, column, day = DAYS[one.split(":")[0]]
+                days.append(str(cards.one(f"SELECT {day} FROM {table} WHERE {column} = '{one.split(':')[1]}'")[0][0])[:10])
+            assert days == sorted(days, reverse=True), (at, band, found)
+            assert paged(at, band, only=only) == found
+            seen.add((at.split(":")[0], band))
+    assert seen >= {("customer", "SHIPMENTS"), ("customer", "AFTER_SALE")} | (set() if only else {("rfq", "SHIPPED_IN")})
+
+
 def test_the_search_is_over_every_group_and_only_a_parameter(cards):
     found = of("customer:1", q="rfq-0002")
     assert linked(found) == {"rfq:RFQ-0002"} and found["neighbours"][0]["category"] == "lost"

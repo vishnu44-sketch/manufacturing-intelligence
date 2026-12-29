@@ -7,7 +7,8 @@ export type Replies = Record<string, Reply | ((init?: RequestInit) => Reply)>
 
 export function fakeFetch(replies: Replies) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-    const found = replies[url]
+    // a graph card asked for only the cards before it (&only=...), no reply of its own given: the whole card's
+    const found = replies[url] ?? (url.startsWith('/api/graph/node') ? replies[url.replace(/&only=[^&]*/g, '')] : undefined)
     const reply = typeof found === 'function' ? found(init) : found
     if (!reply) return new Response(JSON.stringify({ detail: 'Not found.' }), { status: 404 })
     // a Blob (a file) or a ReadableStream (a streamed answer) goes as it is; anything else as JSON

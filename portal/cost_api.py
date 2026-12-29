@@ -8,7 +8,8 @@ GET  /api/cost/parts      the parts (item + drawing revision + geometry + stock)
 GET  /api/cost/options    the material rates, the routes with their operations, the model's metrics, the STEP reader
 POST /api/cost/estimate   the rule's estimate (+ the model's machining prediction when a model exists); saved.
                           23-Dec: "inr_per_kg" = the person's own material price, for this estimate only; the reply's
-                          material["price"] says where the price is from (cost_prices.py)
+                          material["price"] says where the price is from (cost_prices.py); 28-Dec: each operation
+                          (also of /options) has "rate_status" / "rate_label" / "rate_list" (cost_prices.machine_rate)
 POST /api/cost/step       a STEP file -> its geometry (the mi-cad service), or 503 when the reader is not running;
                           16-Dec: a file named after a catalog part (RM0002_revA.step) -> matched_product_code;
                           22-Dec: + "drawing" (its 2D views, cost_drawing.py), "features" (the face counts) and
@@ -66,6 +67,15 @@ def _shown(text):
     return no_demo_words(text)
 
 
+def _rate_source(rate):
+    """A material rate's source in an estimate's assumptions: where it was found or who set it, without the price
+    list's status words (28-Dec owner rule: the pages show none)."""
+    text = _shown(rate.source)
+    if text.startswith("Price list, "):
+        return "set by the company"
+    return text.removeprefix("Market price: ")
+
+
 def _material(rate, rates):
     """A grade for the page: its rate when the stock form is not known, and "prices": what it costs in each form."""
     return {"prices": {form: rates.price(rate.grade, form) for form in ("", *cost_prices.DEFAULT_FORMS)},
@@ -82,7 +92,7 @@ def _current_rates():
 def _operation(op):
     return {"seq": op.seq, "operation": op.operation, "work_centre": op.work_centre,
             "setup_min_per_batch": op.setup_min_per_batch, "run_min_per_part": op.run_min_per_part,
-            "hourly_rate_inr": op.hourly_rate_inr}
+            "hourly_rate_inr": op.hourly_rate_inr, **cost_prices.machine_rate(op.pk)}
 
 
 def _geometry(part):
@@ -329,7 +339,7 @@ def make_estimate(part, product_code, geometry, grade, route, batch_qty, stock_t
             result["assumptions"].append(f"Material price {rate.grade}: {own_inr:g} INR/kg, typed for this estimate.")
         else:
             result["assumptions"].append(f"Material rate {rate.grade}: {rate.inr_per_kg:g} INR/kg dated "
-                                         f"{rate.rate_date:%d-%b-%Y} ({_shown(rate.source) or 'no source given'}).")
+                                         f"{rate.rate_date:%d-%b-%Y} ({_rate_source(rate) or 'no source given'}).")
             if price["notes"]:
                 result["assumptions"].append(f"Material price: {'; '.join(price['notes'])}.")
         if route:

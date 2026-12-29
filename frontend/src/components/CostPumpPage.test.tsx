@@ -10,9 +10,10 @@ import type { CostPumpPart } from '../costTypes'
 import { RouterProvider } from '../router'
 import { callsTo, fakeFetch } from '../test/fakeFetch'
 import { MARKET, MODEL, PUMP, SHAFT, WHOLE, partReply, plain, replies } from '../test/pumpReplies'
-import { renderAt } from '../test/render'
+import { BOSS, renderAt } from '../test/render'
 import { renderers, resetThree } from '../test/fakeThree'
 import { pumpHelpContext } from './CostPumpPage'
+import { PRICE_LABELS } from '../test/priceWords'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('three', async (importOriginal) => ({
@@ -178,7 +179,7 @@ describe('a whole pump', () => {
     expect(tile('Estimated cost per pump so far')).toHaveTextContent('not complete: 1 of 3 parts costed')
     const missing = screen.getByRole('list', { name: 'Parts without a cost' })
     expect(within(missing).getByRole('link', { name: 'Ball bearing' })).toHaveAttribute('href', '/cost/pump/5/parts/2')
-    fireEvent.click(screen.getByRole('button', { name: /Use the market price for 1 bought part/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Update the price of 1 bought part' }))
     await waitFor(() => expect(tile('Estimated cost per pump')).toHaveTextContent('INR 1,200.00'))
     expect(tile('Estimated cost per pump')).toHaveTextContent('made INR 320.00 · bought INR 880.00')
     expect(tile('Estimated cost for 10 pumps')).toHaveTextContent('INR 12,000.00')
@@ -209,7 +210,7 @@ describe('a whole pump', () => {
     await unfold(/^Cost details/)
     expect(tile('Machining')).toHaveTextContent('INR 120.00')
     expect(tile('Weight')).toHaveTextContent('of 1 of 3 parts')
-    expect(document.querySelector('[data-prices-line]')).toHaveTextContent('Prices read on 23-Dec-2026')
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
     expect(screen.getByRole('list', { name: 'Parts without a cost' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('link', { name: 'See the price of every part' }))
     expect(at()).toBe('/cost/pump/5/parts')
@@ -249,7 +250,7 @@ describe('a whole pump', () => {
     expect(await screen.findByText(/3D model unavailable - no model was kept\. Open the 2D drawing above/)).toBeInTheDocument()
   })
 
-  it('takes a typed price or the market one for a bought part, and shows why a choice was refused', async () => {
+  it('takes a typed price or the found one for a bought part, and shows why a choice was refused', async () => {
     let status = 400
     const fetch = fakeFetch(replies({
       '/api/cost/pumps/5/parts/2': (init) => (init?.method !== 'POST' ? { body: partReply(PUMP, 2) }
@@ -262,58 +263,28 @@ describe('a whole pump', () => {
     fireEvent.blur(price)
     expect(await screen.findByText('The unit price is too large.')).toBeInTheDocument()
     status = 200
-    fireEvent.click(screen.getByRole('button', { name: /Use the market price, INR 421.00/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use INR 421.00' }))
     await waitFor(() => expect(tile('In one pump')).toHaveTextContent('INR 842.00'))
     expect(callsTo(fetch, '/api/cost/pumps/5/parts/2').at(-1)).toEqual({ unit_price: null })
     expect(price).toHaveValue(421)
   })
 
-  it('says once when the prices were read and how many are to be confirmed; every card has its label and note', async () => {
-    fakeFetch(replies({ '/api/cost/pumps/5': { body: WHOLE } }))
+  it('a card is the name, quantity, Make / Buy and the price, with a note that changes its meaning; no label, no link', async () => {
+    fakeFetch(replies({ '/api/me': { body: BOSS }, '/api/cost/pumps/5': { body: WHOLE } })) // staff too
     renderAt('/cost/pump/5/parts', <App />)
-    expect(await screen.findByText('Prices read on 23-Dec-2026 · 9 market prices, 3 to be confirmed')).toBeInTheDocument()
-    const cards = within(screen.getByRole('list', { name: 'Parts of the pump' })).getAllByRole('listitem')
+    const cards = within(await screen.findByRole('list', { name: 'Parts of the pump' })).getAllByRole('listitem')
     expect(cards[0]).toHaveTextContent('Material INR 80.00/kg')
-    expect(within(cards[0]).getByRole('button', { name: /^Estimate, to be confirmed: Drive shaft/ })).toBeInTheDocument()
     expect(cards[0]).toHaveTextContent('no price for FC200 bar: casting price used')
-    // the label opens its details, not the part
-    const label = within(cards[1]).getByRole('button', { name: /^Market price: Ball bearing/ })
-    fireEvent.pointerDown(label)
-    fireEvent.focus(label)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(label)
-    const box = await screen.findByRole('dialog', { name: 'Market price: Ball bearing' })
-    expect(at()).toBe('/cost/pump/5/parts')
-    for (const text of ['Range found: INR 390.00 to INR 640.00', 'Read on 23-Dec-2026 · Before GST', 'Median of 3 shop prices.']) expect(box).toHaveTextContent(text)
-    const links = within(box).getAllByRole('link')
-    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com/6206', 'https://example.com/list'])
-    for (const a of links) {
-      expect(a).toHaveAttribute('target', '_blank')
-      expect(a.getAttribute('rel')).toContain('noopener')
+    for (const text of ['Ball bearing', '× 2', 'Buy', 'INR 421.00 each', 'INR 842.00']) expect(cards[1]).toHaveTextContent(text)
+    expect(cards[1].querySelector('[data-part-price]')).toBeNull()
+    for (const card of cards) {
+      expect(within(card).queryByRole('button')).toBeNull()
+      expect(within(card).getAllByRole('link')).toHaveLength(1)
     }
-    fireEvent.click(label)
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
   })
 
-  it('opens a price by keyboard: focus shows it, its links can be reached, Escape goes back to the label', async () => {
-    fakeFetch(replies({ '/api/cost/pumps/5': { body: WHOLE } }))
-    renderAt('/cost/pump/5/parts', <App />)
-    const label = await screen.findByRole('button', { name: /^Market price: Ball bearing/ })
-    act(() => label.focus())
-    const box = await screen.findByRole('dialog', { name: 'Market price: Ball bearing' })
-    expect(label).toHaveFocus()
-    expect(label.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy() // Tab goes on into it
-    act(() => within(box).getAllByRole('link')[0].focus())
-    expect(box).toBeInTheDocument()
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(label).toHaveFocus()
-    act(() => label.blur())
-    fireEvent.pointerEnter(label, { pointerType: 'mouse' })
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('a made part takes the person\'s own material price and gives the market price back', async () => {
+  it('a made part takes the person\'s own material price and gives the found one back', async () => {
     const own = { ...SHAFT, price: plain('own', 'Your price', 120), own_price: true }
     let row: CostPumpPart = SHAFT
     const fetch = fakeFetch(replies({
@@ -331,12 +302,13 @@ describe('a whole pump', () => {
     await waitFor(() => expect(field).toHaveValue(80)) // an empty field brings the found price back
     fireEvent.change(field, { target: { value: '120' } })
     fireEvent.keyDown(field, { key: 'Enter' })
-    expect(await screen.findAllByText('Your price')).toHaveLength(2) // under the field and in the cost box
-    fireEvent.click(screen.getByRole('button', { name: 'Use the estimate, INR 80.00' }))
-    await waitFor(() => expect(screen.queryByText('Your price')).toBeNull())
+    fireEvent.click(await screen.findByRole('button', { name: 'Go back to INR 80.00' }))
+    await waitFor(() => expect(document.querySelector('[data-price-reset]')).toBeNull())
+    expect(field).toHaveValue(80)
     expect(callsTo(fetch, '/api/cost/pumps/5/parts/1')).toEqual([{ own_rate_inr_kg: null }, { own_rate_inr_kg: 120 }, { own_rate_inr_kg: null }])
     await unfold(/^Cost details/)
-    expect(screen.getAllByText('Our rate, to be confirmed').length).toBeGreaterThan(0)
+    expect(tile('Total per part')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(PRICE_LABELS)
   })
 
   it('lets the person choose the poles of a motor when no record says them', async () => {
@@ -398,7 +370,8 @@ describe('the pump\'s pieces', () => {
   it('tells the page assistant the total, what is missing and the parts', () => {
     const text = (pumpHelpContext(PUMP, 'parts', null).summary ?? []).join('\n')
     expect(text).toContain('Cost of one pump: INR 320.00 - not complete, 1 of 3 parts costed')
-    expect(text).toContain('material INR 80.00/kg: Estimate, to be confirmed, no price for FC200 bar: casting price used')
+    expect(text).toContain('material INR 80.00/kg, no price for FC200 bar: casting price used')
+    expect((pumpHelpContext(WHOLE, 'parts', null).summary ?? []).join('\n')).not.toMatch(PRICE_LABELS)
     expect(text).toContain('Not costed yet: Ball bearing (unit price); Part 3 (Make or Buy)')
     expect(pumpHelpContext(PUMP, 'part', SHAFT).selection).toMatchObject({ pump: 'GX pump', part: 'Drive shaft' })
   })

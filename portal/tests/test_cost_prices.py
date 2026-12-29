@@ -1,4 +1,4 @@
-"""23-Dec: the market prices of the Cost Estimator (cost_prices.py, market_prices.json): every entry has sources and
+"""23-Dec: the market prices of the Cost Estimator (cost_prices.py, the price list of the database): every entry has sources and
 sensible numbers; a price found by stock form and size; the nearest size and no match are said, never silent; the person's
 own price and its reset; a pump and an estimate against totals worked out by hand. No network, no MySQL. Run with:
   APP_DB_NAME= venv/Scripts/python.exe -m pytest portal/tests/test_cost_prices.py -q -p no:cacheprovider
@@ -14,9 +14,10 @@ from django.core.management import call_command
 from django.urls import reverse
 
 from portal import cost, cost_api, cost_links, cost_operations, cost_prices, cost_pump
-from portal.models import CadPart, CostEstimate, MaterialRate
+from portal.models import CadPart, CostEstimate, MaterialRate, PriceListEntry
 from portal.rag import warehouse
 
+pytestmark = pytest.mark.django_db      # the prices are in the database
 STEP_TEXT = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 ITEMS = [("PP-BRG-L", "Ball bearing, large frame (synthetic item)", "Buy", "EA", 420),
          ("PP-CPL-L", "Shaft coupling, large frame (synthetic item)", "Buy", "EA", 760),
@@ -30,25 +31,22 @@ def box(*sides):
     return dict(zip(("length_mm", "width_mm", "height_mm"), sides))
 
 
-# ---------- the file ----------
+# ---------- the list as it was read ----------
 
 def test_every_price_has_valid_sources_and_numbers():
-    text = cost_prices.FILE.read_text(encoding="utf-8")
-    assert cost_prices.check(json.loads(text)) == []
+    entries = list(PriceListEntry.objects.all())
+    assert len(entries) == 47 and len({e.name for e in entries}) == 47      # price_list.py counts the use by name
     assert cost_prices.read_on() >= "2026-12-23" and len(cost_prices.materials()) >= 7
+    for entry in entries:
+        assert entry.name and entry.unit and entry.sources and entry.status == "market" and entry.updated_at is None
+        assert all(s["title"] and re.match(r"https?://\S+$", s["url"]) and s["read_on"] for s in entry.sources), entry.key
+        assert entry.price == entry.market_price
+        if entry.confidence in ("high", "medium", "low"):
+            assert 0 < entry.low <= entry.price <= entry.high
+        else:
+            assert entry.key == "rate_bandsaw" and entry.price is None and entry.key not in cost_prices.entries()
+    text = json.dumps([[e.name, e.specification, e.basis, e.quantity, e.sources] for e in entries])
     assert not re.search(r"\b(demo|simulated|synthetic|sample data|live price)\b", text, re.I)
-    for entry in cost_prices.entries().values():        # money to the paise already: nothing is rounded
-        assert round(entry["typical"], 2) == entry["typical"]
-
-
-@pytest.mark.parametrize("change", [
-    {"sources": []}, {"sources": [{"title": "x", "url": "javascript:alert(1)", "read_on": "2026-12-23"}]}, {"low": 90},
-    {"typical": None}, {"read_on": "yesterday"}, {"key": "adc12_ingot"}, {"confidence": "sure"}])
-def test_a_wrong_entry_is_named(change):
-    raw = json.loads(cost_prices.FILE.read_text(encoding="utf-8"))
-    raw[0] = {**raw[0], **change}
-    assert any(line.startswith(raw[0]["key"]) for line in cost_prices.check(raw))
-    assert cost_prices.check([])
 
 
 # ---------- the lookup ----------
@@ -196,7 +194,7 @@ def test_a_pump_is_complete_with_the_market_prices_and_its_total_is_the_one_work
     assert totals["complete"] is True and totals["missing"] == []
     assert totals["per_pump"] == pytest.approx(totals["material"] + 513.54 + 56237.56)
     assert totals["prices"] == {"read_on": cost_prices.read_on(), "market": 5, "estimate": 2, "own": 0, "ours": 0,
-                                "company": 0, "recorded": 0, "offered": 0}
+                                "company": 0, "recorded": 0, "offered": 0, "confirmed": 0, "listed": 0}
 
 
 def test_a_part_without_any_price_keeps_the_total_incomplete(me):

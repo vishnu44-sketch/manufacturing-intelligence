@@ -46,6 +46,10 @@ export const PUMP_ACROSS: GraphNodeReply = {
   notes: [],
 }
 
+/** The pump with one customer only: that customer, the category and the page are cards of their own. */
+export const PUMP_SINGLES: GraphNodeReply = { ...PUMP_ACROSS, neighbours: [SAKURA, TROCHOID, PAGE], edges: PUMP_ACROSS.edges.filter((one) => one.source !== OTHER.id),
+  groups: PUMP_ACROSS.groups.map((group) => ({ ...group, shown: 1, total: 1 })) }
+
 /** GET /api/graph/node for the rotor (its one-step path, as drill sends it): used in two products, one supplier. */
 export const ROTOR_ACROSS: GraphNodeReply = {
   node: ROTOR, period: PERIOD, path: [ROTOR], neighbours: [PUMP, MOTOR, MILL],

@@ -362,6 +362,72 @@ class MaterialRate(models.Model):
         return f"{self.grade} {self.inr_per_kg} INR/kg ({self.rate_date})"
 
 
+class PriceListEntry(models.Model):
+    """28-Dec: one price of the Cost Estimator's price list (price_list.py), first filled from the market prices read on
+    23-Dec (migration 0035). key says what it is (cost_prices.py). price = what a cost uses, market_price = the one read
+    from the web, which stays with its low / high / sources when staff change the price. Materials are costed with
+    MaterialRate and machines with CostOperation: their entries here are the market reading shown next to those."""
+    MATERIAL, BOUGHT, MACHINE = "material", "bought", "machine"
+    KINDS = [(MATERIAL, "Material"), (BOUGHT, "Bought part"), (MACHINE, "Machine rate")]
+    MARKET, CONFIRMED = "market", "confirmed"
+    STATUSES = [(MARKET, "Market price"), (CONFIRMED, "Confirmed price")]
+
+    key = models.CharField(max_length=60, unique=True)          # bearing_6206, sus304_bar, rate_vmc ...
+    name = models.CharField(max_length=120)
+    specification = models.CharField(max_length=200, blank=True)
+    kind = models.CharField(max_length=10, choices=KINDS)
+    unit = models.CharField(max_length=20)                      # INR/piece, INR/kg, INR/hour
+    price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)     # null = none was found
+    market_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    low = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    high = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    gst_included = models.BooleanField(null=True, blank=True)   # null = not stated by every source
+    price_date = models.CharField(max_length=80, blank=True)    # as the sources say it, also a range
+    read_on = models.DateField()
+    confidence = models.CharField(max_length=10)                # high | medium | low | not found
+    basis = models.TextField(blank=True)                        # how the price was chosen
+    quantity = models.CharField(max_length=200, blank=True)     # per piece, per kg in small orders ...
+    sources = models.JSONField(default=list, blank=True)        # [{title, url, price, note, read_on}]
+    status = models.CharField(max_length=10, choices=STATUSES, default=MARKET)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    updated_by_name = models.CharField(max_length=150, blank=True)      # a copy, so the row stays readable
+    updated_at = models.DateTimeField(null=True, blank=True)    # null = nobody changed it since it was read
+
+    class Meta:
+        ordering = ["key"]
+
+    def __str__(self):
+        return f"{self.name}: {self.price} {self.unit}"
+
+
+class PriceChange(models.Model):
+    """28-Dec: one change on the price list: a PriceListEntry, a MaterialRate or a CostOperation's hourly rate."""
+    ENTRY, MATERIAL_RATE, MACHINE_RATE = "entry", "material_rate", "machine_rate"
+    KINDS = [(ENTRY, "Price list"), (MATERIAL_RATE, "Material rate"), (MACHINE_RATE, "Machine rate")]
+    MAX_NOTE_CHARS = 300
+
+    kind = models.CharField(max_length=15, choices=KINDS)
+    row_id = models.PositiveBigIntegerField()                   # the id in that kind's own table
+    name = models.CharField(max_length=200)                     # a copy, so the line stays readable
+    old_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    new_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    old_status = models.CharField(max_length=10)                # market | confirmed | to_confirm (price_list.STATUSES)
+    new_status = models.CharField(max_length=10)
+    note = models.CharField(max_length=MAX_NOTE_CHARS, blank=True)
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+    changed_by_name = models.CharField(max_length=150, blank=True)
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-changed_at", "-pk"]
+        indexes = [models.Index(fields=["kind", "row_id"], name="price_change_row_idx")]
+
+    def __str__(self):
+        return f"{self.name}: {self.old_price} -> {self.new_price}"
+
+
 class CadPart(models.Model):
     """09-Dec: an item (dim_products.product_code) with its drawing revision, STEP file, geometry and raw stock.
     Units: mm, mm2, mm3, kg. simulated = a POC solid / demo values, not engineering's drawing."""

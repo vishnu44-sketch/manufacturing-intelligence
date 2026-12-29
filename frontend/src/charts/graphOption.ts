@@ -1,3 +1,4 @@
+// 28-Dec: the page now draws view.around (planAround): the middle card, one card for each group beside it; no bands, no "+N more".
 // The ECharts option of the Knowledge graph (pure: no React). 09-Dec (the manager's redesign): a tree from top to
 // bottom instead of the rings around a middle node - graphLayout.ts gives the places:
 //  - the selected node is a big card at the TOP, in ITS OWN type's colour (a product at the top is green, never the
@@ -36,9 +37,9 @@ import type { GraphEdge, GraphNode, GraphNodeType } from '../types'
 import { type Colours, FONT, cutText, escapeHtml } from './chartOption'
 import type { EChartsCoreOption } from './echarts'
 import { type BandIn, type Rect, type Size, type Spot, SPACING, SPACING_NARROW, treeLayout } from './graphLayout'
-import { type AcrossGroup3D, acrossCaption } from './acrossLayout'
-import { shortIndian } from './pickChart'
-import { isCategoryCard } from '../components/graphAcrossData'
+import { acrossPlan } from './acrossLayout'
+import { BOX_EDGE, BOX_ROUND, TILE_ROUND, boxNeed, boxShadow, drawBox } from './connectionBox'
+import type { Line2D } from './connectionLines2d'
 import { ICON_BOX, LOOK_ICONS, bomWords, cutName, factLine, linkFact, linkWords } from './graphLook'
 
 export const MIN_SIZE = 12
@@ -53,8 +54,13 @@ export const CARD: Size = { width: 196, height: 66 }
 export const CARD_NARROW: Size = { width: 150, height: 62 }
 export const TOP_CARD: Size = { width: 340, height: 96 }
 export const TOP_CARD_NARROW: Size = { width: 272, height: 92 }
+const ABOUT_HIGH = 15 // px: its line more, what the numbers are for
+const MIDDLE_CARD: Size = { width: 236, height: 92 } // the card in the middle, when the others stand around it
+const MOST_SCALE = 1.2 // ... and how much bigger the picture is drawn at most, with room to spare
 export const MIN_SCALE = 0.3 // Fit draws a big tree at least this big (zoom in for more)
+const TIP_IN = 11 // px: how far the whole name of a cut one reaches into its own box
 const RING = 5 // px around a card's picture for its soft ring (the top card's, a selected one's)
+const ZOOM_ROOM = 44 // px kept free at both sides of a card with its connections: the zoom buttons stand at the right
 const EDGE_ROOM = 12 // px kept free at the box's sides and bottom
 
 export interface GraphView {
@@ -68,9 +74,8 @@ export interface GraphView {
   expanded?: Iterable<string> // the bands whose "+N more" was opened
   totals?: Record<string, number> // how many links each band has in all (the top node's reply: groups)
   pathTypes?: GraphNodeType[] // 10-Dec: the types of the path's steps ("See all" follows the path); none: the old rule
-  // 28-Dec: the connections' groups as the page has them (the same as the 3D picture's): their headings and order, and a "+9
-  // more" card that opens the whole group as a list
-  groups?: AcrossGroup3D[]
+  // 28-Dec: one card in the middle, the others in columns beside it (acrossLayout: the same places as in 3D), no bands
+  around?: boolean
 }
 
 /** A node's size on a log scale between the smallest and the biggest amount drawn (the 3D view's balls). */
@@ -96,6 +101,9 @@ export function describeGraph(data: GraphData, centerLabel: string): string {
     .filter(([, n]) => n > 0).map(([look, n]) => `${n} ${LOOK_NAMES[look].toLowerCase()}`)
   return `Knowledge graph around ${centerLabel}: ${data.nodes.length} nodes (${types.join(', ')}) and ${data.edges.length} links.`
 }
+
+/** The middle card's hover box: whom its numbers are for, only when the line under its name shortens that. */
+export const aboutTip = (node: GraphNode) => (node.about?.full ? `<div class="chart-tip-label">${escapeHtml(node.about.full)}</div>` : '')
 
 export function nodeTip(node: GraphNode): string {
   const rows = [`<div class="chart-tip-label">${escapeHtml(node.label)}</div>`,
@@ -174,7 +182,6 @@ export interface Band {
   nodes: GraphNode[]
   links: Map<string, GraphEdge> // node id -> its link to the top card (none for 'other')
   total: number // how many there are in all (more than nodes when the server sent only the top ones)
-  caption?: string // 28-Dec: its heading, when the page gives it
 }
 
 /** The bands under the top node: every other node in the band of its kind, the bands in BAND_ORDER for the top
@@ -224,24 +231,6 @@ export interface ShownBand extends Band {
   shown: GraphNode[]
   hidden: number // nodes of this band not drawn ("+N more")
   extra: ('more' | 'less' | 'all')[]
-  opens?: boolean // 28-Dec: its "+N more" opens a list (not the rest of the band here)
-}
-
-/** 28-Dec: the connections' groups as bands: their cards as the page ordered them, nothing folded here. */
-export function groupBands(data: GraphData, top: GraphNode | undefined, groups: AcrossGroup3D[]): ShownBand[] {
-  if (!top) return []
-  const byId = new Map(data.nodes.map((node) => [node.id, node]))
-  return groups.map((group) => {
-    const nodes = group.ids.map((id) => byId.get(id)).filter((node): node is GraphNode => Boolean(node))
-    const ids = new Set(group.ids)
-    const links = new Map(data.edges.flatMap((edge): [string, GraphEdge][] => {
-      const other = edge.source === top.id ? edge.target : edge.source
-      return ids.has(other) ? [[other, edge]] : []
-    }))
-    return { key: group.key ?? group.title, type: nodes[0]?.type ?? 'item', nodes, links, total: group.total ?? nodes.length,
-      caption: acrossCaption(group), shown: nodes, hidden: group.more ?? 0, opens: true,
-      extra: group.more ? ['more' as const] : [] }
-  }).filter((band) => band.nodes.length > 0)
 }
 
 export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: Set<string>, narrow = false,
@@ -266,7 +255,7 @@ export function shownBands(bands: Band[], top: GraphNode | undefined, expanded: 
 /** The words on an extra card: [its line, its small line]. */
 export function extraWords(kind: 'more' | 'less' | 'all', band: ShownBand): [string, string] {
   const plural = bandName(band.key).toLowerCase()
-  if (kind === 'more') return [`+${band.hidden.toLocaleString('en-IN')} more`, band.opens ? 'Open the list' : 'Show them here']
+  if (kind === 'more') return [`+${band.hidden.toLocaleString('en-IN')} more`, 'Show them here']
   if (kind === 'less') return ['Show fewer', 'Only the biggest ones']
   return [`See all ${band.total.toLocaleString('en-IN')}`, `Open the list of ${plural}`]
 }
@@ -287,9 +276,6 @@ function picture(svg: string): string {
 
 const fontAttr = `font-family="${FONT.replace(/"/g, "'")}"`
 const xml = (text: string) => escapeHtml(text)
-
-/** A list card's second line, as in 3D: '118 RFQs · INR 4.8 Cr'. */
-const listFact = (node: GraphNode) => [node.sub, node.amount ? `INR ${shortIndian(node.amount)}` : ''].filter(Boolean).join(' · ')
 
 export type CardKind = 'top' | 'card' | 'more' | 'less' | 'all'
 
@@ -335,7 +321,7 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
     `<text x="${x}" y="${y}" ${fontAttr} font-size="${size}"${weight > 400 ? ` font-weight="${weight}"` : ''} fill="${fill}">${xml(words)}</text>`
   if (kind === 'top') {
     // its name (up to two lines), its type and place, its numbers - the block in the middle of the card's height
-    const [name, second, fact] = lines
+    const [name, second, fact, about] = lines
     const pill = badge ? badgeSvg(badge, w - 10, 8, colours) : null
     if (pill) parts.push(pill.svg)
     const names = wrapText(name ?? '', room - (pill ? pill.width + 6 : 0), 15, true)
@@ -343,6 +329,7 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
       ...names.map((line): [number, string, number, number, string] => [19, line, 15, 700, colours.head]),
       ...(second ? [[16, fitText(second, room, 11), 11, 400, colours.muted] as [number, string, number, number, string]] : []),
       ...(fact ? [[17, fitText(fact, room, 12, true), 12, 600, colours.ink] as [number, string, number, number, string]] : []),
+      ...(about ? [[ABOUT_HIGH, fitText(about, room, 11), 11, 500, colours.muted] as [number, string, number, number, string]] : []),
     ]
     let y = (h - rows.reduce((sum, row) => sum + row[0], 0)) / 2
     for (const [high, words, size, weight, fill] of rows) {
@@ -353,6 +340,7 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
     // its name (up to two lines) and its fact line
     const [name, fact] = lines
     const size = narrowText(w) ? 11.5 : 12.5
+    const small = 10.5
     const names = wrapText(name ?? '', room, size, true)
     const high = size + 3.5
     const block = names.length * high + (fact ? 15 : 0)
@@ -362,14 +350,31 @@ export function cardPicture(kind: CardKind, size: Size, look: GraphLook, lines: 
       parts.push(text(textX, Math.round(y - high * 0.25), size, 600, colours.head, line))
     }
     // a fact line too long for a narrow card: its first part ('INR 20 L', without '· 30 invoices') rather than cut
-    const short = fact && cardWidth(fact, 10.5, false) > room && fact.includes(' · ') ? fact.split(' · ')[0] : fact
-    if (short) parts.push(text(textX, Math.round(y + 15 - 3.5), 10.5, 400, colours.muted, fitText(short, room, 10.5)))
+    const short = fact && cardWidth(fact, small, false) > room && fact.includes(' · ') ? fact.split(' · ')[0] : fact
+    if (short) parts.push(text(textX, Math.round(y + 15 - 3.5), small, 400, colours.muted, fitText(short, room, small)))
   }
   parts.push('</svg>')
   return picture(parts.join(''))
 }
 
 const narrowText = (width: number) => width < 170
+
+/** 28-Dec: a card around the middle one, as connectionBox.ts draws it. */
+function boxPicture(node: GraphNode, size: Size, colours: Colours, chosen: boolean): { symbol: string; cut: boolean } {
+  const [w, h] = [size.width, size.height]
+  const { fill, edge, edgeWidth, tile, texts, chevron, cut } = drawBox(node, { w, h }, colours, chosen, cardWidth)
+  const [full, inset, icon] = [[w + 2 * RING, h + 2 * RING], BOX_EDGE + edgeWidth / 2, tile.size * 0.6]
+  const parts = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${full[0] * 2}" height="${full[1] * 2}" viewBox="${-RING} ${-RING} ${full[0]} ${full[1]}">`,
+    `<rect x="${inset}" y="${inset}" width="${w - 2 * inset}" height="${h - 2 * inset}" rx="${BOX_ROUND}" fill="${fill}" stroke="${edge}" stroke-width="${edgeWidth}"/>`,
+    `<rect x="${tile.x}" y="${tile.y}" width="${tile.size}" height="${tile.size}" rx="${TILE_ROUND}" fill="${tile.fill}"/>`,
+    `<path transform="translate(${tile.x + (tile.size - icon) / 2} ${tile.y + (tile.size - icon) / 2}) scale(${icon / ICON_BOX})" fill="${tile.icon}" d="${LOOK_ICONS[lookOf(node)]}"/>`,
+    ...texts.map((one) => `<text x="${one.x}" y="${one.y + one.size * 0.35}" ${fontAttr} font-size="${one.size}" font-weight="${one.weight}"${one.right ? ' text-anchor="end"' : ''} fill="${one.colour}">${xml(one.text)}</text>`),
+    ...(chevron ? [`<path d="M${chevron.x} ${chevron.y}l${chevron.w} ${chevron.h / 2}l${-chevron.w} ${chevron.h / 2}" fill="none" stroke="${chevron.colour}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>`] : []),
+    '</svg>',
+  ]
+  return { symbol: picture(parts.join('')), cut }
+}
 
 /** 17-Dec: a small muted pill with a word or two (UPPER CASE), its right end at x, its top at y. */
 function badgeSvg(words: string, right: number, top: number, colours: Colours): { svg: string; width: number } {
@@ -436,7 +441,7 @@ export function topLines(node: GraphNode): [string, string] {
 
 /** The words of a band's caption: 'Customers · 24' (the count in all, with Indian commas). */
 export function captionOf(band: Band): string {
-  return band.caption ?? `${bandName(band.key)} · ${band.total.toLocaleString('en-IN')}`
+  return `${bandName(band.key)} · ${band.total.toLocaleString('en-IN')}`
 }
 
 // ---------------------------------------------------------------- the plan: bands, places, sizes
@@ -452,25 +457,53 @@ export interface TreePlan {
   topCard: Size
   rect: Rect
   height: number // px the drawing needs at normal size (the legend, the tree, the room under it)
+  curves?: Line2D[] // 28-Dec: around a card - its lines (drawn by connectionLines2d, not by ECharts)
 }
 
 const LEGEND_ROOM = 40 // px for the legend over the tree (a phone: LEGEND_ROOM_NARROW)
 const LEGEND_ROOM_NARROW = 56
-/** 28-Dec: the connections can have 15 kinds of cards: as many rows as their names need. */
-function legendRoom(narrow: boolean, groups: boolean, looks: number, width: number): number {
+/** 28-Dec: a card can have 15 kinds of cards around it: as many rows as their names need. */
+function legendRoom(narrow: boolean, around: boolean, looks: number, width: number): number {
   const plain = narrow ? LEGEND_ROOM_NARROW : LEGEND_ROOM
-  if (!groups) return plain
+  if (!around) return plain
   const row = Math.max(1, Math.floor((width - (narrow ? 40 : 180)) / (narrow ? 80 : 88)))
   return Math.max(plain, Math.ceil(looks / row) * 28 + 12)
 }
 const looksOf = (cards: { node: GraphNode | null }[]) => LOOK_ORDER.filter((look) => cards.some((card) => card.node && lookOf(card.node) === look))
 
+const sideRoom = (view: GraphView) => (view.around && !view.narrow ? ZOOM_ROOM : EDGE_ROOM)
+
+/** 28-Dec: the same for a card with its connections around it (y down here), as tall as its cards need. */
+function planAround(data: GraphData, view: GraphView): TreePlan {
+  const narrow = Boolean(view.narrow)
+  const top = data.nodes.find((node) => node.id === view.center) ?? data.nodes[0]
+  const others = data.nodes.filter((node) => node !== top)
+  const width = view.width || (narrow ? 360 : 900)
+  const topCard = { ...MIDDLE_CARD, height: MIDDLE_CARD.height + (top?.about ? ABOUT_HIGH : 0) }
+  const [side, half] = [topCard.width / 2, topCard.height / 2]
+  const plan = acrossPlan(others.map((node) => node.id), { side, up: half, down: half }, { width, height: view.height ?? 0, need: boxNeed(others, cardWidth) })
+  const at = (spot?: { x: number; y: number }): Spot => [spot?.x ?? 0, -(spot?.y ?? 0)]
+  const { box } = plan
+  const rect: Rect = [box.left, -box.top, box.right, -box.bottom]
+  const scale = Math.min(MOST_SCALE, (width - 2 * sideRoom(view)) / (rect[2] - rect[0] + 2 * RING))
+  const height = legendRoom(narrow, true, looksOf(data.nodes.map((node) => ({ node }))).length, width) + (rect[3] - rect[1] + 2 * RING) * scale + 2 * EDGE_ROOM
+  return {
+    top, bands: [], captions: [], card: { width: plan.chip.w, height: plan.chip.h }, topCard,
+    cards: [...(top ? [{ id: top.id, kind: 'top' as const, band: null, node: top, at: [0, 0] as Spot }] : []),
+      ...others.map((node) => ({ id: node.id, kind: 'card' as const, band: null, node, at: at(plan.spots.get(node.id)) }))],
+    joints: [], lines: [], rect, height,
+    curves: others.map((node) => ({ id: node.id, colour: LOOK_COLOURS[lookOf(node)],
+      points: (plan.lines.get(node.id) ?? []).map(({ x, y }): Spot => [x, -y]) })),
+  }
+}
+
 /** Where everything of the tree goes (at normal size). */
 export function planTree(data: GraphData, view: GraphView = {}): TreePlan {
+  if (view.around) return planAround(data, view)
   const narrow = Boolean(view.narrow)
   const byId = new Map(data.nodes.map((node) => [node.id, node]))
   const top = (view.center && byId.get(view.center)) || data.nodes[0]
-  const bands = view.groups ? groupBands(data, top, view.groups) : shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow, view.pathTypes)
+  const bands = shownBands(bandsOf(data, top, view.totals), top, new Set(view.expanded ?? []), narrow, view.pathTypes)
   const card = narrow ? CARD_NARROW : CARD
   const topCard = narrow ? TOP_CARD_NARROW : TOP_CARD
   const width = view.width || (narrow ? 360 : 900)
@@ -493,7 +526,7 @@ export function planTree(data: GraphData, view: GraphView = {}): TreePlan {
     return [idOf.get(from) ?? from, target, linkOf.get(target) ?? null]
   })
   const captions = bands.map((band, b) => ({ band, at: layout.bands[b].caption }))
-  const height = legendRoom(narrow, Boolean(view.groups), looksOf(cards).length, width) + (layout.rect[3] - layout.rect[1]) + EDGE_ROOM + 2 * RING
+  const height = legendRoom(narrow, false, looksOf(cards).length, width) + (layout.rect[3] - layout.rect[1]) + EDGE_ROOM + 2 * RING
   return { top, bands, cards, captions, joints: layout.joints, lines, card, topCard, rect: layout.rect, height }
 }
 
@@ -506,8 +539,9 @@ export function treeHeight(data: GraphData, view: GraphView = {}): number {
 /** Where the series sits in the box: the tree at its own size (1 px of the layout = 1 px on the screen) in the
  *  middle of the box's width, under the legend; drawn smaller (not under MIN_SCALE) when it does not fit. ECharts
  *  fits the box around the points' centres into the frame, so what sticks out of them (the cards' halves, the
- *  captions) is added round it, scaled too (the cards are drawn at the same scale). */
-export function frameOf(points: Spot[], rect: Rect, box: Size, top: number):
+ *  captions) is added round it, scaled too (the cards are drawn at the same scale). side: px kept free at the box's sides; middle:
+ *  in the middle of the room's height too. */
+export function frameOf(points: Spot[], rect: Rect, box: Size, top: number, most = 1, side = EDGE_ROOM, middle = false):
   { left: number; top: number; width: number; height: number; scale: number } {
   let [minX, maxX] = [Math.min(...points.map((p) => p[0])), Math.max(...points.map((p) => p[0]))]
   let [minY, maxY] = [Math.min(...points.map((p) => p[1])), Math.max(...points.map((p) => p[1]))]
@@ -515,12 +549,12 @@ export function frameOf(points: Spot[], rect: Rect, box: Size, top: number):
   if (maxX === minX) { minX -= 1; maxX += 1 }
   if (maxY === minY) { minY -= 1; maxY += 1 }
   const all: Rect = [Math.min(rect[0] - RING, minX), Math.min(rect[1] - RING, minY), Math.max(rect[2] + RING, maxX), Math.max(rect[3] + RING, maxY)]
-  const room = { width: box.width - 2 * EDGE_ROOM, height: box.height - top - EDGE_ROOM }
-  const scale = Math.max(MIN_SCALE, Math.min(1, room.width / (all[2] - all[0]), room.height / (all[3] - all[1])))
+  const room = { width: box.width - 2 * side, height: box.height - top - EDGE_ROOM }
+  const scale = Math.max(MIN_SCALE, Math.min(most, room.width / (all[2] - all[0]), room.height / (all[3] - all[1])))
   const round = (n: number) => Math.round(n * 10) / 10
   return {
-    left: round(EDGE_ROOM + Math.max(0, (room.width - (all[2] - all[0]) * scale) / 2) + (minX - all[0]) * scale),
-    top: round(top + (minY - all[1]) * scale),
+    left: round(side + Math.max(0, (room.width - (all[2] - all[0]) * scale) / 2) + (minX - all[0]) * scale),
+    top: round(top + (middle ? Math.max(0, (room.height - (all[3] - all[1]) * scale) / 2) : 0) + (minY - all[1]) * scale),
     width: round((maxX - minX) * scale), height: round((maxY - minY) * scale), scale,
   }
 }
@@ -532,9 +566,14 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
   const { top } = plan
   const box = { width: view.width || (narrow ? 360 : 900), height: view.height || Math.max(narrow ? 440 : 580, plan.height) }
   const present = looksOf(plan.cards)
-  const legendTop = legendRoom(narrow, Boolean(view.groups), present.length, box.width)
+  const legendTop = legendRoom(narrow, Boolean(view.around), present.length, box.width)
   const muted = colours.muted
   const shadow = colours.dark ? 'rgba(0,0,0,.5)' : 'rgba(17,16,16,.12)'
+
+  const shade = (over: boolean) => {
+    const { blur, down, colour } = boxShadow(colours, over)
+    return { shadowBlur: blur, shadowOffsetY: down, shadowColor: colour }
+  }
 
   // every point ECharts places: the cards, the captions (by their middle) and the joints of the lines
   const captionPictures = plan.captions.map(({ band, at }) => {
@@ -542,7 +581,7 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
     return { band, symbol, size: [width, height], at: [at[0] + width / 2, at[1]] as Spot }
   })
   const points: Spot[] = [...plan.cards.map((c) => c.at), ...captionPictures.map((c) => c.at), ...plan.joints.map((j) => j.at)]
-  const { scale, ...frame } = frameOf(points, plan.rect, box, legendTop)
+  const { scale, ...frame } = frameOf(points, plan.rect, box, legendTop, view.around ? MOST_SCALE : 1, sideRoom(view), view.around)
   const sized = (size: Size) => [Math.round((size.width + 2 * RING) * scale * 10) / 10, Math.round((size.height + 2 * RING) * scale * 10) / 10]
 
   const nodes = [
@@ -555,15 +594,29 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         const [second, fact] = topLines(node)
         return {
           id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('top', plan.topCard, lookOf(node), [node.label, second, fact], colours, true),
+          ...(view.around ? { tooltip: { show: Boolean(node.about?.full) } } : {}), // (it covered the card: its details are in the panel)
+          symbol: cardPicture('top', plan.topCard, lookOf(node), [node.label, second, fact, node.about?.text ?? ''], colours, true),
           symbolSize: sized(plan.topCard),
+        }
+      }
+      if (card.kind === 'card' && node && view.around) {
+        const { symbol, cut } = boxPicture(node, plan.card, colours, node.id === view.selected)
+        const wide = plan.card.width * scale
+        return {
+          id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1], symbol, symbolSize: sized(plan.card),
+          // only a name that is cut: whole, on the lower edge of its own box (never on another name)
+          tooltip: cut ? {
+            extraCssText: `max-width:${Math.round(wide)}px;white-space:normal;padding:4px 9px;`,
+            position: (_at: number[], _of: unknown, _box: unknown, rect: { x: number; y: number; width: number; height: number } | null, size: { contentSize: number[] }) =>
+              (rect ? [card.at[0] < 0 ? rect.x + RING * scale : rect.x + rect.width - RING * scale - size.contentSize[0], rect.y + rect.height - (RING + TIP_IN) * scale] : _at),
+          } : { show: false },
         }
       }
       if (card.kind === 'card' && node) {
         const link = card.band?.links.get(node.id)
         return {
           id: node.id, name: node.label, category: LOOK_ORDER.indexOf(lookOf(node)), x: card.at[0], y: card.at[1],
-          symbol: cardPicture('card', plan.card, lookOf(node), [node.label, isCategoryCard(node.id) ? listFact(node) : linkFact(node, link)], colours, node.id === view.selected),
+          symbol: cardPicture('card', plan.card, lookOf(node), [node.label, linkFact(node, link)], colours, node.id === view.selected),
           symbolSize: sized(plan.card),
         }
       }
@@ -592,10 +645,10 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
     ...plan.lines.map(([source, target, link]) => ({
       source, target, ...(link ? { edgeId: link.id, kind: link.type } : { tooltip: { show: false }, emphasis: { disabled: true } }),
       // a BOM or lifecycle link is a solid line too (a part of what is made / the chain); a document's or a "buys like" one is dashed
-      lineStyle: link && !MONEY_EDGES.has(link.type) && !isLinkBand(link.type) && !view.groups ? { type: 'dashed' } : {},
+      lineStyle: link && !MONEY_EDGES.has(link.type) && !isLinkBand(link.type) ? { type: 'dashed' } : {},
     })),
     // the links between two cards under the top one (a similar customer of a customer under it ...)
-    ...data.edges.filter((edge) => !inTree.has(edge.id) && edge.source !== top?.id && edge.target !== top?.id
+    ...(view.around ? [] : data.edges).filter((edge) => !inTree.has(edge.id) && edge.source !== top?.id && edge.target !== top?.id
       && drawn.has(edge.source) && drawn.has(edge.target))
       .map((edge) => ({
         source: edge.source, target: edge.target, edgeId: edge.id, kind: edge.type,
@@ -616,6 +669,8 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         }
         const id = params.data?.id ?? ''
         const node = byId.get(id)
+        if (node && node === top && view.around) return aboutTip(node)
+        if (node && view.around) return `<div class="chart-tip-label">${escapeHtml(node.label)}</div>`
         if (node) {
           const link = plan.cards.find((card) => card.id === id)?.band?.links.get(id)
           const value = link?.amount_text || bomWords(link)
@@ -627,7 +682,6 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
         const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)]
         const band = plan.bands.find((b) => b.key === key)
         if (!band) return ''
-        if (view.groups) return ''
         const plural = bandName(band.key).toLowerCase()
         if (kind === 'more') return `Show the other ${band.hidden.toLocaleString('en-IN')} ${plural} here`
         if (kind === 'less') return `Show only the top ${narrow ? BAND_LIMIT_NARROW : BAND_LIMIT} ${plural}`
@@ -652,11 +706,12 @@ export function buildGraphOption(data: GraphData, colours: Colours, view: GraphV
       categories: LOOK_ORDER.map((look) => ({ name: LOOK_NAMES[look], itemStyle: { color: LOOK_COLOURS[look] } })),
       symbolKeepAspect: false,
       label: { show: false },
-      itemStyle: { shadowBlur: 8, shadowOffsetY: 2, shadowColor: shadow },
+      itemStyle: view.around ? shade(false) : { shadowBlur: 8, shadowOffsetY: 2, shadowColor: shadow },
       // under the pointer: a stronger shadow, nothing else fades
       // 09-Dec: label off under the pointer too - ECharts drew the card's full name over it on hover (the card's
       // picture already has the name; the tooltip has the full one)
-      emphasis: { focus: 'none', scale: false, label: { show: false }, itemStyle: { shadowBlur: 16, shadowOffsetY: 3, shadowColor: colours.dark ? 'rgba(0,0,0,.7)' : 'rgba(17,16,16,.22)' }, lineStyle: { opacity: 0.95 } },
+      emphasis: { focus: 'none', scale: view.around ? 1.025 : false, label: { show: false },
+        itemStyle: view.around ? shade(true) : { shadowBlur: 16, shadowOffsetY: 3, shadowColor: colours.dark ? 'rgba(0,0,0,.7)' : 'rgba(17,16,16,.22)' }, lineStyle: { opacity: 0.95 } },
       select: { label: { show: false } }, blur: { label: { show: false } },
       lineStyle: { color: muted, opacity: colours.dark ? LINK_OPACITY_DARK : LINK_OPACITY, curveness: 0, width: 1.3 },
       edgeSymbol: ['none', 'none'],

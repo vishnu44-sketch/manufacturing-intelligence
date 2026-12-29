@@ -6,8 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import type { Group, Sprite } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type CameraView, type Reach, wholeInView } from '../charts/graphFit'
-import { acrossReplies, BUYERS, MANY_ACROSS, nodeUrl, PUMP } from '../test/acrossReplies'
-import { JUNCTION } from '../charts/Graph3D'
+import { acrossReplies, MANY_ACROSS, TROCHOID, nodeUrl, PUMP } from '../test/acrossReplies'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
@@ -55,7 +54,7 @@ async function open3d(hidden = false) {
   window.localStorage.setItem('mi.graphView', '3d')
   if (hidden) window.localStorage.setItem('mi.graphPanel', 'hidden')
   renderAt(placeAddress(PUMP.id), <GraphPage />)
-  await waitFor(() => expect(lastGraph()?.ids()).toContain(BUYERS[0].id))
+  await waitFor(() => expect(lastGraph()?.ids()).toContain(TROCHOID.id))
   // the first picture stands still (a busy computer needs longer): nothing of it is counted later
   for (let calls = -1; calls !== lastGraph().cameraPosition.mock.calls.length;) {
     calls = lastGraph().cameraPosition.mock.calls.length
@@ -69,7 +68,7 @@ const sizeOf = (graph: FakeForceGraph) => ({ width: graph.props.width as number,
 const spots = (graph: FakeForceGraph) => graph.data.nodes.map((n) => [n.id, n.x, n.y, n.z])
 /** Every connection as it is drawn now. */
 function drawnCards(graph: FakeForceGraph): Reach[] {
-  return graph.data.nodes.filter((n) => n.id !== PUMP.id && !n.id.startsWith(JUNCTION)).flatMap((n): Reach[] => {
+  return graph.data.nodes.filter((n) => n.id !== PUMP.id).flatMap((n): Reach[] => {
     const group = graph.props.nodeThreeObject(n) as Group
     const card = (group?.children as Sprite[] | undefined)?.find((one) => one.userData.kind === 'card' && one.visible)
     if (!card) return [{ card: n.id, x: n.x, y: n.y, z: n.z, r: n.r }] // a connection: its chip (disc and words in one)
@@ -107,12 +106,12 @@ describe('the 3D graph follows its drawing (Show / Hide details, full screen, th
 
   it('a click on a card opens the panel by itself: everything in the drawing, the card stays selected', async () => {
     const graph = await open3d(true)
-    act(() => graph.click(BUYERS[3].id))
+    act(() => graph.click(TROCHOID.id))
     await screen.findByRole('complementary', { name: 'Node details' })
     laidOut()
     await settled()
     expect(allShown(graph)).toBe(true)
-    expect(screen.getByRole('region', { name: 'Card details' })).toHaveTextContent(BUYERS[3].label)
+    expect(screen.getByRole('region', { name: 'Card details' })).toHaveTextContent(TROCHOID.label)
   })
 
   it('full screen, a window made smaller step by step, and back: everything in the drawing, laid out once at the end', async () => {
@@ -154,7 +153,8 @@ describe('the 3D graph follows its drawing (Show / Hide details, full screen, th
     expect(allShown(graph)).toBe(true)
   })
 
-  it('2D: the tree is built again for the new width, whole and at normal zoom', async () => {
+  it('2D: laid out again for the new width, whole', async () => {
+    full = 1150
     await open3d(true)
     fireEvent.click(screen.getByRole('button', { name: '2D view' }))
     await waitFor(() => expect(charts.length).toBeGreaterThan(0))

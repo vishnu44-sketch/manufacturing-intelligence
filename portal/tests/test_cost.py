@@ -217,7 +217,9 @@ def test_options_shape_and_the_newest_rate(client, user, records):
                                   "description": "Grey cast iron"}]
     route = body["routes"][0]
     assert route["route_id"] == records["route"].pk and route["name"] == "Test route" and route["simulated"] is True
-    assert route["operations"] == [WORKED_OP]
+    ours = {"rate_status": "ours", "rate_label": "Our rate, to be confirmed",      # 28-Dec: its row in the price list
+            "rate_list": {"group": "machine_rate", "id": records["route"].operations.get().pk}}
+    assert route["operations"] == [{**WORKED_OP, **ours}]
     assert body["model"] is None and body["step_reader"] is False
 
 
@@ -236,7 +238,7 @@ def test_the_estimate_of_a_part_is_the_worked_example_and_is_saved(client, user,
     assert body["model"] is None and body["simulated"] is True
     assert set(body["operations"][0]) == {"seq", "operation", "work_centre", "setup_min_per_batch",
                                           "run_min_per_part", "hourly_rate_inr", "setup_share_per_part",
-                                          "cost_per_part"}
+                                          "cost_per_part", "rate_status", "rate_label", "rate_list"}
     saved = CostEstimate.objects.get()
     assert saved.user == user and saved.total_per_part == 226.0 and saved.batch_total == 4520.0
 

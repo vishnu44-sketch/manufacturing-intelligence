@@ -3,7 +3,7 @@ demo value, not an approved company rate, time or drawing.
 
 - Materials: the grades in the item names (FC200 grey cast iron, ADC12 aluminium die-cast alloy, SUS304 stainless
   steel, SPCC cold-rolled steel) and EN8 bar, with handbook densities. 23-Dec: their INR/kg are researched market prices
-  with sources (cost_prices.py, market_prices.json), one per stock form - the only values here that are not demo values.
+  with sources (cost_prices.py, the price list), one per stock form - the only values here that are not demo values.
 - Routes: three part-family routes (shaft, rotor / cover plate, casing) with simulated minutes and hourly rates.
 - Parts: the pump components of the item master (dim_products, item_group 'Raw material', RM0001-RM0014; the seal
   kits are left out - not one machined solid) as parametric solids made from the item name. 23-Dec: better-shaped ones:

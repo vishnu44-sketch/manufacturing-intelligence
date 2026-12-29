@@ -26,7 +26,7 @@ import type { CostEstimate, CostEstimateRequest, CostMaterial, CostOptions, Cost
 import {
   CAPTION, type CostChartSpec, ChartCard, ErrorBox, FoldButton, KpiTile, LABEL, MissingBox, NOTE, NUM, SELECT, Section, num, paise,
 } from './costShared'
-import { OurRate, PriceLabel, PriceNotes, PriceUnderField } from './costPrice'
+import { MachineRatesLink, PriceNotes, PriceUnderField } from './costPrice'
 import { type Subject, geometryOf, partOf, usableParts } from './CostPartPicker'
 import { cleanText } from './lifecycleData'
 
@@ -66,7 +66,7 @@ function RouteOperations({ route }: { route: CostRoute }) {
       {open && (
         <div id={`${id}-ops`} className="flex flex-col gap-1.5">
           <span className={CAPTION}>Rule-Based Cost · the route's standard times</span>
-          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">Rate per hour <OurRate /></span>
+          <MachineRatesLink operations={route.operations} />
           <div className="overflow-x-auto rounded-lg border border-border">
             <Table aria-label={`Operations of ${route.name}`} className="text-[12.5px]">
               <TableHeader>
@@ -279,13 +279,13 @@ export function Breakdown({ estimate, modelTrained = true, title = 'Estimate' }:
           sub={model?.machining_per_part != null ? `machining per part · ${mlSub(model, estimate.machining_per_part)}` : undefined}
           missing={mlMissing} />
       </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-muted-foreground" data-estimate-prices="">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-muted-foreground empty:hidden" data-estimate-prices="">
         {material?.price && (
           <span className="flex flex-wrap items-center gap-1.5">
-            {material.grade} {paise(material.inr_per_kg)}/kg <PriceLabel price={material.price} what={material.grade} /><PriceNotes price={material.price} />
+            {material.grade} {paise(material.inr_per_kg)}/kg <PriceNotes price={material.price} />
           </span>
         )}
-        {ops > 0 && <span className="flex flex-wrap items-center gap-1.5">Machine rates per hour <OurRate /></span>}
+        <MachineRatesLink operations={estimate.operations} />
       </div>
       <div className="grid grid-cols-1 gap-3 @min-[900px]:grid-cols-2">
         <ChartCard title="Cost per part by head" chart={costHeadsChart(estimate)} missing="the estimate has no cost heads" />
@@ -468,7 +468,7 @@ function OverriddenBadge() {
 }
 
 /** A price typed on the page, not saved yet. */
-export const OWN_PRICE = (inr: number): CostPrice => ({ kind: 'own', label: 'Your price', inr, notes: [], sources: [] })
+export const OWN_PRICE = (inr: number): CostPrice => ({ kind: 'own', label: '', inr, notes: [], sources: [] })
 
 /** Steps 2 and 3 for one subject (the page gives it a new key for each subject, so the fields start afresh). */
 export default function CostEstimatePanel({ subject, parts, options, onEstimated, onInputs }: PanelProps) {
@@ -529,7 +529,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
   return (
     <>
       <Section id="breakdown" step={2} icon={Calculator} title="Cost breakdown"
-        note="Confirm the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
+        note="Choose the material, the manufacturing route and the batch size - the estimate is in INR, per part and for the batch">
         <form onSubmit={estimate} noValidate className="flex flex-col gap-3" aria-label="Cost inputs">
           <div className="grid grid-cols-1 items-start gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-3">
             <label className={LABEL} htmlFor={`${id}-material`}>
@@ -567,7 +567,7 @@ export default function CostEstimatePanel({ subject, parts, options, onEstimated
                     placeholder={String(found.inr)} aria-describedby={`${id}-price-hint`} onChange={(event) => setOwnPrice(event.target.value)} />
                   <span id={`${id}-price-hint`} className="text-xs font-normal text-muted-foreground">Used for this estimate only</span>
                 </label>
-                <PriceUnderField price={own ? OWN_PRICE(own) : found} auto={found} what={material} onReset={() => setOwnPrice('')} />
+                <PriceUnderField price={own ? OWN_PRICE(own) : found} auto={found} onReset={() => setOwnPrice('')} />
               </div>
             )}
           </div>

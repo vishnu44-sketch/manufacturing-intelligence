@@ -388,6 +388,13 @@ def used_price(row, auto, recorded):
 
 # ---------- the cost ----------
 
+def motor_power(pump, known):
+    """The power (kW) of the motor among a pump's parts, or None; known = items()."""
+    powers = (cost_prices.motor_kw(row.name, known.get(row.item_code.upper(), {}).get("name"), row.item_code)
+              for row in pump.parts.all())
+    return next((power for power in powers if power), None)
+
+
 class Book:
     """The records a pump's cost needs, read once: material rates, routes, the parts set up for costing, the items and
     the power of the pump's motor (it says the size of the coupling)."""
@@ -398,9 +405,7 @@ class Book:
         self.routes = {route.pk: route for route in CostRoute.objects.prefetch_related("operations")}
         self.cad = _cad_parts()
         self.items = items(self.cad)
-        powers = [cost_prices.motor_kw(row.name, self.items.get(row.item_code.upper(), {}).get("name"), row.item_code)
-                  for row in pump.parts.all()]
-        self.motor_kw = next((power for power in powers if power), None)
+        self.motor_kw = motor_power(pump, self.items)
 
 
 def estimate(row, pumps, book):

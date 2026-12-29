@@ -25,6 +25,8 @@
 //   - Many parts: the picked part, then the costliest get a pill, as many as leave room for the circles of the others
 //     (`placeNumbers`, which keep off the pills). While the view moves the number of pills only goes down.
 //
+//   - A click on a pill is onPrice, on a circle onPick.
+//
 // How to wire it (MeshViewer.tsx)
 //   1. Parent (CostPumpStage): `const [numbers, setNumbers] = useState(false)`, given on as `pump.numbers`. Button
 //      "Show numbers" / "Hide numbers" with aria-pressed, icon `ListOrdered` (lucide-react). The parts list shows the same
@@ -871,7 +873,7 @@ export interface PartNumbers {
 }
 
 /** The circles over the pump: buttons and lines in `host`, an empty layer exactly over the canvas. */
-export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPick }: {
+export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPick, onPrice = onPick }: {
   host: HTMLElement
   /** The pump's canvas: the wheel over a circle still zooms. */
   canvas?: HTMLElement
@@ -879,6 +881,8 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
   colourOf: (part: number) => string
   nameOf: (part: number) => string
   onPick: (part: number) => void
+  /** A click on a label that shows the price; left out: the same as on a number. */
+  onPrice?: (part: number) => void
 }): PartNumbers {
   const SVG = 'http://www.w3.org/2000/svg'
   const layer = document.createElement('div')
@@ -908,7 +912,7 @@ export function createPartNumbers({ host, canvas, layout, colourOf, nameOf, onPi
     button.dataset.partNumber = String(part)
     button.title = nameOf(part)
     button.setAttribute('aria-label', `Part ${part}: ${nameOf(part)}`)
-    button.addEventListener('click', () => onPick(part))
+    button.addEventListener('click', () => (button.dataset.label === 'price' ? onPrice : onPick)(part))
     const circle = document.createElement('span')
     circle.className = 'flex items-center justify-center rounded-full border-[1.5px] border-solid bg-card whitespace-pre leading-none font-semibold tabular-nums '
       + 'text-heading shadow-sm group-hover:ring-2 group-hover:ring-ring/50 group-focus-visible:ring-2 group-focus-visible:ring-ring'

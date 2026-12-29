@@ -23,6 +23,8 @@
 //    - Never put the canvas under {full ? a : b} or give it another key or another parent: React would make a new one.
 //    - Open it straight from the click (setState in onClick): browsers allow full screen only then.
 //    - Do not listen for Esc for "leave full screen": the frame does, before the page's own Esc (clear the picked part).
+//    - onEscape: something open in the picture that Esc closes first (it closes it and says true). The browser's own full
+//      screen cannot be kept from ending on Esc: the picture then stays as the layer, and the next Esc leaves it.
 import { X } from 'lucide-react'
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useLayoutEffect, useRef } from 'react'
 import { cn } from '@/lib/utils'
@@ -38,10 +40,12 @@ const leaveBrowser = (el: Element, then = () => {}) => {
   if (document.fullscreenElement === el) document.exitFullscreen?.()?.then(then, then)
 }
 
-export function FullScreenFrame({ open, title, onClose, actions, returnFocus, children }: {
+export function FullScreenFrame({ open, title, onClose, onEscape, actions, returnFocus, children }: {
   open: boolean
   title: string
   onClose: () => void
+  /** Esc: true = it closed something in the picture, which stays open. */
+  onEscape?: () => boolean
   /** The caller's own buttons, left of Close. */
   actions?: ReactNode
   returnFocus?: HTMLElement | null
@@ -50,8 +54,8 @@ export function FullScreenFrame({ open, title, onClose, actions, returnFocus, ch
   const slot = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const latest = useRef({ onClose, returnFocus })
-  useLayoutEffect(() => { latest.current = { onClose, returnFocus } })
+  const latest = useRef({ onClose, onEscape, returnFocus })
+  useLayoutEffect(() => { latest.current = { onClose, onEscape, returnFocus } })
   usePageHelpHost(frame, open)
 
   // the room the picture takes in the page, kept for it while it is away
@@ -75,28 +79,35 @@ export function FullScreenFrame({ open, title, onClose, actions, returnFocus, ch
 
     let gone = false
     let entered = false
-    const layer = () => { // the browser refuses its full screen
+    const layer = () => {
       if (gone || !el.showPopover) return
       el.setAttribute('popover', 'manual')
       try { el.showPopover() } catch { el.removeAttribute('popover') }
-      closeButton.current?.focus()
+    }
+    const refused = () => { // the browser refuses its full screen
+      layer()
+      if (!gone) closeButton.current?.focus()
     }
     const changed = () => {
       if (document.fullscreenElement === el) entered = true
-      else if (entered) latest.current.onClose()
+      else if (entered) {
+        entered = false
+        if (latest.current.onEscape?.()) layer()
+        else latest.current.onClose()
+      }
     }
     const keys = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null
       if (event.key !== 'Escape' || target?.closest('[data-page-help-panel]')) return // the assistant closes its own panel
       event.preventDefault()
       event.stopPropagation() // not also the page's own Esc, nor a popup's around it
-      latest.current.onClose()
+      if (!latest.current.onEscape?.()) latest.current.onClose()
     }
     document.addEventListener('fullscreenchange', changed)
     window.addEventListener('keydown', keys, true)
     if (el.requestFullscreen) {
-      Promise.resolve(el.requestFullscreen()).then(() => { if (gone) leaveBrowser(el) }, layer)
-    } else layer()
+      Promise.resolve(el.requestFullscreen()).then(() => { if (gone) leaveBrowser(el) }, refused)
+    } else refused()
     closeButton.current?.focus()
 
     return () => {
@@ -110,6 +121,7 @@ export function FullScreenFrame({ open, title, onClose, actions, returnFocus, ch
       page.style.overflow = overflow
       room.style.height = ''
       refocus()
+      queueMicrotask(refocus) // React has given the focus back to a button in the picture that had it
     }
   }, [open])
 

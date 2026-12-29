@@ -294,8 +294,10 @@ export const api = {
   // 22-Dec, the 3D view's Show connections: everything linked to one card, each group in order of its link's amount
   // page: the next cards of one group (band, offset), or the connections whose name or code holds q (every group);
   // 23-Dec category (with the band of the products): only the products of that category
-  graphConnections: (type: string, id: string, limit: number, page: { band?: string; offset?: number; q?: string; category?: string } = {}) =>
-    request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, limit, connections: 1, band: page.band, offset: page.offset, q: page.q, category: page.category })}`),
+  // (only: the cards the user came through - just the connections related to all of them)
+  graphConnections: (type: string, id: string, limit: number, page: { band?: string; offset?: number; q?: string; category?: string; only?: string[] } = {}) =>
+    request<GraphNodeReply>('GET', `/api/graph/node${query({ type, id, limit, connections: 1, band: page.band, offset: page.offset, q: page.q, category: page.category })}${
+      (page.only ?? []).map((step) => `&${new URLSearchParams({ only: step }).toString()}`).join('')}`),
   // 10-Dec: the path as a filter - every step (a node id) narrows the next level (?step=customer:16&step=...)
   graphPath: (steps: string[], fy: string, limit?: number) =>
     request<GraphNodeReply>('GET', `/api/graph/path${withSteps(query({ fy, limit }), steps)}`),

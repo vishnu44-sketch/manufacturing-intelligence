@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from . import api, catalog_api, cost_api, cost_pump_api, graph_trace_api, lifecycle_api, maintenance_api, page_chats_api, page_help_api, views
+from . import api, catalog_api, cost_api, cost_pump_api, graph_trace_api, lifecycle_api, maintenance_api, page_chats_api, page_help_api, price_list_api, views
 from . import new_tables_api
 
 urlpatterns = [
@@ -88,6 +88,9 @@ urlpatterns = [
     path("api/cost/drawing", cost_api.drawing, name="api_cost_drawing"),  # 22-Dec: a part's 2D drawing
     path("api/cost/operations", cost_api.operations, name="api_cost_operations"),  # 22-Dec: operations per part
     path("api/cost/mesh", cost_api.mesh, name="api_cost_mesh"),  # 22-Dec: a part's 3D model (the design view)
+    # 28-Dec: the Price list page (staff only): every price the Cost Estimator uses - see price_list.py
+    path("api/cost/price-list", price_list_api.prices, name="api_cost_price_list"),
+    path("api/cost/price-list/<str:group>/<int:pk>", price_list_api.price, name="api_cost_price"),
     # 23-Dec: whole pumps (an assembly STEP or several part files), each person's own - see cost_pump_api.py
     path("api/cost/pumps", cost_pump_api.pumps, name="api_cost_pumps"),
     path("api/cost/pumps/<int:pk>", cost_pump_api.pump, name="api_cost_pump"),

@@ -16,6 +16,7 @@ import { controlsMade, noWebGL, renderers, resetThree } from '../test/fakeThree'
 import { PUMP, WHOLE, replies } from '../test/pumpReplies'
 import { renderAt } from '../test/render'
 import { PumpStage } from './CostPumpStage'
+import { PRICE_LABELS } from '../test/priceWords'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('three', async (importOriginal) => ({
@@ -121,7 +122,7 @@ describe('the full pump\'s parts in 3D', () => {
     expect(said()).toHaveTextContent('Ball bearing selected, 2 in one pump')
     const about = screen.getByRole('group', { name: 'Selected part: Ball bearing' })
     for (const text of ['Buy', '2 in one pump', 'INR 421.00 each', 'INR 842.00 in one pump']) expect(about).toHaveTextContent(text)
-    expect(within(about).getByRole('button', { name: /^Market price: Ball bearing/ })).toBeInTheDocument()
+    expect(about).not.toHaveTextContent(PRICE_LABELS)
     expect(within(about).getByRole('link', { name: 'Open part' })).toHaveAttribute('href', '/cost/pump/5/parts/2')
     // another part, then the same one again: the whole pump
     fireEvent.click(rowOf('Drive shaft'))
@@ -149,18 +150,13 @@ describe('the full pump\'s parts in 3D', () => {
     expect(tip()).not.toEqual(before)
   })
 
-  it('Show all and Escape bring the whole pump back; an open price box takes the first Escape', async () => {
+  it('Show all and Escape bring the whole pump back', async () => {
     await openPump()
     openList()
     fireEvent.click(rowOf('Drive shaft'))
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
     expect(faded()).toEqual([false, false, false, false])
     fireEvent.click(rowOf('Ball bearing'))
-    fireEvent.click(screen.getByRole('button', { name: /^Market price: Ball bearing/ }))
-    await screen.findByRole('dialog', { name: 'Market price: Ball bearing' })
-    fireEvent.keyDown(rowOf('Ball bearing'), { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(picked()).toBe('2')
     fireEvent.keyDown(document.body, { key: 'Escape' }) // the focus is elsewhere
     expect(picked()).toBe('2')
     fireEvent.keyDown(rowOf('Ball bearing'), { key: 'Escape' })
@@ -505,6 +501,96 @@ describe('full screen (28-Dec)', () => {
     expect(renderers[0].disposed).toBe(false)
     fireEvent.keyDown(before, { key: 'Escape' })
     expect(picked()).toBe('')
+  })
+})
+
+describe('a click on a price label (28-Dec)', () => {
+  const label = (n: number) => document.querySelector<HTMLElement>(`[data-part-number="${n}"]`)!
+  const field = () => screen.queryByLabelText(/^Trial/)
+
+  it.each([['on the page', false], ['in full screen', true]])('%s it picks the part and puts the cursor in its field, on the same canvas and camera', async (_, full) => {
+    await openPump()
+    if (full) fireEvent.click(screen.getByRole('button', { name: 'Full screen: 3D model' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show prices' }))
+    const camera = drawn()[1].position.toArray()
+    fireEvent.click(label(2))
+    expect(picked()).toBe('2')
+    expect(field()).toHaveFocus()
+    expect(field()).toHaveValue(421)
+    fireEvent.change(field()!, { target: { value: '400' } })
+    screen.getByRole('button', { name: 'Hide prices' }).focus()
+    fireEvent.click(label(2)) // again: still picked, the typed price stays
+    expect(picked()).toBe('2')
+    expect(field()).toHaveFocus()
+    expect(field()).toHaveValue(400)
+    fireEvent.click(label(1))
+    expect(field()).toHaveAccessibleName('Trial material price (INR/kg)')
+    expect(field()).toHaveFocus()
+    expect(drawn()[1].position.toArray()).toEqual(camera)
+    expect(renderers).toHaveLength(1)
+  })
+
+  it('a plain number, a row of the list and a part that cannot have a trial price are only picked', async () => {
+    await openPump({ '/api/cost/pumps/5': { body: PUMP } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show prices' }))
+    fireEvent.click(label(3)) // no Make or Buy yet
+    expect(picked()).toBe('3')
+    expect(field()).toBeNull()
+    fireEvent.click(label(3))
+    expect(picked()).toBe('')
+    fireEvent.click(label(2))
+    expect(field()).not.toBeNull()
+    fireEvent.click(within(openList()).getByRole('button', { name: /^Drive shaft/ }))
+    expect(field()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide prices' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show numbers' }))
+    fireEvent.click(label(2))
+    expect(picked()).toBe('2')
+    expect(field()).toBeNull()
+  })
+
+  it('Escape closes the field first, then leaves full screen, then shows the whole pump', async () => {
+    await openPump()
+    const button = screen.getByRole('button', { name: 'Full screen: 3D model' })
+    button.focus()
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('button', { name: 'Show prices' }))
+    fireEvent.click(label(2))
+    fireEvent.keyDown(field()!, { key: 'Escape' })
+    expect(field()).toBeNull()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try a price' })).toHaveFocus()
+    fireEvent.click(label(2))
+    fireEvent.keyDown(canvas(), { key: 'Escape' }) // the cursor is elsewhere
+    expect(field()).toBeNull()
+    expect(picked()).toBe('2')
+    fireEvent.keyDown(canvas(), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(button).toHaveFocus())
+    fireEvent.click(label(2)) // the same on the page
+    fireEvent.keyDown(canvas(), { key: 'Escape' })
+    expect([field(), picked()]).toEqual([null, '2'])
+    fireEvent.keyDown(canvas(), { key: 'Escape' })
+    expect(picked()).toBe('')
+  })
+
+  it('the labels keep off what lies over the picture: the total while the list is hidden, and the field', async () => {
+    await openPump()
+    // jsdom has no layout: the picture is 640 x 380, the total covers its lower right half while it is in it
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const corner = this.dataset.fullTotal === 'box' && !document.querySelector('[data-pick]')
+      return corner ? new DOMRect(330, 100, 310, 280) : this.querySelector('canvas') ? new DOMRect(0, 0, 640, 380) : new DOMRect(0, 0, 0, 0)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Show prices' }))
+    const inCorner = () => [...document.querySelectorAll<HTMLElement>('[data-part-number]')].filter((b) => !b.hidden).filter((b) => {
+      const [x, y] = b.style.transform.match(/-?[\d.]+/g)!.map(Number)
+      return x + parseFloat(b.style.width) > 330 && y + parseFloat(b.style.height) > 100
+    }).length
+    openList()
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen: 3D model' }))
+    expect(inCorner()).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide parts' }))
+    expect(inCorner()).toBe(0)
   })
 })
 

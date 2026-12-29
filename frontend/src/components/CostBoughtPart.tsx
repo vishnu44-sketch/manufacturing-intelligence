@@ -1,6 +1,6 @@
 // 23-Dec (owner): a single part that is bought (a bearing, a seal, a motor ...) on the Cost Estimator: its unit price x
-// the quantity, and nothing about machining. The market price for its size is filled in (else the item's recorded price
-// per piece), with its label and sources beside it; a typed price goes over it. Nothing here is saved.
+// the quantity, and nothing about machining. The price found for its size is filled in (else the item's recorded price
+// per piece); a typed price goes over it. Nothing here is saved.
 import { ShoppingCart } from 'lucide-react'
 import { useId } from 'react'
 import { Input } from '@/components/ui/input'
@@ -38,7 +38,7 @@ export default function CostBoughtPart({ item, price = null, polePrices = null, 
           <Input id={`${id}-price`} type="number" min="0" step="any" inputMode="decimal" value={inputs.price}
             aria-describedby={`${id}-hint`} onChange={(event) => onInputs({ ...inputs, price: event.target.value })} />
           <span id={`${id}-hint`} className="text-xs font-normal text-muted-foreground">{hint}</span>
-          <PriceUnderField price={used} auto={found} what={item?.name ?? 'this part'}
+          <PriceUnderField price={used} auto={found}
             onReset={() => onInputs({ ...inputs, price: String(found?.inr ?? '') })} />
         </div>
         <label className={LABEL} htmlFor={`${id}-quantity`}>

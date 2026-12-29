@@ -120,6 +120,24 @@ describe('the frame', () => {
     expect(layer).not.toBeInTheDocument()
   })
 
+  it('Esc closes what is open in the picture first; when the browser ends its full screen all the same, the picture stays as a layer', () => {
+    browserFullScreen(true)
+    const show = vi.fn()
+    HTMLElement.prototype.showPopover = show
+    let inner = true
+    const [onClose, onEscape] = [vi.fn(), vi.fn(() => { const was = inner; inner = false; return was })]
+    render(<FullScreenFrame open title="3D model" onClose={onClose} onEscape={onEscape}><i /></FullScreenFrame>)
+    press('Escape')
+    expect([onEscape.mock.calls.length, onClose.mock.calls.length]).toEqual([1, 0])
+    inner = true
+    const leaves = () => act(() => { shown = null; document.dispatchEvent(new Event('fullscreenchange')) })
+    leaves()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(show).toHaveBeenCalledTimes(1)
+    press('Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('a picture that is always there is not made again (the 3D canvas), and gives its Esc to the frame first', () => {
     const pageEsc = vi.fn()
     function Stage() {

@@ -1,10 +1,9 @@
-// 28-Dec: the list popup of the Knowledge graph (GraphListPopup.tsx) in 2D and 3D: a list card, a group's "+N more" and the
-// panel's lists open it; the picture behind stays; the rows page by page, the search inside the list only, loading / empty /
-// error; a row goes there, Back opens the popup as it was left, the next Back closes it; X, Escape, a click outside; focus;
-// full screen; and the cards that no longer move. 3d-force-graph and ECharts are fakes; no server.
+// 28-Dec: the list popup of the Knowledge graph (GraphListPopup.tsx) in 2D and 3D: a list card and the panel's rows open it with
+// all of the group; its filters (won, lost ...) with their counts, one at a time, together with the search; the picture behind
+// stays; the first 5 rows, 10 more, all of them page by page, loading / empty / error; a row goes there, Back opens the popup as it was left, the next Back
+// closes it; X, Escape, a click outside; focus; full screen; and the cards that no longer move. No server.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { JUNCTION, MORE } from '../charts/Graph3D'
 import { PERIOD, node } from '../test/acrossReplies'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
@@ -13,6 +12,7 @@ import { connectionsUrl } from '../test/graphPaths'
 import { renderAt } from '../test/render'
 import type { GraphCategorySum, GraphNode, GraphNodeReply } from '../types'
 import GraphPage from './GraphPage'
+import { type AcrossCard, orderWords } from './graphAcrossData'
 import { placeAddress } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
@@ -59,15 +59,21 @@ const listUrl = (key: string, more: { offset?: number; q?: string } = {}) => {
   const url = new URLSearchParams({ band: 'RFQS' })
   if (more.offset) url.set('offset', String(more.offset))
   if (more.q) url.set('q', more.q)
-  url.set('category', key)
+  if (key) url.set('category', key)
   return `${connectionsUrl(SAKURA.id)}&${url.toString()}`
 }
-const card = (key: string) => `within|RFQS||${key}`
+const RFQ_LIST = 'within|RFQS||'
+const PEOPLE_LIST = 'within|HANDLED_BY||'
+const CARDS = [SAKURA.id, RFQ_LIST, PEOPLE_LIST]
+const ANY = [...LOST, ...WON]
 
 function replies(extra: Replies = {}): Replies {
   return {
     '/api/graph/types': { body: { period: PERIOD, types: [] } },
     [connectionsUrl(SAKURA.id)]: { body: answer(SAKURA, [['RFQS', 'RFQs', LOST, 63, LISTS], ['HANDLED_BY', 'Sales people', PEOPLE]]) },
+    [listUrl('')]: page(ANY.slice(0, 25), 63),
+    [listUrl('', { q: '13' })]: page(WON.slice(30, 40), 10),
+    [listUrl('lost')]: page(LOST, 3),
     [listUrl('won')]: page(WON.slice(0, 25), 60),
     [listUrl('won', { offset: 25 })]: page(WON.slice(25, 50), 60),
     [listUrl('won', { offset: 50 })]: page(WON.slice(50), 60),
@@ -82,27 +88,35 @@ function replies(extra: Replies = {}): Replies {
 const quiet = (ms = 600) => act(() => new Promise((done) => { window.setTimeout(done, ms) }))
 const address = () => new URLSearchParams(window.location.search).getAll('step')
 const panel = () => screen.getByRole('complementary', { name: 'Node details', hidden: true })
-const popup = (name = 'Won RFQs of Sakura') => screen.findByRole('dialog', { name })
+const popup = (name = 'RFQs of Sakura') => screen.findByRole('dialog', { name })
 const closed = () => waitFor(() => expect(document.querySelector('[data-graph-list]')).toBeNull())
+/** The filters of the popup: 'Won 60' ..., and the one chosen. */
+const filters = (box: HTMLElement) => within(within(box).getByRole('group', { name: 'Show only' })).getAllByRole('button')
+const chosen = (box: HTMLElement) => filters(box).filter((one) => one.getAttribute('aria-pressed') === 'true').map((one) => one.textContent)
+const choose = (box: HTMLElement, name: string) => fireEvent.click(within(box).getByRole('button', { name }))
 const rows = async (name?: string) => within(await popup(name)).getAllByRole('listitem').length
+/** The buttons under the rows, and the line above them. */
+const buttons = (box: HTMLElement) => [...box.querySelectorAll('[data-list-more] button')].map((one) => one.textContent)
+const order = (box: HTMLElement) => box.querySelector('[data-list-order]')?.textContent ?? ''
+const more = (box: HTMLElement, name = 'Show 10 more') => fireEvent.click(within(box).getByRole('button', { name }))
 const on = (name: string) => lastChart().on.mock.calls.find(([event]) => event === name)![1] as (p: unknown) => void
 
 const VIEWS = {
   '3d': {
-    cards: () => (lastGraph()?.ids() ?? []).filter((id: string) => ![JUNCTION, MORE].some((head) => id.startsWith(head))),
+    cards: () => lastGraph()?.ids() ?? [],
     click: (id: string) => act(() => { lastGraph().click(id) }),
     twice: (id: string) => act(() => { lastGraph().click(id); lastGraph().click(id) }),
-    more: `${MORE}HANDLED_BY|`, drawings: () => graphs.length,
+    drawings: () => graphs.length,
   },
   '2d': {
-    cards: () => ((lastChart()?.option?.series[0].data ?? []) as { id: string }[]).map((one) => one.id).filter((id) => !/^(j|cap|more):/.test(id)),
+    cards: () => ((lastChart()?.option?.series[0].data ?? []) as { id: string }[]).map((one) => one.id),
     click: (id: string) => act(() => { on('click')({ dataType: 'node', data: { id } }) }),
     twice: (id: string) => act(() => {
       on('click')({ dataType: 'node', data: { id } })
       on('click')({ dataType: 'node', data: { id } })
       on('dblclick')({ dataType: 'node', data: { id } })
     }),
-    more: 'more:HANDLED_BY|', drawings: () => charts.length,
+    drawings: () => charts.length,
   },
 }
 
@@ -111,20 +125,24 @@ async function open(kind: '2d' | '3d', extra: Replies = {}) {
   if (kind === '3d') window.localStorage.setItem('mi.graphView', '3d')
   const shown = renderAt(placeAddress(SAKURA.id), <GraphPage />)
   const view = VIEWS[kind]
-  await waitFor(() => expect(view.cards()).toEqual([SAKURA.id, card('won'), card('lost'), ...PEOPLE.slice(0, 5).map((one) => one.id)]))
+  await waitFor(() => expect(view.cards()).toEqual(CARDS))
   return { fetch, shown, view }
 }
 
 describe.each(['2d', '3d'] as const)('a list in a popup (%s)', (kind) => {
-  it('a list card opens it: title, total, the cursor in the search box, rows with their facts; the picture stays', async () => {
+  it('a list card opens it with all of the group: title, total, filters, the cursor in the search box, rows; the picture stays', async () => {
     const { view } = await open(kind)
     const [before, drawings] = [view.cards(), view.drawings()]
-    view.click(card('won'))
+    view.click(RFQ_LIST)
     const box = await popup()
-    await waitFor(() => expect(within(box).getAllByRole('listitem')).toHaveLength(25))
-    expect(box).toHaveTextContent('60 in all')
-    expect(within(box).getByRole('searchbox', { name: 'Find in Won RFQs of Sakura' })).toHaveFocus()
-    expect(within(box).getAllByRole('listitem')[0]).toHaveTextContent('RFQ-100Won · enquiry 04-May-2026 · 2 linesINR 12.5 L')
+    await waitFor(() => expect(within(box).getAllByRole('listitem')).toHaveLength(5))
+    expect(box).toHaveTextContent('63 in all')
+    expect(buttons(box)).toEqual(['Show 10 more', 'Show all 63'])
+    expect(filters(box).map((one) => one.textContent)).toEqual(['All 63', 'Won 60', 'Lost 3'])
+    expect(chosen(box)).toEqual(['All 63'])
+    expect(within(box).queryByRole('button', { name: /Show connections/ })).toBeNull()         // (only for a product category)
+    expect(within(box).getByRole('searchbox', { name: 'Find in RFQs of Sakura' })).toHaveFocus()
+    expect(within(box).getAllByRole('listitem')[3]).toHaveTextContent('RFQ-100Won · enquiry 04-May-2026 · 2 linesINR 12.5 L')
     expect([view.cards(), view.drawings(), address()]).toEqual([before, drawings, [SAKURA.id]])
     expect(document.body.textContent).not.toMatch(/demo|simulated|synthetic|sample/i)
     // the facts of a row, without leaving
@@ -133,18 +151,81 @@ describe.each(['2d', '3d'] as const)('a list in a popup (%s)', (kind) => {
     expect(view.cards()).toEqual(before)
   })
 
-  it('"+4 more" of a group opens the whole group', async () => {
+  it('a group without lists of its own: no filters; a double-click opens it too', async () => {
     const { view } = await open(kind)
-    view.click(view.more)
-    await waitFor(async () => expect(await rows('Sales people of Sakura')).toBe(9))
-    expect(view.cards()).toHaveLength(8)
+    view.twice(PEOPLE_LIST)
+    await waitFor(async () => expect(await rows('Sales people of Sakura')).toBe(5))
+    const box = await popup('Sales people of Sakura')
+    expect([buttons(box), order(box)]).toEqual([['Show all 9'], '5 of 9'])          // (6 to 15; no amounts: nothing claimed)
+    within(box).getByRole('button', { name: 'Show all 9' }).focus()
+    fireEvent.click(within(box).getByRole('button', { name: 'Show all 9' }))
+    expect(within(box).getAllByRole('listitem')).toHaveLength(9)
+    expect([buttons(box), order(box)]).toEqual([[], ''])
+    expect(within(box).getByRole('button', { name: /^Person 6/ })).toHaveFocus()     // the button is gone: the first new row
+    expect(document.querySelector('[data-list-filters]')).toBeNull()
+    expect(view.cards()).toEqual(CARDS)
   })
 
-  it('more rows, a search, a row: that record in the middle; Back: the popup as it was left; Back again: closed', async () => {
+  it('a filter: only those rows, one at a time, the counts stay those of the group; All again: read once', async () => {
+    const { fetch, view } = await open(kind)
+    view.click(RFQ_LIST)
+    const box = await popup()
+    choose(box, 'Lost 3')
+    await waitFor(async () => expect(await rows()).toBe(3))
+    expect([chosen(box), within(box).getByRole('status').textContent]).toEqual([['Lost 3'], '3 of 63'])
+    expect([buttons(box), order(box)]).toEqual([[], 'By amount'])                    // 5 or fewer: nothing to ask for
+    choose(box, 'Won 60')
+    await waitFor(async () => expect(await rows()).toBe(5))
+    expect([buttons(box), order(box)]).toEqual([['Show 10 more', 'Show all 60'], 'Top 5 by amount'])
+    expect(filters(box).map((one) => one.textContent)).toEqual(['All 63', 'Won 60', 'Lost 3'])
+    const calls = fetch.mock.calls.length
+    choose(box, 'All 63')
+    expect(within(box).getByRole('status')).toHaveTextContent('63 in all')
+    expect(fetch.mock.calls.length).toBe(calls)
+    expect(view.cards()).toEqual(CARDS)
+  })
+
+  it('5, 15, 25 ... rows, then all; what the first rows are is said; a filter starts at its own 5; Back opens it with as many rows', async () => {
+    const { fetch, view } = await open(kind, { [listUrl('', { offset: 25 })]: page(ANY.slice(25, 50), 63), [connectionsUrl(WON[8].id)]: { body: answer(WON[8], [['SHIPPED_IN', 'Shipments', [SHIP]]]) } })
+    view.click(RFQ_LIST)
+    const box = await popup()
+    await waitFor(async () => expect(await rows()).toBe(5))
+    expect(order(box)).toBe('Top 5 by amount')
+    const calls = fetch.mock.calls.length
+    const button = within(box).getByRole('button', { name: 'Show 10 more' })
+    button.focus()
+    more(box)
+    expect([await rows(), order(box)]).toEqual([15, 'Top 15 by amount'])
+    expect(button).toHaveFocus()
+    more(box)
+    expect([await rows(), order(box), fetch.mock.calls.length]).toEqual([25, 'Top 25 by amount', calls]) // (all of the first page)
+    const area = box.querySelector('[data-list-rows]') as HTMLElement
+    fireEvent.scroll(area)                                        // never by itself before "Show all"
+    await quiet(100)
+    expect([await rows(), fetch.mock.calls.length]).toEqual([25, calls])
+    more(box)
+    expect(within(box).getByRole('button', { name: 'Loading more…' })).toHaveAttribute('aria-busy', 'true')
+    await waitFor(async () => expect(await rows()).toBe(35))
+    expect([order(box), buttons(box)]).toEqual(['Top 35 by amount', ['Show 10 more', 'Show all 63']])
+    choose(box, 'Won 60')
+    await waitFor(() => expect(within(box).getAllByRole('listitem')[0]).toHaveTextContent('RFQ-100'))
+    await waitFor(async () => expect(await rows()).toBe(5))
+    more(box)
+    expect(await rows()).toBe(15)
+    fireEvent.click(within(box).getByRole('button', { name: /^RFQ-108/ }))
+    await waitFor(() => expect(view.cards()[0]).toBe(WON[8].id))
+    act(() => window.history.back())
+    const again = await popup()
+    expect([within(again).getAllByRole('listitem').length, order(again), chosen(again)]).toEqual([15, 'Top 15 by amount', ['Won 60']])
+    expect(buttons(again)).toEqual(['Show 10 more', 'Show all 60'])
+  })
+
+  it('a filter, a search, a row: that record in the middle; Back: the popup as it was left; Back again: closed', async () => {
     const { view } = await open(kind)
     const before = view.cards()
-    view.click(card('won'))
+    view.click(RFQ_LIST)
     const box = await popup()
+    choose(box, 'Won 60')
     fireEvent.change(within(box).getByRole('searchbox'), { target: { value: '13' } })
     await waitFor(() => expect(box).toHaveTextContent('10 of 60 found'))
     expect(await rows()).toBe(10)
@@ -158,6 +239,7 @@ describe.each(['2d', '3d'] as const)('a list in a popup (%s)', (kind) => {
     await waitFor(() => expect(view.cards()).toEqual(before))
     const again = await popup()
     expect(within(again).getByRole('searchbox')).toHaveValue('13')
+    expect(chosen(again)).toEqual(['Won 60'])
     expect(within(again).getAllByRole('listitem')).toHaveLength(10)
     act(() => window.history.back())
     await closed()
@@ -169,12 +251,16 @@ describe('in the popup', () => {
   const view = VIEWS['3d']
   const openWon = async (extra: Replies = {}) => {
     const made = await open('3d', extra)
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Won' }))
-    return { ...made, box: await popup() }
+    fireEvent.click(within(panel()).getByRole('button', { name: 'RFQs' }))
+    const box = await popup()
+    choose(box, 'Won 60')
+    return { ...made, box }
   }
 
   it('"Show more" and scrolling near the end read the next 25, to the last; Back brings the rows and the scroll place', async () => {
     const { fetch, box } = await openWon({ [connectionsUrl(WON[40].id)]: { body: answer(WON[40], [['SHIPPED_IN', 'Shipments', [SHIP]]]) } })
+    fireEvent.click(await within(box).findByRole('button', { name: 'Show all 60' }))
+    await waitFor(async () => expect([await rows(), order(box), buttons(box)]).toEqual([25, 'By amount', []]))
     fireEvent.click(await within(box).findByRole('button', { name: 'Show more' }))
     await waitFor(async () => expect(await rows()).toBe(50))
     const area = box.querySelector('[data-list-rows]') as HTMLElement
@@ -192,7 +278,7 @@ describe('in the popup', () => {
     const again = await popup()
     expect(within(again).getAllByRole('listitem')).toHaveLength(60)
     expect((again.querySelector('[data-list-rows]') as HTMLElement).scrollTop).toBe(1200)
-    expect(fetch.mock.calls.length).toBe(calls + 1)               // (only the RFQ was read)
+    expect(fetch.mock.calls.length).toBe(calls + 2)               // (only the RFQ was read: related, and quietly whole)
   })
 
   it('never a record of another list, and a text with no match says so', async () => {
@@ -203,7 +289,52 @@ describe('in the popup', () => {
     fireEvent.change(search, { target: { value: 'zzz' } })
     expect(await within(box).findByText('Nothing found for "zzz" in this list.')).toBeInTheDocument()
     fireEvent.change(search, { target: { value: '' } })
-    await waitFor(async () => expect(await rows()).toBe(25))
+    await waitFor(async () => expect(await rows()).toBe(5))
+    expect(order(box)).toBe('Top 5 by amount')
+  })
+
+  it('a search shows all its matches; cleared, also after Back: the rows as they were before it', async () => {
+    const { box } = await openWon({ [connectionsUrl(WON[31].id)]: { body: answer(WON[31], [['SHIPPED_IN', 'Shipments', [SHIP]]]) } })
+    fireEvent.click(await within(box).findByRole('button', { name: 'Show 10 more' }))
+    fireEvent.change(within(box).getByRole('searchbox'), { target: { value: '13' } })
+    await waitFor(() => expect(box).toHaveTextContent('10 of 60 found'))
+    expect([await rows(), buttons(box)]).toEqual([10, []])
+    fireEvent.click(within(box).getByRole('button', { name: /^RFQ-131/ }))
+    await waitFor(() => expect(view.cards()[0]).toBe(WON[31].id))
+    act(() => window.history.back())
+    const again = await popup()
+    expect(within(again).getAllByRole('listitem')).toHaveLength(10)
+    fireEvent.change(within(again).getByRole('searchbox'), { target: { value: '' } })
+    await waitFor(() => expect(within(again).getAllByRole('listitem')).toHaveLength(15))
+    expect(buttons(again)).toEqual(['Show 10 more', 'Show all 60'])
+  })
+
+  it('it is as high as its rows; "Show all": its full height; a press of Enter held down picks nothing', async () => {
+    const high = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.matches('[data-list-rows] > div') ? this.querySelectorAll('li').length * 60 : 0
+    })
+    const { box } = await openWon()
+    await within(box).findByRole('button', { name: 'Show all 60' })
+    const five = parseFloat(box.style.height)
+    expect(five).toBeLessThan(400)
+    more(box)
+    expect(parseFloat(box.style.height)).toBeGreaterThan(five)
+    more(box, 'Show all 60')
+    await waitFor(() => expect(box.style.height).toBe('720px'))
+    expect(fireEvent.keyDown(within(box).getByRole('button', { name: /^RFQ-100/ }), { key: 'Enter', repeat: true })).toBe(false)
+    high.mockRestore()
+  })
+
+  it('10 more that cannot be read: its words; Try again brings them', async () => {
+    let tries = 0
+    const { box } = await openWon({ [listUrl('won', { offset: 25 })]: () => (++tries === 1 ? { status: 503, body: { detail: 'Not now.' } } : page(WON.slice(25, 50), 60)) })
+    await within(box).findByRole('button', { name: 'Show 10 more' })
+    more(box)
+    more(box)
+    more(box)
+    fireEvent.click(within(await within(box).findByRole('alert')).getByRole('button', { name: 'Try again' }))
+    await waitFor(async () => expect(await rows()).toBe(35))
+    expect(within(box).queryByRole('alert')).toBeNull()
   })
 
   it('a list that cannot be read: its words and Try again; a record that cannot be read: the popup stays', async () => {
@@ -229,20 +360,20 @@ describe('in the popup', () => {
       async () => { await quiet(); fireEvent.click(document.querySelector('[data-list-shade]')!) },
     ]
     for (const way of ways) {
-      const row = within(panel()).getByRole('button', { name: 'Won' })
+      const row = within(panel()).getByRole('button', { name: 'RFQs' })
       row.focus()
       fireEvent.click(row)
       await within(await popup()).findByRole('button', { name: /^RFQ-100/ })
       await way()
       await closed()
       expect([view.cards(), graphs.length, address()]).toEqual([before, 1, [SAKURA.id]])
-      await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Won' })).toHaveFocus())
+      await waitFor(() => expect(within(panel()).getByRole('button', { name: 'RFQs' })).toHaveFocus())
     }
   })
 
   it('it grows out of the place that was clicked; opened again by Back: only a fade', async () => {
     await open('3d', { [connectionsUrl(WON[0].id)]: { body: answer(WON[0], [['SHIPPED_IN', 'Shipments', [SHIP]]]) } })
-    const row = within(panel()).getByRole('button', { name: 'Won' })
+    const row = within(panel()).getByRole('button', { name: 'RFQs' })
     fireEvent(row, new MouseEvent('pointerup', { bubbles: true, clientX: 300, clientY: 200 }))
     fireEvent.click(row)
     const box = await popup()                                      // (jsdom has no sizes: its middle is 0, 0)
@@ -281,12 +412,35 @@ describe('in the popup', () => {
     await open('3d')
     fireEvent.click(screen.getByRole('button', { name: /full screen/i }))
     const outside = document.querySelector('.graph3d')!.closest('.fixed') as HTMLElement
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Won' }))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'RFQs' }))
     expect(outside).toContainElement(await popup())
     await within(await popup()).findByRole('button', { name: /^RFQ-100/ })
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await closed()
     expect(document.querySelector('.graph3d')!.closest('.fixed')).toBe(outside)
+  })
+})
+
+describe('what the first rows are', () => {
+  const cards = (type: GraphNode['type'], amounts: (number | null)[]) => amounts.map((amount, i) => {
+    const own = node(type, String(i), `Card ${i}`)
+    const edge = { id: `e${i}`, source: 'a', target: own.id, type: 'X', amount }
+    return { own, node: own, edge, drawn: edge } as unknown as AcrossCard
+  })
+
+  it('by amount only with amounts in that order; the latest of the records with a day; nothing claimed of the others', () => {
+    for (const type of ['rfq', 'product', 'customer', 'sales_person', 'state', 'sale_type'] as const) {
+      expect([false, true].map((whole) => orderWords(type, cards(type, [9, 5, 5, null]), 1200, whole))).toEqual(['Top 4 by amount', 'By amount'])
+      expect(orderWords(type, cards(type, [5, 9]), 20, false)).toBe('2 of 20')
+      expect(orderWords(type, cards(type, [null, null]), 1200, false)).toBe('2 of 1,200')
+    }
+    for (const type of ['shipment', 'plan', 'ticket', 'claim', 'visit'] as const) {
+      expect([false, true].map((whole) => orderWords(type, cards(type, [null, 7]), 20, whole))).toEqual(['Latest 2', 'Latest first'])
+    }
+    for (const type of ['serial', 'item', 'supplier', 'document'] as const) {
+      expect([false, true].map((whole) => orderWords(type, cards(type, [3, 2]), 21, whole))).toEqual(['2 of 21', ''])
+    }
+    expect(orderWords('rfq', cards('rfq', [1]), 1, true)).toBe('')
   })
 })
 

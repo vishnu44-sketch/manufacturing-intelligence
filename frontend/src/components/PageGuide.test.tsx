@@ -8,6 +8,7 @@ import { useRouter } from '../router'
 import PageGuide, { guideOf } from './PageGuide'
 import Shell from './Shell'
 import { type GuideKey, PAGE_GUIDES } from './pageGuideTexts'
+import { PRICE_LABELS } from '../test/priceWords'
 
 const SOURCES = import.meta.glob(['./Graph*.tsx', './graph*.ts', './Lifecycle*.tsx', './lifecycle*.ts*', './Maintenance*.tsx',
   './maintenance*.ts*', './Cost*.tsx', './cost*.ts*', './CutControl.tsx', '!./*.test.tsx'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
@@ -17,8 +18,8 @@ const PREFIX: Record<GuideKey, RegExp> = {
 /** The page's code without its comments. */
 const codeOf = (key: GuideKey) => Object.entries(SOURCES).filter(([file]) => PREFIX[key].test(file)).map(([, text]) => text).join('\n')
   .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-// words the server sends, so not in the page's code: the machine types (ml/), the price labels (portal/cost_prices.py)
-const FROM_SERVER = ['Turning centre', 'Machining Centre', 'Market price', 'Estimate, to be confirmed']
+// words the server sends, so not in the page's code: the machine types (ml/)
+const FROM_SERVER = ['Turning centre', 'Machining Centre']
 
 const KEYS = Object.keys(PAGE_GUIDES) as GuideKey[]
 const ADDRESS: Record<GuideKey, string> = {
@@ -110,6 +111,7 @@ describe('PageGuide: the texts', () => {
     expect(guide.steps.length).toBeLessThanOrEqual(5)
     expect(all.split(/\s+/).length).toBeLessThanOrEqual(190)
     expect(all).not.toMatch(/\b(demo|synthetic|sample data|generated|real data|SQL|API|node|edge|parser|database|model run)\b/i)
+    expect(all).not.toMatch(PRICE_LABELS)
     if (key !== 'lifecycle') expect(all).not.toMatch(/\bsimulated\b/i)
   })
 

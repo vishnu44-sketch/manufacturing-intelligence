@@ -273,6 +273,7 @@ describe('App', () => {
     expect(parseRoute('/system')).toEqual({ kind: 'system' })
     expect(parseRoute('/cost')).toEqual({ kind: 'cost' }) // 09-Dec: the Cost Estimator
     expect(parseRoute('/cost/')).toEqual({ kind: 'cost' })
+    expect(parseRoute('/cost/prices', '?q=ball%206206')).toEqual({ kind: 'costPrices', q: 'ball 6206', group: '' }) // 28-Dec: its Price list
     // 18-Dec: Production, Bill of materials, Supply, Order to sale, the Document registry and /materials are removed
     for (const gone of ['/materials', '/production', '/bom', '/supply', '/order-to-sale', '/registry']) {
       expect(parseRoute(gone, '?product=fg00849')).toEqual({ kind: 'notfound' })

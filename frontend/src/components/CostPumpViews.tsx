@@ -75,9 +75,9 @@ export function PictureAndCost({ children, cost, roomy = false }: { children: Re
   )
 }
 
-export function CostBox({ children }: { children: ReactNode }) {
+export function CostBox({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <aside aria-label="Estimated cost" data-cost-box="" className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-3.5 py-3">
+    <aside aria-label="Estimated cost" data-cost-box="" className={cn('flex min-w-0 flex-col gap-3 rounded-lg border border-border px-3.5 py-3', className)}>
       {children}
     </aside>
   )

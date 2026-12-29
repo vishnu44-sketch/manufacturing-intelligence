@@ -11,7 +11,7 @@ import { fakeFetch } from '../test/fakeFetch'
 import { graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import type { GraphEdge, GraphNode, GraphNodeReply } from '../types'
-import { acrossView, byCategory, findWords } from './graphAcrossData'
+import { acrossView, findWords } from './graphAcrossData'
 import { type GraphLook, LOOK_COLOURS, LOOK_NAMES, kindLine, lookOf, nameOf, placeAddress, subOf } from './graphData'
 import GraphPage from './GraphPage'
 import { colourOf } from './traceData'
@@ -87,31 +87,31 @@ describe('what a card is', () => {
 })
 
 describe('the headings of the connections', () => {
-  const titles = (answer: GraphNodeReply) => acrossView(answer, answer.node.id).groups.map((group) => [group.title, group.link, group.looks])
+  const titles = (answer: GraphNodeReply) => acrossView(answer, answer.node.id).map((group) => [group.title, group.looks])
 
   it('a machined part, a raw material, a purchased part, an assembly and a product say what each group holds', () => {
     expect(titles(connections(MACHINED, [['MADE_OF', 'Made from raw material', { raw_material: 1 }, [CASING]],
       ['USED_IN', 'Used in assemblies', { assembly: 285 }, [HEAD]]])))
-      .toEqual([['Made from raw material', '', ['raw_material']], ['Used in assemblies', '', ['assembly']]])
+      .toEqual([['Made from raw material', ['raw_material']], ['Used in assemblies', ['assembly']]])
     expect(titles(connections(CASING, [['USED_IN', 'Made into machined parts', { machined_part: 2 }, [MACHINED]]])))
-      .toEqual([['Made into machined parts', '', ['machined_part']]])
+      .toEqual([['Made into machined parts', ['machined_part']]])
     // a mix: one group, a mark for each kind
     expect(titles(connections(BEARING, [['USED_IN', 'Used in products and assemblies', { product: 3, assembly: 2 }, [PUMP, HEAD]]])))
-      .toEqual([['Used in products and assemblies', '', ['product', 'assembly']]])
+      .toEqual([['Used in products and assemblies', ['product', 'assembly']]])
     // of all its cards, also those not sent
     expect(titles(connections(HEAD, [['MADE_OF', 'Parts it contains', { machined_part: 4, purchased_part: 3, consumable: 1 }, [MACHINED]]])))
-      .toEqual([['Parts it contains', '', ['machined_part', 'purchased_part', 'consumable']]])
+      .toEqual([['Parts it contains', ['machined_part', 'purchased_part', 'consumable']]])
     expect(titles(connections(PUMP, [['MADE_OF', 'Parts it contains', { assembly: 1 }, [HEAD]]])))
-      .toEqual([['Parts it contains', '', ['assembly']]])
+      .toEqual([['Parts it contains', ['assembly']]])
   })
 
-  it('many products by category keep the heading; the search box names the kinds', () => {
+  it('many products keep the heading; the search box names the kinds', () => {
     const answer = connections(BEARING, [['USED_IN', 'Used in products', { product: 60 }, [PUMP]]])
     answer.groups[0].categories = [{ key: 'GCI', label: 'GCI', products: 60, amount: null, amount_text: '' }]
-    const [group] = byCategory(acrossView(answer, BEARING.id), answer, BEARING.id).groups
-    expect([group.title, group.looks]).toEqual(['Used in products, by category', ['category']])
+    const [group] = acrossView(answer, BEARING.id)
+    expect([group.title, group.looks, group.lists?.length]).toEqual(['Used in products', ['product'], 1])
     const used = connections(MACHINED, [['USED_IN', 'Used in assemblies', { assembly: 9 }, [HEAD]]])
-    expect(findWords(acrossView(used, MACHINED.id).groups)).toBe('Find an assembly…')
+    expect(findWords(acrossView(used, MACHINED.id))).toBe('Find an assembly…')
   })
 })
 
@@ -128,20 +128,21 @@ describe('on the page', () => {
   it('a machined part: the panel says what it is; its raw material and its assembly have their own mark, in the legend too', async () => {
     open3d(MACHINED, { [nodeUrl(MACHINED)]: { body: connections(MACHINED, [['MADE_OF', 'Made from raw material', { raw_material: 1 }, [CASING]],
         ['USED_IN', 'Used in assemblies', { assembly: 285 }, [HEAD]]]) } })
-    const made = await within(await screen.findByRole('complementary', { name: 'Node details' })).findByRole('region', { name: 'Made from raw material' })
+    const row = (name: string) => within(panel()).getByRole('button', { name }).closest('li') as HTMLElement
+    await within(await screen.findByRole('complementary', { name: 'Node details' })).findByRole('button', { name: 'Casing FC200' })
     expect(within(panel()).getByText('Machined part - made here from raw material')).toBeInTheDocument()
-    expect(marks(made)).toEqual(['raw_material', 'raw_material']) // the heading's mark and the card's
-    const used = within(panel()).getByRole('region', { name: 'Used in assemblies' })
-    expect(marks(used)).toEqual(['assembly', 'assembly'])
-    expect(used).toHaveTextContent('1 of 285')
+    expect(marks(row('Casing FC200'))).toEqual(['raw_material'])     // one record: itself, with the group's name
+    expect(row('Casing FC200')).toHaveTextContent('Made from raw material')
+    expect(marks(row('Used in assemblies'))).toEqual(['assembly'])
+    expect(row('Used in assemblies')).toHaveTextContent('285')
     const legend = () => document.querySelector('.graph3d [role="img"] > [aria-hidden="true"]') as HTMLElement
     await waitFor(() => expect(marks(legend())).toEqual(['assembly', 'machined_part', 'raw_material']))
     expect(legend()).toHaveTextContent('AssemblyMachined partRaw material')
     const graph = lastGraph()
-    expect(graph.props.nodeColor(graph.node(HEAD.id))).toBe(LOOK_COLOURS.assembly)
+    expect(graph.props.nodeColor(graph.node('within|USED_IN||'))).toBe(LOOK_COLOURS.assembly)
   })
 
-  it('the card in the middle: its own numbers and how many each group has in all', async () => {
+  it('the card in the middle: its own numbers; how many each group has in all: in the list under them, once', async () => {
     const link = (card: GraphNode, type: string): GraphEdge => ({ id: `${type}|${card.id}`, source: card.id, target: TROCHOID.id, type,
       amount: 1000, amount_text: '1,000.00' })
     const answer: GraphNodeReply = { node: { ...TROCHOID, sub: '591 products' }, period: PERIOD, notes: [], neighbours: [PUMP, SAKURA, SELLERS[0]],
@@ -151,9 +152,8 @@ describe('on the page', () => {
     open3d(TROCHOID, { [nodeUrl(TROCHOID)]: { body: answer } })
     const details = await screen.findByRole('region', { name: 'Middle card details' })
     expect(details).toHaveTextContent('591 products')
-    expect(details).toHaveTextContent('Customers2,493')
-    expect(within(panel()).getByRole('region', { name: 'Products' })).toHaveTextContent('1 of 591')
-    expect(screen.getByText(/^3 of 3,114 connections/)).toBeInTheDocument()
+    expect(details).not.toHaveTextContent('Customers')
+    expect(within(within(panel()).getByRole('region', { name: /^Connections of/ })).getAllByRole('listitem').map((one) => one.textContent)).toEqual(['Products591', 'Customers2,493', 'Sales people30'])
     await waitFor(() => expect(lastGraph().node(TROCHOID.id).node).toMatchObject({ sub: '591 products', amount: TROCHOID.amount }))
   })
 })

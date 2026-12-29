@@ -12,9 +12,9 @@ from django.core.files.base import ContentFile
 from django.core.management import CommandError, call_command
 from django.urls import reverse
 
-from portal import cost, cost_demo, cost_jobs, cost_links, cost_model, cost_prices
+from portal import cost, cost_api, cost_demo, cost_jobs, cost_links, cost_model, cost_prices
 from portal.management.commands import seed_cost_demo
-from portal.models import CadPart, CostModelRun, CostOperation, CostRoute, MaterialRate
+from portal.models import CadPart, CostModelRun, CostOperation, CostRoute, MaterialRate, PriceListEntry
 
 pytestmark = pytest.mark.django_db
 
@@ -94,12 +94,9 @@ def test_seed_never_overwrites_a_real_row():
     assert set(MaterialRate.objects.filter(grade="SUS304").values_list("inr_per_kg", flat=True)) == {333}
 
 
-def test_a_price_file_with_an_entry_without_a_source_stops_the_seed(tmp_path, monkeypatch):
-    entries = json.loads(cost_prices.FILE.read_text(encoding="utf-8"))
-    entries[0]["sources"] = []
-    (tmp_path / "prices.json").write_text(json.dumps(entries), encoding="utf-8")
-    monkeypatch.setattr(cost_prices, "FILE", tmp_path / "prices.json")
-    with pytest.raises(CommandError, match="fc200_casting"):
+def test_an_empty_price_list_stops_the_seed():
+    PriceListEntry.objects.all().delete()
+    with pytest.raises(CommandError, match="price list is empty"):
         seed()
     assert not MaterialRate.objects.exists() and not CadPart.objects.exists()
 
@@ -256,6 +253,12 @@ def test_the_cost_replies_show_no_demo_words(client, user, monkeypatch):
     missing = client.post(reverse("api_cost_estimate"), data=json.dumps({
         "part_id": part.pk, "material_grade": "TI64", "batch_qty": 20}), content_type="application/json").json()
     assert options["materials"][0]["source"].startswith("Market price")
+    # 28-Dec owner rule: an estimate says where a price was found, never what kind of price it is
+    rate_line = next(line for line in estimate["assumptions"] if line.startswith("Material rate"))
+    assert "(" in rate_line and not re.search(r"market price|price list|confirmed", " ".join(estimate["assumptions"]), re.I)
+    for source, words in (("Price list, confirmed by the company", "set by the company"), ("Price list, set by the company", "set by the company"),
+                          ("Market price: Shop and 2 more", "Shop and 2 more"), ("Quote 12", "Quote 12")):
+        assert cost_api._rate_source(MaterialRate(source=source)) == words
     assert estimate["ok"] and estimate["simulated"] is True and options["model"]["simulated_labels"] is True
     for reply in (options, parts, estimate, missing):
         shown = [text for text in _texts(reply) if DEMO_WORDS.search(text)]

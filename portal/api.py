@@ -1280,12 +1280,14 @@ def graph_node(request):
     group is in order of its link's amount (else by name); &band=customer&offset=25: the next page of one group;
     &q=sak: the connections whose name or code holds the text (at most 100 characters), of every group. 23-Dec: a
     products group of more than 25 has its categories; &band=product&category=Trochoid pumps: the products of one.
-    28-Dec: every card has the groups of graph_across.py too (&band=RFQS&category=won ...); type=visit&id=<number>."""
+    28-Dec: every card has the groups of graph_across.py too (&band=RFQS&category=won ...); type=visit&id=<number>.
+    &only=customer:22&only=product:45 (with connections=1; the cards the user came through, first to last, at most 6): every
+    group, count and amount only of the records linked to all of them (graph_related.py); the reply adds only, whole, left_out."""
     get = request.GET
     return _graph_reply(lambda: knowledge_graph.node(get.get("type", ""), get.get("id", ""), get.get("fy", ""),
                                                      get.get("limit"), get.get("connections") == "1",
                                                      get.get("band", ""), get.get("offset"), get.get("q", ""),
-                                                     get.get("category", "")))
+                                                     get.get("category", ""), get.getlist("only")))
 
 
 @api_view(["GET"])

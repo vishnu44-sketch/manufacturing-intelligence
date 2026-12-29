@@ -17,7 +17,7 @@ import { cutName, factLine } from '../charts/graphLook'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { readColours } from '../charts/chartOption'
-import Graph3D, { DOUBLE, FULL_CARDS, JUNCTION, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
+import Graph3D, { DOUBLE, FULL_CARDS, MIDDLE_DISC, type Placing, SHORT_NAME, discSize, layoutUnit, placeNodes, startDistance } from '../charts/Graph3D'
 import { LAYER_CAPTIONS } from '../charts/graphLayers'
 import { charts, lastChart } from '../test/fakeEcharts'
 import { type Replies, fakeFetch as fakeFetchOnly } from '../test/fakeFetch'
@@ -199,7 +199,7 @@ async function drawAurora() {
 /** Into 3D, and waits for the graph to get its data. */
 async function into3d() {
   fireEvent.click(screen.getByRole('button', { name: '3D view' }))
-  await waitFor(() => expect(lastGraph()?.ids().filter((id: string) => !id.startsWith(JUNCTION))).toEqual(AURORA_ONLY))
+  await waitFor(() => expect(lastGraph()?.ids()).toEqual(AURORA_ONLY))
   return lastGraph()
 }
 

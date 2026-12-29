@@ -1,19 +1,18 @@
-// 24-Dec: Show connections near the card (the Knowledge graph's 3D view): the button beside the selected card in the
-// picture (Graph3D `beside`, placed by charts/besideCard.ts) and at the top of its details. 28-Dec: it puts that card in the
-// middle with ITS connections; the card in the middle has none. It follows the card and never fills the page assistant's
-// question; in 2D it stands in the details.
+// 24-Dec: the button at a card of the Knowledge graph's 3D picture (Graph3D `beside`, placed by charts/besideCard.ts). 28-Dec
+// (owner: "remove Show connections here, it comes only from the center"): it stands under the middle card only. It follows the card and
+// never fills the page assistant's question.
 // 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { besidePlace, crosses } from '../charts/besideCard'
+import { besidePlace } from '../charts/besideCard'
 import { askOfClick } from '../pageHelpClick'
-import { OTHER, PUMP, SAKURA, acrossReplies, nodeUrl } from '../test/acrossReplies'
+import { MANY_ACROSS, PUMP, PUMP_SINGLES, TROCHOID, SAKURA, acrossReplies, nodeUrl } from '../test/acrossReplies'
 import { charts } from '../test/fakeEcharts'
-import { type Replies, fakeFetch } from '../test/fakeFetch'
+import { fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import GraphPage from './GraphPage'
-import { placeAddress } from './graphData'
+import { placeAddress, viewAddress } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
@@ -34,24 +33,16 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+/** The pump with a customer, a category and a page: a card each. */
+const singles = () => acrossReplies({ [nodeUrl(PUMP)]: { body: PUMP_SINGLES } })
 const panel = () => screen.getByRole('complementary', { name: 'Node details' })
 const asked = (fetch: ReturnType<typeof fakeFetch>, url: string) => fetch.mock.calls.filter(([u]) => String(u) === url).length
 /** The box in the picture that holds the button beside a card (null: none), and its button. */
 const besideBox = () => document.querySelector<HTMLElement>('.graph3d-beside')
-const beside = (name: string | RegExp) => within(besideBox() as HTMLElement).queryByRole('button', { name })
 /** The library draws a frame (the camera or a card moved). */
 const draw = (graph: FakeForceGraph) => act(() => { (graph.stage as unknown as { onBeforeRender: () => void }).onBeforeRender() })
 /** Puts a card somewhere in the picture (the fake's screen is the graph's own x and y). */
 const moveTo = (graph: FakeForceGraph, id: string, x: number, y: number) => Object.assign(graph.node(id), { x, y, z: 0 })
-
-async function pumpIn3d(replies: Replies = acrossReplies(), hidden = false) {
-  const fetch = fakeFetch(replies)
-  window.localStorage.setItem('mi.graphView', '3d')
-  if (hidden) window.localStorage.setItem('mi.graphPanel', 'hidden')
-  renderAt(placeAddress(PUMP.id), <GraphPage />)
-  await waitFor(() => expect(lastGraph()?.ids()).toContain(SAKURA.id))
-  return fetch
-}
 
 describe('where the button stands beside a card (besideCard)', () => {
   const area = { left: 0, right: 800, top: 0, bottom: 500 }
@@ -87,118 +78,71 @@ describe('where the button stands beside a card (besideCard)', () => {
     expect(besidePlace(mine[0], mine, size, area, [{ left: 0, right: 800, top: 0, bottom: 500 }])!.side).toBe('right')
     expect(besidePlace(disc(60, 20), [disc(60, 20)], size, { left: 0, right: 120, top: 0, bottom: 30 })).toBeNull()
   })
-
-  it('24-Dec: the lines from the card to its groups are kept clear too - the other side, else a corner of the picture', () => {
-    const mine = [disc(400, 250), label(400, 250)]
-    const to = (x: number, y: number) => ({ x1: 400, y1: 250, x2: x, y2: y })
-    const right = [to(520, 80), to(520, 200), to(520, 300), to(520, 420)]
-    expect(crosses(right[1], boxAt({ x: 428, y: 236 }))).toBe(true)              // right of the disc: on a line
-    expect(crosses(right[1], boxAt({ x: 232, y: 236 }))).toBe(false)
-    const place = besidePlace(mine[0], mine, size, area, [], right)!
-    expect(place.side).toBe('left')                                             // groups on the right only: left of the item
-    expect(right.some((line) => crosses(line, boxAt(place)))).toBe(false)
-    // groups on both sides, steep lines up and down as well: no side is free - a corner of the picture (top left first)
-    const both = [...right, to(280, 80), to(280, 200), to(280, 300), to(280, 420), to(440, 60), to(360, 60), to(440, 460), to(360, 460)]
-    const corner = besidePlace(mine[0], mine, size, area, [], both)!
-    expect(corner).toEqual({ x: 6, y: 6, side: 'corner' })
-    expect(both.some((line) => crosses(line, boxAt(corner)))).toBe(false)
-    expect(covers(boxAt(corner), mine[0]) || covers(boxAt(corner), mine[1])).toBe(false)
-    // a card in that corner: the next corner
-    expect(besidePlace(mine[0], mine, size, area, [{ left: 0, right: 200, top: 0, bottom: 60 }], both)).toEqual({ x: 6, y: 466, side: 'corner' })
-    // without lines nothing changes: no corner is ever taken
-    expect(besidePlace(mine[0], mine, size, area, [disc(480, 250), disc(320, 250)])!.side).toBe('above')
-  })
-
-  it('28-Dec: a card of a tidy grid, cards on every side: on its own lower edge, never over another card', () => {
-    const chip = (x: number, y: number) => ({ left: x - 60, right: x + 60, top: y - 14, bottom: y + 40 })
-    const around = [chip(400, 180), chip(400, 320), chip(530, 250), chip(270, 250), chip(530, 180), chip(270, 180), chip(530, 320), chip(270, 320)]
-    const place = besidePlace(chip(400, 250), [chip(400, 250)], size, area, around, [], true)!
-    expect(place.side).toBe('edge')
-    expect(place.x + size.width / 2).toBe(400)
-    expect(besidePlace(chip(400, 250), [chip(400, 250)], size, area, [], [], true)!.side).not.toBe('edge')   // room beside it: there
-  })
 })
 
-describe('Show connections near the card', () => {
-  const select = async (graph: FakeForceGraph, id = SAKURA.id) => {
-    moveTo(graph, id, 300, 200)
-    act(() => graph.click(id))
-    await waitFor(() => expect(besideBox()).toHaveAttribute('data-beside', id))
-    draw(graph)
+describe('Show connections under the middle card', () => {
+  const inside = viewAddress(PUMP.id, [SAKURA.id])
+  const narrowed = `${nodeUrl(PUMP)}&only=${encodeURIComponent(SAKURA.id)}`
+  const NAME = `Show connections of ${PUMP.label}`
+  async function openInside(hidden = false) {
+    const { id, type, type_name, key, label } = SAKURA
+    const fetch = fakeFetch(acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS }, [narrowed]: { body: { ...PUMP_SINGLES, only: [{ id, type, type_name, key, label }] } } }))
+    window.localStorage.setItem('mi.graphView', '3d')
+    if (hidden) window.localStorage.setItem('mi.graphPanel', 'hidden')
+    renderAt(inside, <GraphPage />)
+    await waitFor(() => expect(lastGraph()?.ids()).toContain(SAKURA.id))
+    moveTo(lastGraph(), PUMP.id, 300, 200)
+    draw(lastGraph())
+    return fetch
   }
 
-  it('none for the card in the middle; a card clicked: beside it and at the top of its details, the same words', async () => {
-    await pumpIn3d()
-    expect(screen.queryByRole('button', { name: /Show connections/ })).not.toBeInTheDocument()
+  it('a card beside the middle one: only Go inside, in its details', async () => {
+    fakeFetch(singles())
+    window.localStorage.setItem('mi.graphView', '3d')
+    renderAt(placeAddress(PUMP.id), <GraphPage />)
+    await waitFor(() => expect(lastGraph()?.ids()).toContain(SAKURA.id))
+    act(() => lastGraph().click(SAKURA.id))
+    await within(panel()).findByRole('button', { name: `Go inside ${SAKURA.label}` })
+    expect(screen.queryByRole('button', { name: /Show connections/, hidden: true })).toBeNull()
     expect(besideBox()).toBeNull()
-    await select(lastGraph())
-    const near = screen.getAllByRole('button', { name: `Show connections of ${SAKURA.label}` })
-    expect(near.map((button) => button.getAttribute('data-near'))).toEqual(['card', 'panel'])
-    for (const button of near) {
-      expect(button).toHaveTextContent(/^Show connections$/)
-      expect(button.className).toContain('focus-visible:ring-3')                       // the focus ring
-      expect(`${button.textContent} ${button.title}`).not.toMatch(/chain|demo|simulat|synthetic|sample/i)
-    }
-    expect(within(panel()).getByRole('region', { name: 'Card details' })).toContainElement(near[1])
   })
 
-  it('it follows the selected card: the card moved, the camera turned behind it', async () => {
-    await pumpIn3d()
+  it('inside a path: under the middle card and beside the title, never at a card clicked; it follows its card', async () => {
+    await openInside()
     const graph = lastGraph()
-    await select(graph)
+    const near = () => [...document.querySelectorAll('[data-near]')].map((one) => one.getAttribute('data-near'))
+    expect(near()).toEqual(['header', 'card'])
+    act(() => graph.click(TROCHOID.id))
+    await within(panel()).findByRole('button', { name: `Go inside ${TROCHOID.label}` })
+    expect(near()).toEqual(['header', 'card'])
+    expect(document.querySelectorAll('.graph3d-beside')).toHaveLength(1)
+    expect(besideBox()).toHaveAttribute('data-beside', PUMP.id)
     const first = besideBox()!.style.transform
     expect(first).toMatch(/^translate\(\d+px, \d+px\)$/)
-    moveTo(graph, SAKURA.id, 420, 260)
+    moveTo(graph, PUMP.id, 420, 260)
     draw(graph)
     expect(besideBox()!.style.transform).not.toBe(first)
-    // out of the picture, or behind the camera: no button (not for a screen reader or the keyboard either)
-    moveTo(graph, SAKURA.id, 2000, 260)
+    moveTo(graph, PUMP.id, 2000, 260)                                                 // out of the picture
     draw(graph)
     expect(besideBox()!.style.visibility).toBe('hidden')
-    expect(beside(`Show connections of ${SAKURA.label}`)).not.toBeInTheDocument()
-    moveTo(graph, SAKURA.id, 420, 260)
-    draw(graph)
-    expect(besideBox()!.style.visibility).toBe('visible')
-    act(() => graph.click(OTHER.id))
-    await waitFor(() => expect(besideBox()).toHaveAttribute('data-beside', OTHER.id))
   })
 
-  it.each(['card', 'panel'] as const)('a click on the one at the %s: that card in the middle with its connections, asked once', async (place) => {
-    const fetch = await pumpIn3d()
-    await select(lastGraph())
-    const button = document.querySelector<HTMLElement>(`[data-near="${place}"]`)!
-    fireEvent.click(button, { detail: 2 })                                              // the 2nd click of a double-click: nothing
-    expect(asked(fetch, nodeUrl(SAKURA))).toBe(0)
+  it.each([false, true])('a click: the whole card, asked once; the 2nd click of a double-click does nothing (details hidden, full screen: %s)', async (hidden) => {
+    const fetch = await openInside(hidden)
+    if (hidden) fireEvent.click(screen.getByRole('button', { name: /Full screen/ }))
+    draw(lastGraph())
+    const button = document.querySelector<HTMLElement>('[data-near="card"]')!
+    expect(button).toHaveAccessibleName(NAME)
+    fireEvent.click(button, { detail: 2 })
+    expect(asked(fetch, nodeUrl(PUMP))).toBe(0)
     fireEvent.click(button, { detail: 1 })
-    await within(panel()).findByRole('region', { name: `Connections of ${SAKURA.label}` })
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    expect(asked(fetch, nodeUrl(SAKURA))).toBe(1)
-    expect(besideBox()).toBeNull()
+    await waitFor(() => expect(screen.getByText(`Everything about ${PUMP.label}`)).toBeInTheDocument())
+    expect(asked(fetch, nodeUrl(PUMP))).toBe(1)
+    expect(besideBox()).toHaveTextContent(/^↩Back to [^↩]+ view$/)
   })
 
-  it('the details hidden, in full screen: a click on a card opens them, the button beside it works', async () => {
-    await pumpIn3d(acrossReplies(), true)
-    expect(screen.queryByRole('complementary', { name: 'Node details' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Full screen/ }))
-    await select(lastGraph())
-    fireEvent.click(beside(`Show connections of ${SAKURA.label}`)!)
-    await waitFor(() => expect(lastGraph().ids()[0]).toBe(SAKURA.id))
-    expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument()
-  })
-
-  it('it is a button for the page assistant too: a click on it offers no question (a click on a card does)', async () => {
-    await pumpIn3d()
-    const offered = vi.fn()
-    document.addEventListener('page-help-ask', offered)
-    try {
-      await select(lastGraph())
-      expect(offered).toHaveBeenCalledTimes(1)                                          // the card itself
-      for (const button of screen.getAllByRole('button', { name: `Show connections of ${SAKURA.label}`, hidden: true })) {
-        expect(askOfClick(button)).toBeNull()
-        expect(askOfClick(button.querySelector('svg')!)).toBeNull()
-      }
-    } finally {
-      document.removeEventListener('page-help-ask', offered)
-    }
+  it('for the page assistant it is a button: no question (a click on a card does)', async () => {
+    await openInside()
+    for (const button of screen.getAllByRole('button', { name: /^Show connections/, hidden: true })) expect(askOfClick(button)).toBeNull()
   })
 })

@@ -1,25 +1,29 @@
-// 22-Dec: the connections of a card in the Knowledge graph (GraphConnections, GraphAcross, graphAcrossData): the bands, their
-// layout in 3D (no two cards or headings overlap), 5 cards of a band and "+N more" (its list: GraphListPopup.test.tsx), the
-// search past them, many products by category, a drawing that stops. Going from card to card and back: GraphWalk.test.tsx.
-// 3d-force-graph and ECharts are fakes; the fetch answers from test/acrossReplies.ts.
+// 22-Dec: the connections of a card in the Knowledge graph (GraphConnections, GraphAcross, graphAcrossData). 28-Dec (owner: "too
+// many, not able to see"): one card for each group, a group of one record as that record; where they stand (acrossLayout: no
+// two overlap, no line over a card), the panel's list and its search, a drawing that stops. The popup of a list:
+// GraphListPopup.test.tsx; going from card to card and back: GraphWalk.test.tsx, GraphInside.test.tsx. 3d-force-graph and
+// ECharts are fakes; the fetch answers from test/acrossReplies.ts.
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ACROSS_COPY, type AcrossCard as Connection, ACROSS_EDGE, acrossView, canDrillAcross, byCategory, findWords, isCategoryCard, listOf, rowWords, shownAcross } from './graphAcrossData'
-import { Group, type Sprite, ShaderLib } from 'three'
-import { ACROSS_HEAD, type AcrossCard, JUNCTION, MORE, acrossGroups, acrossLayout } from '../charts/Graph3D'
-import { type AcrossGroup3D, ACROSS_JOIN, FIT_PAD, MORE_SIZE, ZOOM_ROOM, acrossPicture, chipSizes, moreId, wrapName } from '../charts/acrossLayout'
+import { ACROSS_COPY, type AcrossCard, ACROSS_EDGE, acrossView, canDrillAcross, drawnIds, findWords, groupCard, isListCard, listOf, listOfId, rowWords, withFoundLists } from './graphAcrossData'
+import { type Group, Scene, type Sprite, ShaderLib } from 'three'
+import { FIT_PAD, ZOOM_IN, acrossPlan, wrapName } from '../charts/acrossLayout'
+import { readColours } from '../charts/chartOption'
+import ConnectionLines, { type Line3D } from '../charts/connectionLines3d'
+import ConnectionLines2D from '../charts/connectionLines2d'
+import { FAINT, GROW_MS, STRONG } from '../charts/connectionLook'
 import type { GraphNode, GraphNodeReply } from '../types'
 import { charts } from '../test/fakeEcharts'
 import { type Replies, fakeFetch } from '../test/fakeFetch'
 import { type FakeForceGraph, graphs, lastGraph } from '../test/fakeForceGraph'
 import { renderAt } from '../test/render'
 import {
-  BUYERS, CATEGORIES, MANY_ACROSS, MOTORS, PUMPS, SAKURA_ACROSS, productsReply, SELLERS, STATES, foundReply,
-  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, ROTOR, ROTOR_ACROSS, SAKURA, TROCHOID, acrossReplies, node, nodeUrl,
+  BUYERS, CATEGORIES, MANY_ACROSS, PUMPS, SAKURA_ACROSS, SELLERS, STATES, foundReply, productsReply,
+  MILL, MOTOR, OTHER, PAGE, PUMP, PUMP_ACROSS, PUMP_SINGLES, ROTOR, ROTOR_ACROSS, SAKURA, TROCHOID, acrossReplies, node, nodeUrl,
 } from '../test/acrossReplies'
 import GraphPage from './GraphPage'
 import { READ_LIMIT } from './graphRead'
-import { TYPE_NAMES, placeAddress } from './graphData'
+import { placeAddress } from './graphData'
 
 vi.mock('../charts/echarts', () => import('../test/fakeEcharts'))
 vi.mock('../charts/echartsGraph', () => ({}))
@@ -53,213 +57,87 @@ async function pumpIn3d(replies: Replies = acrossReplies()) {
   return fetch
 }
 
-/** The cards the 3D drawing holds (not the bands' junctions). */
-const cards = (graph: FakeForceGraph) => graph.ids().filter((id: string) => !id.startsWith(JUNCTION) && !id.startsWith(MORE))
-const tiles = (graph: FakeForceGraph) => graph.ids().filter((id: string) => id.startsWith(MORE))
-/** The words of a card's (or tile's) picture. */
+/** The cards the 3D drawing holds. */
+const cards = (graph: FakeForceGraph) => graph.ids()
+/** The words of a card's picture. */
 const textOf = (graph: FakeForceGraph, id: string) => (drawnOf(graph, id).children as Sprite[])
   .filter((sprite) => sprite.visible && sprite.userData.text).map((sprite) => sprite.userData.text).join('|')
 /** The pictures of a card as the library would get them now (its group: visible, scale, opacity). */
 const drawnOf = (graph: FakeForceGraph, id: string) => graph.props.nodeThreeObject(graph.node(id)) as Group
-/** The captions in the scene (the layers' and the bands' headings). */
-const words = (graph: FakeForceGraph) => graph.stage.children.filter((child: unknown) => child instanceof Group)
-  .flatMap((group: Group) => group.children as Sprite[]).filter((sprite: Sprite) => sprite.userData.kind === 'caption')
+/** Does this line pass through the box? */
+const crosses = ({ x1, y1, x2, y2 }: { x1: number; y1: number; x2: number; y2: number }, box: { left: number; right: number; top: number; bottom: number }) =>
+  Array.from({ length: 21 }, (_, i) => [x1 + ((x2 - x1) * i) / 20, y1 + ((y2 - y1) * i) / 20])
+    .some(([x, y]) => x > box.left - 5 && x < box.right + 5 && y > box.top - 5 && y < box.bottom + 5)
 /** Do two boxes (x from left to right, y from bottom to top) overlap? */
 const overlap = (a: number[], b: number[]) => a[0] < b[1] && b[0] < a[1] && a[2] < b[3] && b[2] < a[3]
+/** The rows of the panel's list. */
+const rows = (label = PUMP.label) => within(acrossBox(label)).getAllByRole('listitem').map((row) => row.textContent)
+const CUSTOMERS = 'within|BOUGHT|customer|'
+const PRODUCTS = 'within|BOUGHT|product|'
 
+describe('one card for each group (graphAcrossData)', () => {
+  const made = (reply: GraphNodeReply, anchor = reply.node.id) => acrossView(reply, anchor).map((group) => groupCard(group, anchor))
+  const said = (reply: GraphNodeReply) => made(reply).map(({ node: { id, label, line } }) => [id, label, line])
 
-describe('the bands across a card (graphAcrossData)', () => {
-  it('a product: its customers (2 of 14, with what they bought), its category and its page - each once, linked from the card', () => {
-    const view = acrossView(PUMP_ACROSS, PUMP.id)
-    expect(view.groups.map((group) => [group.title, group.link, group.shown, group.total])).toEqual([
-      ['Customers', 'Bought', 2, 14], ['Categories', 'In category', 1, 1], ['Document pages', 'Covered by', 1, 1]])
-    expect(view.groups[0].amount).toBe(600000)
-    expect(view.nodes.map((one) => one.id)).toEqual([SAKURA.id, OTHER.id, TROCHOID.id, PAGE.id])
-    expect(view.edges.every((edge) => edge.id.startsWith(ACROSS_EDGE))).toBe(true)
+  it('a group of many: its name and how many, in all; a group of one record: that record, with the group\'s name', () => {
+    expect(said(PUMP_ACROSS)).toEqual([[CUSTOMERS, 'Customers', '14'], [TROCHOID.id, TROCHOID.label, 'Category'], [PAGE.id, PAGE.label, 'Document']])
+    expect(said(MANY_ACROSS)).toEqual([[CUSTOMERS, 'Customers', '27'], ['within|HANDLED_BY|sales_person|', 'Sales people', '7'],
+      ['within|IN_STATE|state|', 'States / countries', '5'], [TROCHOID.id, TROCHOID.label, 'Category']])
+    for (const { drawn } of made(MANY_ACROSS)) expect(drawn.id.startsWith(ACROSS_EDGE)).toBe(true)
   })
 
-  it('a BOM card (its one-step bands): by band; the card drawn as a copy keeps the links on the drawn id', () => {
-    const view = acrossView(ROTOR_ACROSS, `${ROTOR.id}#again`)
-    expect(view.groups.map((group) => [group.title, group.cards.map((card) => card.node.id)])).toEqual([
-      ['Used in', [PUMP.id, MOTOR.id]], ['Supplied by', [MILL.id]]])
-    expect(view.edges.map((edge) => edge.source)).toEqual(Array(3).fill(`${ROTOR.id}#again`))
+  it('many products: still one card, with the amount of all of them (its lists cover them); the lists are no cards', () => {
+    expect(said(SAKURA_ACROSS)).toEqual([[PRODUCTS, 'Products', '280 · INR 10.1 Cr'], ['sales_person:5', 'Rekha', 'Sales person']])
   })
 
-  it('every kind of card has connections of its own, a list card none', () => {
-    expect(canDrillAcross(PUMP)).toBe(true)
-    expect(canDrillAcross(node('visit', 'SV-1', 'Visit'))).toBe(true)
-    expect(canDrillAcross(PAGE)).toBe(true)
+  it('an amount only when it is that of the whole group, and not of who sold it', () => {
+    const all = (total: number) => ({ ...PUMP_ACROSS, neighbours: [SAKURA, OTHER], groups: [{ ...PUMP_ACROSS.groups[0], total }] })
+    expect(said(all(2))[0][2]).toBe('2 · INR 6 L')
+    expect(said(all(14))[0][2]).toBe('14')
+    const sellers = { ...MANY_ACROSS, neighbours: SELLERS, groups: [MANY_ACROSS.groups[1]] }
+    expect(acrossView(sellers, PUMP.id)[0].amount).toBeGreaterThan(0)
+    expect(said(sellers)[0][2]).toBe('7')
   })
 
-  // the layout of the connections (px from the anchor, y up): cards of a real width, headings as wide as their text
-  const ANCHOR = { side: 90, up: 34, down: 84 }
-  const headW = (caption: string) => caption.length * 7
-  const bandsOf = (counts: Record<string, number>) => Object.entries(counts)
-    .map(([title, n]) => ({ title, ids: Array.from({ length: n }, (_, i) => `${title}-${i}`) }))
-  const sizesOf = (groups: { ids: string[] }[], w = (i: number) => 110 - (i % 3) * 20): Map<string, AcrossCard> =>
-    new Map(groups.flatMap((group) => group.ids).map((id, i) => [id, { w: w(i), up: 13, down: 42 }]))
-  /** Every card's box, every heading's box (px, x from left to right, y from bottom to top) of a layout. */
-  const boxesOf = (plan: ReturnType<typeof acrossLayout>, sizes: Map<string, AcrossCard>) => ({
-    cards: [...plan.spots].map(([id, spot]) => {
-      const size = sizes.get(id)!
-      return [spot.x - size.w / 2, spot.x + size.w / 2, spot.y - size.down, spot.y + size.up]
-    }),
-    heads: plan.heads.map((head) => [head.x, head.x + head.width, head.y - ACROSS_HEAD / 2, head.y + ACROSS_HEAD / 2]),
+  it('a BOM card: its groups by name; the middle drawn as a copy keeps the links on the drawn id; the kind of its cards', () => {
+    const anchor = `${ROTOR.id}#again`
+    expect(made(ROTOR_ACROSS, anchor).map(({ node: one, drawn }) => [one.label, one.line, drawn.source])).toEqual([
+      ['Used in', '2', anchor], ['Precision Mills', 'Supplied by', anchor]])
+    const bar = (key: string) => node('item', key, key, { item_type: 'Raw stock' })
+    const parts = made({ ...ROTOR_ACROSS, neighbours: [bar('A'), bar('B')], edges: [], groups: [{ edge: 'other', type: 'item', shown: 2, total: 2 }] } as GraphNodeReply)
+    expect(parts[0].node).toMatchObject({ type: 'item', item_type: 'Raw stock' })
   })
 
-  it('the connections of a customer (25 products, 1, 1, 2): no two cards, no two headings overlap, all in the drawing', () => {
-    const groups = bandsOf({ Products: 25, 'Sales people': 1, 'States / countries': 1, 'Sale types': 2 })
-    const sizes = sizesOf(groups)
-    const plan = acrossLayout(groups, sizes, ANCHOR, { width: 1100, height: 640 }, headW)
-    expect(plan.spots.size).toBe(29)
-    expect(plan.scale).toBeLessThanOrEqual(1)                                         // it fits: the camera needs no step back
-    const { cards: boxes, heads } = boxesOf(plan, sizes)
-    const anchor = [-ANCHOR.side, ANCHOR.side, -ANCHOR.down, ANCHOR.up]
-    boxes.forEach((box, i) => {
-      expect(overlap(box, anchor)).toBe(false)
-      boxes.slice(i + 1).forEach((other) => expect(overlap(box, other)).toBe(false))
-      heads.forEach((head) => expect(overlap(box, head)).toBe(false))
-    })
-    heads.forEach((head, i) => heads.slice(i + 1).forEach((other) => expect(overlap(head, other)).toBe(false)))
-    expect(plan.heads.map((head) => head.caption)).toEqual(['Products · 25', 'Sales people · 1', 'States / countries · 1', 'Sale types · 2'])
-    // side by side: at least a whole card width apart (the wider of the two halves each) and a gap
-    const spots = [...plan.spots.values()]
-    for (const a of spots) for (const b of spots) if (a !== b && a.y === b.y) expect(Math.abs(a.x - b.x)).toBeGreaterThanOrEqual(110 + 10)
-  })
-
-  it('each band: its heading over its cards, its junction just before its heading on the anchor\'s side, the trunk room clear', () => {
-    const groups = bandsOf({ Customers: 2, Categories: 1, 'Document pages': 1 })
-    const sizes = sizesOf(groups, () => 60)
-    const plan = acrossLayout(groups, sizes, ANCHOR, { width: 1000, height: 560 }, headW)
-    groups.forEach((group, band) => {
-      const head = plan.heads[band]
-      const join = plan.junctions[band]
-      const mine = group.ids.map((id) => plan.spots.get(id)!)
-      for (const spot of mine) {
-        expect(spot.x).toBeGreaterThan(ANCHOR.side)                                 // one side does: right of the anchor
-        expect(spot.y + 13).toBeLessThanOrEqual(head.y - ACROSS_HEAD / 2)            // under its heading
-        expect(spot.x - 30).toBeGreaterThan(join.x)                                  // right of its junction
-      }
-      expect(join.x).toBeGreaterThan(ANCHOR.side)                                    // the trunk passes no card
-      expect(join.x).toBeLessThan(head.x)
-      // 24-Dec: no box around a band - its line ends in a dot just before its heading, at the heading's height: it
-      // runs only in the room between the anchor and the bands and passes no card and no words
-      expect(join.x).toBe(head.x - ACROSS_JOIN)
-      expect(join.y).toBe(head.y)
-      expect('panel' in join).toBe(false)
-    })
-    // the box the camera shows: the anchor and the bands' own blocks, nothing around them
-    const all = [...plan.spots.values()]
-    expect(plan.box.left).toBe(-ANCHOR.side)
-    expect(plan.box.right).toBeGreaterThanOrEqual(Math.max(...all.map((spot) => spot.x + 30), ...plan.heads.map((head) => head.x + head.width)))
-    expect(plan.box.top).toBeCloseTo(plan.heads[0].y + ACROSS_HEAD / 2)
-    expect(plan.heads.map((head) => head.y)).toEqual([...plan.heads.map((head) => head.y)].sort((a, b) => b - a)) // top down
-    expect(plan.box.top + plan.box.bottom).toBeCloseTo(0)  // the stack centred on the anchor's row
-  })
-
-  it('a band\'s "+N more" tile stands right after its last card (the left of its place)', () => {
-    const groups: AcrossGroup3D[] = [{ title: 'Customers', ids: ['a', 'b', 'c', 'd', 'e'], total: 12, more: 5 }, { title: 'Sale types', ids: ['x', 'y'] }]
-    const chip = { w: 200, h: 50 }
-    const plan = acrossLayout(groups, chipSizes(groups, chip), ANCHOR, { width: 1100, height: 640 }, headW)
-    const tile = plan.spots.get(moreId(groups[0]))!
-    const last = plan.spots.get('e')!
-    const first = plan.spots.get('a')!
-    // its left end where a card's would be: in the row of the last card right after it, or under the first card
-    const lefts = [...plan.spots.values()].filter((spot) => spot !== tile).map((spot) => spot.x - chip.w / 2)
-    expect(lefts).toContain(tile.x - MORE_SIZE.w / 2)
-    if (tile.y === last.y) expect(tile.x - MORE_SIZE.w / 2).toBeGreaterThan(last.x + chip.w / 2)
-    else expect(tile.x - MORE_SIZE.w / 2).toBe(first.x - chip.w / 2)
-    expect(tile.x + MORE_SIZE.w / 2).toBeLessThanOrEqual(plan.box.right)
-    expect(tile.y - MORE_SIZE.h / 2).toBeGreaterThanOrEqual(plan.box.bottom)
-    // a band on the left of the anchor: its heading at its right end, its junction just after it (on the anchor's side)
-    const many = bandsOf({ Products: 12, Second: 6, Third: 3, Fourth: 2 })
-    const narrow = acrossLayout(many, sizesOf(many, () => 90), ANCHOR, { width: 1400, height: 330 }, headW)
-    const leftJoins = narrow.junctions.filter((join) => join.x < 0)
-    expect(leftJoins.length).toBeGreaterThan(0)
-    for (const join of leftJoins) {
-      const head = narrow.heads.find((one) => one.band === join.band)!
-      expect(join.x).toBe(head.x + head.width + ACROSS_JOIN)
-      expect(join.y).toBe(head.y)
-      expect(join.x).toBeLessThan(-ANCHOR.side)
-      for (const id of many[join.band].ids) expect(narrow.spots.get(id)!.x + 45).toBeLessThanOrEqual(head.x + head.width + 0.001)
-    }
-  })
-
-  it('too tall for one side: the next bands go left of the anchor (still clear of each other); a long heading widens its block', () => {
-    const groups = bandsOf({ Products: 12, 'A very long heading for one card': 1, Third: 3, Fourth: 2 })
-    const sizes = sizesOf(groups, () => 90)
-    const plan = acrossLayout(groups, sizes, ANCHOR, { width: 1400, height: 330 }, headW)
-    const left = [...plan.spots.values()].filter((spot) => spot.x < 0)
-    expect(left.length).toBeGreaterThan(0)
-    for (const spot of left) expect(spot.x).toBeLessThan(-ANCHOR.side)
-    const joinsLeft = plan.junctions.filter((join) => join.x < 0)
-    for (const join of joinsLeft) expect(join.x).toBeLessThan(-ANCHOR.side)
-    const { cards: boxes, heads } = boxesOf(plan, sizes)
-    boxes.forEach((box, i) => boxes.slice(i + 1).forEach((other) => expect(overlap(box, other)).toBe(false)))
-    heads.forEach((head, i) => heads.slice(i + 1).forEach((other) => expect(overlap(head, other)).toBe(false)))
-    heads.forEach((head) => boxes.forEach((box) => expect(overlap(head, box)).toBe(false)))
-  })
-
-  it('the bands: as given (each card once, only the ones drawn), the rest by type; none given: one per type', () => {
-    const types: Record<string, GraphNode['type']> = { s: 'customer', o: 'customer', t: 'category', p: 'document' }
-    const typeOf = (id: string) => types[id]
-    expect(acrossGroups(['s', 'o', 't', 'p'], typeOf, [{ title: 'Customers', ids: ['s', 'x', 'o'] }, { title: 'Again', ids: ['s'] }]))
-      .toEqual([{ title: 'Customers', ids: ['s', 'o'] }, { title: TYPE_NAMES.category, ids: ['t'] }, { title: TYPE_NAMES.document, ids: ['p'] }])
-    expect(acrossGroups(['t', 's', 'o'], typeOf).map((group) => [group.title, group.ids]))
-      .toEqual([[TYPE_NAMES.category, ['t']], [TYPE_NAMES.customer, ['s', 'o']]])
-  })
-
-})
-
-describe('the 5 biggest, "+N more" and the search (graphAcrossData)', () => {
-  const all = acrossView(MANY_ACROSS, PUMP.id)
-  const customers = all.groups[0]
-
-  it('each band its first 5, "5 of N"; a band with 5 or fewer whole; the tile stands for all the rest', () => {
-    const view = shownAcross(all)
-    expect(view.groups.map((group) => [group.title, group.shown, group.total, group.more])).toEqual([
-      ['Customers', 5, 27, 22], ['Sales people', 5, 7, 2], ['States / countries', 5, 5, 0], ['Categories', 1, 1, 0]])
-    expect(view.nodes).toHaveLength(16)
+  it('every kind of card has connections of its own, a list card none; a record in two groups is drawn as a copy', () => {
+    for (const card of [PUMP, node('visit', 'SV-1', 'Visit'), PAGE]) expect(canDrillAcross(card)).toBe(true)
+    const [list, one] = made(PUMP_ACROSS)
+    expect([isListCard(list.node.id), canDrillAcross(list.node)]).toEqual([true, false])
+    expect(listOfId(list.node.id)).toEqual({ base: 'BOUGHT|customer', key: '' })
+    expect(listOfId('within|RFQS||won')).toEqual({ base: 'RFQS|', key: 'won' })
+    expect(drawnIds([one, list, one])).toEqual([TROCHOID.id, CUSTOMERS, `${TROCHOID.id}${ACROSS_COPY}1`])
   })
 
   it('a card has the amount of its link, or none - its own total stays apart', () => {
+    const [customers] = acrossView(MANY_ACROSS, PUMP.id)
     expect(customers.cards[0].node).toMatchObject({ amount: 5900000, invoices: 2 })
     expect(customers.cards[0].own.amount).toBe(59000000)
-    const page = acrossView(PUMP_ACROSS, PUMP.id).groups[2].cards[0]
+    const page = acrossView(PUMP_ACROSS, PUMP.id)[2].cards[0]
     expect([page.node.amount, page.node.amount_text]).toEqual([null, ''])
   })
 
-  it('a found card joins its band once, beside the first 5; one of a band of lists stays out of the drawing', () => {
-    const card = acrossView(foundReply([BUYERS[26]]), PUMP.id).groups[0].cards[0]
-    const found = [{ group: customers.key, card }]
-    expect(shownAcross(all, found).groups[0]).toMatchObject({ shown: 6, total: 27, more: 21 })
-    expect(shownAcross(all, [...found, ...found.map((one) => ({ ...one, card: customers.cards[0] }))]).groups[0].cards).toHaveLength(6)
-    const lists = byCategory(acrossView(SAKURA_ACROSS, SAKURA.id), SAKURA_ACROSS, SAKURA.id)
-    const pump = acrossView(productsReply(PUMPS, 210), SAKURA.id).groups[0].cards[0]
-    expect(shownAcross(lists, [{ group: lists.groups[0].key, card: pump }]).groups[0].cards).toEqual(lists.groups[0].cards)
-  })
-
-  it('many products: category cards that add up to the band, no connections of their own; each one a list with its title', () => {
-    const plain = acrossView(SAKURA_ACROSS, SAKURA.id)
-    const lists = byCategory(plain, SAKURA_ACROSS, SAKURA.id)
-    const band = lists.groups[0]
-    expect([band.title, band.type, band.cards.length, band.within?.count]).toEqual(['Product categories', 'category', 3, 280])
-    expect(band.amount).toBe(CATEGORIES.reduce((sum, one) => sum + one.amount, 0))
-    for (const { node: one } of band.cards) {
-      expect(isCategoryCard(one.id)).toBe(true)
-      expect(one.id).not.toBe(`category:${one.key}`)
-      expect(canDrillAcross(one)).toBe(false)
-    }
-    expect(lists.groups.slice(1)).toEqual(plain.groups.slice(1))                              // the other bands as they were
-    expect(listOf(lists.groups, { base: band.key, key: 'Trochoid pumps' }, SAKURA)).toMatchObject({ band: 'product', key: 'Trochoid pumps', title: 'Trochoid pumps of Sakura Pumps', count: 210 })
-    expect(listOf(lists.groups, { base: band.key, key: 'No such' }, SAKURA)).toBeNull()
-    expect(listOf(lists.groups, { base: band.key, key: '' }, SAKURA)).toBeNull()               // (lists: never all of them in one)
-    expect(listOf(all.groups, { base: customers.key, key: '' }, PUMP)).toMatchObject({ band: 'customer', key: '', title: `Customers of ${PUMP.label}`, count: 27 })
+  it('the popup of a group: all of it, its lists as filters; the search finds a list by its name', () => {
+    const groups = acrossView(SAKURA_ACROSS, SAKURA.id)
+    expect(listOf(groups, 'BOUGHT|product', SAKURA)).toMatchObject({ band: 'product', title: 'Products of Sakura Pumps', count: 280, products: true,
+      filters: CATEGORIES.map(({ key, label, products }) => ({ key, label, count: products })) })
+    expect(listOf(groups, 'HANDLED_BY|sales_person', SAKURA, 'Pune')).toMatchObject({ title: 'Sales people of Sakura Pumps for Pune', filters: [], products: false })
+    expect(listOf(groups, 'NO|', SAKURA)).toBeNull()
+    const [found] = withFoundLists([], groups, SAKURA.id, 'MOTOR')
+    expect([found.title, found.cards.map((card) => [card.node.id, card.node.line])]).toEqual(['Product categories', [[`${PRODUCTS}Hydraulic motors`, '60 · INR 2 Cr']]])
   })
 
   it('a row of the list: its short facts, its amount at the right - only what the reply has', () => {
     const fact = (label: string, value: string) => ({ label, value, source: 'simulated' as const })
-    const row = (card: GraphNode, edge?: Connection['edge']) => rowWords({ node: card, own: card, edge } as Connection)
+    const row = (card: GraphNode, edge?: AcrossCard['edge']) => rowWords({ node: card, own: card, edge } as AcrossCard)
     expect(row(node('rfq', 'R1', 'RFQ-1', { amount: 1250000, sub: 'Won · 2 lines', facts: [fact('Status', 'Won'), fact('Enquiry', '04-May-2026'), fact('Lines', '1')] })))
       .toEqual({ line: 'Won · enquiry 04-May-2026 · 1 line', side: 'INR 12.5 L' })
     expect(row(node('plan', 'P1', 'PO-1', { facts: [fact('Planned quantity', '40'), fact('Made (good)', '38'), fact('Status', 'Completed'), fact('Actual finish', '02-Jun-2026')] })))
@@ -268,87 +146,153 @@ describe('the 5 biggest, "+N more" and the search (graphAcrossData)', () => {
     expect(row(node('customer', '1', 'New', {}))).toEqual({ line: '', side: '' })
   })
 
-  it('the words of the empty search box fit the bands', () => {
-    expect(findWords(all.groups)).toBe('Find a customer, sales person…')
-    expect(findWords(acrossView({ ...ROTOR_ACROSS, neighbours: [MILL] }, ROTOR.id).groups)).toBe('Find a supplier…')
-  })
-
-  it('the layout keeps a place for the tile, after the last card and clear of every card', () => {
-    const ids = ['a', 'b', 'c', 'd', 'e']
-    const sizes = new Map([...ids, `${MORE}k`].map((id) => [id, { w: 100, up: 16, down: 60 }]))
-    const plan = acrossLayout([{ key: 'k', title: 'Customers', ids, total: 27, more: 22 }], sizes, { side: 90, up: 34, down: 84 },
-      { width: 1100, height: 640 }, (caption) => caption.length * 7)
-    expect(plan.heads[0].caption).toBe('Customers · 5 of 27')
-    const tile = plan.spots.get(`${MORE}k`)!
-    for (const id of ids) {
-      const spot = plan.spots.get(id)!
-      expect(Math.abs(spot.x - tile.x) >= 100 || Math.abs(spot.y - tile.y) >= 76).toBe(true)
-    }
+  it('the words of the empty search box fit the groups', () => {
+    expect(findWords(acrossView(MANY_ACROSS, PUMP.id))).toBe('Find a customer, sales person…')
+    expect(findWords(acrossView({ ...ROTOR_ACROSS, neighbours: [MILL] }, ROTOR.id))).toBe('Find a supplier…')
   })
 })
 
-describe('no card, heading or tile covers another (acrossPicture)', () => {
-  const ANCHOR = { side: 95, up: 35, down: 85 }
-  // the bands of each anchor type: the big one takes n cards, the others as many as these cards usually have
-  const ANCHORS: Record<string, (n: number) => AcrossGroup3D[]> = {
-    customer: (n) => [band('Products in Trochoid pumps', n, 210), band('Sales people', 1, 1), band('States / countries', 1, 1), band('Sale types', 2, 2)],
-    product: (n) => [band('Customers', n, 440), band('Sales people', 5, 29), band('States / countries', 5, 20), band('Categories', 1, 1), band('Document pages', 2, 2)],
-    category: (n) => [band('Products', n, 552), band('Customers', n, 2544), band('Sales people', n, 30), band('Document pages', 4, 4)],
-    'sales person, state, sale type': (n) => [band('Customers', n, 3198), band('Product categories', 5, 5)],
-    'sales person, state, sale type, a category open': (n) => [band('Customers', n, 3198), band('Products in Hydraulic motors', n, 542)],
-    'sales person with few products': (n) => [band('Customers', n, 207), band('Products', n, 25)],
-    supplier: (n) => [band('Supplies purchased parts and consumables', n, 339)],
-    item: (n) => [band('Parts it contains', 5, 8), band('Used in products and assemblies', n, 60), band('Supplier and subcontractor', 2, 2)],
-  }
-  function band(title: string, n: number, total: number): AcrossGroup3D {
-    const rest = total - n
-    return { key: title, title, total, ids: Array.from({ length: n }, (_, i) => `${title}-${i}`),
-      more: rest }
-  }
-  it('a card with 11 groups: the card in the middle stays near the top of the tall drawing', () => {
-    const groups = Array.from({ length: 11 }, (_, i) => band(`Group ${i}`, 5, 20))
-    const { plan } = acrossPicture(groups, ANCHOR, { width: 912, height: 580 }, (caption) => caption.length * 6.5)
-    expect(plan.box.top).toBeLessThanOrEqual(340)
-    expect(-plan.box.bottom).toBeGreaterThan(340)
-  })
-  const check = (groups: AcrossGroup3D[], view: { width: number; height: number; screen?: boolean }) => {
-    const picture = acrossPicture(groups, ANCHOR, view, (caption) => caption.length * 6.5)
-    const { plan } = picture
-    const sizes = chipSizes(groups, picture.chip)
-    const boxes = [[-ANCHOR.side, ANCHOR.side, -ANCHOR.down, ANCHOR.up],
-      ...[...plan.spots].map(([id, at]) => {
-        const size = sizes.get(id)!
-        return [at.x - size.w / 2, at.x + size.w / 2, at.y - size.down, at.y + size.up]
-      }),
-      ...plan.heads.map((head) => [head.x, head.x + head.width, head.y - ACROSS_HEAD / 2, head.y + ACROSS_HEAD / 2])]
-    boxes.forEach((box, i) => boxes.slice(i + 1).forEach((other) => expect(overlap(box, other)).toBe(false)))
-    // all of it in the drawing, clear of the zoom buttons, once the camera stands back by the scale
-    const back = Math.max(1, plan.scale)
-    expect((plan.box.right - plan.box.left) / back).toBeLessThanOrEqual(view.width - 2 * FIT_PAD - ZOOM_ROOM + 0.01)
-    expect((plan.box.top - plan.box.bottom) / back).toBeLessThanOrEqual(picture.height - 2 * FIT_PAD + 0.01)
-    expect(back).toBeLessThanOrEqual(1.25)                                                    // never smaller than 80 %
-    expect(plan.spots.size).toBe(groups.reduce((sum, one) => sum + one.ids.length + (one.more ? 1 : 0), 0))
-    return picture
-  }
-  const VIEWS = { page: { width: 970, height: 552 }, 'full screen': { width: 1500, height: 900, screen: true } }
+type At = { x: number; y: number }
+/** Do the pieces a-b and c-d cross? */
+const meet = (a: At, b: At, c: At, d: At) => {
+  const turn = (p: At, q: At, r: At) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  return turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
+}
 
-  for (const [type, groups] of Object.entries(ANCHORS)) {
-    for (const [name, view] of Object.entries(VIEWS)) {
-      it(`${type}, ${name}: 5, 10, 15, 20 and 25 cards`, () => {
-        for (const n of [5, 10, 15, 20, 25]) check(groups(n), view)
-      })
+describe('the lines to the cards (connectionLines3d, connectionLines2d)', () => {
+  const three: Line3D[] = ['a', 'b'].map((id, i) => ({ id, colour: '#16A34A', card: 200, delay: 0,
+    points: [0, 50, 100].map((x) => ({ x, y: x * i, z: 0 })) }))
+  const how = (motion: boolean) => ({ fresh: true, motion, unit: 0.3, colours: readColours() })
+
+  it('3D: they grow once, then stand still; the marked one stronger, the others lighter, and back; another theme repaints them', () => {
+    const lines = new ConnectionLines(new Scene())
+    lines.set(three, how(true))
+    const { a, b } = Object.fromEntries(lines.drawn)
+    const began = a.begin
+    const shares = [0, 100, 200, GROW_MS, GROW_MS + 500].map((ms) => { lines.frame(began + ms); return a.grown })
+    expect([shares[0], shares[3], shares[4]]).toEqual([0, 1, 1])
+    expect(shares[1]).toBeGreaterThan(0.5)                                                  // fast at first
+    expect(shares[2]).toBeGreaterThan(shares[1])
+    lines.set(three, { ...how(true), fresh: false })                                        // the same again: not drawn anew
+    expect([lines.drawn.get('a'), a.grown]).toEqual([a, 1])
+    lines.mark('a', true)
+    for (let i = 1; i <= 20; i += 1) lines.frame(began + 1000 + i * 50)
+    expect([a.wide, a.strength, b.wide, b.strength]).toEqual([STRONG, 1, 1, FAINT])
+    lines.mark(null, true)
+    for (let i = 1; i <= 20; i += 1) lines.frame(began + 3000 + i * 50)
+    expect([a.wide, a.strength, b.wide, b.strength]).toEqual([1, 1, 1, 1])
+    const { band } = a
+    lines.recolour({ ...readColours(), dark: true })
+    expect(a.band).toBe(band)
+    lines.dispose()
+    expect(lines.bands.children).toHaveLength(0)
+  })
+
+  it('3D, less motion: there at once, and marked at once', () => {
+    const lines = new ConnectionLines(new Scene())
+    lines.set(three, how(false))
+    const { a, b } = Object.fromEntries(lines.drawn)
+    expect([a.grown, a.band.material.uniforms.uGrown.value]).toEqual([1, 1])
+    lines.mark('b', false)
+    expect([b.wide, a.strength]).toEqual([STRONG, FAINT])
+  })
+
+  it('2D: under the cards on the chart\'s own canvas, following its zoom; the marked one stronger; they grow only when asked', () => {
+    const added: unknown[] = []
+    let zoom = 1
+    const zr = { add: (one: unknown) => added.push(one), remove: vi.fn() }
+    const chart = { getZr: () => zr, on: vi.fn(), off: vi.fn(), convertToPixel: (_: unknown, [x, y]: number[]) => [300 + x * zoom, 200 + y * zoom] }
+    const lines = new ConnectionLines2D(chart as never)
+    const flat = three.map(({ id, colour, points }) => ({ id, colour, points: points.map(({ x, y }): [number, number] => [x, y]) }))
+    lines.set(flat, readColours(), false)
+    const { a, b } = Object.fromEntries(lines.drawn)
+    expect(added).toEqual([lines.group])
+    expect([lines.group.x, lines.group.y, lines.group.scaleX, a.curve.z, a.curve.shape.grown, a.curve.style.lineWidth]).toEqual([300, 200, 1, 1, 1, 2])
+    lines.mark('a', false)
+    expect([a.curve.style.lineWidth, b.curve.style.opacity]).toEqual([2 * STRONG, FAINT])
+    zoom = 0.5
+    chart.on.mock.calls.find(([name]) => name === 'graphRoam')![1]()
+    expect([lines.group.scaleX, b.curve.style.lineWidth * 0.5]).toEqual([0.5, 1.5])         // never too thin to see
+    lines.set(flat, readColours(), true)
+    expect(lines.drawn.get('a')!.curve.shape.grown).toBe(0)
+    lines.dispose()
+    expect(zr.remove).toHaveBeenCalledWith(lines.group)
+  })
+})
+
+describe('where the cards stand (acrossLayout)', () => {
+  const MIDDLE = { side: 107, up: 34, down: 84, ring: 43 }
+  const PAGE_VIEW = { width: 837, height: 580 }          // 1366 x 768 with the details beside it
+  const VIEWS = { 'the page': PAGE_VIEW, 'without details': { width: 1190, height: 580 }, 'full screen': { width: 1300, height: 640, screen: true }, 'a phone': { width: 358, height: 580 } }
+  const idsOf = (n: number) => Array.from({ length: n }, (_, i) => `g${i}`)
+  for (const [name, view] of Object.entries(VIEWS)) {
+    it(`${name}: 1 to 15 cards - none covers another or the middle one, no line passes a card, all in the drawing`, () => {
+      for (let n = 1; n <= 15; n += 1) {
+        const plan = acrossPlan(idsOf(n), MIDDLE, view)
+        const { w, h } = plan.chip
+        const boxes = [...plan.spots].map(([id, { x, y }]) => ({ id, box: [x - w / 2, x + w / 2, y - h / 2, y + h / 2] }))
+        expect(boxes).toHaveLength(n)
+        boxes.forEach(({ id, box }, i) => {
+          expect(overlap(box, [-MIDDLE.side, MIDDLE.side, -MIDDLE.down, MIDDLE.up])).toBe(false)
+          boxes.slice(i + 1).forEach((other) => expect(overlap(box, other.box)).toBe(false))
+          // its line: along no card, and not over the middle card's name
+          const line = plan.lines.get(id)!
+          const name = { left: -MIDDLE.side + 6, right: MIDDLE.side - 6, top: -MIDDLE.down, bottom: -MIDDLE.ring - 1 }
+          line.slice(1).forEach((p, k) => {
+            const piece = { x1: line[k].x, y1: line[k].y, x2: p.x, y2: p.y }
+            for (const other of boxes) {
+              const [left, right, top, bottom] = other.box
+              expect(crosses(piece, { left: left + 8, right: right - 8, top: top + 8, bottom: bottom - 8 }), `${n}: ${id} over ${other.id}`).toBe(false)
+            }
+            if (view.width > 480) expect(p.y < name.bottom && p.y > name.top && Math.abs(p.x) < name.right, `${n}: ${id} over the name`).toBe(false)
+          })
+        })
+        const back = Math.max(1, plan.scale)
+        expect((plan.box.right - plan.box.left) / back).toBeLessThanOrEqual(view.width)
+        expect((plan.box.top - plan.box.bottom) / back).toBeLessThanOrEqual(plan.height)
+      }
+    })
+  }
+
+  it('both sides hold as many cards (one more at the left), centred on the middle card, which is in the centre of the drawing', () => {
+    for (const n of [1, 2, 7, 11, 12]) {
+      const plan = acrossPlan(idsOf(n), MIDDLE, PAGE_VIEW)
+      const spots = [...plan.spots.values()]
+      const [left, right] = [spots.filter(({ x }) => x < 0), spots.filter(({ x }) => x > 0)]
+      expect(Math.abs(left.length - right.length)).toBeLessThanOrEqual(1)
+      for (const side of [left, right]) expect(side.reduce((sum, { y }) => sum + y, 0)).toBeCloseTo(0)
+      expect([plan.box.left + plan.box.right, plan.box.top + plan.box.bottom]).toEqual([0, 0])
+      expect(plan.height).toBeGreaterThanOrEqual(340)
+      expect(plan.height).toBeLessThanOrEqual(n > 8 ? 580 : n > 2 ? 400 : 340)                            // no big empty space for few cards
     }
-  }
-
-  it('every band of a product at the cap, on the page: still clear of each other', () => {
-    check([band('Customers', 25, 440), band('Sales people', 25, 29), band('States / countries', 20, 20), band('Categories', 1, 1)], VIEWS.page)
+    expect(acrossPlan(idsOf(20), MIDDLE, PAGE_VIEW).height).toBeGreaterThan(580)
+    expect(acrossPlan(idsOf(6), MIDDLE, { width: 1190, height: 580 }).chip.w).toBe(240)
+    expect(acrossPlan(idsOf(6), MIDDLE, { ...PAGE_VIEW, need: 290 }).chip.w).toBe(290)                       // wider for long names and counts
+    expect(ZOOM_IN * FIT_PAD).toBeGreaterThan(0)
   })
 
-  it('a small group keeps the page\'s height; a big one makes the drawing taller, not the cards small', () => {
-    expect(check([band('Customers', 5, 40)], VIEWS.page).height).toBe(552)
-    const big = check(ANCHORS.customer(25), VIEWS.page)
-    expect(big.height).toBeGreaterThan(552)
-    expect(big.plan.scale).toBeLessThanOrEqual(1.02)
+  it('a line leaves the left or right of the circle and meets the middle of its card\'s side, level at both ends; none crosses another', () => {
+    for (const view of Object.values(VIEWS)) {
+      for (const n of [2, 7, 11, 12]) {
+        const plan = acrossPlan(idsOf(n), MIDDLE, view)
+        for (const [id, line] of plan.lines) {
+          const [spot, first, last] = [plan.spots.get(id)!, line[0], line[line.length - 1]]
+          expect(Math.hypot(first.x, first.y)).toBeCloseTo(MIDDLE.ring)
+          expect([Math.abs(first.y) < MIDDLE.ring / 2, Math.sign(first.x)]).toEqual([true, Math.sign(spot.x)])
+          expect(Math.abs(Math.abs(last.x - spot.x) - plan.chip.w / 2)).toBeLessThanOrEqual(2)
+          expect(last.y).toBeCloseTo(spot.y)
+          const slope = (a: typeof first, b: typeof first) => Math.abs((b.y - a.y) / (b.x - a.x))
+          // (a phone's turn into the first card, 3 px, is shorter than one piece of the line)
+          expect(slope(line[line.length - 2], last)).toBeLessThan(view.width > 480 ? 0.12 : 0.45)
+          expect(slope(first, line[1])).toBeLessThan(0.35)
+        }
+        const all = [...plan.lines.entries()]
+        all.forEach(([id, a], i) => all.slice(i + 1).forEach(([other, b]) => {
+          const cross = a.slice(1).some((p, k) => b.slice(1).some((q, m) => meet(a[k], p, b[m], q)))
+          expect(cross, `${view.width} ${n}: ${id} and ${other}`).toBe(false)
+        }))
+      }
+    }
   })
 
   it('a name: whole on up to two lines, broken between words; only a longer one is cut', () => {
@@ -363,39 +307,59 @@ describe('no card, heading or tile covers another (acrossPicture)', () => {
   })
 })
 
-describe('the bands and the search on the page', () => {
+describe('the cards and the search on the page', () => {
   const findUrl = (q: string) => `${nodeUrl(PUMP)}&q=${q}`
   const many = (extra: Replies = {}) => acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS }, ...extra })
-  const headings = (graph: FakeForceGraph) => words(graph).filter((sprite: Sprite) => sprite.userData.head).map((sprite: Sprite) => sprite.userData.text)
-  const band = (title: string) => within(acrossBox()).getByRole('region', { name: title })
-  const customerTile = `${MORE}BOUGHT|customer`
-  const ids = (list: GraphNode[]) => list.map((one) => one.id)
-  const buyersIn = (graph: FakeForceGraph) => cards(graph).filter((id: string) => id.startsWith('customer:'))
+  const DRAWN = [PUMP.id, CUSTOMERS, 'within|HANDLED_BY|sales_person|', 'within|IN_STATE|state|', TROCHOID.id]
 
   async function open(replies = many()) {
     const fetch = await pumpIn3d(replies)
-    await waitFor(() => expect(cards(lastGraph())).toContain(BUYERS[0].id))
+    await waitFor(() => expect(cards(lastGraph())).toContain(CUSTOMERS))
     return { fetch, graph: lastGraph() }
   }
 
-  it('the cards show the amount of their link, 5 of each band in the order asked for, the count in the hint', async () => {
+  it('one card for each group, in the drawing and the panel; a line to each; a record\'s card shows its details', async () => {
     const { graph } = await open()
-    expect(cards(graph).slice(1)).toEqual([...ids(BUYERS.slice(0, 5)), ...ids(SELLERS.slice(0, 5)), ...ids(STATES), TROCHOID.id])
-    expect(headings(graph)).toEqual(['Customers · 5 of 27', 'Sales people · 5 of 7', 'States / countries · 5', 'Categories · 1'])
-    expect(textOf(graph, BUYERS[0].id)).toContain('INR 59 L')                              // its link, not its own 5.9 Cr
-    expect(textOf(graph, BUYERS[0].id)).not.toContain('Cr')
-    expect(graph.props.nodeLabel(graph.node(BUYERS[0].id))).not.toContain('590,00,000')
-    expect(screen.getByText(/^16 of 40 connections · click a card for its details, double-click it to see its connections$/)).toBeInTheDocument()
-    expect(tiles(graph).map((id: string) => textOf(graph, id))).toEqual(['+22 more', '+2 more'])
-    // the card's details: the link's amount, and its own total under its own name
-    act(() => graph.click(BUYERS[0].id))
+    expect(cards(graph)).toEqual(DRAWN)
+    expect(graph.data.links).toHaveLength(0)                                                 // the lines are the page's own
+    const bands = (graph.stage.children as Group[]).find((one) => one.renderOrder === 15)!
+    expect(bands.children).toHaveLength(4)
+    const strengths = () => { (graph.stage as unknown as { onBeforeRender: () => void }).onBeforeRender()
+      return bands.children.map((one) => (one as unknown as { material: { uniforms: { uStrength: { value: number } } } }).material.uniforms.uStrength.value) }
+    act(() => graph.hover(CUSTOMERS))                                                        // (less motion in the tests: at once)
+    expect(strengths()).toEqual([1, FAINT, FAINT, FAINT])
+    act(() => graph.hover(null))
+    expect(strengths()).toEqual([1, 1, 1, 1])
+    fireEvent.focus(within(acrossBox()).getByRole('button', { name: 'Sales people' }))       // the keyboard on its row
+    expect(strengths()).toEqual([FAINT, 1, FAINT, FAINT])
+    fireEvent.blur(within(acrossBox()).getByRole('button', { name: 'Sales people' }))
+    expect(textOf(graph, CUSTOMERS)).toBe('Customers\n27')
+    expect(textOf(graph, TROCHOID.id)).toBe('Trochoid pumps\nCategory')
+    // the mouse or the keyboard on it: its box is lifted; selected: its own border
+    const look = (id: string) => (({ over, chosen }) => [over, chosen])((drawnOf(graph, id).children[0] as Sprite).userData)
+    act(() => graph.hover(CUSTOMERS))
+    expect([look(CUSTOMERS), look(TROCHOID.id)]).toEqual([[true, false], [false, false]])
+    act(() => graph.hover(null))
+    fireEvent.focus(within(acrossBox()).getByRole('button', { name: 'Sales people' }))
+    expect([look(CUSTOMERS)[0], look('within|HANDLED_BY|sales_person|')[0]]).toEqual([false, true])
+    fireEvent.blur(within(acrossBox()).getByRole('button', { name: 'Sales people' }))
+    expect(rows()).toEqual(['Customers27', 'Sales people7', 'States / countries5', 'Trochoid pumpsCategory'])
+    expect(document.querySelector('[data-graph-hint]')).toHaveTextContent('Click a list to open it · click a single card for its details, double-click it to go inside')
+    act(() => graph.click(TROCHOID.id))
     const details = await within(panel()).findByRole('region', { name: 'Card details' })
-    expect(details).toHaveTextContent('Net sales of this linklink Buyer 01')
-    expect(details).toHaveTextContent('Total net sales590,00,000.00')
+    expect(details).toHaveTextContent('Trochoid pumps')
+    expect(details).toHaveTextContent('Total net sales6,20,00,000.00')
   })
 
-  it('the search: a customer past the first 25 is found, joins the drawing once and shows its details; cleared: the bands again', async () => {
-    const { graph } = await open(many({ [findUrl('buyer+27')]: { body: foundReply([BUYERS[26]]) }, [findUrl('buyer+26')]: { body: foundReply([BUYERS[25]]) }, [findUrl('zzz')]: { body: foundReply([]) } }))
+  it('the RFQs\' amount is the quoted value, and says so', () => {
+    const rfq = { type: 'rfq', key: 'RFQS|', title: 'RFQs', looks: ['rfq'], cards: [], total: 301, amount: 185000000 } as unknown as Parameters<typeof groupCard>[0]
+    const { node: card } = groupCard(rfq, PUMP.id)
+    expect([card.line, card.box]).toEqual(['301 · INR 18.5 Cr quoted', { count: '301', small: 'INR 18.5 Cr quoted' }])
+    expect(groupCard({ ...rfq, type: 'product', title: 'Products' }, PUMP.id).node.line).toBe('301 · INR 18.5 Cr')
+  })
+
+  it('the search: a customer past the first 25 is found and shows its details, the drawing stays; cleared: the groups again', async () => {
+    const { graph } = await open(many({ [findUrl('buyer+27')]: { body: foundReply([BUYERS[26]]) }, [findUrl('zzz')]: { body: foundReply([]) } }))
     const box = within(acrossBox()).getByRole('searchbox', { name: `Find a connection of ${PUMP.label} by name or code` })
     expect(box).toHaveAttribute('placeholder', 'Find a customer, sales person…')
     fireEvent.change(box, { target: { value: 'zzz' } })
@@ -403,24 +367,15 @@ describe('the bands and the search on the page', () => {
     fireEvent.change(box, { target: { value: 'buyer 27' } })
     const result = await within(acrossBox()).findByRole('button', { name: BUYERS[26].label })
     expect(within(acrossBox()).getAllByRole('region')).toHaveLength(1)                     // the results only
-    expect(band('Customers')).toHaveTextContent('INR 33 L · 2 invoices')
+    expect(within(acrossBox()).getByRole('region', { name: 'Customers' })).toHaveTextContent('INR 33 L · 2 invoices')
     fireEvent.click(result)
-    await waitFor(() => expect(buyersIn(graph)).toEqual(ids([...BUYERS.slice(0, 5), BUYERS[26]])))
-    expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent(BUYERS[26].label)
-    expect(headings(graph)[0]).toBe('Customers · 6 of 27')
-    expect(textOf(graph, customerTile)).toBe('+21 more')
-    fireEvent.click(within(acrossBox()).getByRole('button', { name: BUYERS[26].label }))   // again: not twice
-    expect(buyersIn(graph)).toHaveLength(6)
-
+    await waitFor(() => expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent(BUYERS[26].label))
+    expect(cards(graph)).toEqual(DRAWN)
     fireEvent.change(box, { target: { value: '' } })
-    expect(band('Customers')).toHaveTextContent('6 of 27')
-    expect(band('Sales people')).toBeInTheDocument()
-    fireEvent.change(box, { target: { value: 'buyer 26' } })
-    fireEvent.click(await within(acrossBox()).findByRole('button', { name: BUYERS[25].label }))
-    await waitFor(() => expect(buyersIn(graph)).toEqual(ids([...BUYERS.slice(0, 5), BUYERS[26], BUYERS[25]])))
+    expect(rows()).toHaveLength(4)
   })
 
-  it('a late answer to an older text is ignored; no search box when no band has more than 5', async () => {
+  it('a late answer to an older text is ignored; no search box when no group has more than 5', async () => {
     let late = (_: Response) => {}
     const { fetch } = await open(many({ [findUrl('new')]: { body: foundReply([BUYERS[1]]) } }))
     const plain = fetch.getMockImplementation()!
@@ -437,11 +392,11 @@ describe('the bands and the search on the page', () => {
 
     cleanup()
     renderAt(placeAddress(ROTOR.id), <GraphPage />)
-    await within(await waitFor(() => acrossBox(ROTOR.label))).findByRole('region', { name: 'Used in' })
+    await within(await waitFor(() => acrossBox(ROTOR.label))).findByRole('button', { name: 'Used in' })
     expect(within(acrossBox(ROTOR.label)).queryByRole('searchbox')).toBeNull()
   })
 
-  it('a card in two groups: drawn in both (the second as a copy), its link\'s own numbers in each', async () => {
+  it('a card in two groups: drawn in both (the second as a copy), with the name of each', async () => {
     await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: { ...PUMP_ACROSS, neighbours: [ROTOR, MILL],
       edges: [{ id: 'a', source: PUMP.id, target: ROTOR.id, type: 'PARTS' }, { id: 'b', source: PUMP.id, target: ROTOR.id, type: 'SUSPECTED_ITEM' },
         { id: 'c', source: PUMP.id, target: MILL.id, type: 'PART_SUPPLIERS' }],
@@ -449,7 +404,7 @@ describe('the bands and the search on the page', () => {
         { edge: 'SUSPECTED_ITEM', band: 'SUSPECTED_ITEM', title: 'Suspected', type: 'item', shown: 1, total: 1 },
         { edge: 'PART_SUPPLIERS', band: 'PART_SUPPLIERS', title: 'Suppliers', type: 'supplier', shown: 1, total: 1 }] } as GraphNodeReply } }))
     const graph = lastGraph()
-    expect(headings(graph)).toEqual(['Parts · 1', 'Suspected · 1', 'Suppliers · 1'])
+    expect(rows()).toEqual([`${ROTOR.label}Part`, `${ROTOR.label}Suspected`, 'Precision MillsSupplier'])
     expect(cards(graph)).toHaveLength(4)
     const copy = cards(graph).find((id: string) => id.includes(ACROSS_COPY))!
     expect(textOf(graph, copy)).toContain(ROTOR.label)
@@ -458,109 +413,56 @@ describe('the bands and the search on the page', () => {
   })
 })
 
-describe('what a sales person, state and sale type sell: after the customers, by category first', () => {
+describe('a list opens in its popup, from every kind of card', () => {
   const SELLING = [[SELLERS[0], 'HANDLED_BY'], [STATES[0], 'IN_STATE'], [node('sale_type', 'Domestic', 'Domestic'), 'BUYS_AS']] as const
-  for (const [seller, edgeType] of SELLING) {
-    const sells = (cards: GraphNode[], total: number): GraphNodeReply => ({ ...productsReply(cards, total), node: seller,
-      edges: productsReply(cards, total).edges.map((one) => ({ ...one, id: `${seller.id}|${one.target}`, source: seller.id })) })
+  it.each(SELLING)('case %#: customers and products, a card each; the products open with their categories as filters', async (seller, edgeType) => {
+    const sells = (list: GraphNode[], total: number): GraphNodeReply => ({ ...productsReply(list, total), node: seller,
+      edges: productsReply(list, total).edges.map((one) => ({ ...one, id: `${seller.id}|${one.target}`, source: seller.id })) })
     const products = sells(PUMPS, 280)
     const across: GraphNodeReply = { ...products, neighbours: [...BUYERS.slice(0, 25), ...PUMPS],
       edges: [...BUYERS.slice(0, 25).map((one) => ({ id: `${one.id}|${seller.id}`, source: one.id, target: seller.id, type: edgeType, amount: 1000 })), ...products.edges],
       groups: [{ edge: edgeType, type: 'customer', shown: 25, total: 207 }, { edge: 'BOUGHT', type: 'product', shown: 25, total: 280, categories: CATEGORIES }] }
-
-    it(`${seller.type}: category cards; one opens as a list, the drawing stays`, async () => {
-      fakeFetch(acrossReplies({
-        [nodeUrl(seller)]: { body: across },
-        [`${nodeUrl(seller)}&band=product&category=Trochoid+pumps`]: { body: sells(PUMPS, 210) },
-      }))
-      window.localStorage.setItem('mi.graphView', '3d')
-      renderAt(placeAddress(seller.id), <GraphPage />)
-      await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(seller.id))
-      const card = 'within|BOUGHT|product|Trochoid pumps'
-      await waitFor(() => expect(cards(lastGraph())).toContain(card))
-      const graph = lastGraph()
-      const heads = () => words(graph).filter((sprite: Sprite) => sprite.userData.head).map((sprite: Sprite) => sprite.userData.text)
-      const box = acrossBox(seller.label)
-      expect(heads()).toEqual([expect.stringMatching(/^Customers.* · 5 of 207$/), 'Product categories · 3'])
-      expect(textOf(graph, card)).toBe('Trochoid pumps\n210 products · INR 8 Cr')
-      expect(box).toHaveTextContent('280 products in 3 categories')
-      const facts = screen.getByRole('region', { name: 'Middle card details' })                 // the panel: the same counts
-      expect(facts).toHaveTextContent('Customers207')
-      expect(facts).toHaveTextContent('Products280')
-      const before = cards(graph)
-      act(() => graph.click(card))
-      const popup = await screen.findByRole('dialog', { name: `Trochoid pumps of ${seller.label}` })
-      expect(await within(popup).findAllByRole('listitem')).toHaveLength(25)
-      expect(popup).toHaveTextContent('210 in all')
-      expect([cards(graph), heads()[1], graphs.length]).toEqual([before, 'Product categories · 3', 1])
-    })
-
-    it(`${seller.type}: 25 products or fewer come directly, without 'Bought' beside the heading`, () => {
-      const few = { ...sells(PUMPS.slice(0, 8), 8) }
-      const view = byCategory(acrossView(few, seller.id), few, seller.id)
-      expect(view.groups.map((one) => [one.title, one.link, one.total])).toEqual([['Products', '', 8]])
-    })
-  }
-})
-
-describe('a customer with many products: by category first', () => {
-  const inUrl = (category: string) => `${nodeUrl(SAKURA)}&band=product&category=${category.replace(/ /g, '+')}`
-  const findUrl = (q: string) => `${nodeUrl(SAKURA)}&q=${q}`
-  const card = (name: string) => `within|BOUGHT|product|${name}`
-  const replies = (extra: Replies = {}) => acrossReplies({
-    [nodeUrl(SAKURA)]: { body: SAKURA_ACROSS },
-    [inUrl('Trochoid pumps')]: { body: productsReply(PUMPS, 210) }, [inUrl('Hydraulic motors')]: { body: productsReply(MOTORS, 60) },
-    ...extra,
+    fakeFetch(acrossReplies({ [nodeUrl(seller)]: { body: across }, [`${nodeUrl(seller)}&band=product`]: { body: products } }))
+    window.localStorage.setItem('mi.graphView', '3d')
+    renderAt(placeAddress(seller.id), <GraphPage />)
+    await waitFor(() => expect(lastGraph() && cards(lastGraph())).toEqual([seller.id, `within|${edgeType}|customer|`, PRODUCTS]))
+    const graph = lastGraph()
+    expect(rows(seller.label)[1]).toBe('Products280 · INR 10.1 Cr')
+    act(() => graph.click(PRODUCTS))
+    const popup = await screen.findByRole('dialog', { name: `Products of ${seller.label}` })
+    expect(await within(popup).findAllByRole('listitem')).toHaveLength(5)
+    expect(within(within(popup).getByRole('group', { name: 'Show only' })).getAllByRole('button').map((one) => one.textContent))
+      .toEqual(['All 280', 'Trochoid pumps 210', 'Hydraulic motors 60', 'GCI 10'])
+    expect([cards(graph).length, graphs.length]).toEqual([3, 1])
   })
-  const box = () => acrossBox(SAKURA.label)
-  const headings = (graph: FakeForceGraph) => words(graph).filter((sprite: Sprite) => sprite.userData.head).map((sprite: Sprite) => sprite.userData.text)
 
-  async function open(extra: Replies = {}) {
-    const fetch = fakeFetch(replies(extra))
+  it('a double-click on a list card: the same, one place in the history; a category found by the search: the popup with that filter', async () => {
+    const [all, motors] = [`${nodeUrl(SAKURA)}&band=product`, `${nodeUrl(SAKURA)}&band=product&category=Hydraulic+motors`]
+    const fetch = fakeFetch(acrossReplies({ [all]: { body: productsReply(PUMPS, 280) }, [motors]: { body: productsReply([MOTOR], 60) },
+      [`${nodeUrl(SAKURA)}&q=motor`]: { body: productsReply([], 0) } }))
     window.localStorage.setItem('mi.graphView', '3d')
     renderAt(placeAddress(SAKURA.id), <GraphPage />)
-    await waitFor(() => expect(lastGraph()?.ids()[0]).toBe(SAKURA.id))
-    await waitFor(() => expect(cards(lastGraph())).toContain(card('Trochoid pumps')))
-    return { fetch, graph: lastGraph() }
-  }
-
-  it('category cards, a click (a double-click: the same) opens one as a list in a popup: the drawing and the address stay', async () => {
-    const { fetch, graph } = await open()
-    expect(headings(graph)[0]).toBe('Product categories · 3')
-    expect(textOf(graph, card('Trochoid pumps'))).toBe('Trochoid pumps\n210 products · INR 8 Cr')
-    expect(cards(graph).some((id: string) => id.startsWith('product:'))).toBe(false)
-    expect(box()).toHaveTextContent('280 products in 3 categories')
-    expect(within(box()).getByRole('searchbox')).toHaveAttribute('placeholder', 'Find a product, sales person…')
-    const before = [cards(graph), tiles(graph), headings(graph)]
+    await waitFor(() => expect(lastGraph() && cards(lastGraph())).toEqual([SAKURA.id, PRODUCTS, 'sales_person:5']))
     const places = window.history.length
-    act(() => { graph.click(card('Trochoid pumps')); graph.click(card('Trochoid pumps')) })
-    const popup = await screen.findByRole('dialog', { name: 'Trochoid pumps of Sakura Pumps' })
-    expect(await within(popup).findByRole('button', { name: /^Pump 01/ })).toBeInTheDocument()
-    expect(window.history.length).toBe(places + 1)                                           // one place, not two
+    act(() => { lastGraph().click(PRODUCTS); lastGraph().click(PRODUCTS) })
+    const popup = await screen.findByRole('dialog', { name: 'Products of Sakura Pumps' })
+    await within(popup).findByRole('button', { name: /^Pump 01/ })
+    expect(window.history.length).toBe(places + 1)
+    expect(asked(fetch, all)).toBe(1)
     expect(stepsInAddress()).toEqual([SAKURA.id])
-    expect(asked(fetch, inUrl('Trochoid pumps'))).toBe(1)
-    expect([cards(graph), tiles(graph), headings(graph)]).toEqual(before)
-    expect(graphs).toHaveLength(1)
-  })
-
-  it('the search: a product of a category shows its details, the drawing stays; a category found opens its list', async () => {
-    const late = node('product', '999', 'Rare pump', { category: 'Trochoid pumps' })
-    const { graph } = await open({ [findUrl('rare')]: { body: productsReply([late], 1) }, [findUrl('motor')]: { body: productsReply([], 0) } })
-    const before = cards(graph)
-    const search = within(box()).getByRole('searchbox')
-    fireEvent.change(search, { target: { value: 'rare' } })
-    fireEvent.click(await within(box()).findByRole('button', { name: 'Rare pump' }))
-    await waitFor(() => expect(within(panel()).getByRole('region', { name: 'Card details' })).toHaveTextContent('Rare pump'))
-    expect(cards(graph)).toEqual(before)
-    fireEvent.change(search, { target: { value: 'motor' } })
-    fireEvent.click(await within(box()).findByRole('button', { name: 'Hydraulic motors' }))
-    expect(await screen.findByRole('dialog', { name: 'Hydraulic motors of Sakura Pumps' })).toBeInTheDocument()
+    fireEvent.click(within(popup).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.change(within(acrossBox(SAKURA.label)).getByRole('searchbox'), { target: { value: 'motor' } })
+    fireEvent.click(await within(acrossBox(SAKURA.label)).findByRole('button', { name: 'Hydraulic motors' }))
+    const again = await screen.findByRole('dialog', { name: 'Products of Sakura Pumps' })
+    expect(within(again).getByRole('button', { name: /^Hydraulic motors/ })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(within(again).getAllByRole('listitem')).toHaveLength(1))
   })
 })
 
 describe('a drawing that stops', () => {
   it('28-Dec: the item whose connections are shown has a strong card; the cards read a sharper copy', async () => {
-    await pumpIn3d()
+    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: PUMP_SINGLES } }))
     const cardOf = (id: string) => (drawnOf(lastGraph(), id).children as Sprite[]).find((one) => one.userData.kind === 'card')
     await waitFor(() => expect(lastGraph().ids()).toContain(SAKURA.id))
     await waitFor(() => expect(cardOf(PUMP.id)?.userData.strong).toBe(true))
@@ -574,7 +476,7 @@ describe('a drawing that stops', () => {
   })
 
   it('the 3D picture stops (WebGL context lost): a short message with Try again and Back - Try again draws it anew', async () => {
-    await pumpIn3d()
+    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: PUMP_SINGLES } }))
     const before = graphs.length
     act(() => { lastGraph().canvas.dispatchEvent(new Event('webglcontextlost')) })
     const alert = await screen.findByRole('alert')
@@ -595,18 +497,21 @@ describe('a drawing that stops', () => {
 
   it('the drawing throws: the message in its place (never a blank page), Try again draws it, Back leaves', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    await pumpIn3d(acrossReplies({ [nodeUrl(PUMP)]: { body: MANY_ACROSS }, [`${nodeUrl(PUMP)}&q=27`]: { body: foundReply([BUYERS[26]]) } }))
+    const only = 'customer%3A14'
+    fakeFetch(acrossReplies({ [`${nodeUrl(PUMP)}&only=${only}`]: { body: { ...PUMP_SINGLES, only: [SAKURA] } } }))
+    window.localStorage.setItem('mi.graphView', '3d')
+    renderAt(`${placeAddress(PUMP.id)}&only=${only}`, <GraphPage />)
+    await waitFor(() => expect(lastGraph()?.ids()).toContain(SAKURA.id))
     const broken = lastGraph()
     broken.graphData = () => { throw new Error('the drawing broke') }
-    fireEvent.change(within(acrossBox()).getByRole('searchbox'), { target: { value: '27' } }) // a card more in the drawing
-    fireEvent.click(await within(acrossBox()).findByRole('button', { name: BUYERS[26].label }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show connections' }))              // other cards around it
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The picture could not be drawn')
     expect(screen.getByRole('navigation', { name: 'Path' })).toBeInTheDocument()       // the rest of the page stays
-    expect(within(alert).getByRole('button', { name: '↩ Back to Browse' })).toBeInTheDocument()
+    expect(within(alert).getByRole('button', { name: /↩ Back/ })).toBeInTheDocument()
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(lastGraph()).not.toBe(broken))
-    await waitFor(() => expect(lastGraph().ids()).toContain(PUMP.id))
+    await waitFor(() => expect(lastGraph().ids()).toContain(CUSTOMERS))
     expect(screen.queryByText('The picture could not be drawn')).not.toBeInTheDocument()
   })
 

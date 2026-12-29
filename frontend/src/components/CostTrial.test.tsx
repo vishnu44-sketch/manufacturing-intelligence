@@ -98,6 +98,50 @@ describe('Try a price', () => {
     expect(kept()).toBeNull()
   })
 
+  it('full screen shows the total at once: the estimate, the trial, the difference and Reset all, with the list open or hidden', async () => {
+    const fetch = server()
+    renderAt('/cost/pump/5/full/3d', <App />)
+    await pickOnPump(/Ball bearing/)
+    expect(document.querySelector('[data-full-total]')).toBeNull() // the page has its own box
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen: 3D model' }))
+    const [total, line] = [() => document.querySelector<HTMLElement>('[data-full-total=box]')!, () => document.querySelector<HTMLElement>('[data-full-total=line]')!]
+    for (const one of [total, line]) {
+      expect(one().textContent).toBe('Estimated cost per pumpINR 1,200.00')
+      expect(within(one()).queryByRole('button')).toBeNull()
+    }
+    await tryIt('400')
+    await waitFor(() => expect(total().textContent).toBe('Estimated cost per pumpINR 1,200.00Your trial per pumpINR 1,158.00INR 42.00 lessReset all'))
+    expect(line().textContent).toBe('Estimated cost per pumpINR 1,200.00→Your trial per pumpINR 1,158.00INR 42.00 lessReset all')
+    expect(document.querySelector('[data-total-said]')).toHaveTextContent('Your trial per pump INR 1,158.00, INR 42.00 less')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide parts' }))
+    expect(total()).toHaveTextContent('INR 1,158.00')
+    const calls = callsTo(fetch, URL).length
+    fireEvent.click(within(total()).getByRole('button', { name: 'Reset all' }))
+    expect(total().textContent).toBe('Estimated cost per pumpINR 1,200.00')
+    expect(total()).toContainElement(document.activeElement as HTMLElement)
+    expect(document.querySelector('[data-pump-said]')).toHaveTextContent('The estimated prices are back')
+    expect(kept()).toBeNull()
+    expect(callsTo(fetch, URL)).toHaveLength(calls)
+    expect(renderers).toHaveLength(1)
+  })
+
+  it('full screen says when the pump is not fully costed, is busy, or the trial could not be worked out', async () => {
+    let answer: (value: Response) => void = () => undefined
+    const fetch = server(PUMP)
+    const real = fetch.getMockImplementation()!
+    fetch.mockImplementation((url, init) => (url === URL ? new Promise((done) => { answer = done }) : real(url, init)))
+    window.sessionStorage.setItem(KEY, JSON.stringify({ 2: { unit_price: 400 } }))
+    renderAt('/cost/pump/5/full/3d', <App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Full screen: 3D model' }))
+    const total = document.querySelector<HTMLElement>('[data-full-total=box]')!
+    expect(total).toHaveTextContent('Estimated cost per pump so farINR 320.00Not complete: 1 of 3 parts costed.Working it out…')
+    await act(async () => { answer(new Response('{}', { status: 500 })); await Promise.resolve() })
+    fireEvent.click(await within(total).findByRole('button', { name: 'Try again' }))
+    expect(total).toHaveTextContent('Working it out…')
+    await act(async () => { answer(new Response(JSON.stringify(tried(PUMP, { prices: [{ seq: 2, unit_price: 400 }] })))); await Promise.resolve() })
+    await waitFor(() => expect(total).toHaveTextContent('Your trial per pump so farINR 1,120.001 more part costed'))
+  })
+
   it('a made part on its own pages: the material price per kg, the new cost and its breakdown; the saving form stays as saved', async () => {
     const fetch = server()
     renderAt('/cost/pump/5/parts/1/2d', <App />)
@@ -131,7 +175,6 @@ describe('Try a price', () => {
     expect(cards.map((card) => within(card).queryAllByText('Trial price').length)).toEqual([1, 1, 0])
     expect(tile('Your trial per pump')).toHaveTextContent('INR 1,278.00Estimated INR 1,200.00 · INR 78.00 more')
     expect(tile('Your trial for 10 pumps')).toBeInTheDocument()
-    expect(document.querySelector('[data-prices-line]')).toHaveTextContent('2 trial prices')
     const calls = callsTo(fetch, URL).length
     fireEvent.click(screen.getByRole('button', { name: 'Reset all' }))
     await waitFor(() => expect(tile('Estimated cost per pump')).toHaveTextContent('INR 1,200.00'))

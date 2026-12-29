@@ -407,6 +407,11 @@ export function placeAddress(...steps: string[]): string {
   return `/graph?${search.toString()}`
 }
 
+/** ... seen only for the cards the user came through (none: the whole card). */
+export function viewAddress(id: string, only: string[] = []): string {
+  return `${placeAddress(id)}${only.map((step) => `&${new URLSearchParams({ only: step }).toString()}`).join('')}`
+}
+
 /** 17-Dec (Vishnu: "only where a BOM is available - if not, don't add"): is this search hit / Browse card offered? Only when the server does not mark it has_bom: false (no field: kept). */
 export function hasBom(card: { has_bom?: boolean }): boolean {
   return card.has_bom !== false

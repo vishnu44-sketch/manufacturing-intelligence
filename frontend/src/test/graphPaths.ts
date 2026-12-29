@@ -27,8 +27,8 @@ export function withPaths(replies: Replies): Replies {
   return all
 }
 
-/** 28-Dec: the address the page asks for a card's connections (GET /api/graph/node?connections=1). */
-export function connectionsUrl(id: string): string {
+/** 28-Dec: the address the page asks for a card's connections (GET /api/graph/node?connections=1); only: of these cards. */
+export function connectionsUrl(id: string, only: string[] = []): string {
   const [type, ...key] = id.split(':')
-  return `/api/graph/node?${new URLSearchParams({ type, id: key.join(':'), limit: '25', connections: '1' }).toString()}`
+  return `/api/graph/node?${new URLSearchParams({ type, id: key.join(':'), limit: '25', connections: '1' }).toString()}${only.map((one) => `&${new URLSearchParams({ only: one })}`).join('')}`
 }
